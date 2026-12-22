@@ -227,10 +227,12 @@ rust-fmt-check:
     cargo fmt --all --check
 
 # lib.rs and mod.rs hold declarations only, and a module with submodules is
-# foo/mod.rs (CLAUDE.md, "Module files"): no build needed. It tests the
-# check first, on scratch repositories.
+# foo/mod.rs (CLAUDE.md, "Module files"), and the unit tests are in the
+# src/test/ mirror of their module, each declared with its #[path] (CLAUDE.md,
+# "Files and tests"): no build needed. It tests the check first, on scratch
+# repositories.
 
-# Check that the Rust module files hold declarations only
+# Check that the Rust module files hold declarations only, and where the tests are
 rust-module-files:
     .github/scripts/rust/module-files-test.sh
     .github/scripts/rust/module-files.sh
@@ -246,11 +248,29 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
+# The data plane, the crates of crates/oxia-dataserver/oxia-dsdp/, sees no message
+# of the coordinator (docs/rust/2-architecture.md §1): oxia-dscp decodes them. No
+# build needed.
+
+# Check that the data plane names no message of the coordinator
+rust-dsdp-boundary:
+    .github/scripts/rust/dsdp-boundary.sh
+
+# Each Go test of a package that has a table in the tests' ledger,
+# crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
+# that it is owed (docs/rust/5-testing.md §2): no build needed. It reads the Go
+# tests with git, at the baseline commit of Cargo.toml, which a shallow clone
+# lacks.
+
+# Check that the tests' ledger has the Go tests of the baseline
+rust-ledger:
+    python3 .github/scripts/rust/ledger.py
+
 # The workspace denies unsafe code and warns on missing docs: -D warnings
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint: rust-module-files rust-source-files
+rust-lint: rust-module-files rust-source-files rust-dsdp-boundary
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Build the docs of the Rust workspace, failing on any rustdoc warning, such
@@ -260,24 +280,40 @@ rust-doc:
 
 # Run the Rust tests
 rust-test:
-    cargo test --workspace --locked -- {{ sim_only_skips }}
+    cargo test --workspace --locked
 
-# A module's unit tests are in its tests.rs, or in the files of its tests/
-# directory, which are test code and aren't counted.
+# The unit tests are under each crate's src/test/ (CLAUDE.md, "Files and
+# tests"): test code, which isn't counted. llvm-cov names a test file by the
+# #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
+# pattern allows any directories between src/ and test/, and a crate may be in a
+# grouping directory of crates/ (oxia-dataserver, oxia-share, oxia-test).
 
-coverage_ignore := '(^|/)tests\.rs$|/crates/[^/]+/src/(.*/)?tests/'
+coverage_ignore := '/crates/(.+/)?[^/]+/src/(.*/)?test/'
+
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json, then
-# the simulated tests (sim_tests) under `--cfg compio_sim`, writing
-# target/sim/coverage.json: only they reach the failpoints, which a test
-# forces in a simulation, and the simulated cluster. The summary counts a line
-# that either runs.
-rust-coverage:
+# the simulated tests (the `sim` profile of .config/nextest.toml) under
+# `--cfg compio_sim`, writing target/sim/coverage.json: the scenarios of the
+# simulated cluster, which reach the paths of disk, network and process faults.
+# The summary counts a line that either runs. Needs cargo-nextest.
+rust-coverage: && sim-coverage
     cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
-        --json --output-path target/coverage.json -- {{ sim_only_skips }}
-    {{ sim_env }} OXIA_SIM_SEEDS=1 OXIA_SIM_CHECK_DETERMINISM=0 \
-        cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
-        --json --output-path target/sim/coverage.json -- {{ sim_tests }}
+        --json --output-path target/coverage.json
+
+# The simulated half of rust-coverage, target/sim/coverage.json. cargo-llvm-cov
+# passes no config to the cargo it runs (sim/README.md), so nextest runs the
+# simulated tests itself, in the environment of cargo-llvm-cov, with the config
+# of the simulated builds.
+sim-coverage:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    export {{ sim_env }}
+    source <(cargo llvm-cov show-env --sh)
+    cargo llvm-cov clean --workspace
+    OXIA_SIM_SEEDS=1 OXIA_SIM_CHECK_DETERMINISM=0 \
+        cargo nextest run --profile sim {{ sim_config }} --workspace --locked
+    cargo llvm-cov report --ignore-filename-regex "{{ coverage_ignore }}" \
+        --json --output-path target/sim/coverage.json
 
 # Fail when the lines that the two reports of rust-coverage cover are below
 # fail_under %
@@ -289,45 +325,45 @@ rust-check-coverage fail_under="99":
 # with a seeded scheduler, virtual time, and simulated machines, disks and
 # networks. Under `--cfg compio_sim`, compio is the compio-dst crates, the same
 # release with the hooks compio-sim needs, so the build has a target directory
-# of its own. A test runs simulated when its body runs through
-# `oxia_runtime::dst::test`. compio-dst starts no runtime outside a simulation,
-# so a test that starts real compio fails in this build: it is ignored there,
-# with its reason.
+# of its own. The simulated runs run the tests of the `sim` profile of
+# .config/nextest.toml: the scenarios of oxia-integration. The unit tests run
+# plain only: compio-dst starts no runtime outside a
+# simulation, so they would fail in this build. The recipes need cargo-nextest.
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'
-# What the simulated runs skip: the tests of the gRPC connection and listener
-# on h2 that start real compio (.github/scripts/rust/sim-skip-h2.txt), which go
-# with the h2 code. Every other test runs under the cfg; one that can't says why
-# with `#[cfg_attr(compio_sim, ignore = "sim: ..")]` (`git grep 'ignore = "sim:'`).
-sim_tests := `grep -v '^#' .github/scripts/rust/sim-skip-h2.txt | sed 's/^/--skip /' | tr '\n' ' '`
 
-# The tests that need virtual time, which the normal build skips: those of
-# Oxia's gRPC server and connection on h2 (the files that grpc-compio
-# replaces), and of the router, the WAL and the checksums, that ran on Oxia's
-# own simulator and assert exact times or wait out minutes. They run in
-# sim_tests.
-sim_only := "rpc::grpc_server::grpc_server::tests:: rpc::connection::tests::test_keepalive_ rpc::grpc_server::listener::tests::test_grpc_server_serve_on_ checksum_scheduler::tests::test_checksum_scheduler_run_ends_with_the_director router::health::tests::test_watch_busy_client_gets_latest_status router::no_shard::tests::handshake::test_internal_handshake_from_two_coordinators router::service::tests::public_router::test_public_router_call_cancels_the_stream_when_the_deadline_passes router::service::tests::router_call::test_router_call_finds_the_shards_that_come_and_go wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments wal::readonly_segments::tests::test_read_only_segments_get_reports_eviction_failure checksum_scheduler::tests::test_checksum_scheduler_record_checksums controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim db::notifications::trimmer::tests::test_notifications_trimmer_ends_once_the_store_is_gone db::notifications::trimmer::tests::test_notifications_trimmer_stops_when_database_closes wal::factory::tests::test_factory_new_wal_trims_until_closed wal::trimmer::tests:: router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_in_one_order router::no_shard::tests::handshake::test_internal_handshake_binds_every_core_before_it_answers db::notifications::trimmer::tests::test_notifications_trimmer_trims_every_tenth_of_the_retention"
-sim_only_skips := replace_regex(sim_only, '(\S+)', '--skip $1')
+# The config of every simulated build (sim/README.md): roble on compio-dst, and
+# the lockfile of the simulated builds, sim/Cargo.lock. cargo-nextest takes it
+# as an option of its own: `cargo --config` before the subcommand of a plugin
+# reaches no cargo that the plugin runs.
+sim_config := "--config sim/config.toml"
 
-# Check the Rust workspace under compio-sim
-sim-check:
-    {{ sim_env }} cargo clippy --workspace --all-targets --locked -- -D warnings
+# The simulated build ignores only the tests listed, each with its reason, in
+# .github/scripts/rust/sim-ignore-allowlist.txt: the scenarios that a known
+# bug keeps from passing, until it is fixed (the unit tests that don't need
+# the simulation run plain only). No build needed.
+rust-sim-ignores *args:
+    .github/scripts/rust/sim-ignores.sh {{ args }}
+
+# Check the Rust workspace under compio-sim, and that it ignores no test
+sim-check: rust-sim-ignores
+    {{ sim_env }} cargo {{ sim_config }} clippy --workspace --all-targets --locked -- -D warnings
 
 # Run the Rust tests under compio-sim, `seeds` seeds per test, by default as a
 # pull request's CI does: 8, the first twice to check that it replays
 # (OXIA_SIM_CHECK_DETERMINISM_SEEDS=8 checks 8, as main's, and
-# OXIA_SIM_CHECK_DETERMINISM=0 none): those of sim_tests, or those that the
-# arguments filter, e.g. `just sim-test 1000 jitter`
-sim-test seeds="8" *args=sim_tests:
+# OXIA_SIM_CHECK_DETERMINISM=0 none): every simulated test, or those that the
+# arguments filter, e.g. `just sim-test 1000 handshake`
+sim-test seeds="8" *args:
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS=${OXIA_SIM_CHECK_DETERMINISM_SEEDS:-1} \
-        cargo test --workspace --locked -- {{ args }}
+        cargo nextest run --profile sim {{ sim_config }} --workspace --locked {{ args }}
 
 # Build the simulated tests into target/sim/sim-tests.tar.zst, which CI builds
 # once and its shards run (`sim-nextest` with `--archive-file`); needs
 # cargo-nextest
 sim-archive:
-    {{ sim_env }} cargo nextest archive --workspace --locked --archive-file target/sim/sim-tests.tar.zst
+    {{ sim_env }} cargo nextest archive {{ sim_config }} --workspace --locked --archive-file target/sim/sim-tests.tar.zst
 
 # Run the simulated tests on cargo-nextest, a process per test, as CI does:
 # `seeds` seeds per test, the first `checked` of them twice to check that they
@@ -337,21 +373,32 @@ sim-archive:
 sim-nextest seeds="8" checked="1" *args="--workspace --locked":
     {{ sim_env }} OXIA_SIM_SEEDS={{ seeds }} OXIA_SIM_CHECK_DETERMINISM=1 \
         OXIA_SIM_CHECK_DETERMINISM_SEEDS={{ checked }} \
-        cargo nextest run --profile sim {{ args }} -- {{ sim_tests }}
+        cargo nextest run --profile sim {{ sim_config }} {{ args }}
+
+# Regenerate sim/Cargo.lock, the lockfile of the simulated builds, from the
+# repository's Cargo.lock: the same versions, with roble on compio-dst
+# (sim/README.md). CI fails when it isn't current.
+sim-lock:
+    cp Cargo.lock sim/Cargo.lock
+    {{ sim_env }} cargo {{ sim_config }} metadata --format-version 1 > /dev/null
+
+# Check that sim/Cargo.lock is what `just sim-lock` makes
+sim-lock-check: sim-lock
+    git diff --exit-code -- sim/Cargo.lock
 
 # Run `seeds` seeds per test from seed `first`, as the nightly run shards a deep
 # run, e.g. `just sim-shard 4096 1024`
-sim-shard first seeds *args=sim_tests:
+sim-shard first seeds *args:
     {{ sim_env }} OXIA_SIM_FIRST_SEED={{ first }} OXIA_SIM_SEEDS={{ seeds }} \
         OXIA_SIM_CHECK_DETERMINISM=${OXIA_SIM_CHECK_DETERMINISM:-1} \
-        cargo test --workspace --locked -- {{ args }}
+        cargo nextest run --profile sim {{ sim_config }} --workspace --locked {{ args }}
 
-# Replay one seed of compio-sim, e.g. `just sim-replay 10 test_jitter`
+# Replay one seed of compio-sim, e.g. `just sim-replay 10 test_internal_handshake_from_two_coordinators`
 sim-replay seed *args:
-    {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo test --workspace --locked -- {{ args }}
+    {{ sim_env }} OXIA_SIM_SEED={{ seed }} cargo nextest run --profile sim {{ sim_config }} --workspace --locked {{ args }}
 
 # Build bin/oxia-maelstrom-rs, the Rust node of the Maelstrom tests
 rust-maelstrom:
-    cargo build --release --locked -p oxia-testing --bin oxia-maelstrom-rs
+    cargo build --release --locked -p oxia-maelstrom --bin oxia-maelstrom-rs
     mkdir -p bin
     cp target/release/oxia-maelstrom-rs bin/
