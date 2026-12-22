@@ -1848,22 +1848,20 @@ dependencies = [
 name = "oxia-dataserver"
 version = "0.0.0-dev"
 dependencies = [
- "backon",
  "buffa",
  "bytes",
  "compio",
  "compio-dst",
  "compio-sim",
- "compio-sim-buggify",
  "grpc-compio",
  "http",
  "jsonwebtoken",
  "num_cpus",
  "oxia-auth",
- "oxia-backoff",
- "oxia-checksum",
  "oxia-config",
  "oxia-db",
+ "oxia-dscp",
+ "oxia-dsdp",
  "oxia-error",
  "oxia-http",
  "oxia-key",
@@ -1872,6 +1870,7 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "oxia-stream",
  "oxia-tls",
  "oxia-wal",
  "oxia-yaml",
@@ -1881,7 +1880,6 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
- "slotmap",
  "thiserror",
  "tokio",
  "tracing",
@@ -1910,6 +1908,63 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-dscp"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "oxia-config",
+ "oxia-db",
+ "oxia-dsdp",
+ "oxia-error",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-stream",
+ "roble",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+]
+
+[[package]]
+name = "oxia-dsdp"
+version = "0.0.0-dev"
+dependencies = [
+ "backon",
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-sim",
+ "compio-sim-buggify",
+ "http",
+ "oxia-backoff",
+ "oxia-checksum",
+ "oxia-config",
+ "oxia-db",
+ "oxia-error",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-stream",
+ "oxia-tls",
+ "oxia-wal",
+ "roble",
  "thiserror",
  "tokio",
  "tracing",
@@ -2099,6 +2154,25 @@ dependencies = [
  "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
+]
+
+[[package]]
+name = "oxia-stream"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "http",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "protox",
+ "slotmap",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]

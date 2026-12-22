@@ -277,9 +277,10 @@ rust-test:
 # The unit tests are under each crate's src/test/ (CLAUDE.md, "Files and
 # tests"): test code, which isn't counted. llvm-cov names a test file by the
 # #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
-# pattern allows any directories between src/ and test/.
+# pattern allows any directories between src/ and test/. A crate of one plane
+# of the data server is in crates/dp or crates/cp.
 
-coverage_ignore := '/crates/[^/]+/src/(.*/)?test/'
+coverage_ignore := '/crates/((cp|dp)/)?[^/]+/src/(.*/)?test/'
 
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json, then

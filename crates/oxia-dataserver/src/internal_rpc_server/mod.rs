@@ -13,8 +13,10 @@
 // limitations under the License.
 
 //! The calls of the internal port that are for a shard, from
-//! `internal_rpc_server.go`: those of the coordinator, and those of the
-//! leaders of other servers. The router has answered the others.
+//! `internal_rpc_server.go`: those of the coordinator, which the control plane
+//! serves ([`oxia_dscp::coordination_rpc_server`]), and those of the leaders of
+//! other servers, which the data plane serves
+//! ([`oxia_dsdp::replication_rpc_server`]). The router has answered the others.
 
 mod internal_rpc_server;
 

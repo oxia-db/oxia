@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-dataserver"
-description = "The Oxia data server, as oxiad/dataserver is in Go"
+description = "The Oxia data server, as oxiad/dataserver is in Go: the assembly of its control plane (oxia-dscp) and its data plane (oxia-dsdp)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,37 +23,36 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-oxia-wal.workspace = true
-oxia-db.workspace = true
-oxia-yaml.workspace = true
-oxia-tls.workspace = true
-oxia-rpc.workspace = true
-oxia-metrics.workspace = true
-oxia-logging.workspace = true
-oxia-key.workspace = true
-oxia-http.workspace = true
-oxia-error.workspace = true
-oxia-config.workspace = true
-oxia-checksum.workspace = true
-oxia-backoff.workspace = true
-oxia-auth.workspace = true
-backon.workspace = true
 buffa.workspace = true
 bytes.workspace = true
-compio-sim-buggify.workspace = true
 http.workspace = true
 num_cpus.workspace = true
+oxia-auth.workspace = true
+oxia-config.workspace = true
+oxia-db.workspace = true
+oxia-dscp.workspace = true
+oxia-dsdp.workspace = true
+oxia-error.workspace = true
+oxia-http.workspace = true
+oxia-logging.workspace = true
+oxia-metrics.workspace = true
 oxia-proto.workspace = true
+oxia-rpc.workspace = true
 oxia-rt.workspace = true
+oxia-stream.workspace = true
+oxia-tls.workspace = true
+oxia-wal.workspace = true
+oxia-yaml.workspace = true
 roble.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 serde.workspace = true
-serde_json.workspace = true
-slotmap.workspace = true
-tracing.workspace = true
 thiserror.workspace = true
+tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
 
 [dev-dependencies]
+oxia-dsdp = { workspace = true, features = ["test-util"] }
+oxia-key.workspace = true
+serde_json.workspace = true
 oxia-wal = { workspace = true, features = ["test-util"] }
 oxia-db = { workspace = true, features = ["test-util"] }
 # The client of the tests that call the routers through their gRPC servers

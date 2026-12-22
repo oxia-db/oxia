@@ -19,7 +19,7 @@ mod calls;
 mod fixtures;
 mod get_shard_assignments;
 mod handshake;
+mod health;
 mod push_shard_assignments;
 
 pub(crate) use self::fixtures::ok;
-pub(in crate::router) use self::fixtures::{ID, Push, leading, serve, settle};

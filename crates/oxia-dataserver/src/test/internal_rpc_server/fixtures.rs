@@ -29,8 +29,6 @@ use oxia_rpc::grpc::METADATA_NAMESPACE;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
-use crate::assignment::ShardAssignmentsDispatcher;
-use crate::controller::shards_director::{ShardDirector, ShardsDirector};
 use crate::internal_rpc_server::serve;
 use crate::router::inbox::{Inbox, ToCore, inbox};
 use crate::router::method::{Port, find};
@@ -41,7 +39,10 @@ use crate::router::table::Update;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
+use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsdp::controller::shards_director::{ShardDirector, ShardsDirector};
 use oxia_wal as wal;
+use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -91,7 +92,10 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_dataserver::internal_rpc_server::"))
+        .filter(|line| {
+            line.contains(" oxia_dscp::coordination_rpc_server::")
+                || line.contains(" oxia_dsdp::replication_rpc_server::")
+        })
         .map(str::to_owned)
         .collect()
 }
@@ -321,7 +325,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         let director = ShardsDirector::new(runtime.clone(), kv, wal, rpc, assignments);
         let (control, _control_inbox) = inbox();
         let shards = Shards::new(CoreId(0), control, move |shard, entry| {
-            director.new_shard(shard, entry)
+            director.new_shard(shard, Box::new(entry))
         });
         let (sender, core_inbox) = inbox();
         let streams = Streams::new(CoreId(0), vec![sender]);
@@ -333,5 +337,18 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             _inbox: core_inbox,
             _control_inbox,
         }
+    }
+}
+
+/// The commit offset of a log that has no database.
+pub(super) struct NoProvider;
+
+impl CommitOffsetProvider for NoProvider {
+    fn commit_offset(&self) -> i64 {
+        INVALID_OFFSET
+    }
+
+    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
     }
 }

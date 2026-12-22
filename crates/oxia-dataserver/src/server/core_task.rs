@@ -29,13 +29,13 @@ use oxia_rt::Runtime;
 use oxia_tls::rustls::ServerConfig;
 use tokio::sync::oneshot;
 
-use crate::assignment::ShardAssignmentsDispatcher;
 use crate::router::inbox::{Inbox, Sender, ToCore};
 use crate::router::no_shard::CoordinatorRequest;
 use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
 use crate::router::shards::{Place, Shard, Shards};
 use crate::router::stream::{CoreId, Streams};
 use crate::router::table::ToControl;
+use oxia_dscp::assignment::ShardAssignmentsDispatcher;
 
 use super::control::{Event, Step};
 use super::core_parts::{CloseShared, Factory, Lead, NewShards};
