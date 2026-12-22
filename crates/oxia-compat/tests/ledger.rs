@@ -48,8 +48,7 @@ fn ported(line: &str) -> Option<&str> {
 /// The source root of each crate name and binary name of the workspace.
 fn roots(crates: &Path) -> HashMap<String, PathBuf> {
     let mut roots = HashMap::new();
-    for entry in fs::read_dir(crates).expect("crates/ lists") {
-        let dir = entry.expect("an entry of crates/").path();
+    for dir in crate_dirs(crates) {
         let Ok(manifest) = fs::read_to_string(dir.join("Cargo.toml")) else {
             continue;
         };
@@ -63,6 +62,21 @@ fn roots(crates: &Path) -> HashMap<String, PathBuf> {
         }
     }
     roots
+}
+
+/// The directories of the crates: those of crates/, and those of its plane
+/// directories, which hold crates of their own (crates/dp, crates/cp).
+fn crate_dirs(crates: &Path) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    for entry in fs::read_dir(crates).expect("crates/ lists") {
+        let dir = entry.expect("an entry of crates/").path();
+        if dir.join("Cargo.toml").exists() {
+            dirs.push(dir);
+        } else if let Ok(entries) = fs::read_dir(&dir) {
+            dirs.extend(entries.flatten().map(|entry| entry.path()));
+        }
+    }
+    dirs
 }
 
 /// Whether `path` names a test function: `<crate>::<module>::..::<test>`, or

@@ -104,8 +104,14 @@ The crates are small and named after their function; there is no `common` or `ut
 each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/implementation-plan.md) §2):
 - foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-http`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
-- storage: `oxia-wal`, `oxia-db`; the server: `oxia-dataserver`; the binaries: `oxia-cli`, `oxia-maelstrom`;
+- storage: `oxia-wal`, `oxia-db`;
+- the server: `oxia-stream` (the calls that the router passes to a shard), the data plane `oxia-dsdp`, the control
+  plane `oxia-dscp` (which uses `oxia-dsdp`), and `oxia-dataserver`, their assembly, which alone knows the ports,
+  the cores and the threads; the binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
+
+The crates that only one plane of the data server uses are in `crates/dp` (data plane) or `crates/cp` (control
+plane); the others are in `crates`.
 
 New code goes to the crate of its function, or to a new crate. Test fixtures that other crates' tests use compile
 under the crate's `test-util` feature, which only dev-dependencies turn on.
