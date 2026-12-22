@@ -55,4 +55,4 @@ pub use join::{join, join_all};
 #[cfg(compio_sim)]
 pub use metrics::counter;
 #[cfg(compio_sim)]
-pub use runner::{ENV_PREFIX, REAL_CALLS, scenario, test};
+pub use runner::{COSTLY_SHARE, ENV_PREFIX, REAL_CALLS, costly_scenario, scenario, test};

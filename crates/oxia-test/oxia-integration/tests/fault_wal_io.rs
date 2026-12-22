@@ -24,8 +24,8 @@ use std::time::Duration;
 use compio_sim::fs::{DiskOp, OpFilter};
 use oxia_dataserver::option::Options;
 use oxia_integration::{
-    Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, counter, join,
-    join_all, scenario, wait_caught_up,
+    Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
+    counter, join, join_all, wait_caught_up,
 };
 use oxia_rt::Runtime;
 
@@ -43,7 +43,7 @@ const PADS: usize = 5;
 
 #[test]
 fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
-    scenario(
+    costly_scenario(
         "test_leader_retries_the_apply_whose_wal_read_fails_past_retention",
         |runtime| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
@@ -88,7 +88,7 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
                     status.is_ok_and(|status| status.commit_offset > PADS as i64)
                 };
                 while !appended().await {
-                    runtime.sleep(Duration::from_millis(10)).await;
+                    runtime.sleep(Duration::from_millis(100)).await;
                 }
                 disk.fail_at(1, libc::EIO, wal_reads.clone());
                 wait_for(&runtime, || counter(WAL_READ_ERRORS) > wal_errors).await;
@@ -138,6 +138,6 @@ fn short_retention(options: &mut Options) {
 
 async fn wait_for(runtime: &Runtime, done: impl Fn() -> bool) {
     while !done() {
-        runtime.sleep(Duration::from_millis(10)).await;
+        runtime.sleep(Duration::from_millis(100)).await;
     }
 }

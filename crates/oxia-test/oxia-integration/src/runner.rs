@@ -59,25 +59,71 @@ where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
-    let _ = oxia_metrics::meter();
-    drop(quanta::Clock::new());
-    Config::from_env_with_prefix(ENV_PREFIX)
-        .replay_hint(|seed, name| format!("replay with `just sim-replay {seed} {name}`"))
-        .run_test(name, &Scenario(body));
+    run(name, config(), body);
 }
 
-/// Runs the scenario `name` as [`test`] does, whose body returns the checks
+/// Runs the scenario `name` as [`test()`] does, whose body returns the checks
 /// that failed: a seed fails when any did, with all of them.
 ///
 /// # Panics
 ///
-/// As [`test`], and with the failed checks.
+/// As [`test()`], and with the failed checks.
 pub fn scenario<F, Fut>(name: &str, body: F)
 where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = Vec<String>>,
 {
-    test(name, |runtime| {
+    run_checked(name, config(), body);
+}
+
+/// Runs the scenario `name` as [`scenario`] does, on fewer seeds: the count of
+/// the environment divided by [`COSTLY_SHARE`], at least one, from the same
+/// first seed. For a scenario whose seeds take long, e.g. one that writes a
+/// segment of the WAL to have it trimmed, so that the runs of the pull
+/// requests, of main and of the nightly jobs stay within their time.
+///
+/// # Panics
+///
+/// As [`scenario`].
+pub fn costly_scenario<F, Fut>(name: &str, body: F)
+where
+    F: Fn(Runtime) -> Fut + Sync,
+    Fut: Future<Output = Vec<String>>,
+{
+    let var = |suffix: &str| std::env::var(format!("{ENV_PREFIX}_{suffix}")).ok();
+    let number = |suffix: &str| var(suffix).and_then(|value| value.trim().parse::<u64>().ok());
+    let first = number("SEED").or_else(|| number("FIRST_SEED")).unwrap_or(0);
+    let seeds = var("SEED").map_or_else(|| number("SEEDS").unwrap_or(DEFAULT_SEEDS), |_| 1);
+    let seeds = (seeds / COSTLY_SHARE).max(1);
+    run_checked(name, config().seeds(first..first + seeds), body);
+}
+
+/// What a [`costly_scenario`] divides the count of seeds of the environment by.
+pub const COSTLY_SHARE: u64 = 8;
+
+const DEFAULT_SEEDS: u64 = 4;
+
+fn config() -> Config {
+    Config::from_env_with_prefix(ENV_PREFIX)
+        .replay_hint(|seed, name| format!("replay with `just sim-replay {seed} {name}`"))
+}
+
+fn run<F, Fut>(name: &str, config: Config, body: F)
+where
+    F: Fn(Runtime) -> Fut + Sync,
+    Fut: Future<Output = ()>,
+{
+    let _ = oxia_metrics::meter();
+    drop(quanta::Clock::new());
+    config.run_test(name, &Scenario(body));
+}
+
+fn run_checked<F, Fut>(name: &str, config: Config, body: F)
+where
+    F: Fn(Runtime) -> Fut + Sync,
+    Fut: Future<Output = Vec<String>>,
+{
+    run(name, config, |runtime| {
         let checked = body(runtime);
         async move {
             let failures = checked.await;
