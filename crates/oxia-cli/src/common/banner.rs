@@ -18,9 +18,9 @@
 use std::io::Write;
 use std::path::Path;
 
-use oxia_common::option::MetricOptions;
+use oxia_config::MetricOptions;
 use oxia_dataserver::manifest::read_instance_id;
-use oxia_runtime::Runtime;
+use oxia_rt::Runtime;
 use roble::FileFs;
 
 const LOGO: [&str; 10] = [
@@ -123,4 +123,5 @@ pub(crate) fn print(out: &mut impl Write, version: &str, mut fields: Vec<Field>)
 }
 
 #[cfg(test)]
+#[path = "../test/common/banner.rs"]
 mod tests;

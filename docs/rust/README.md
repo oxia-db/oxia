@@ -27,7 +27,7 @@ Meant to be read in order:
 | 2 | [Architecture](2-architecture.md) | Crates, threads, a shard on one core and how the Go server's goroutines and locks map to it, storage under a shard, embedding. |
 | 3 | [Routing](3-routing.md) | How a gRPC request reaches the event loop that owns its shard, and how the answer gets back. |
 | 4 | [Compatibility](4-compatibility.md) | The wire, every file on disk, the bytes of a write, behaviour, upgrade and downgrade, and how the port follows `main`. |
-| 5 | [Testing](5-testing.md) | Porting every existing test, tests that hold the two implementations to each other, failpoints, simulation. |
+| 5 | [Testing](5-testing.md) | Porting every existing test, tests that hold the two implementations to each other, no failpoints, simulation. |
 | 6 | [The coordinator and the rest](6-coordinator.md) | Preliminary research: what it takes to convert the coordinator and the rest of the `oxia` binary, by the same approach. |
 | | [Implementation plan](implementation-plan.md) | Workspace, seams, phases with their checkpoints, the spikes of phase 0, risks. |
 
@@ -35,8 +35,9 @@ Each document ends with its open questions.
 
 ## 2. Decisions
 
-Made by Matteo Merli from 2026-12-01 to 2026-12-18. The other documents refer to them
-as D1 to D47.
+D1 to D47 were made by Matteo Merli from 2026-12-01 to 2026-12-18, and D48 and D49 on
+2026-12-20, when the simulation moved out of the unit tests. The other documents refer
+to them as D1 to D49.
 D1 to D7 were stated as decisions. D8 to D11 were said more loosely, as answers to a
 proposal, and are recorded with the words used: they are the direction, and still open
 to change. D12 to D14, D17 and D18 came from the review of the [goals](1-goals.md), D15
@@ -44,8 +45,9 @@ and D16 from the review of the [architecture](2-architecture.md), D19 and D29 to
 from the review of [the coordinator and the rest](6-coordinator.md), D20 to D23 from
 the review of the [compatibility](4-compatibility.md), D24 to D28 from the review of
 the [testing](5-testing.md), D35 to D38 from the review of the
-[implementation plan](implementation-plan.md), and D39 to D46 from the start of the
-implementation.
+[implementation plan](implementation-plan.md), D39 to D47 from the start of the
+implementation, and D48 and D49 from the first weeks of the simulation
+([testing](5-testing.md) §5 and §6).
 
 | | Decision | As said |
 |---|---|---|
@@ -73,8 +75,8 @@ implementation.
 | D22 | Where the Go server's durability falls short, the Rust server fixes it: the log's directory is synced, and the installation of a snapshot survives a crash. | "Yes, fix the durability here." |
 | D23 | Logs are structured, as text or JSON, through `tracing`. Their lines are not kept word for word. | "Not directly 100% the same, though we should retain similar structured logging, with text/json format, using `tracing`". |
 | D24 | The Go tests are eventually dropped. | "No, eventually they are dropped". |
-| D25 | Beside the converted tests, the Rust code is covered above 99%. | "Apart from converting the tests, we should achieve >99% code coverage of rust code." Of the measure: "either of lines/regions/branches". |
-| D26 | Tests always use the virtual clock. | "Always use the virtual clock for tests". |
+| D25 | Beside the converted tests, the Rust code is covered above 99%. Superseded by D49. | "Apart from converting the tests, we should achieve >99% code coverage of rust code." Of the measure: "either of lines/regions/branches". |
+| D26 | Tests always use the virtual clock. Superseded by D48: only the simulated tests do. | "Always use the virtual clock for tests". |
 | D27 | The TLA+ model is not checked in CI on each change. | "No need to test each time in CI". |
 | D28 | The end-to-end tests are converted to Rust tests that run the Rust client and the servers in one process. Integration tests in containers cover the Go client against a Rust server, with several of the existing end-to-end tests kept in Go for it, and the reverse. | "These tests needs to be using the Rust client & server in one process". "We can then also add integration tests, using container to test go-client -> rust-server and vice versa". Of the Go client against a Rust server: "This could port several of the e2e existing tests, to ensure no drifting in behavior". |
 | D29 | The coordinator talks to Kubernetes through plain HTTP calls of its own, with no Kubernetes client library, to start with. | "Let's start with simple HTTP client". |
@@ -92,10 +94,12 @@ implementation.
 | D41 | The messages are generated with buffa, for now. Its views allocate when they decode a repeated field, a message field, a oneof's message or unknown fields, short of D39: the choice is to be revisited. | Asked which protobuf library `oxia-proto` should use, after the spike: "buffa", then "we can revisit later on". |
 | D42 | The shared runtime crate lives in this repository, for now. | Asked where the shared runtime crate should live: "This repo for now". |
 | D43 | A pull request fails when its line coverage is below its base's. | "I also want to fail the PR if the coverage goes lower". |
-| D44 | The transport serves HTTP/2 with `h2` used directly, not through hyper, so that the router can read a stream's frames and still keep their window ([routing](3-routing.md) §8). | Asked which binding the router should use, after the spike: "h2 directly". |
+| D44 | The transport serves HTTP/2 with `h2` used directly, not through hyper, so that the router can read a stream's frames and still keep their window ([routing](3-routing.md) §8). Superseded: grpc-compio, on `h2`, now serves and makes every call, and Oxia uses no `h2` or HTTP/2 code of its own. | Asked which binding the router should use, after the spike: "h2 directly". |
 | D45 | Connections aware of the shard's core ([routing](3-routing.md) §12) stay in phase 4, where the plan has them. The rule that the hop's spike set before its runs said to bring them forward: a hop added more than 30% to the server's CPU for a read held in memory, at two of the three rates it ran ([implementation plan](implementation-plan.md) §5). | Asked whether §12 should move earlier, as the spike's rule said, or stay in phase 4: "Keep it in phase 4". |
-| D46 | A status that grpc-go answers with itself keeps its code, and the point of the call at which it comes. Its text is the Rust server's own ([compatibility](4-compatibility.md) §1). | Asked whether the transport should keep grpc-go's texts too: "retain error codes compatibility, though not care about error texts". |
+| D46 | A status that grpc-go answers with itself keeps its code, and the point of the call at which it comes. Its text is the Rust server's own ([compatibility](4-compatibility.md) §1). The Rust client keeps grpc-go's codes too, except for three malformed or abnormal responses, which no Oxia server sends, where it follows gRPC C++ and the HTTP/2 spec, as grpc-compio does: a `grpc-status` that isn't a code ([grpc-compio#141](https://github.com/mattisonchao/grpc-compio/issues/141)), a reset with `FLOW_CONTROL_ERROR` ([grpc-compio#142](https://github.com/mattisonchao/grpc-compio/issues/142)), and an HTTP status other than 200 without a `grpc-status` ([grpc-compio#143](https://github.com/mattisonchao/grpc-compio/issues/143)). | Asked whether the transport should keep grpc-go's texts too: "retain error codes compatibility, though not care about error texts". Asked whether the client may follow gRPC C++ for those three responses, where grpc-compio does: accept gRPC C++'s behavior. |
 | D47 | Oxia's latencies are nanometer's: timed with the CPU's counter, in nanometer's buckets, Renard's R5 from 100 ns to 63 s, and exported in seconds, so their names end in `_seconds` where Go's end in `_milliseconds` ([compatibility](4-compatibility.md) §4). | Of the latencies that PR 2043 kept in Go's units: "I want to use nanometer instead". Asked whether to use nanometer's latency as it is, or to give nanometer Go's units first: "nanometer's latency as is". On nanometer 0.2, not 0.1: "cannot we just pickup latest version of nanometer?" roble moved to 0.2 first, in 0.3.4, since a producer exports the histograms of its own version only. |
+| D48 | Unit tests are plain tests on compio, run once, without the simulation. The simulation runs only black-box end-to-end tests, in one crate, `oxia-integration`: real data servers and the coordinator, reached only through gRPC, under network, process, disk and gRPC faults, with checkers of what the clients saw; and a few scenarios of one component that need schedules explored, through its public API ([testing](5-testing.md) §5). | "make the SIM only for e2e black box. And all of them should be single crates". "We need to write a lot of e2e testing like chaos". The crate's name: `oxia-integration`. |
+| D49 | The Rust code is covered 100%, in lines, regions and functions, by the unit tests alone; a block that no test can reach is marked `// coverage-ignore: <reason>`, as in Go, for process termination and what CI can't provide ([testing](5-testing.md) §6). | "And then the unit test should be 100". Of the measure: lines, regions and functions. |
 
 D4 and D8 together: "the current release" is the Go release at the commit the port
 matches. That was `v0.18.1-rc3` when the work began, and it moves with `main`, so a
@@ -110,7 +114,7 @@ compatibility is broken. What those coordinators write stays the same
 
 Three kinds of statements appear in these documents, and they shouldn't be read alike:
 
-- **Decided.** A statement followed by one of D1 to D47.
+- **Decided.** A statement followed by one of D1 to D49.
 - **Proposed.** Everything else. It is a proposal for review, however plainly it is
   written: who owns the table of shards, the queues between cores, where a request is
   decoded, the crates, the phases.

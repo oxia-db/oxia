@@ -17,9 +17,14 @@
 # tests"):
 #
 # - a code file has at most 500 lines, and a test file at most 800: a file
-#   named tests.rs or a file under a tests/ directory;
+#   file under crates/*/src/test/, or a Cargo integration test under
+#   crates/*/tests/;
 # - the tests are in test files: a code file has no #[test];
 # - crates/*/src holds .rs files only: test data goes in crates/*/testdata.
+#
+# A crate is crates/<crate>, or in a grouping directory: crates/oxia-share/<crate>,
+# crates/oxia-test/<crate>, crates/oxia-dataserver/<crate> or
+# crates/oxia-dataserver/oxia-dsdp/<crate>.
 #
 # The files that predate the limits are listed, one per line and sorted by
 # path, in .github/scripts/rust/file-size-allowlist.txt, with their current
@@ -63,7 +68,7 @@ git ls-files --cached --others --exclude-standard -- crates | sort -u |
 status=0
 
 # Only .rs files under crates/*/src.
-if grep -E '^crates/[^/]+/src/' "$work/files" | grep -Ev '\.rs$' >"$work/data"; then
+if grep -E '^crates/(oxia-share/|oxia-test/|oxia-dataserver/oxia-dsdp/|oxia-dataserver/)?[^/]+/src/' "$work/files" | grep -Ev '\.rs$' >"$work/data"; then
   while IFS= read -r f; do
     echo "$f: not a .rs file under src/; move test data to crates/<crate>/testdata/<module path>/" >&2
   done <"$work/data"
@@ -88,7 +93,7 @@ LC_ALL=C awk \
   -v code_limit="$CODE_LIMIT" -v test_limit="$TEST_LIMIT" -v update="$update" \
   -v oversized="$oversized" -v inline="$inline" \
   -v new_oversized="$work/oversized" -v new_inline="$work/inline" '
-function is_test(f) { return f ~ /(^|\/)tests(\/|\.rs$)/ }
+function is_test(f) { return f ~ /^crates\/(oxia-share\/|oxia-test\/|oxia-dataserver\/oxia-dsdp\/|oxia-dataserver\/)?[^\/]+\/(src\/test|tests)\// }
 function limit(f) { return is_test(f) ? test_limit : code_limit }
 function entry(line) { return line !~ /^[[:space:]]*(#|$)/ }
 function fail(msg) { print msg > "/dev/stderr"; status = 1 }
@@ -126,7 +131,7 @@ END {
       fail(f ": " n " lines, over the limit of " lim "; split it")
     }
     if ((f in has_tests) && !(f in listed_inline)) {
-      fail(f ": has a #[test]; move the tests to its tests.rs")
+      fail(f ": has a #[test]; move the tests to src/test/, the mirror of its module")
     }
   }
   if (!update) {

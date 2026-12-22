@@ -80,7 +80,7 @@ jobs:
         uses: docker/setup-buildx-action@v4
         with:
           driver-opts: |
-            image=moby/buildkit:latest
+            image=mirror.gcr.io/moby/buildkit:latest
             network=host
 
       - name: Login to Docker Hub
@@ -93,6 +93,8 @@ jobs:
         uses: docker/build-push-action@v7
         with:
           context: .
+          # The base images from mirror.gcr.io, the same by digest (see the Dockerfile)
+          build-args: REGISTRY=mirror.gcr.io
           platforms: linux/amd64,linux/arm64
           push: true
           tags: |

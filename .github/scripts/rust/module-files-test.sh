@@ -12,10 +12,9 @@
 # WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 # See the License for the specific language governing permissions and
 # limitations under the License.
-
 # Tests module-files.sh on small layouts, each in its own scratch git
-# repository: which modules may be foo.rs beside a foo/ directory, and that
-# foo/tests/mod.rs holds declarations only.
+# repository: which modules may be foo.rs beside a foo/ directory, that a
+# mod.rs holds declarations only, and where the tests are (src/test/).
 #
 #   .github/scripts/rust/module-files-test.sh
 set -euo pipefail
@@ -24,16 +23,20 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 failures=0
 
-# layout NAME FILE... creates a repository with these files under
-# crates/c/src, each holding a declaration, and prints its path.
+# layout NAME FILE[=CONTENT]... creates a repository with these files under
+# crates/c/src, each holding CONTENT (by default a declaration), and prints
+# its path.
 layout() {
-  local repo="$scratch/$1" f
+  local repo="$scratch/$1" arg f content
   shift
   mkdir -p "$repo"
   git -C "$repo" init -q
-  for f in "$@"; do
+  for arg in "$@"; do
+    f="${arg%%=*}"
+    content='mod x;'
+    [ "$arg" = "$f" ] || content="${arg#*=}"
     mkdir -p "$(dirname "$repo/crates/c/src/$f")"
-    echo 'mod x;' >"$repo/crates/c/src/$f"
+    printf '%b\n' "$content" >"$repo/crates/c/src/$f"
   done
   echo "$repo"
 }
@@ -52,26 +55,56 @@ expect() {
   fi
 }
 
-repo="$(layout tests-file lib.rs foo.rs foo/tests.rs)"
-expect accept 'foo.rs + foo/tests.rs' "$repo"
-
-repo="$(layout tests-dir lib.rs foo.rs foo/tests/mod.rs foo/tests/fixtures.rs foo/tests/x.rs)"
-expect accept 'foo.rs + foo/tests/{mod,fixtures,x}.rs' "$repo"
+tests() { printf '#[cfg(test)]\\n#[path = "%s"]\\nmod tests;' "$1"; }
+code='fn f() {}'
 
 repo="$(layout submodule lib.rs foo.rs foo/bar.rs)"
 expect reject 'foo.rs + foo/bar.rs' "$repo"
 
-repo="$(layout submodule-and-tests-dir lib.rs foo.rs foo/bar.rs foo/tests/mod.rs)"
-expect reject 'foo.rs + foo/bar.rs + foo/tests/mod.rs' "$repo"
-
-repo="$(layout tests-dir-prefix lib.rs foo.rs foo/tests_helpers.rs)"
-expect reject 'foo.rs + foo/tests_helpers.rs' "$repo"
-
-repo="$(layout tests-mod-code lib.rs foo.rs foo/tests/mod.rs foo/tests/x.rs)"
-echo 'fn helper() {}' >>"$repo/crates/c/src/foo/tests/mod.rs"
-expect reject 'code in foo/tests/mod.rs' "$repo"
-
-repo="$(layout mod-rs lib.rs foo/mod.rs foo/foo.rs foo/bar.rs)"
+repo="$(layout mod-rs lib.rs foo/mod.rs foo/foo.rs="$code" foo/bar.rs="$code")"
 expect accept 'foo/mod.rs + foo/{foo,bar}.rs' "$repo"
+
+repo="$(layout tests-file "lib.rs=mod foo;" "foo.rs=$(tests test/foo.rs)" "test/foo.rs=$code")"
+expect accept 'foo.rs + test/foo.rs' "$repo"
+
+repo="$(layout tests-split "lib.rs=mod foo;" "foo.rs=$(tests test/foo/mod.rs)" \
+  "test/foo/mod.rs=mod fixtures;\nmod x;" "test/foo/fixtures.rs=$code" "test/foo/x.rs=$code")"
+expect accept 'foo.rs + test/foo/{mod,fixtures,x}.rs' "$repo"
+
+repo="$(layout tests-nested "lib.rs=mod a;" a/mod.rs="mod foo;\n$(tests ../test/a.rs)" \
+  "a/foo.rs=$(tests ../test/a/foo.rs)" "test/a.rs=$code" "test/a/foo.rs=$code")"
+expect accept 'a/mod.rs + a/foo.rs + test/a.rs + test/a/foo.rs' "$repo"
+
+repo="$(layout tests-root "lib.rs=$(tests test/lib.rs)" "test/lib.rs=$code")"
+expect accept 'lib.rs + test/lib.rs' "$repo"
+
+repo="$(layout tests-old-file lib.rs "foo.rs=#[cfg(test)]\nmod tests;" "foo/tests.rs=$code")"
+expect reject 'foo.rs + foo/tests.rs (the old layout)' "$repo"
+
+repo="$(layout tests-old-dir lib.rs "foo.rs=#[cfg(test)]\nmod tests;" foo/tests/mod.rs "foo/tests/x.rs=$code")"
+expect reject 'foo.rs + foo/tests/ (the old layout)' "$repo"
+
+repo="$(layout tests-wrong-path "lib.rs=mod a;" a/mod.rs="mod foo;" \
+  "a/foo.rs=$(tests test/a/foo.rs)" "test/a/foo.rs=$code")"
+expect reject 'a/foo.rs with a #[path] that misses ../' "$repo"
+
+repo="$(layout tests-missing "lib.rs=mod foo;" "foo.rs=$(tests test/foo.rs)")"
+expect reject '#[path] to a file that is not there' "$repo"
+
+repo="$(layout tests-orphan "lib.rs=mod foo;" "foo.rs=$(tests test/foo.rs)" "test/foo.rs=$code" \
+  "test/bar.rs=$code")"
+expect reject 'test/bar.rs that nothing declares' "$repo"
+
+repo="$(layout tests-split-orphan "lib.rs=mod foo;" "foo.rs=$(tests test/foo/mod.rs)" \
+  "test/foo/mod.rs=mod x;" "test/foo/x.rs=$code" "test/foo/y.rs=$code")"
+expect reject 'test/foo/y.rs that the split does not declare' "$repo"
+
+repo="$(layout tests-collision "lib.rs=mod a;" a/mod.rs="mod b;\n$(tests ../test/a/mod.rs)" \
+  "a/b.rs=$(tests ../test/a/b.rs)" "test/a/mod.rs=mod b;" "test/a/b.rs=$code")"
+expect reject 'test/a/b.rs both the tests of a::b and a file of the split of a' "$repo"
+
+repo="$(layout tests-mod-code "lib.rs=mod foo;" "foo.rs=$(tests test/foo/mod.rs)" \
+  "test/foo/mod.rs=mod x;\nfn helper() {}" "test/foo/x.rs=$code")"
+expect reject 'code in test/foo/mod.rs' "$repo"
 
 [ "$failures" -eq 0 ]

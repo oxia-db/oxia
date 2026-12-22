@@ -26,7 +26,7 @@ count as missed than the list marks.
 Usage: coverage-summary.py REPORT... [--fail-under PERCENT]
 
 Several reports, such as those of the normal build and of the build under
-`--cfg compio_sim`, whose simulated tests reach the failpoints, count as one: a
+`--cfg compio_sim`, whose simulated scenarios reach the fault paths, count as one: a
 line counts as covered when a test of any report runs it. Regions and
 functions are the first report's.
 
