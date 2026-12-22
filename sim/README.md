@@ -15,9 +15,12 @@ would not run in the simulation.
   own, [`Cargo.lock`](Cargo.lock): the repository's `Cargo.lock`, and every build
   without this config, stay on compio.
 
+It also compiles the dependencies of those builds with `opt-level = 1`, as the
+scenarios spend most of their time in them.
+
 Every simulated recipe of the justfile passes `--config sim/config.toml`, and so
 does CI. `just sim-lock` regenerates the lockfile after a change of the
 dependencies; CI checks that it is current.
 
-This directory goes away once roble builds on compio-dst under `--cfg compio_sim`
-itself.
+Apart from that profile, this directory goes away once roble builds on compio-dst
+under `--cfg compio_sim` itself.
