@@ -21,10 +21,12 @@ just docker           # Build Docker image (oxia:latest)
 just license-check    # Verify copyright headers
 just license-format   # Auto-format copyright headers
 just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
-just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files and rust-source-files
+just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files, rust-source-files and rust-dsdp-boundary
 just rust-module-files # Check that lib.rs and mod.rs hold declarations only, and that the tests are in src/test/
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
+just rust-dsdp-boundary # Check that the data plane (crates/oxia-dataserver/oxia-dsdp/) names no message of the coordinator
 just rust-sim-ignores  # Check that no new test is ignored under compio-sim (sim-ignore-allowlist.txt; --update shrinks it)
+just rust-ledger      # Check that the tests' ledger has an entry for each Go test of the baseline
 just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
 just rust-test        # Run the Rust tests
 ```
@@ -103,8 +105,17 @@ The crates are small and named after their function; there is no `common` or `ut
 each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/implementation-plan.md) §2):
 - foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-http`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
-- storage: `oxia-wal`, `oxia-db`; the server: `oxia-dataserver`; the binaries: `oxia-cli`, `oxia-maelstrom`;
+- storage: `oxia-wal`, `oxia-db`;
+- the server: `oxia-stream` (the calls that the router passes to a shard), the data plane `oxia-dsdp`, the control
+  plane `oxia-dscp` (which uses `oxia-dsdp`), and `oxia-dataserver`, their assembly, which alone knows the ports,
+  the cores and the threads; the binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
+
+The crates are grouped by component, and a grouping directory holds only crates or other groups:
+`crates/oxia-cli`; `crates/oxia-dataserver/`, with the assembly (`oxia-dataserver`), the control plane (`oxia-dscp`),
+and the data plane's crates in `oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`);
+`crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`,
+`oxia-maelstrom` and `oxia-compat`.
 
 New code goes to the crate of its function, or to a new crate. Test fixtures that other crates' tests use compile
 under the crate's `test-util` feature, which only dev-dependencies turn on.
@@ -165,22 +176,24 @@ Each file stays small enough to read whole, and the tests stay apart from the co
   these replace the rule against test files per feature in "Test Structure". `scripts/test-layout/move.sh`
   moves tests from the old layout (`bar/tests.rs`, `bar/tests/`), as `scripts/rust-migrate-branch.sh` does.
 - **Tests without code**: a test that checks Go's formats or behavior through the public API of the crates, and
-  tests no module of its own, is in `crates/oxia-compat`, under its `src/test/`.
+  tests no module of its own, is in `crates/oxia-test/oxia-compat`, under its `src/test/`.
 - **No inline tests**: no `#[cfg(test)] mod tests { .. }` and no `#[test]` in a code file. As in rustc, a change
   to a test doesn't rebuild the code, and the coverage, which skips the test files, counts the code alone.
 - **Visibility**: a split keeps each item as private as it can: `pub(super)` or `pub(in crate::...)` before
   `pub(crate)`, and never `pub` for a split.
-- **Test paths**: a move that changes the path of a ported test updates `crates/oxia-compat/ledger.toml`.
+- **Test paths**: a move that changes the path of a ported test updates `crates/oxia-test/oxia-compat/ledger.toml`.
 - **Unit tests and the simulation**: a unit test is a plain test on compio, run once, on the real clock. The
-  simulation (`--cfg compio_sim`, compio-sim) runs only the black-box scenarios of `crates/oxia-integration`
-  ([docs/rust/5-testing.md](docs/rust/5-testing.md) §5). Don't add `oxia_rt::dst` or a
-  `cfg_attr(compio_sim, ignore)` to a unit test: both are on their way out. A unit test doesn't assert an exact time
-  or a timer race; logic that depends on time takes the time as an argument.
+  simulation (`--cfg compio_sim`, compio-sim) runs only the black-box scenarios of
+  `crates/oxia-test/oxia-integration` ([docs/rust/5-testing.md](docs/rust/5-testing.md) §5). Don't add a
+  `cfg_attr(compio_sim, ignore)` to a unit test. The Rust code has no failpoints or test hooks: a fault or a race
+  that a unit test can't reach is a scenario there, through compio-sim's disk, network, scheduler and crashes. A
+  unit test doesn't assert an exact time or a timer race; logic that depends on time takes the time as an argument.
 - **Test data**: `crates/<crate>/src` holds `.rs` files only. Test data goes in
   `crates/<crate>/testdata/<module path>/`, loaded with
   `include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/..."))` or `include_bytes!`. A file that the Go
   tests share byte for byte stays in the Go tree, its single source, loaded with
-  `concat!(env!("CARGO_MANIFEST_DIR"), "/../../...")`.
+  `concat!(env!("CARGO_MANIFEST_DIR"), "/../../../...")`, one `../` per directory between the crate and the
+  root.
 - **Checked in CI**: `just rust-module-files` checks where the tests are and their `#[path]`, and that every file
   under `src/test/` is declared (rustc skips a file that nothing declares, so its tests would never run);
   `just rust-source-files` checks the size, the inline tests and the test data, and

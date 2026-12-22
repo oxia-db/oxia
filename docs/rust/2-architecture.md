@@ -13,14 +13,24 @@ it is in `main` at `a804a440`.
 | Component | What it does | Crate, module |
 |---|---|---|
 | Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http` |
-| Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver` |
+| Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver`, with the streams, queues and methods of `oxia-stream` |
 | Control thread | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
-| Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3). | `oxia-dataserver` |
+| Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp` |
+| Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
 | Log | The shard's write-ahead log (§4). | `oxia-wal` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
-The crates are in the [implementation plan](implementation-plan.md) §2.
+The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-dataserver` is the
+assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither, and only
+`oxia-dataserver` knows the ports, the cores and the threads. The three are in
+`crates/oxia-dataserver/`, with the data plane's crates in `crates/oxia-dataserver/oxia-dsdp/`.
+The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
+`OxiaCoordination` and moves a shard between terms and roles with plain arguments and the data
+plane's types (`oxia_dsdp::controller::term`), whose results it encodes in the responses. The
+shard keeps the checks of Go's controllers, such as the fencing of the terms, in their order.
+`just rust-dsdp-boundary` (in `just rust-lint` and CI) fails on the name of a coordinator's
+message in the data plane's crates.
 
 ## 2. Threads
 
@@ -370,7 +380,7 @@ user of it (D3).
   router, with the frames the transport uses ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.
 - **Several in one process.** Nothing is a process global but the metrics: not the
-  failpoints; not the log output, which goes to whatever subscriber the host
+  log output, which goes to whatever subscriber the host
   installed. Two servers in one process share nothing but the allocator and the
   metrics. nanometer, which Oxia and roble record their metrics with, keeps one
   registry for the process, and exports a metric through the first provider in the

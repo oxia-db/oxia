@@ -60,11 +60,14 @@ point a test at a server that is already running.
   case, beside the Rust code that replaces its source file.
 - **The same assertions.** What a test sets up changes with the code under it. What it
   asserts doesn't: the same inputs, the same expected values, the same error codes.
-- **A ledger.** A file, `crates/oxia-compat/ledger.toml`, lists every Go test function of
+- **A ledger.** A file, `crates/oxia-test/oxia-compat/ledger.toml`, lists every Go test function of
   the baseline commit with one of two states: ported, with the name of the Rust
-  test, or not applicable, with the reason. CI fails when a Go test of the baseline has no entry. It is the test half of
-  following `main` ([compatibility](4-compatibility.md) §6): a Go change that adds a
-  test adds a line that is owed.
+  test, or not applicable, with the reason. CI fails when a Go test of the baseline
+  has no entry in its package's table, nor an `# Owed` comment there
+  (`just rust-ledger`), and when a Rust test that the ledger names doesn't exist (a
+  test of `oxia-compat`). It is the test half of following `main`
+  ([compatibility](4-compatibility.md) §6): a Go change that adds a test adds a line
+  that is owed.
 - **With its source file.** A Go source file and its `_test.go` are ported in one
   change ([implementation plan](implementation-plan.md) §1).
 - **The Go tests go in the end** (D24). While the Go server is what ships, its tests
@@ -145,33 +148,30 @@ starts the Go node or the Rust node by the node's id.
 
 ## 4. Failpoints
 
-The Go code has two forms, and the Rust code keeps both, with the names unchanged, so
-that a ported test reads like its original:
+The Rust code has no failpoints: no named points, hooks or fault layers in the code
+that ships. A path that Go's tests reach through a failpoint is reached in Rust in this
+order: by making the state impossible and removing the branch; by a unit test through
+the public behaviour; and otherwise by a scenario of `oxia-integration` (§5), through
+the simulation itself: compio-sim's disk (`fail_at`, `pause_at`, `crash_at`,
+`power_loss`, `latent_error`), its network (partitions, clogs, latency, resets), its
+scheduler and its crashes.
 
-- **Hooks of a component**: a map from a name to a function, given to the database, the
-  log or the leader when it is built, and triggered at the named point.
-- **A registry for the process**: a name set to a value, read at the named point, which
-  fails a call that can't otherwise fail or holds it until the test releases it, so that
-  a race runs in one order. Unit tests reach these points in the normal build (D48), as
-  Go's tests reach `common/failpoint` in a build without `disable_trap`: in a test build
-  of the crate that names the point, a per-thread registry that the test sets; in a
-  release build, nothing. Under `--cfg compio_sim` the same point is compio-sim's
-  `buggify!(name = .., p = 0.0)`, which a scenario of `oxia-integration` may force
-  (§5); its probability is 0, so it fires only when forced.
+About a dozen of Go's points fail the creation of a Pebble iterator or a batch mutation
+(`getCeiling.newIter`, `batchPut.set`, …), which exist to cover the error path of a
+Pebble call that can't otherwise fail. Where roble's call can fail, on a read from
+disk, the simulated disk fails it. Where it can't fail at all, the error path doesn't
+exist in Rust, and the ledger says so.
 
-  Today the six points are compio-sim's `buggify!` only, `false` in the normal build, so
-  the tests that force them run in the simulated build only (§5.3, "Until the move
-  ends"). They move to the form above first, before the unit tests leave the simulation.
+The points that the Rust port used to have, and the scenarios that reach their paths:
 
-Not every name survives. About a dozen fail the creation of a Pebble iterator or a
-batch mutation (`getCeiling.newIter`, `batchPut.set`, …), which exist to cover the
-error path of a Pebble call that can't otherwise fail. Where roble's call can fail, on
-a read from disk, the simulated filesystem fails it and the test stays. Where it can't
-fail at all, the error path doesn't exist in Rust, and the ledger says so.
-
-One point has no name in Go: `reader.readNext` fails the read of an entry of the log, where
-Go's tests of the leader give the log a hook of `ReadNext`. A retried apply reads its entry
-from the entries the log keeps in memory, which the simulated filesystem can't fail.
+| Point | Path | Scenario |
+|---|---|---|
+| `reader.readNext` | the read of a committed entry by the leader's retried apply | `tests/fault_wal_io.rs`: the apply's reads fail until the entry leaves the log's memory, then its read from the segment fails |
+| `batchGet.newIter` | a failed read under the leader's apply, which it retries | `tests/fault_db_io.rs`: a cold read of the apply fails |
+| `holdApply` | a leader that closes while it applies a committed entry | `tests/races.rs`: the apply's cold read is held while a new term fences the leader |
+| `holdSnapshotResponse` | a follower whose leader goes away once it installed a snapshot | `tests/races.rs`: the open of the installed database is held while the leader crashes |
+| `holdApplyAfterRead` | a snapshot that installs while the follower applies entries it read | `tests/races.rs`: the follower's reads of its log are slowed while a snapshot comes |
+| `holdBackCommitAdvertisement` | the commit offset sent with a new entry, or alone | `tests/races.rs`: pipelined puts, then a lone one |
 
 ## 5. Simulation
 
@@ -187,7 +187,7 @@ failing run replays exactly.
 compio, run once; it never runs under the simulation, and reads the real clock. The
 simulation's own tests are black-box: they start real data servers, reach them only
 through gRPC, inject faults, and check what the clients saw. They live in one crate,
-`crates/oxia-integration`, beside a few scenarios of one component that need their
+`crates/oxia-test/oxia-integration`, beside a few scenarios of one component that need their
 schedules explored. The seeds go where they find bugs: the order of a leader's streams,
 a response lost after the leader applied a write, a disk that drops what it didn't sync
 were all found by a cluster, not by a unit test run under seeds.
@@ -203,21 +203,24 @@ itself: its scheduler, its clock, its random numbers, and machines, processes wi
 cores, disks and networks. Built with `RUSTFLAGS="--cfg compio_sim"`, compio is the
 compio-dst crates, the same release with compio-sim's hooks and the same library names,
 so the code is the same in both builds; the workspace's `Cargo.toml` picks one or the
-other. The simulated build has its own target directory, `target/sim`, and compiles on
-Linux only.
+other. roble, from crates.io, takes compio itself: the simulated builds load
+`sim/config.toml`, which patches its compio with compio-dst and keeps a lockfile of its
+own, `sim/Cargo.lock` ([sim/README.md](../../sim/README.md)), so roble's files are on
+the simulated disk too. The simulated build has its own target directory, `target/sim`,
+and compiles on Linux only.
 
 `compio_sim` appears in the code of the other crates only where it puts the real server
 on the simulation: the runtime's clock and random numbers (`oxia-rt`), the choice
-of compio or compio-dst in their dependencies, the gRPC faults of the connections and
-the servers, and the failpoints (§4). It appears in no test of theirs.
+of compio or compio-dst in their dependencies. It appears in no test of theirs.
 
 ### 5.2 `oxia-integration`
 
 - **The cluster.** Each data server runs as a process of compio-sim on a machine of its
-  own, through `Server::start_on`, with a disk of its own that keeps what the server
-  synced across a crash. A crash kills the process, which ends every task of the server
-  and closes its sockets at once, and loses what the disk hadn't synced, as a power loss
-  does.
+  own, through `Server::start_on`, on roble's real filesystem over its machine's disk
+  of compio-sim, which keeps what the server synced across a crash (`Cluster::disk`). A
+  crash kills the process, which ends every task of the server and closes its sockets at
+  once, and its disk loses power: what it didn't sync is lost, kept or torn, as the seed
+  decides.
 - **The coordinator** is a driver that makes the coordinator's calls: elections with
   Go's retries, fencing a quorum, ensemble changes, shard assignments, and later splits.
   When the Rust coordinator exists ([the coordinator and the rest](6-coordinator.md)),
@@ -285,45 +288,42 @@ the servers, and the failpoints (§4). It appears in no test of theirs.
 - CI's required check is `Simulation (compio-sim)`: it passes when the simulated lint,
   the build and every shard passed.
 
-**Until the move ends**, a few unit tests still need the simulation: those that force a
-failpoint (§4) and the tests of `oxia_rt::dst`. Their bodies run through
-`oxia_rt::dst::test`, once per seed (`dst::run` runs a body once, in the first seed).
-Every other unit test runs plain only, on compio, and no test is ignored under the cfg
-(`.github/scripts/rust/sim-ignore-allowlist.txt` stays empty, `just rust-sim-ignores`).
+**Every unit test runs plain only**, on compio, and none needs the simulation or is
+ignored under the cfg. A scenario is ignored there only while a known bug keeps it from
+passing, until the bug is fixed, listed with its reason in
+`.github/scripts/rust/sim-ignore-allowlist.txt` (`just rust-sim-ignores`).
 The simulated runs run the tests of the `sim` profile of `.config/nextest.toml`:
-`oxia-integration` and those few tests. The tests that need machines or virtual time are
-in `oxia-integration` already: the component scenarios of the router (C-HANDSHAKE,
-C-ASSIGN, C-ROUTER, `tests/components.rs`), the connections' keep-alive, dial and
-re-address (E-KEEPALIVE, E-DIAL, E-READDRESS, `tests/connections.rs`), the harness's
-own tests (`tests/harness.rs`), and the gRPC faults that the environment asks for, a
-binary per test, as each sets the environment (`tests/grpc_faults_env*.rs`). Next, the
-failpoint tests go with their points, and `dst` and the allowlist are deleted.
+`oxia-integration` only. Its runner (`scenario`, `test`) runs a body once per seed on
+compio-sim's runner, with the seeds of the environment (`OXIA_SIM_SEED`, `_SEEDS`,
+`_FIRST_SEED`, `_CHECK_DETERMINISM`, `_CHECK_DETERMINISM_SEEDS`), and prints
+`just sim-replay <seed> <test>` for a seed that fails; `costly_scenario` runs an eighth
+of the seeds, for the scenarios whose seeds take long. Beside the scenarios, the crate
+holds the component scenarios of the router (C-HANDSHAKE, C-ASSIGN, C-ROUTER,
+`tests/components.rs`), the connections' keep-alive, dial and re-address (E-KEEPALIVE,
+E-DIAL, E-READDRESS, `tests/connections.rs`), and the harness's own tests
+(`tests/harness.rs`).
 
-**The gRPC faults** are interposed in `oxia-rpc` under the cfg (`sim_faults`):
-every channel of a `Connection` delays a call or aborts it before it opens (with
-grpc-compio-fault), and resets a stream between two responses. Every gRPC server
-delays a call, stalls it until its deadline, and loses a response after its handler
-ran. A scenario turns them on with `Cluster::set_grpc_faults`, a value of its
-simulation, which ends with it; the random numbers are compio-sim's, so a seed replays
-its faults. Each class of methods has a rate per thousand calls: write, read, session,
-notify, replication and coordinator. The defaults are 1%, and 2% for the coordinator's
-calls, with delays of up to 200 ms. `OXIA_SIM_GRPC_FAULTS=0` turns them off, and
-`OXIA_SIM_GRPC_FAULT_<CLASS>`, `_SCALE` (3 in the nightly run) and `_DELAY_MAX_MS`
-change them. A test's own checks carry the metadata `oxia-sim-no-faults`, which the
-faults leave alone. The scripted coordinator retries as Go's does, and only there: a
-new election a second after a failed one, a follower fenced again with backoff, and
-the assignments pushed after a handshake until they go through.
+**The network faults** are compio-sim's (`compio_sim::net`), between the machines of
+the servers (`Cluster::machine`) and the code outside them, where the clients and the
+coordinator run (`Group::outside()`): partitions, clogs that hold the packets for a
+while, extra latency, and resets of the connections; a clog longer than a call's
+deadline loses the response of a call that the server ran. The scripted coordinator
+retries as Go's does, and only there: a new election a second after a failed one, a
+follower fenced again with backoff, and the assignments pushed after a handshake until
+they go through. It pins to each term the features that every server's handshake
+reports, as Go's coordinator negotiates them.
 
 ## 6. Coverage and CI
 
 - **Coverage.** The unit tests cover the Rust code 100%, in lines, regions and functions
   (D49), as Go's build fails on a statement that no test runs. A branch that the public
   behaviour doesn't reach is reached, in this order, as CLAUDE.md says: by making the
-  state impossible and removing the branch; by a failpoint (§4), or the simulated
-  filesystem failing the call; and only for process termination (`main`, exit, signals)
-  and what CI can't provide, by marking it `// coverage-ignore: <reason>`. The coverage
-  counts the normal build alone: a test of `oxia-integration` covers nothing, so a test
-  that moves there leaves its lines to the unit tests.
+  state impossible and removing the branch; by a scenario of `oxia-integration` that
+  fails the call through the simulated disk or network (§4); and only for process
+  termination (`main`, exit, signals) and what CI can't provide, by marking it
+  `// coverage-ignore: <reason>`. The coverage merges the normal build with the
+  simulated run of `oxia-integration` at its first seed (`just rust-coverage`): a line
+  counts as covered when either runs it.
   The coverage job lists the coverage of each file and each line that no test runs in
   its summary, and posts the totals as a status of the commit: `coverage/rust` on main,
   `coverage/rust/pr` on the head of a pull request. A pull request from a fork can't

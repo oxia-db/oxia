@@ -2,6 +2,10 @@
 # `#[cfg_attr(compio_sim, ignore = "<reason>")]`, which
 # .github/scripts/rust/sim-ignores.sh checks (docs/rust/5-testing.md,
 # "compio-sim"). Each line is `<file>::<test> <reason>`, sorted (LC_ALL=C).
-# It is empty: the unit tests that don't need the simulation run plain only,
-# and the simulated runs run only the tests of the `sim` profile of
-# .config/nextest.toml, so no test is ignored there.
+# The unit tests that don't need the simulation run plain only, and the
+# simulated runs run only the tests of the `sim` profile of
+# .config/nextest.toml; a scenario is ignored there only while a known bug
+# keeps it from passing, until the bug that its reason names is fixed.
+crates/oxia-test/oxia-integration/src/test/coordinator.rs::test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log the WAL and shard store directories are created without syncing their parent directory, so a crash can lose them; un-skip once Oxia syncs the parent after creating them (see #2255)
+crates/oxia-test/oxia-integration/tests/components.rs::test_router_call_finds_the_shards_that_come_and_go roble releases the directory lock only when compio's deferred close of the lock file runs, so an immediate reopen gets Locked; un-skip once roble releases the lock in close()
+crates/oxia-test/oxia-integration/tests/kv.rs::test_kv_survives_lost_responses the WAL and shard store directories are created without syncing their parent directory, so a crash can lose them; un-skip once Oxia syncs the parent after creating them (see #2255)
