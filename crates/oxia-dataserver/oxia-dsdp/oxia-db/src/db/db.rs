@@ -22,7 +22,7 @@ use oxia_key::compare::Encoder;
 use oxia_metrics::{
     Counter, LatencyHistogram, Unit, labels_for_shard, new_counter, new_latency_histogram,
 };
-use oxia_proto::replication::{Feature, ShardStats};
+use oxia_proto::replication::Feature;
 use roble::{FileFs, Fs};
 use tokio::sync::Mutex;
 
@@ -35,6 +35,20 @@ use crate::{
     DeferredSplitFilter, Notifications, SplitFilter, notifications, split_deferred_filter,
     split_filter, split_notifications,
 };
+
+/// The statistics of a shard's database, which [`Db::stats`] gives.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// The bytes that the files of the store take.
+    pub db_size_bytes: u64,
+    /// The reads since the database opened.
+    pub read_ops_total: u64,
+    /// The operations of the writes since the database opened.
+    pub write_ops_total: u64,
+    /// Whether the shard is a split child that still holds records of its
+    /// parent outside its hash range: it can't be split until it deletes them.
+    pub split_filter_pending: bool,
+}
 
 /// The target of the logs here: that of the module before it moved into a
 /// file of its own, so that the filters on it still apply.
@@ -306,7 +320,7 @@ impl<F: Fs> Db<F> {
     /// database opened, and whether a split child still holds records
     /// outside its hash range. It doesn't fail, as Go's, whose size Pebble
     /// tracks in memory: a size that the walk of the files can't read is 0.
-    pub async fn stats(&self) -> ShardStats {
+    pub async fn stats(&self) -> Stats {
         let db_size_bytes = self.kv.disk_usage().await.unwrap_or_else(|error| {
             tracing::warn!(
                 target: LOG_TARGET,
@@ -314,12 +328,11 @@ impl<F: Fs> Db<F> {
             );
             0
         });
-        ShardStats {
+        Stats {
             db_size_bytes,
             read_ops_total: self.read_ops_total.get(),
             write_ops_total: self.write_ops_total.get(),
             split_filter_pending: self.deferred_split_filter.borrow().is_some(),
-            ..ShardStats::default()
         }
     }
 

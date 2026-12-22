@@ -14,20 +14,21 @@
 
 //! The tests of the changes of term and of role.
 
+use crate::controller::term::TermConfig;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{CreateSessionRequest, Status};
 use oxia_proto::proto::StorageEntry;
-use oxia_proto::replication::{NewTermOptions, NewTermRequest};
 use std::future::ready;
 
 use crate::controller::statemachine::tests::{control_entry, write_entry};
+use crate::controller::term::Role;
 use oxia_db::tests::shadow_of;
 use oxia_db::tests::{feature_enable, get_value, put, put_raw, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{
-    become_leader, become_leader_request, capture_logs, get, head, new_term, new_term_with,
-    read_all, read_value, write,
+    become_leader, become_leader_request, capture_logs, get, head, new_term, read_all, read_value,
+    write,
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
@@ -37,7 +38,7 @@ use buffa::{EnumValue, MessageView};
 use oxia_db::{Db, DbError, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::CreateSessionRequestView;
-use oxia_proto::replication::{BecomeLeaderRequestView, Feature, LogEntryView, ServingStatus};
+use oxia_proto::replication::{Feature, LogEntryView};
 use oxia_wal::INVALID_OFFSET;
 use tokio::sync::oneshot;
 
@@ -46,7 +47,7 @@ fn test_leader_controller_not_initialized() {
     simulate(async |env| {
         let lc = env.open().await;
         assert_eq!(lc.term(), INVALID_TERM);
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(lc.role(), Role::NotMember);
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
         assert_eq!(err.to_string(), "oxia: node is not leader");
@@ -66,7 +67,7 @@ fn test_leader_controller_become_leader_no_fencing() {
             matches!(
                 err,
                 LeaderError::InvalidStatus {
-                    status: ServingStatus::NOT_MEMBER
+                    role: Role::NotMember
                 }
             ),
             "{err}"
@@ -82,11 +83,11 @@ fn test_leader_controller_become_leader_rf1() {
         let lc = env.open().await;
         let response = new_term(&lc, 1).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
-        assert_eq!(response.commit_offset, Some(INVALID_OFFSET));
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(response.commit_offset, INVALID_OFFSET);
+        assert_eq!(lc.role(), Role::Fenced);
 
         become_leader(&lc, 1, 1, &[]).await.unwrap();
-        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(lc.role(), Role::Leader);
         assert_eq!(lc.term(), 1);
         assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
         assert_eq!(next_offset(&lc), 0);
@@ -107,7 +108,7 @@ fn test_leader_controller_become_leader_rf1() {
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 0));
         assert_eq!(lc.term(), 2);
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         let err = write(&lc, "a").await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
@@ -123,12 +124,12 @@ fn test_leader_controller_term_persistent() {
         let response = new_term(&lc, 5).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
         assert_eq!(lc.term(), 5);
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         lc.close().await.unwrap();
 
         let lc = env.open().await;
         assert_eq!(lc.term(), 5);
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         lc.close().await.unwrap();
     });
 }
@@ -139,7 +140,7 @@ fn test_leader_controller_fence_term() {
         env.update_term(5).await;
         let lc = env.open().await;
         assert_eq!(lc.term(), 5);
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
 
         let err = new_term(&lc, 4).await.unwrap_err();
         assert!(
@@ -153,7 +154,7 @@ fn test_leader_controller_fence_term() {
             "{err}"
         );
         assert_eq!(err.to_string(), "oxia: invalid term");
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
 
         let response = new_term(&lc, 5).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
@@ -171,7 +172,7 @@ fn test_leader_controller_become_leader_term() {
             assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
         }
         become_leader(&lc, 5, 1, &[]).await.unwrap();
-        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(lc.role(), Role::Leader);
         lc.close().await.unwrap();
     });
 }
@@ -185,15 +186,10 @@ fn test_leader_controller_new_term_rejects_the_term_it_leads() {
 
         let err = new_term(&lc, 1).await.unwrap_err();
         assert!(
-            matches!(
-                err,
-                LeaderError::InvalidStatus {
-                    status: ServingStatus::LEADER
-                }
-            ),
+            matches!(err, LeaderError::InvalidStatus { role: Role::Leader }),
             "{err}"
         );
-        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(lc.role(), Role::Leader);
         lc.close().await.unwrap();
     });
 }
@@ -202,17 +198,11 @@ fn test_leader_controller_new_term_rejects_the_term_it_leads() {
 fn test_leader_controller_new_term_rejects_unsupported_feature() {
     simulate(async |env| {
         let lc = env.open().await;
-        let request = NewTermRequest {
-            shard: SHARD,
-            term: 1,
-            options: NewTermOptions {
-                features: vec![EnumValue::from(999)],
-                ..NewTermOptions::default()
-            }
-            .into(),
-            ..NewTermRequest::default()
+        let config = TermConfig {
+            features: vec![EnumValue::from(999)],
+            ..TermConfig::default()
         };
-        let err = new_term_with(&lc, &request).await.unwrap_err();
+        let err = lc.new_term(1, Some(&config)).await.unwrap_err();
         assert!(
             matches!(&err, LeaderError::UnsupportedFeatures { term: 1, features } if *features == [EnumValue::from(999)]),
             "{err}"
@@ -223,22 +213,16 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
              features"
         );
         assert_eq!(lc.term(), INVALID_TERM);
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(lc.role(), Role::NotMember);
 
-        let request = NewTermRequest {
-            shard: SHARD,
-            term: 1,
-            options: NewTermOptions {
-                enable_notifications: true,
-                features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
-                ..NewTermOptions::default()
-            }
-            .into(),
-            ..NewTermRequest::default()
+        let config = TermConfig {
+            notifications_enabled: true,
+            features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
+            ..TermConfig::default()
         };
-        let response = new_term_with(&lc, &request).await.unwrap();
+        let response = lc.new_term(1, Some(&config)).await.unwrap();
         assert!(response.features_enabled.is_empty());
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         lc.close().await.unwrap();
     });
 }
@@ -247,18 +231,12 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
 fn test_leader_controller_new_term_records_its_options() {
     simulate(async |env| {
         let lc = env.open().await;
-        let request = NewTermRequest {
-            shard: SHARD,
-            term: 1,
-            options: NewTermOptions {
-                enable_notifications: false,
-                features: vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)],
-                ..NewTermOptions::default()
-            }
-            .into(),
-            ..NewTermRequest::default()
+        let config = TermConfig {
+            notifications_enabled: false,
+            features: vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)],
+            ..TermConfig::default()
         };
-        new_term_with(&lc, &request).await.unwrap();
+        lc.new_term(1, Some(&config)).await.unwrap();
         let (term, options) = lc.db().unwrap().read_term().await.unwrap();
         assert_eq!(term, 1);
         assert!(!options.notifications_enabled);
@@ -291,11 +269,11 @@ fn test_leader_controller_become_leader_rejects_missing_enabled_feature() {
             "cannot lead term 1: features [FEATURE_DB_CHECKSUM] are enabled in the database \
              but not supported by the whole ensemble: oxia: unsupported features"
         );
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         assert!(lc.state.borrow().leading.is_none());
 
         become_leader(&lc, 1, 1, &[feature]).await.unwrap();
-        assert_eq!(lc.status(), ServingStatus::LEADER);
+        assert_eq!(lc.role(), Role::Leader);
         lc.close().await.unwrap();
     });
 }
@@ -310,7 +288,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         let lc = env.open().await;
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 2));
-        assert_eq!(response.commit_offset, Some(INVALID_OFFSET));
+        assert_eq!(response.commit_offset, INVALID_OFFSET);
 
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         assert_eq!(lc.wal.last_offset(), 3);
@@ -332,7 +310,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
 
         let response = new_term(&lc, 3).await.unwrap();
         assert_eq!(head(&response), (2, 3));
-        assert_eq!(response.commit_offset, Some(3));
+        assert_eq!(response.commit_offset, 3);
         lc.close().await.unwrap();
     });
 }
@@ -350,7 +328,7 @@ fn test_leader_controller_become_leader_applies_after_the_database_commit_offset
         let lc = env.open().await;
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 3));
-        assert_eq!(response.commit_offset, Some(1));
+        assert_eq!(response.commit_offset, 1);
 
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
@@ -392,7 +370,7 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         let lc = env.open().await;
         let response = new_term(&lc, 1).await.unwrap();
         assert_eq!(head(&response), (INVALID_TERM, 9));
-        assert_eq!(response.commit_offset, Some(9));
+        assert_eq!(response.commit_offset, 9);
 
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
@@ -409,11 +387,7 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 10));
-        assert_eq!(
-            response.commit_offset,
-            Some(10),
-            "the entry of the term it led"
-        );
+        assert_eq!(response.commit_offset, 10, "the entry of the term it led");
         lc.close().await.unwrap();
     });
 }
@@ -432,7 +406,7 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
             matches!(err, LeaderError::Apply(StateMachineError::InvalidEntry(_))),
             "{err}"
         );
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         assert!(lc.state.borrow().leading.is_none());
         lc.close().await.unwrap();
     });
@@ -454,7 +428,7 @@ fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode(
             matches!(err, LeaderError::Db(DbError::CorruptedRecord { .. })),
             "{err}"
         );
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         lc.close().await.unwrap();
     });
 }
@@ -504,7 +478,7 @@ fn test_leader_controller_become_leader_failure_stops_the_term() {
             env.fs.stop_failing();
             if led.is_err() {
                 failed += 1;
-                assert_eq!(lc.status(), ServingStatus::FENCED);
+                assert_eq!(lc.role(), Role::Fenced);
                 assert!(lc.state.borrow().leading.is_none());
             }
             let _ = lc.close().await;
@@ -520,18 +494,11 @@ fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_co
         env.rpc.manual_acks.set(true);
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
-        let request =
-            become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]).encode_to_vec();
-        let err = lc
-            .become_leader(
-                &BecomeLeaderRequestView::decode_view(&request).unwrap(),
-                ready(()),
-            )
-            .await
-            .unwrap_err();
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        let err = lc.become_leader(&leadership, ready(())).await.unwrap_err();
         assert!(matches!(err, LeaderError::Cancelled), "{err}");
         assert_eq!(err.to_string(), "context canceled");
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         assert!(lc.state.borrow().followers.is_empty());
         assert_eq!(env.rpc.open.get(), 0);
         lc.close().await.unwrap();
@@ -574,7 +541,7 @@ fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
             let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
             if fenced.is_err() && lc.term() == 1 {
                 not_stored += 1;
-                assert_eq!(lc.status(), ServingStatus::LEADER);
+                assert_eq!(lc.role(), Role::Leader);
             }
             let _ = lc.close().await;
             failed

@@ -18,22 +18,21 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_db::feature;
-use oxia_proto::replication::{
-    AddFollowerRequestView, EntryId, Feature, ServingStatus, TruncateRequest,
-};
+use oxia_proto::replication::{EntryId, Feature, TruncateRequest};
 use roble::Fs;
 
 use super::error::LeaderError;
 use super::leader_controller::LeaderController;
-use super::log::{entry_id_of, get_highest_entry_of_term, invalid_entry_id};
+use super::log::{get_highest_entry_of_term, invalid_entry_id};
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
+use crate::controller::term::{NewFollower, Role};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::INVALID_TERM;
 use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
-    /// Attaches a follower to the shard that leads its term, as Go's
+    /// Attaches `new_follower` to the shard that leads its term, as Go's
     /// `AddFollower`: once it truncates the follower's log where it diverges
     /// from its own, a cursor sends the follower the entries it misses. A
     /// follower already attached is left as it is.
@@ -51,51 +50,48 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   the leader doesn't have.
     /// - [`LeaderError::Rpc`]: the truncation of the follower failed.
     /// - Those of the log.
-    pub async fn add_follower(
-        &self,
-        request: &AddFollowerRequestView<'_>,
-    ) -> Result<(), LeaderError> {
+    pub async fn add_follower(&self, new_follower: &NewFollower) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
-        let follower = String::from_utf8_lossy(request.follower_name);
+        let follower = &new_follower.head.name;
         let tracker = {
             let state = self.state.borrow();
-            if request.term != state.term {
+            if new_follower.term != state.term {
                 return Err(LeaderError::InvalidTerm {
-                    term: request.term,
+                    term: new_follower.term,
                     current: state.term,
                 });
             }
             let Some(leading) = state
                 .leading
                 .as_ref()
-                .filter(|_| state.status == ServingStatus::LEADER)
+                .filter(|_| state.role == Role::Leader)
             else {
                 return Err(LeaderError::NotLeader);
             };
-            if let Some(features) = request.follower_features.as_option() {
+            if let Some(features) = &new_follower.features_supported {
                 let mut required: Vec<_> = state.term_options.features.clone();
                 required.extend(self.db()?.features().iter().map(EnumValue::from));
                 required.sort_by_key(EnumValue::to_i32);
                 required.dedup();
-                let missing = feature::missing(required, &features.supported);
+                let missing = feature::missing(required, features);
                 if !missing.is_empty() {
                     tracing::warn!(
                         namespace = self.namespace,
                         shard = self.shard,
                         %follower,
-                        term = request.term,
+                        term = new_follower.term,
                         ?missing,
                         "Rejecting follower: it does not support features required by the shard"
                     );
                     return Err(LeaderError::FollowerMissingFeatures {
-                        follower: follower.into_owned(),
+                        follower: follower.clone(),
                         features: missing,
                     });
                 }
             }
             let tracker = Rc::clone(&leading.tracker);
-            if !request.observer {
-                if state.followers.contains_key(&*follower) {
+            if new_follower.observer.is_none() {
+                if state.followers.contains_key(follower) {
                     return Ok(());
                 }
                 if state.followers.len() == state.replication_factor as usize - 1 {
@@ -104,14 +100,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             }
             tracker
         };
-        if request.observer {
+        if let Some(observer) = &new_follower.observer {
             return self
-                .add_observer_follower(request, &follower, &tracker)
+                .add_observer_follower(observer, new_follower, &tracker)
                 .await;
         }
-        let head = entry_id_of(request.follower_head_entry_id.as_option());
-        self.add_follower_cursor(&tracker, &follower, head, request.follower_commit_offset)
-            .await
+        let head = &new_follower.head;
+        self.add_follower_cursor(
+            &tracker,
+            follower,
+            head.head_entry_id.clone(),
+            head.commit_offset,
+        )
+        .await
     }
 
     /// Attaches the cursor of `follower`, whose log ends at `head`, once it

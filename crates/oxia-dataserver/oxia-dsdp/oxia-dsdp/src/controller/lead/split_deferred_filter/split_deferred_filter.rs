@@ -18,11 +18,12 @@ use std::time::Duration;
 use buffa::Message;
 use oxia_backoff::backoff::new_back_off;
 use oxia_proto::proto::{ControlRequest, LogEntryValue, SplitFilterRequest};
-use oxia_proto::replication::{Feature, ServingStatus};
+use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::oneshot;
 
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use crate::controller::term::Role;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::{DeferredSplitFilter, PrefixIter};
 
@@ -82,7 +83,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
     pub(super) fn split_filter_quorum(&self, term: i64, offset: i64) -> (bool, bool) {
         let state = self.state.borrow();
-        if state.status != ServingStatus::LEADER || state.term != term {
+        if state.role != Role::Leader || state.term != term {
             return (false, false);
         }
         let holders = 1 + state
@@ -183,7 +184,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// `splitFilterPending`.
     fn split_filter_pending(&self, term: i64) -> (bool, bool) {
         let state = self.state.borrow();
-        if state.status != ServingStatus::LEADER || state.term != term {
+        if state.role != Role::Leader || state.term != term {
             return (false, false);
         }
         let pending = self

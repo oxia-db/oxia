@@ -15,21 +15,19 @@
 use std::path::Path;
 use std::time::Duration;
 
-use buffa::{Message, MessageView};
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
-use oxia_proto::replication::{Append, NewTermOptions};
+use oxia_proto::replication::Append;
 use roble::Disk;
 
 use std::cell::OnceCell;
 use std::rc::Rc;
 
+use crate::controller::term::{ShardStatus, TermConfig};
 use oxia_checksum::Checksum;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;
-use oxia_proto::replication::{
-    Feature, GetStatusResponse, KeySortingType, NewTermOptionsView, ServingStatus,
-};
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::super::database::DbProvider;
@@ -37,6 +35,7 @@ use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
+use crate::controller::term::Role;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
@@ -53,13 +52,13 @@ fn test_follower_restore_commit_offset() {
         db.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 6);
         assert_eq!(fc.commit_offset(), 9);
         assert_eq!(get_status(&fc).unwrap().head_offset, 9);
         let res = new_term(&fc, 7).await.unwrap();
         assert_eq!(head(&res), (INVALID_TERM, 9));
-        assert_eq!(res.commit_offset, Some(9));
+        assert_eq!(res.commit_offset, 9);
         fc.close().await.unwrap();
     });
 }
@@ -80,7 +79,7 @@ fn test_follower_controller_delete_shard() {
         fc.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(fc.role(), Role::NotMember);
         assert_eq!(fc.wal.last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
     });
@@ -111,7 +110,7 @@ fn test_follower_controller_closed() {
     simulate(async |env| {
         let fc = env.open().await;
         assert_eq!(fc.term(), INVALID_TERM);
-        assert_eq!(fc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(fc.role(), Role::NotMember);
         assert!(format!("{fc:?}").starts_with("FollowerController {"));
         fc.close().await.unwrap();
 
@@ -147,12 +146,13 @@ fn test_follower_get_status() {
         let res = get_status(&fc).unwrap();
         assert_eq!(
             res,
-            GetStatusResponse {
+            ShardStatus {
                 term: 2,
-                status: ServingStatus::FOLLOWER.into(),
+                role: Role::Follower,
                 head_offset: 2,
                 commit_offset: 1,
-                ..GetStatusResponse::default()
+                stats: None,
+                term_features: None,
             }
         );
         fc.close().await.unwrap();
@@ -218,24 +218,22 @@ fn test_follower_closes_database_on_wal_failure() {
 #[test]
 fn test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting() {
     for (key_sorting, encoder) in [
-        (KeySortingType::NATURAL, Encoder::Natural),
-        (KeySortingType::HIERARCHICAL, Encoder::Hierarchical),
-        (KeySortingType::UNKNOWN, Encoder::Hierarchical),
+        (Some(Encoder::Natural), Encoder::Natural),
+        (Some(Encoder::Hierarchical), Encoder::Hierarchical),
+        (None, Encoder::Hierarchical),
     ] {
         simulate(async move |env| {
-            let options = NewTermOptions {
-                key_sorting: key_sorting.into(),
-                ..NewTermOptions::default()
+            let config = TermConfig {
+                key_sorting,
+                ..TermConfig::default()
             };
-            let bytes = options.encode_to_vec();
-            let view = NewTermOptionsView::decode_view(&bytes).unwrap();
             let fc = FollowerController::new(
                 Rc::clone(&env.kv),
                 &env.wal,
                 env.runtime.clone(),
                 NAMESPACE,
                 SHARD,
-                Some(&view),
+                Some(&config),
             )
             .await
             .unwrap();
@@ -517,24 +515,22 @@ fn test_follower_controller_new_follower_controller_applies_new_term_options() {
         new_term(&fc, 1).await.unwrap();
         fc.close().await.unwrap();
 
-        let bytes = NewTermOptions {
-            enable_notifications: false,
-            ..NewTermOptions::default()
-        }
-        .encode_to_vec();
-        let options = NewTermOptionsView::decode_view(&bytes).unwrap();
+        let config = TermConfig {
+            notifications_enabled: false,
+            ..TermConfig::default()
+        };
         let fc = FollowerController::new(
             Rc::clone(&env.kv),
             &env.wal,
             env.runtime.clone(),
             NAMESPACE,
             SHARD,
-            Some(&options),
+            Some(&config),
         )
         .await
         .unwrap();
         assert_eq!(fc.term(), 1);
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         let mut reader = fc.db().unwrap().notifications_reader(0);
         let read = reader.wait().await;
         assert!(

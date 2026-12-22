@@ -19,71 +19,52 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, PutRequest,
     ReadRequest, SecondaryIndex,
 };
-use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, DeleteShardRequest, FreezeShardRequest,
-    NewTermOptions, NewTermRequest, RemoveObserverRequest,
-};
 use roble::sim::SimFs;
 use std::future::pending;
 
 use oxia_db::kvstore::GetBuf;
 use oxia_db::tests::{Logs, put, puts};
 
-use super::fixtures::{Lc, NAMESPACE, SHARD};
+use super::fixtures::{Lc, SHARD};
 use crate::controller::lead::leader_controller::error::LeaderError;
+use crate::controller::term::{
+    FencedHead, FollowerHead, Leadership, NewFollower, Observer, TermConfig,
+};
 use buffa::{EnumValue, MessageView};
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
-use oxia_proto::replication::{
-    AddFollowerRequestView, BecomeLeaderRequestView, DeleteShardRequestView, EntryId, Feature,
-    FreezeShardRequestView, FreezeShardResponse, LogEntry, NewTermRequestView, NewTermResponse,
-    RemoveObserverRequestView, RemoveObserverResponse,
-};
+use oxia_proto::replication::{EntryId, Feature, LogEntry};
 use oxia_wal::INVALID_OFFSET;
 use std::cell::RefCell;
 
-pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<NewTermResponse, LeaderError> {
-    let request = NewTermRequest {
-        shard: SHARD,
-        term,
-        ..NewTermRequest::default()
-    };
-    new_term_with(lc, &request).await
-}
-
-pub(super) async fn new_term_with(
-    lc: &Lc,
-    request: &NewTermRequest,
-) -> Result<NewTermResponse, LeaderError> {
-    let bytes = request.encode_to_vec();
-    lc.new_term(&NewTermRequestView::decode_view(&bytes).unwrap())
-        .await
+pub(crate) async fn new_term(lc: &Lc, term: i64) -> Result<FencedHead, LeaderError> {
+    lc.new_term(term, None).await
 }
 
 pub(super) fn become_leader_request(
     term: i64,
     replication_factor: u32,
     followers: &[(&str, i64, i64)],
-) -> BecomeLeaderRequest {
-    BecomeLeaderRequest {
-        shard: SHARD,
+) -> Leadership {
+    Leadership {
         term,
         replication_factor,
-        follower_maps: followers
+        followers: followers
             .iter()
-            .map(|(name, term, offset)| {
-                let head = EntryId {
+            .map(|(name, term, offset)| FollowerHead {
+                name: (*name).to_owned(),
+                head_entry_id: EntryId {
                     term: *term,
                     offset: *offset,
                     ..EntryId::default()
-                };
-                ((*name).to_owned(), head)
+                },
+                commit_offset: None,
             })
             .collect(),
-        ..BecomeLeaderRequest::default()
+        features_supported: Vec::new(),
     }
 }
 
@@ -93,38 +74,25 @@ pub(crate) async fn become_leader(
     replication_factor: u32,
     features: &[Feature],
 ) -> Result<(), LeaderError> {
-    let request = BecomeLeaderRequest {
+    let leadership = Leadership {
         features_supported: features.iter().map(|f| (*f).into()).collect(),
         ..become_leader_request(term, replication_factor, &[])
     };
-    become_leader_with(lc, &request).await
+    become_leader_with(lc, &leadership).await
 }
 
 pub(super) async fn become_leader_with(
     lc: &Lc,
-    request: &BecomeLeaderRequest,
+    leadership: &Leadership,
 ) -> Result<(), LeaderError> {
-    let bytes = request.encode_to_vec();
-    lc.become_leader(
-        &BecomeLeaderRequestView::decode_view(&bytes).unwrap(),
-        pending(),
-    )
-    .await
+    lc.become_leader(leadership, pending()).await
 }
 
 pub(super) async fn delete_shard(lc: &Lc, term: i64) -> Result<(), LeaderError> {
-    let request = DeleteShardRequest {
-        namespace: NAMESPACE.into(),
-        shard: SHARD,
-        term,
-        ..DeleteShardRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    lc.delete_shard(&DeleteShardRequestView::decode_view(&bytes).unwrap())
-        .await
+    lc.delete_shard(term).await
 }
 
-pub(super) fn head(response: &NewTermResponse) -> (i64, i64) {
+pub(super) fn head(response: &FencedHead) -> (i64, i64) {
     (response.head_entry_id.term, response.head_entry_id.offset)
 }
 
@@ -311,18 +279,12 @@ pub(super) fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlR
 }
 
 pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
-    let request = NewTermRequest {
-        shard: SHARD,
-        term,
-        options: NewTermOptions {
-            enable_notifications: true,
-            features: features.iter().map(|f| (*f).into()).collect(),
-            ..NewTermOptions::default()
-        }
-        .into(),
-        ..NewTermRequest::default()
+    let config = TermConfig {
+        notifications_enabled: true,
+        features: features.iter().map(|f| (*f).into()).collect(),
+        ..TermConfig::default()
     };
-    new_term_with(lc, &request).await.unwrap();
+    lc.new_term(term, Some(&config)).await.unwrap();
 }
 
 pub(crate) async fn add_follower(
@@ -332,22 +294,30 @@ pub(crate) async fn add_follower(
     (head_term, head_offset): (i64, i64),
     commit_offset: Option<i64>,
 ) -> Result<(), LeaderError> {
-    let request = AddFollowerRequest {
-        shard: SHARD,
+    lc.add_follower(&NewFollower {
         term,
-        follower_name: follower.as_bytes().to_vec(),
-        follower_head_entry_id: EntryId {
+        head: follower_head(follower, (head_term, head_offset), commit_offset),
+        ..NewFollower::default()
+    })
+    .await
+}
+
+/// The follower `name`, whose log ends at the entry of `head_term` and
+/// `head_offset`, and that reported `commit_offset`, if any.
+pub(crate) fn follower_head(
+    name: &str,
+    (head_term, head_offset): (i64, i64),
+    commit_offset: Option<i64>,
+) -> FollowerHead {
+    FollowerHead {
+        name: name.to_owned(),
+        head_entry_id: EntryId {
             term: head_term,
             offset: head_offset,
             ..EntryId::default()
-        }
-        .into(),
-        follower_commit_offset: commit_offset,
-        ..AddFollowerRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
-        .await
+        },
+        commit_offset,
+    }
 }
 
 pub(super) async fn add_observer(
@@ -357,39 +327,20 @@ pub(super) async fn add_observer(
     (head_term, head_offset): (i64, i64),
     target_shard: Option<i64>,
 ) -> Result<(), LeaderError> {
-    let request = AddFollowerRequest {
-        shard: SHARD,
+    lc.add_follower(&NewFollower {
         term,
-        follower_name: follower.as_bytes().to_vec(),
-        follower_head_entry_id: EntryId {
-            term: head_term,
-            offset: head_offset,
-            ..EntryId::default()
-        }
-        .into(),
-        observer: true,
-        target_shard,
-        ..AddFollowerRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
-        .await
+        head: follower_head(follower, (head_term, head_offset), None),
+        observer: Some(Observer {
+            target_shard,
+            ..Observer::default()
+        }),
+        ..NewFollower::default()
+    })
+    .await
 }
 
-pub(crate) async fn freeze(
-    lc: &Lc,
-    term: i64,
-    frozen: bool,
-) -> Result<FreezeShardResponse, LeaderError> {
-    let request = FreezeShardRequest {
-        shard: SHARD,
-        term,
-        frozen,
-        ..FreezeShardRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    lc.freeze(&FreezeShardRequestView::decode_view(&bytes).unwrap())
-        .await
+pub(crate) async fn freeze(lc: &Lc, term: i64, frozen: bool) -> Result<i64, LeaderError> {
+    lc.freeze(term, frozen).await
 }
 
 pub(super) async fn remove_observer(
@@ -397,17 +348,8 @@ pub(super) async fn remove_observer(
     term: i64,
     follower: &str,
     target_shard: i64,
-) -> Result<RemoveObserverResponse, LeaderError> {
-    let request = RemoveObserverRequest {
-        shard: SHARD,
-        term,
-        follower_name: follower.as_bytes().to_vec(),
-        target_shard,
-        ..RemoveObserverRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    lc.remove_observer(&RemoveObserverRequestView::decode_view(&bytes).unwrap())
-        .await
+) -> Result<(), LeaderError> {
+    lc.remove_observer(term, follower, target_shard).await
 }
 
 /// The value of the record at `key` that a read of the leader returns.

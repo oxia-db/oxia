@@ -15,6 +15,7 @@
 //! The tests of the writes.
 
 use crate::controller::lead::session_manager::MIN_SESSION_TIMEOUT;
+use crate::controller::term::Role;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
@@ -36,7 +37,7 @@ use crate::controller::lead::session_manager::SessionError;
 use buffa::EnumValue;
 use oxia_db::DbError;
 use oxia_proto::proto::LogEntryValue;
-use oxia_proto::replication::{Feature, ServingStatus};
+use oxia_proto::replication::Feature;
 use oxia_wal::INVALID_OFFSET;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
@@ -69,7 +70,7 @@ fn test_leader_controller_write() {
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         let err = write(&lc, "c").await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
         lc.close().await.unwrap();
@@ -502,7 +503,7 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
             if round % 2 == 0 {
                 let frozen = freeze(&lc, term, true).await.unwrap();
                 env.runtime.sleep(Duration::from_millis(1)).await;
-                assert_eq!(lc.get_status().await.head_offset, frozen.head_offset);
+                assert_eq!(lc.get_status().await.head_offset, frozen);
                 freeze(&lc, term, false).await.unwrap();
             }
             term += 1;

@@ -18,12 +18,13 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::replication::{Feature, ServingStatus, SnapshotChunkView, SnapshotResponse};
+use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
 use super::database::{close_db, init_database};
 use super::error::{FollowerError, unavailable};
 use super::follower_controller::FollowerController;
+use crate::controller::term::Role;
 use oxia_db::{
     Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filter_db_for_split, kvstore,
 };
@@ -176,7 +177,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             .map_err(|_| {
                 unavailable("failed to send snapshot response", FollowerError::Canceled)
             })?;
-        self.status.set(ServingStatus::FOLLOWER);
+        self.role.set(Role::Follower);
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,

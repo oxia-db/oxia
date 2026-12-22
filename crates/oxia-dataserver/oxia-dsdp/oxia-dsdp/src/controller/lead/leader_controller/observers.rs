@@ -16,50 +16,45 @@
 
 use std::rc::Rc;
 
-use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
-use oxia_proto::replication::{
-    AddFollowerRequestView, EntryId, RemoveObserverRequestView, RemoveObserverResponse,
-};
+use oxia_proto::replication::EntryId;
 use roble::Fs;
 
 use super::error::LeaderError;
 use super::leader_controller::LeaderController;
-use super::log::entry_id_of;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
+use crate::controller::term::{NewFollower, Observer};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Attaches an observer, as Go's `addObserverFollower`: the member of the
-    /// shard of the request's target, such as a split child, or of this shard
+    /// shard of the observer's target, such as a split child, or of this shard
     /// without one. A node can observe for several shards, each with a cursor.
     /// An observer already attached is left as it is.
     pub(super) async fn add_observer_follower(
         &self,
-        request: &AddFollowerRequestView<'_>,
-        follower: &str,
+        observer: &Observer,
+        new_follower: &NewFollower,
         tracker: &Rc<QuorumAckTracker>,
     ) -> Result<(), LeaderError> {
-        if request.split_hash_range.as_option().is_some()
-            && self.db()?.deferred_split_filter().is_some()
-        {
+        if observer.split_hash_range.is_some() && self.db()?.deferred_split_filter().is_some() {
             return Err(LeaderError::SplitFilterPending);
         }
-        let target_shard = request.target_shard.unwrap_or(self.shard);
+        let follower = &new_follower.head.name;
+        let target_shard = observer.target_shard.unwrap_or(self.shard);
         let observer_key = format!("{follower}:{target_shard}");
         if self.state.borrow().observers.contains_key(&observer_key) {
             return Ok(());
         }
-        let head = entry_id_of(request.follower_head_entry_id.as_option());
         self.add_observer(
             tracker,
             observer_key,
             follower,
-            head,
+            new_follower.head.head_entry_id.clone(),
             target_shard,
-            request.split_hash_range.as_option(),
-            request.split_parent_hash_range.as_option(),
+            observer.split_hash_range.as_ref(),
+            observer.split_parent_hash_range.as_ref(),
         )
         .await
     }
@@ -76,8 +71,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         follower: &str,
         head: EntryId,
         target_shard: i64,
-        split_hash_range: Option<&Int32HashRangeView<'_>>,
-        split_parent_hash_range: Option<&Int32HashRangeView<'_>>,
+        split_hash_range: Option<&Int32HashRange>,
+        split_parent_hash_range: Option<&Int32HashRange>,
     ) -> Result<(), LeaderError> {
         let term = self.term();
         // The commit offset of an observer is of the shard it observes for,
@@ -97,13 +92,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                     "Failed to truncate observer follower"
                 );
             })?;
-        let range = |view: &Int32HashRangeView<'_>| Int32HashRange {
-            min_hash_inclusive: view.min_hash_inclusive,
-            max_hash_inclusive: view.max_hash_inclusive,
-            ..Int32HashRange::default()
-        };
-        let split_hash_range = split_hash_range.map(range);
-        let split_parent_hash_range = split_parent_hash_range.map(range);
         let cursor = FollowerCursor::new_observer(
             &self.runtime,
             follower,
@@ -115,8 +103,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             Rc::clone(&self.wal),
             self.db()?,
             head.offset,
-            split_hash_range.as_ref(),
-            split_parent_hash_range.as_ref(),
+            split_hash_range,
+            split_parent_hash_range,
         );
         tracing::info!(
             namespace = self.namespace,
@@ -139,7 +127,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         Ok(())
     }
 
-    /// Detaches the observer `follower_name` of `target_shard`, as Go's
+    /// Detaches the observer `follower` of `target_shard` in `term`, as Go's
     /// `RemoveObserver`: its cursor closes. One not attached is left as it is.
     ///
     /// # Errors
@@ -147,21 +135,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// [`LeaderError::InvalidTerm`]: the term isn't the shard's.
     pub async fn remove_observer(
         &self,
-        request: &RemoveObserverRequestView<'_>,
-    ) -> Result<RemoveObserverResponse, LeaderError> {
+        term: i64,
+        follower: &str,
+        target_shard: i64,
+    ) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
-        let term = self.term();
-        if request.term != term {
-            return Err(LeaderError::InvalidTerm {
-                term: request.term,
-                current: term,
-            });
+        let current = self.term();
+        if term != current {
+            return Err(LeaderError::InvalidTerm { term, current });
         }
-        let follower = String::from_utf8_lossy(request.follower_name);
-        let observer_key = format!("{follower}:{}", request.target_shard);
+        let observer_key = format!("{follower}:{target_shard}");
         let observer = self.state.borrow_mut().observers.remove(&observer_key);
         let Some(observer) = observer else {
-            return Ok(RemoveObserverResponse::default());
+            return Ok(());
         };
         observer.close().await;
         tracing::info!(
@@ -171,6 +157,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             term,
             "Removed observer follower"
         );
-        Ok(RemoveObserverResponse::default())
+        Ok(())
     }
 }

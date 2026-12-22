@@ -15,7 +15,9 @@
 use buffa::{DecodeError, EnumValue};
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
-use oxia_proto::replication::{Feature, ServingStatus};
+use oxia_proto::replication::Feature;
+
+use crate::controller::term::Role;
 
 use crate::controller::statemachine::StateMachineError;
 use oxia_db::DbError;
@@ -81,8 +83,8 @@ pub enum FollowerError {
     /// `ErrInvalidStatus`.
     #[error("{}", ProtocolError::InvalidStatus)]
     InvalidStatus {
-        /// The status of the follower.
-        status: ServingStatus,
+        /// The role of the follower.
+        role: Role,
     },
     /// A new term pins features that this binary doesn't support, as Go's
     /// wrapped `ErrUnsupportedFeatures`.

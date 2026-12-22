@@ -24,9 +24,7 @@ use oxia_db::feature;
 use oxia_metrics::{Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest, LogEntryValue};
-use oxia_proto::replication::{
-    BecomeLeaderRequestView, LogEntry, NewTermRequestView, NewTermResponse, ServingStatus,
-};
+use oxia_proto::replication::LogEntry;
 use roble::Fs;
 
 use super::apply::{Applying, Proposals, apply_committed};
@@ -34,18 +32,19 @@ use super::error::LeaderError;
 use super::leader_controller::{
     LeaderController, Leading, NO_OP_VALUE, ORPHANED_EPHEMERALS_BATCH_SIZE,
 };
-use super::log::{entry_id, write_entry_value};
+use super::log::write_entry_value;
 use super::write::sync_proposals;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::{Sessions, read_sessions};
+use crate::controller::term::{FencedHead, Leadership, Role, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::TermOptions;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
-    /// Fences the shard in the term of `request`, as Go's `NewTerm`: it
-    /// records the term, with its options, stops leading the term before, and
-    /// returns the head of its log and the commit offset of its database, for
-    /// the election.
+    /// Fences the shard in `term`, as Go's `NewTerm`: it records the term,
+    /// with the options of `config`, if the call has one, stops leading the
+    /// term before, and returns the head of its log and the commit offset of
+    /// its database, for the election.
     ///
     /// # Errors
     ///
@@ -59,13 +58,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   or not.
     pub async fn new_term(
         &self,
-        request: &NewTermRequestView<'_>,
-    ) -> Result<NewTermResponse, LeaderError> {
+        term: i64,
+        config: Option<&TermConfig>,
+    ) -> Result<FencedHead, LeaderError> {
         let _role = self.role.write().await;
         if self.db.borrow().is_none() {
             return Err(LeaderError::Closed);
         }
-        let term = request.term;
         {
             let state = self.state.borrow();
             if term < state.term {
@@ -74,17 +73,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                     current: state.term,
                 });
             }
-            if term == state.term && state.status != ServingStatus::FENCED {
-                return Err(LeaderError::InvalidStatus {
-                    status: state.status,
-                });
+            if term == state.term && state.role != Role::Fenced {
+                return Err(LeaderError::InvalidStatus { role: state.role });
             }
         }
-        let options = request.options.as_option();
         let unsupported = feature::unsupported(
-            options
+            config
                 .into_iter()
-                .flat_map(|options| options.features.iter().copied()),
+                .flat_map(|config| config.features.iter().copied()),
         );
         if !unsupported.is_empty() {
             tracing::warn!(
@@ -100,7 +96,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             });
         }
 
-        let term_options = TermOptions::of_new_term(options);
+        let term_options = TermOptions::of_new_term(config);
         self.db()?
             .update_term(term, &term_options, self.now_millis())
             .await?;
@@ -111,7 +107,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             let mut state = self.state.borrow_mut();
             state.term = term;
             state.term_options = term_options;
-            state.status = ServingStatus::FENCED;
+            state.role = Role::Fenced;
             state.replication_factor = 0;
             // A leader of a new term doesn't keep the freeze of an aborted split
             state.frozen = false;
@@ -130,16 +126,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             commit_offset,
             "Leader successfully initialized in new term"
         );
-        Ok(NewTermResponse {
-            head_entry_id: head_entry_id.into(),
+        Ok(FencedHead {
+            head_entry_id,
             features_enabled: self.db()?.features().iter().map(EnumValue::from).collect(),
-            commit_offset: Some(commit_offset),
-            ..NewTermResponse::default()
+            commit_offset,
         })
     }
 
-    /// Leads the shard in its term, as Go's `BecomeLeader`: it attaches a
-    /// cursor to each follower of the request, after it truncates the
+    /// Leads the shard in the term of `leadership`, as Go's `BecomeLeader`:
+    /// it attaches a cursor to each of its followers, after it truncates the
     /// follower's log where it diverges from its own, commits the entries of
     /// its log, with an entry of its term if some aren't yet, applies to the
     /// database the ones it doesn't hold, and serves the shard from then on.
@@ -153,7 +148,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - [`LeaderError::FollowerAhead`]: a follower committed entries that the
     ///   leader doesn't have.
     /// - [`LeaderError::Rpc`]: the truncation of a follower failed.
-    /// - [`LeaderError::Tracker`]: the request has more followers than its
+    /// - [`LeaderError::Tracker`]: `leadership` has more followers than its
     ///   replication factor has room for.
     /// - [`LeaderError::MissingFeatures`]: the database enabled features that
     ///   the ensemble doesn't support.
@@ -166,7 +161,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// The shard stays fenced on a failure.
     pub async fn become_leader(
         &self,
-        request: &BecomeLeaderRequestView<'_>,
+        leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
     ) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
@@ -175,29 +170,27 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }
         {
             let state = self.state.borrow();
-            if state.status != ServingStatus::FENCED {
-                return Err(LeaderError::InvalidStatus {
-                    status: state.status,
-                });
+            if state.role != Role::Fenced {
+                return Err(LeaderError::InvalidStatus { role: state.role });
             }
-            if request.term != state.term {
+            if leadership.term != state.term {
                 return Err(LeaderError::InvalidTerm {
-                    term: request.term,
+                    term: leadership.term,
                     current: state.term,
                 });
             }
         }
-        if let Err(error) = self.lead(request, cancelled).await {
+        if let Err(error) = self.lead(leadership, cancelled).await {
             self.stop_leading().await;
             let mut state = self.state.borrow_mut();
-            state.status = ServingStatus::FENCED;
+            state.role = Role::Fenced;
             state.replication_factor = 0;
             return Err(error);
         }
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
-            term = request.term,
+            term = leadership.term,
             "Started leading the shard"
         );
         Ok(())
@@ -205,10 +198,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
     async fn lead(
         &self,
-        request: &BecomeLeaderRequestView<'_>,
+        leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
     ) -> Result<(), LeaderError> {
-        let term = request.term;
+        let term = leadership.term;
         let head = self.last_entry_id().await?;
         self.state.borrow_mut().leader_election_head_entry_id = head.clone();
         let db_commit_offset = self.db()?.read_commit_offset().await?;
@@ -216,7 +209,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         // holds the entries up to the snapshot: its entries continue after them
         let head_offset = head.offset.max(db_commit_offset);
         let tracker = Rc::new(QuorumAckTracker::new(
-            request.replication_factor,
+            leadership.replication_factor,
             head_offset,
             db_commit_offset,
         ));
@@ -236,10 +229,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             ),
         );
         let mut waiter = tracker.waiter();
-        for (follower, head_entry_id) in request.follower_maps.iter_unique() {
-            let commit_offset = request.follower_commit_offsets.get(follower).copied();
-            self.add_follower_cursor(&tracker, follower, entry_id(head_entry_id), commit_offset)
-                .await?;
+        for follower in &leadership.followers {
+            self.add_follower_cursor(
+                &tracker,
+                &follower.name,
+                follower.head_entry_id.clone(),
+                follower.commit_offset,
+            )
+            .await?;
         }
         let mut commit_offset = head.offset;
         if head_offset > db_commit_offset {
@@ -280,7 +277,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
         let missing = feature::missing(
             self.db()?.features().iter().map(EnumValue::from),
-            &request.features_supported,
+            &leadership.features_supported,
         );
         if !missing.is_empty() {
             tracing::warn!(
@@ -322,8 +319,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             .spawn(Rc::clone(&sessions).expiry_loop(Weak::clone(&self.this)));
         {
             let mut state = self.state.borrow_mut();
-            state.replication_factor = request.replication_factor;
-            state.status = ServingStatus::LEADER;
+            state.replication_factor = leadership.replication_factor;
+            state.role = Role::Leader;
             state.leading = Some(Leading {
                 tracker,
                 proposals,
@@ -336,7 +333,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         // The features are enabled ahead of every write of the term: its
         // entries are applied with the same features throughout
         let enabled = self.db()?.features();
-        let disabled: Vec<_> = request
+        let disabled: Vec<_> = leadership
             .features_supported
             .iter()
             .copied()

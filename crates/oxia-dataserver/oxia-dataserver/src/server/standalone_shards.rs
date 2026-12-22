@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_proto::replication::{KeySortingType, NewTermOptions};
+use oxia_dsdp::controller::term::TermConfig;
+use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
 use roble::FileFs;
 
@@ -41,12 +42,12 @@ pub(crate) type StandaloneShard = ShardDirector<FileFs, ReplicationRpcProvider>;
 impl Server {
     /// Starts a standalone server with `options`, as Go's `NewStandalone`: it
     /// serves no internal port and keeps no `MANIFEST`, and leads the shards of
-    /// `shards` itself, in the term of `term_options`, each on the core that
+    /// `shards` itself, in a term with `term_config`, each on the core that
     /// the table places it on, before any core serves its public port.
     pub(crate) fn try_new_standalone(
         mut options: Options,
         shards: StandaloneShards,
-        term_options: NewTermOptions,
+        term_config: TermConfig,
     ) -> Result<Server, StartError> {
         options.fill_defaults();
         options.validate()?;
@@ -54,14 +55,14 @@ impl Server {
         let cores = options.server.cores().get();
         let factories = (0..cores).map(|_| {
             let storage = storage.clone();
-            let options = term_options.clone();
+            let config = term_config.clone();
             Box::new(
                 move |runtime: &Runtime, _: &InstanceId, assignments: &Assignments| {
                     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
                     let director =
                         new_director(runtime, &FileFs, &storage, cores, &rpc, assignments);
                     let lead: Lead<StandaloneShard> = Box::new(move |shard| {
-                        Box::pin(crate::standalone::lead_shard(shard, options.clone()))
+                        Box::pin(crate::standalone::lead_shard(shard, config.clone()))
                     });
                     let close: CloseShared =
                         Box::new(move || Box::pin(async move { rpc.close().await }));

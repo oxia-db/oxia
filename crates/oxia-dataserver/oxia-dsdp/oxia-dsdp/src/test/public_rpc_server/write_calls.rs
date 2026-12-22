@@ -14,15 +14,14 @@
 
 use std::pin::pin;
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, PutRequest, Status as PbStatus, WriteRequest, WriteResponse,
 };
-use oxia_proto::replication::{FreezeShardRequest, FreezeShardRequestView};
 
-use super::fixtures::{Calls, SHARD, finish, lead, lead_with, message, settle, within, write_on};
+use super::fixtures::{Calls, finish, lead, lead_with, message, settle, within, write_on};
 use crate::controller::shards_director::tests::{simulate, simulate_once};
 use crate::public_rpc_server::serve;
 use crate::public_rpc_server::writes::MAX_WRITE_STREAM_PENDING_WRITES;
@@ -288,15 +287,7 @@ fn test_write_stream_ends_at_once_when_a_write_fails() {
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         settle(&led).await;
-        let freeze = FreezeShardRequest {
-            shard: SHARD,
-            term: 1,
-            frozen: true,
-            ..FreezeShardRequest::default()
-        };
-        let bytes = freeze.encode_to_vec();
-        let request = FreezeShardRequestView::decode_view(&bytes).unwrap();
-        leader.freeze(&request).await.unwrap();
+        leader.freeze(1, true).await.unwrap();
         write_on(&caller, &puts(vec![put("b", "v")])).await;
 
         let (responses, status) = finish(&caller).await;

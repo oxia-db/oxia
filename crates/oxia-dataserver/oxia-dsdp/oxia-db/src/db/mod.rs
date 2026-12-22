@@ -29,7 +29,7 @@ pub use self::callback::{NoOpCallback, UpdateCallback};
 pub(super) use self::db::{
     CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY, Scratch,
 };
-pub use self::db::{DELETE_RANGE_THRESHOLD, Db, INVALID_OFFSET};
+pub use self::db::{DELETE_RANGE_THRESHOLD, Db, INVALID_OFFSET, Stats};
 pub use self::error::{DbError, Rejection};
 pub use self::iter::{ListIter, ListPrefixIter, PrefixIter, RangeScanIter};
 pub use self::records::{decode_entry, decode_record, push_hex16, set_not_found};

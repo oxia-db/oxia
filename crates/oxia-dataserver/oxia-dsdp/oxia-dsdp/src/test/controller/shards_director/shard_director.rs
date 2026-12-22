@@ -15,9 +15,9 @@
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::follow::follower_controller::FollowerError;
 use crate::controller::lead::leader_controller::LeaderError;
+use crate::controller::term::{Leadership, Role, TermConfig};
 use oxia_db::kvstore;
 use oxia_error::ProtocolError;
-use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
 use oxia_wal as wal;
 use std::path::Path;
 use std::rc::Rc;
@@ -27,10 +27,7 @@ use bytes::Bytes;
 use http::HeaderMap;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
-use oxia_proto::replication::{
-    Append, BecomeLeaderRequest, BecomeLeaderRequestView, EntryId, KeySortingType, NewTermOptions,
-    NewTermRequest, NewTermRequestView, ServingStatus, TruncateRequest, TruncateRequestView,
-};
+use oxia_proto::replication::{Append, EntryId, TruncateRequest, TruncateRequestView};
 use roble::sim::SimFs;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
@@ -56,23 +53,13 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
         // A shard led here, with two entries
         let led = env.shard(1);
         let leader = led.get_or_create_leader(NAMESPACE, None).await.unwrap();
-        let request = NewTermRequest {
-            shard: 1,
-            term: 1,
-            ..NewTermRequest::default()
-        };
-        let bytes = request.encode_to_vec();
-        let view = NewTermRequestView::decode_view(&bytes).unwrap();
-        leader.new_term(&view).await.unwrap();
-        let request = BecomeLeaderRequest {
-            shard: 1,
+        leader.new_term(1, None).await.unwrap();
+        let leadership = Leadership {
             term: 1,
             replication_factor: 1,
-            ..BecomeLeaderRequest::default()
+            ..Leadership::default()
         };
-        let bytes = request.encode_to_vec();
-        let view = BecomeLeaderRequestView::decode_view(&bytes).unwrap();
-        leader.become_leader(&view, pending()).await.unwrap();
+        leader.become_leader(&leadership, pending()).await.unwrap();
         for key in ["a", "b"] {
             leader.write(puts(vec![put(key, "v")])).await.unwrap();
         }
@@ -97,14 +84,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
             .get_or_create_follower(NAMESPACE, 1, None)
             .await
             .unwrap();
-        let request = NewTermRequest {
-            shard: 2,
-            term: 1,
-            ..NewTermRequest::default()
-        };
-        let bytes = request.encode_to_vec();
-        let view = NewTermRequestView::decode_view(&bytes).unwrap();
-        follower.new_term(&view).await.unwrap();
+        follower.new_term(1, None).await.unwrap();
         assert_eq!(followed.commit_offset().unwrap(), INVALID_OFFSET);
         let checkpoint = followed.checkpoint().await.unwrap();
         checkpoint.snapshot.close().await.unwrap();
@@ -197,7 +177,7 @@ fn test_shards_director_delete_shard_leader() {
         let leader = sd.leader().unwrap();
         leader.write(puts(vec![put("k1", "hello")])).await.unwrap();
 
-        sd.delete_shard(&delete_request(1)).await.unwrap();
+        sd.delete_shard(NAMESPACE, 1).await.unwrap();
         let err = sd.leader().unwrap_err();
         assert_eq!(err, ProtocolError::ResourceUnavailable);
 
@@ -213,7 +193,7 @@ fn test_shards_director_get_or_create_follower() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
         let leader = sd.leader().unwrap();
-        assert_eq!(leader.status(), ServingStatus::LEADER);
+        assert_eq!(leader.role(), Role::Leader);
         assert_eq!(leader.term(), 2);
 
         // Should fail to get closed if the term is wrong
@@ -222,11 +202,11 @@ fn test_shards_director_get_or_create_follower() {
             .await
             .unwrap_err();
         assert!(matches!(err, DirectorError::InvalidTerm { .. }), "{err}");
-        assert_eq!(leader.status(), ServingStatus::LEADER);
+        assert_eq!(leader.role(), Role::Leader);
 
         // Will get closed if term is correct
         let follower = sd.get_or_create_follower(NAMESPACE, 2, None).await.unwrap();
-        assert_eq!(leader.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(leader.role(), Role::NotMember);
         let again = sd.get_or_create_follower(NAMESPACE, 2, None).await.unwrap();
         assert!(Rc::ptr_eq(&again, &follower));
         assert_eq!(sd.leader().unwrap_err(), ProtocolError::NodeIsNotLeader);
@@ -321,7 +301,7 @@ fn test_shards_director_delete_shard_leader_error() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
         let leader = sd.leader().unwrap();
-        let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
+        let err = sd.delete_shard(NAMESPACE, 1).await.unwrap_err();
         assert!(matches!(err, DirectorError::Leader(_)), "{err}");
 
         // The leader stays in place
@@ -340,15 +320,15 @@ fn test_shards_director_delete_shard_without_controller() {
         sd.close_controller().await;
 
         let sd = env.shard(1);
-        let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
+        let err = sd.delete_shard(NAMESPACE, 1).await.unwrap_err();
         assert!(matches!(err, DirectorError::Follower(_)), "{err}");
         assert!(matches!(
             sd.follower(),
             Err(DirectorError::ShardNotMember { .. })
         ));
 
-        sd.delete_shard(&delete_request(2)).await.unwrap();
-        sd.delete_shard(&delete_request(2)).await.unwrap();
+        sd.delete_shard(NAMESPACE, 2).await.unwrap();
+        sd.delete_shard(NAMESPACE, 2).await.unwrap();
     });
 }
 
@@ -366,10 +346,7 @@ fn test_shards_director_close_when_the_controller_fails_to_close() {
                 } else {
                     let sd = env.shard(1);
                     let follower = sd.get_or_create_follower(NAMESPACE, 1, None).await.unwrap();
-                    follower
-                        .new_term(&new_term_view(&new_term(1, 1)))
-                        .await
-                        .unwrap();
+                    follower.new_term(1, None).await.unwrap();
                     sd
                 };
                 let fs = env.fs.clone();
@@ -424,18 +401,15 @@ fn test_shards_director_delete_shard_follower_error() {
     simulate(async |env| {
         let sd = env.shard(1);
         let follower = sd.get_or_create_follower(NAMESPACE, 2, None).await.unwrap();
-        follower
-            .new_term(&new_term_view(&new_term(1, 2)))
-            .await
-            .unwrap();
-        let err = sd.delete_shard(&delete_request(1)).await.unwrap_err();
+        follower.new_term(2, None).await.unwrap();
+        let err = sd.delete_shard(NAMESPACE, 1).await.unwrap_err();
         assert!(matches!(err, DirectorError::Follower(_)), "{err}");
 
         // The follower stays in place
         assert!(Rc::ptr_eq(&sd.follower().unwrap(), &follower));
 
         // Of the right term
-        sd.delete_shard(&delete_request(2)).await.unwrap();
+        sd.delete_shard(NAMESPACE, 2).await.unwrap();
         assert!(matches!(sd.follower(), Err(DirectorError::Closed)));
     });
 }
@@ -452,16 +426,13 @@ fn test_shards_director_delete_shard_not_hosted() {
         sd.close_controller().await;
 
         let sd = env.shard(1);
-        sd.delete_shard(&delete_request(1)).await.unwrap();
+        sd.delete_shard(NAMESPACE, 1).await.unwrap();
         assert!(matches!(sd.follower(), Err(DirectorError::Closed)));
 
         // The shard starts over empty
         let sd = env.shard(1);
         let leader = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
-        let response = leader
-            .new_term(&new_term_view(&new_term(1, 2)))
-            .await
-            .unwrap();
+        let response = leader.new_term(2, None).await.unwrap();
         assert_eq!(response.head_entry_id.offset, INVALID_OFFSET);
         sd.close_controller().await;
     });
@@ -471,11 +442,7 @@ fn test_shards_director_delete_shard_not_hosted() {
 fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
     simulate(async |env| {
         let sd = env.shard(1);
-        let request = DeleteShardRequestView {
-            namespace: INVALID_NAMESPACE.as_bytes(),
-            ..delete_request(1)
-        };
-        sd.delete_shard(&request).await.unwrap_err();
+        sd.delete_shard(INVALID_NAMESPACE, 1).await.unwrap_err();
         sd.close_controller().await;
     });
 }
@@ -484,8 +451,8 @@ fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
 #[test]
 fn test_shards_director_get_or_create_leader_with_key_sorting() {
     for (key_sorting, expected) in [
-        (KeySortingType::NATURAL, ["a/b", "aa"]),
-        (KeySortingType::HIERARCHICAL, ["aa", "a/b"]),
+        (Encoder::Natural, ["a/b", "aa"]),
+        (Encoder::Hierarchical, ["aa", "a/b"]),
     ] {
         simulate_once(async |env| {
             let sd = lead(&env, 1, 1, Some(key_sorting)).await;
@@ -558,36 +525,11 @@ fn test_director_error_status() {
 
 const INVALID_NAMESPACE: &str = "../invalid";
 
-fn new_term(shard: i64, term: i64) -> Vec<u8> {
-    NewTermRequest {
-        shard,
-        term,
-        ..NewTermRequest::default()
-    }
-    .encode_to_vec()
-}
-
-fn new_term_view(bytes: &[u8]) -> NewTermRequestView<'_> {
-    NewTermRequestView::decode_view(bytes).unwrap()
-}
-
-fn delete_request(term: i64) -> DeleteShardRequestView<'static> {
-    DeleteShardRequestView {
-        namespace: NAMESPACE.as_bytes(),
-        shard: 1,
-        term,
-        ..DeleteShardRequestView::default()
-    }
-}
-
 /// The director of `shard`, whose leader leads `term` alone, with the store
 /// of `key_sorting`.
 async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
     let follower = sd.get_or_create_follower(NAMESPACE, 1, None).await.unwrap();
-    follower
-        .new_term(&new_term_view(&new_term(1, 1)))
-        .await
-        .unwrap();
+    follower.new_term(1, None).await.unwrap();
     let truncate = TruncateRequest {
         shard: 1,
         term: 1,
@@ -633,35 +575,24 @@ async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
     follower
 }
 
-async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<KeySortingType>) -> Rc<Sd> {
+async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<Encoder>) -> Rc<Sd> {
     let sd = env.shard(shard);
-    let options = NewTermOptions {
-        key_sorting: key_sorting.unwrap_or_default().into(),
-        enable_notifications: true,
-        ..NewTermOptions::default()
+    let config = TermConfig {
+        key_sorting,
+        notifications_enabled: true,
+        ..TermConfig::default()
     };
-    let request = NewTermRequest {
-        shard,
-        term,
-        options: options.into(),
-        ..NewTermRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    let view = NewTermRequestView::decode_view(&bytes).unwrap();
     let leader = sd
-        .get_or_create_leader(NAMESPACE, view.options.as_option())
+        .get_or_create_leader(NAMESPACE, config.key_sorting)
         .await
         .unwrap();
-    leader.new_term(&view).await.unwrap();
-    let request = BecomeLeaderRequest {
-        shard,
+    leader.new_term(term, Some(&config)).await.unwrap();
+    let leadership = Leadership {
         term,
         replication_factor: 1,
-        ..BecomeLeaderRequest::default()
+        ..Leadership::default()
     };
-    let bytes = request.encode_to_vec();
-    let view = BecomeLeaderRequestView::decode_view(&bytes).unwrap();
-    leader.become_leader(&view, pending()).await.unwrap();
+    leader.become_leader(&leadership, pending()).await.unwrap();
     sd
 }
 

@@ -19,12 +19,12 @@ use std::future::poll_fn;
 use std::pin::pin;
 use std::task::Poll;
 
+use crate::controller::term::Role;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, GetSequenceUpdatesRequestView, ListRequestView, NotificationBatch,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView,
 };
-use oxia_proto::replication::ServingStatus;
 use roble::Fs;
 use tokio::sync::Notify;
 
@@ -93,7 +93,7 @@ impl Drop for ReadGuard<'_> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     fn start_read(&self) -> Result<ReadGuard<'_>, LeaderError> {
-        if self.state.borrow().status != ServingStatus::LEADER {
+        if self.state.borrow().role != Role::Leader {
             return Err(LeaderError::NotLeader);
         }
         self.reads.count.set(self.reads.count.get() + 1);
@@ -246,7 +246,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         let _role = self.role.read().await;
         let term = {
             let state = self.state.borrow();
-            if state.status != ServingStatus::LEADER {
+            if state.role != Role::Leader {
                 return Err(LeaderError::NotLeader);
             }
             state.term

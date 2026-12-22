@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::controller::lead::leader_controller::LeaderError;
+use crate::controller::term::Role;
 use oxia_proto::replication::Feature;
 use std::rc::Rc;
 use std::time::Duration;
@@ -24,7 +25,6 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, CreateSessionRequestView, DeleteRequest, Status, WriteRequest,
 };
-use oxia_proto::replication::{DeleteShardRequest, DeleteShardRequestView, ServingStatus};
 
 use crate::controller::lead::leader_controller::tests::{
     Lc, become_leader, capture_logs as leader_capture_logs, new_term, simulate as leader_simulate,
@@ -172,15 +172,7 @@ fn test_session_manager_stop_during_expiry_proposal() {
                 }
                 "close" => lc.close().await.unwrap(),
                 _ => {
-                    let request = DeleteShardRequest {
-                        shard: 1,
-                        term: 1,
-                        ..DeleteShardRequest::default()
-                    };
-                    let bytes = request.encode_to_vec();
-                    lc.delete_shard(&DeleteShardRequestView::decode_view(&bytes).unwrap())
-                        .await
-                        .unwrap();
+                    lc.delete_shard(1).await.unwrap();
                 }
             }
             assert!(sessions.is_stopped(), "{stop}");
@@ -438,7 +430,7 @@ fn test_session_manager_initialize_fails_when_reads_fail() {
                     Ok(()) => lc.keep_alive(id).await.unwrap(),
                     Err(err) => {
                         assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                        assert_eq!(lc.status(), ServingStatus::FENCED, "{n}");
+                        assert_eq!(lc.role(), Role::Fenced, "{n}");
                         failures += 1;
                     }
                 }

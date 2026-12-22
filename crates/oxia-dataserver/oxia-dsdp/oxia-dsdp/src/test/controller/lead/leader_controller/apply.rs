@@ -14,9 +14,9 @@
 
 //! The tests of the apply of the committed entries, and its retries.
 
+use crate::controller::term::Leadership;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
-use oxia_proto::replication::BecomeLeaderRequest;
 use std::time::Duration;
 
 use crate::controller::lead::session_manager::tests::create_session;
@@ -198,7 +198,7 @@ fn test_leader_controller_retries_failed_apply() {
         become_leader(&lc, 1, 1, &checksum).await.unwrap();
         let lc = env.reopen_cold(lc).await;
         new_term_with_features(&lc, 2, &checksum).await;
-        let request = BecomeLeaderRequest {
+        let request = Leadership {
             features_supported: checksum.iter().map(|f| (*f).into()).collect(),
             ..become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)])
         };

@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::controller::term::TermConfig;
 use buffa::Message;
 use bytes::Bytes;
-use oxia_proto::replication::{NewTermOptions, NewTermRequest};
 
 use std::rc::Rc;
 
 use oxia_error::Code;
-use oxia_proto::replication::{KeySortingType, ServingStatus};
 
 use super::super::error::FollowerError;
 use super::fixtures::*;
+use crate::controller::term::Role;
 use oxia_db::INVALID_TERM;
 use oxia_stream::stream::ToCaller;
 use oxia_wal::INVALID_OFFSET;
@@ -37,14 +37,14 @@ fn test_follower_handle_snapshot() {
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
         stream.end().await.unwrap();
 
         let chunks = env.snapshot_chunks(1).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
 
         let status = get_status(&fc).unwrap();
-        assert_eq!(status.status.as_known(), Some(ServingStatus::FOLLOWER));
+        assert_eq!(status.role, Role::Follower);
         assert_eq!(status.term, 1);
         assert_eq!(status.head_offset, 99);
         assert_eq!(status.commit_offset, 99);
@@ -60,7 +60,7 @@ fn test_follower_handle_snapshot() {
 
         let fc = env.open().await;
         let status = get_status(&fc).unwrap();
-        assert_eq!(status.status.as_known(), Some(ServingStatus::FENCED));
+        assert_eq!(status.role, Role::Fenced);
         assert_eq!(status.term, 1);
         assert_eq!(status.head_offset, 99);
         assert_eq!(status.commit_offset, 99);
@@ -72,12 +72,12 @@ fn test_follower_handle_snapshot() {
 fn test_follower_snapshot_recovery_from_not_member() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(fc.role(), Role::NotMember);
         assert_eq!(fc.term(), INVALID_TERM);
 
         let chunks = env.snapshot_chunks(5).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
         assert_eq!(fc.term(), 5);
         assert_eq!(fc.commit_offset(), 99);
         for i in 0..100 {
@@ -146,7 +146,7 @@ fn test_follower_handle_snapshot_with_wrong_term() {
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
         stream.end().await.unwrap();
 
         let chunks = env.snapshot_chunks(2).await;
@@ -164,18 +164,13 @@ fn test_follower_handle_snapshot_with_wrong_term() {
         );
         assert_eq!(status.code(), Code::FailedPrecondition);
 
-        let request = NewTermRequest {
-            term: 5,
-            options: NewTermOptions {
-                enable_notifications: true,
-                key_sorting: KeySortingType::UNKNOWN.into(),
-                ..NewTermOptions::default()
-            }
-            .into(),
-            ..NewTermRequest::default()
+        let config = TermConfig {
+            notifications_enabled: true,
+            key_sorting: None,
+            ..TermConfig::default()
         };
-        new_term_with(&fc, &request).await.unwrap();
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        new_term_with(&fc, 5, &config).await.unwrap();
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 5);
         fc.close().await.unwrap();
     });
@@ -189,7 +184,7 @@ fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
         let (result, status) = env.install_snapshot_with_status(&fc, &[]).await;
         result.unwrap();
         assert_eq!(status.code(), Code::Ok);
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 1);
         fc.close().await.unwrap();
     });
@@ -213,7 +208,7 @@ fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
         assert!(
             matches!(caller.next().await, ToCaller::Close(status) if status.code() == Code::Internal)
         );
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         fc.close().await.unwrap();
     });
 }
@@ -241,7 +236,7 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
                     env.fs.stop_failing();
                     if result.is_err() {
                         env.install_snapshot(&fc, &chunks).await.unwrap();
-                        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+                        assert_eq!(fc.role(), Role::Follower);
                         assert_eq!(fc.commit_offset(), 99);
                         assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
                         assert_eq!(read_value(&fc, "a").await, None);
@@ -310,7 +305,7 @@ fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails() {
             ),
             "{err}"
         );
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         fc.close().await.unwrap();
     });
 }

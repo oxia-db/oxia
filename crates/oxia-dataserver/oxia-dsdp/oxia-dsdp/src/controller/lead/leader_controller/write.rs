@@ -19,7 +19,7 @@ use std::rc::Rc;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use oxia_proto::proto::{ControlRequest, LogEntryValue, RecordChecksumRequest};
-use oxia_proto::replication::{LogEntry, ServingStatus};
+use oxia_proto::replication::LogEntry;
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -29,6 +29,7 @@ use super::leader_controller::LeaderController;
 use super::log::write_entry_value;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
+use crate::controller::term::Role;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_wal::Wal;
 
@@ -171,7 +172,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             let leading = state
                 .leading
                 .as_ref()
-                .filter(|_| state.status == ServingStatus::LEADER)
+                .filter(|_| state.role == Role::Leader)
                 .ok_or(LeaderError::NotLeader)?;
             if state.frozen {
                 // The clients route their writes again, to the split children

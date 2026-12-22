@@ -17,22 +17,21 @@ use std::rc::Rc;
 use buffa::EnumValue;
 use oxia_db::feature;
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::replication::{
-    EntryId, NewTermOptionsView, NewTermRequestView, NewTermResponse, ServingStatus,
-    TruncateRequestView, TruncateResponse,
-};
+use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
 use roble::Fs;
 
-use super::database::{close_db, encoder_of, init_database};
+use super::database::{close_db, init_database};
 use super::error::{FollowerError, unavailable};
 use super::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::log_state;
+use crate::controller::term::{FencedHead, Role, TermConfig};
 use oxia_db::{INVALID_TERM, TermOptions};
 
 impl<F: Fs + 'static> FollowerController<F> {
-    /// Fences the follower in the term of `request`, as Go's `NewTerm`: it
-    /// ends the replication stream, records the term, with its options, and
-    /// returns the head of its log and its commit offset, for the election.
+    /// Fences the follower in `new_term`, as Go's `NewTerm`: it ends the
+    /// replication stream, records the term, with the options of `config`, if
+    /// the call has one, and returns the head of its log and its commit
+    /// offset, for the election.
     /// The commit offset is the highest that the leader advertised, which the
     /// follower applies, or that of its database.
     ///
@@ -48,13 +47,12 @@ impl<F: Fs + 'static> FollowerController<F> {
     ///   failed.
     pub async fn new_term(
         &self,
-        req: &NewTermRequestView<'_>,
-    ) -> Result<NewTermResponse, FollowerError> {
+        new_term: i64,
+        config: Option<&TermConfig>,
+    ) -> Result<FencedHead, FollowerError> {
         if self.closed.get() {
             return Err(FollowerError::Closed);
         }
-        let new_term = req.term;
-        let new_term_options = req.options.as_option();
         if new_term < self.term.get() {
             tracing::warn!(
                 namespace = self.namespace,
@@ -80,9 +78,9 @@ impl<F: Fs + 'static> FollowerController<F> {
         }
 
         let unsupported = feature::unsupported(
-            new_term_options
+            config
                 .into_iter()
-                .flat_map(|options| options.features.iter().copied()),
+                .flat_map(|config| config.features.iter().copied()),
         );
         if !unsupported.is_empty() {
             tracing::error!(
@@ -110,22 +108,22 @@ impl<F: Fs + 'static> FollowerController<F> {
         // database with it: a database created without a term, e.g. for a
         // stream of the leader that reached the node first, sorts
         // hierarchically
-        let key_sorting = new_term_options.and_then(|options| encoder_of(options.key_sorting));
+        let key_sorting = config.and_then(|config| config.key_sorting);
         let encoder = self.db()?.encoder();
         if key_sorting.is_some_and(|wanted| wanted != encoder) {
-            self.convert_database(new_term_options)
+            self.convert_database(config)
                 .await
                 .map_err(|e| unavailable("database conversion failed", e))?;
         }
 
         let db = self.db()?;
-        let db_option = TermOptions::of_new_term(new_term_options);
+        let db_option = TermOptions::of_new_term(config);
         db.enable_notifications(db_option.notifications_enabled);
         db.update_term(new_term, &db_option, self.now_millis())
             .await
             .map_err(|e| unavailable("persistent term failed", e))?;
         self.term.set(new_term);
-        self.status.set(ServingStatus::FENCED);
+        self.role.set(Role::Fenced);
 
         self.wal
             .sync()
@@ -156,21 +154,17 @@ impl<F: Fs + 'static> FollowerController<F> {
             commit_offset,
             "Follower successfully initialized in new term"
         );
-        Ok(NewTermResponse {
-            head_entry_id: head_entry_id.into(),
+        Ok(FencedHead {
+            head_entry_id,
             features_enabled: db.features().iter().map(EnumValue::from).collect(),
-            commit_offset: Some(commit_offset),
-            ..NewTermResponse::default()
+            commit_offset,
         })
     }
 
     /// Opens the database again with the key sorting of a new term, which
     /// converts it. If it can't, it opens the database as it is, for the next
     /// new term to convert. Must be called while holding the lock.
-    async fn convert_database(
-        &self,
-        new_term_options: Option<&NewTermOptionsView<'_>>,
-    ) -> Result<(), FollowerError> {
+    async fn convert_database(&self, config: Option<&TermConfig>) -> Result<(), FollowerError> {
         // The follower keeps its commit offset: flush the entries it applied,
         // which a close that fails could lose
         self.db()?.flush().await?;
@@ -179,13 +173,8 @@ impl<F: Fs + 'static> FollowerController<F> {
         let old_db = self.db.borrow_mut().take();
         let converted = async {
             close_db(old_db).await?;
-            let (_, _, db) = init_database(
-                &self.kv_factory,
-                &self.namespace,
-                self.shard,
-                new_term_options,
-            )
-            .await?;
+            let (_, _, db) =
+                init_database(&self.kv_factory, &self.namespace, self.shard, config).await?;
             *self.db.borrow_mut() = Some(Rc::new(db));
             Ok::<_, FollowerError>(())
         }
@@ -268,9 +257,9 @@ impl<F: Fs + 'static> FollowerController<F> {
         if self.log_synchronizer_is_valid() {
             return Err(FollowerError::Replicating);
         }
-        if self.status.get() != ServingStatus::FENCED {
+        if self.role.get() != Role::Fenced {
             return Err(FollowerError::InvalidStatus {
-                status: self.status.get(),
+                role: self.role.get(),
             });
         }
         if req.term != self.term.get() {
@@ -287,7 +276,7 @@ impl<F: Fs + 'static> FollowerController<F> {
                 commit_offset,
             });
         }
-        self.status.set(ServingStatus::FOLLOWER);
+        self.role.set(Role::Follower);
         let head_offset = self.wal.truncate(head_offset).await.map_err(|e| {
             let context = format!(
                 "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {}",

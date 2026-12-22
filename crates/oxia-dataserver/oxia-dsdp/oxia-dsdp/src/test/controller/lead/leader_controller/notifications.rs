@@ -14,18 +14,18 @@
 
 //! The tests of the notifications and the sequence updates.
 
+use crate::controller::term::TermConfig;
 use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetSequenceUpdatesRequestView, NotificationType, PutRequest,
 };
-use oxia_proto::replication::{NewTermOptions, NewTermRequest};
 use std::time::Duration;
 
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, SHARD, simulate};
-use super::requests::{become_leader, new_term, new_term_with, read_all, write};
+use super::requests::{become_leader, new_term, read_all, write};
 use crate::controller::lead::leader_controller::error::LeaderError;
 use oxia_db::DbError;
 use oxia_error::Code;
@@ -268,13 +268,8 @@ fn test_leader_controller_notifications_when_not_ready() {
 fn test_leader_controller_notifications_disabled() {
     simulate(async |env| {
         let lc = env.open().await;
-        let request = NewTermRequest {
-            shard: SHARD,
-            term: 1,
-            options: NewTermOptions::default().into(),
-            ..NewTermRequest::default()
-        };
-        new_term_with(&lc, &request).await.unwrap();
+        let config = TermConfig::default();
+        lc.new_term(1, Some(&config)).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));
         let err = subscription.join(&env).await.unwrap_err();

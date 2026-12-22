@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use crate::controller::lead::leader_controller::LeaderError;
+use crate::controller::term::Role;
 use oxia_proto::replication::Feature;
-use oxia_proto::replication::ServingStatus;
 use tokio::sync::oneshot;
 
 use std::cell::Cell;
@@ -155,7 +155,7 @@ fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() 
         env.runtime
             .sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
             .await;
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         assert_eq!(lc.term(), 3);
         assert!(lc.db().unwrap().deferred_split_filter().is_some());
         assert_eq!(

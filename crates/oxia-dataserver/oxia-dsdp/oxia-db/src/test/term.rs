@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
-use oxia_proto::replication::NewTermOptions;
 use oxia_rt::Runtime;
 
 use super::*;
@@ -107,14 +106,12 @@ fn test_db_update_term_records() {
 fn test_db_update_term_pinned_features() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let request = NewTermOptions {
-            enable_notifications: true,
+        let config = TermConfig {
+            notifications_enabled: true,
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
-            ..Default::default()
+            ..TermConfig::default()
         };
-        let bytes = request.encode_to_vec();
-        let view = NewTermOptionsView::decode_view(&bytes).unwrap();
-        db.update_term(4, &TermOptions::of_new_term(Some(&view)), 0)
+        db.update_term(4, &TermOptions::of_new_term(Some(&config)), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -265,24 +262,21 @@ fn test_db_read_term_fails_on_corrupted_records() {
     }
 }
 
-/// The options of a new term are those of its request, as Go's `ToDbOption`
-/// takes them: without a request, the notifications are enabled; the features
+/// The options of a new term are those of its call, as Go's `ToDbOption`
+/// takes them: without a configuration, the notifications are enabled; the features
 /// are sorted by number, with their duplicates; and the key sorting is left
 /// out. A run of Go gave the options of the request. Not in the Go tests.
 #[test]
 fn test_term_options_of_new_term() {
     assert_eq!(TermOptions::of_new_term(None), options(true, 0, &[]));
 
-    let request = NewTermOptions {
-        enable_notifications: false,
-        key_sorting: KeySortingType::NATURAL.into(),
+    let config = TermConfig {
+        notifications_enabled: false,
+        key_sorting: Some(Encoder::Natural),
         features: [5, 1, 3, 1, 999].map(EnumValue::from).to_vec(),
-        ..Default::default()
     };
-    let bytes = request.encode_to_vec();
-    let view = NewTermOptionsView::decode_view(&bytes).unwrap();
     let expected = options(false, 0, &[1, 1, 3, 5, 999]);
-    assert_eq!(TermOptions::of_new_term(Some(&view)), expected);
+    assert_eq!(TermOptions::of_new_term(Some(&config)), expected);
 }
 
 /// The options read from the JSON of every release: those before 0.15 wrote
@@ -357,7 +351,7 @@ fn test_term_options_from_json() {
 fn options(notifications_enabled: bool, key_sorting: i32, features: &[i32]) -> TermOptions {
     TermOptions {
         notifications_enabled,
-        key_sorting: key_sorting.into(),
+        key_sorting,
         features: features.iter().map(|&n| n.into()).collect(),
     }
 }

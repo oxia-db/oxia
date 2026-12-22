@@ -26,7 +26,7 @@ use oxia_metrics::{
     KeyValue, LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram,
     new_sync_gauge,
 };
-use oxia_proto::replication::{EntryId, Feature, ServingStatus};
+use oxia_proto::replication::{EntryId, Feature};
 use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
@@ -38,6 +38,7 @@ use super::read::Reads;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
+use crate::controller::term::Role;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 use oxia_wal::{self as wal, Wal};
@@ -143,7 +144,7 @@ impl Metrics {
 }
 #[derive(Debug)]
 pub(super) struct State {
-    pub(super) status: ServingStatus,
+    pub(super) role: Role,
     pub(super) term: i64,
     pub(super) term_options: TermOptions,
     pub(super) replication_factor: u32,
@@ -215,10 +216,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             )
             .await?;
         db.enable_notifications(term_options.notifications_enabled);
-        let status = if term == INVALID_TERM {
-            ServingStatus::NOT_MEMBER
+        let role = if term == INVALID_TERM {
+            Role::NotMember
         } else {
-            ServingStatus::FENCED
+            Role::Fenced
         };
         tracing::info!(namespace, shard, term, "Created leader controller");
         Ok(Rc::new_cyclic(|this| LeaderController {
@@ -235,7 +236,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             proposing: Mutex::new(()),
             reads: Reads::default(),
             state: RefCell::new(State {
-                status,
+                role,
                 term,
                 term_options,
                 replication_factor: 0,
@@ -249,9 +250,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }))
     }
 
-    /// The status of the shard.
-    pub fn status(&self) -> ServingStatus {
-        self.state.borrow().status
+    /// The role of the shard in its term.
+    pub fn role(&self) -> Role {
+        self.state.borrow().role
     }
 
     /// The term of the shard, or [`INVALID_TERM`] before the first one.

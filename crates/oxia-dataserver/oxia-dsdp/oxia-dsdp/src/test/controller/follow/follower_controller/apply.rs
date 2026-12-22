@@ -20,7 +20,6 @@ use oxia_proto::replication::Append;
 use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
-use oxia_proto::replication::ServingStatus;
 
 use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
@@ -28,6 +27,7 @@ use super::fixtures::*;
 use crate::controller::follow::appended_entries::MAX_APPENDED_ENTRIES;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::tests::write_entry;
+use crate::controller::term::Role;
 use oxia_db::tests::{delete_range, list, put, puts};
 use oxia_db::{Db, INVALID_TERM};
 use oxia_wal::{self as wal, INVALID_OFFSET};
@@ -36,43 +36,43 @@ use oxia_wal::{self as wal, INVALID_OFFSET};
 fn test_follower() {
     simulate(async |env| {
         let fc = env.open().await;
-        assert_eq!(fc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(fc.role(), Role::NotMember);
 
         let fence_res = new_term(&fc, 1).await.unwrap();
         assert_eq!(head(&fence_res), (INVALID_TERM, INVALID_OFFSET));
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 1);
 
         let truncate_resp = truncate(&fc, 1, 1, 0).await.unwrap();
         assert_eq!(truncate_resp.head_entry_id.term, 1);
         assert_eq!(truncate_resp.head_entry_id.offset, INVALID_OFFSET);
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
 
         let stream = env.append_entries(&fc, 1);
         stream
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], INVALID_OFFSET))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
         stream
             .add_request(add_request(1, 1, &[("a", "4"), ("b", "5")], INVALID_OFFSET))
             .await;
         assert_eq!(stream.get_response().await, 1);
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
         assert_eq!(fc.term(), 1);
 
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
 
         let fc = env.open().await;
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 1);
         new_term(&fc, 2).await.unwrap();
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 2);
         let truncate_resp = truncate(&fc, 2, 1, 0).await.unwrap();
         assert_eq!(truncate_resp.head_entry_id.term, 2);
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
 
         let stream = env.append_entries(&fc, 2);
         for offset in 0..3 {
@@ -85,7 +85,7 @@ fn test_follower() {
                 ))
                 .await;
             assert_eq!(stream.get_response().await, offset);
-            assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+            assert_eq!(fc.role(), Role::Follower);
             assert_eq!(fc.term(), 2);
         }
 
@@ -103,7 +103,7 @@ fn test_reading_up_to_commit_offset() {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         truncate(&fc, 1, 0, INVALID_OFFSET).await.unwrap();
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
 
         let stream = env.append_entries(&fc, 1);
         stream
@@ -150,7 +150,7 @@ fn test_follower_commit_offset_last_entry() {
             .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], 0))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
         env.eventually(|| fc.commit_offset() == 0).await;
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("0"));
         assert_eq!(read_value(&fc, "b").await.as_deref(), Some("1"));
@@ -186,7 +186,7 @@ fn test_follower_controller_new_term_wakes_the_state_applier() {
             assert_eq!(fc.commit_offset(), INVALID_OFFSET);
 
             let res = new_term(&fc, 2).await.unwrap();
-            assert_eq!(res.commit_offset, Some(1));
+            assert_eq!(res.commit_offset, 1);
             env.eventually(|| fc.commit_offset() == 1).await;
             assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
             fc.close().await.unwrap();

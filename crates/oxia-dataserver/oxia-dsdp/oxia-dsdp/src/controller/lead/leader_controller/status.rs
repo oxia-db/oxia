@@ -14,20 +14,19 @@
 
 //! The freeze of the shard and its status.
 
-use oxia_proto::replication::{
-    FreezeShardRequestView, FreezeShardResponse, GetStatusResponse, ServingStatus, TermFeatures,
-};
 use roble::Fs;
 
 use super::error::LeaderError;
 use super::leader_controller::LeaderController;
+use crate::controller::term::{Role, ShardStatus};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
-    /// Sets the write-freeze of the shard, as Go's `Freeze`. A frozen leader
-    /// refuses the new proposals, with [`LeaderError::NotLeader`] so that the
-    /// clients route their writes again, without fencing itself: the cursors
+    /// Sets the write-freeze of the shard in `term` to `frozen`, as Go's
+    /// `Freeze`. A frozen leader refuses the new proposals, with
+    /// [`LeaderError::NotLeader`] so that the clients route their writes
+    /// again, without fencing itself: the cursors
     /// of its followers and observers keep streaming its log, while its head
     /// stops advancing. A split freezes its parent so that the children reach
     /// its last entry before it is fenced. A new term clears it.
@@ -42,32 +41,27 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's.
     /// - [`LeaderError::InvalidStatus`]: the shard doesn't lead.
     /// - Those of the sync of the log.
-    pub async fn freeze(
-        &self,
-        request: &FreezeShardRequestView<'_>,
-    ) -> Result<FreezeShardResponse, LeaderError> {
+    pub async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, LeaderError> {
         let _role = self.role.write().await;
         if self.db.borrow().is_none() {
             return Err(LeaderError::Closed);
         }
         {
             let mut state = self.state.borrow_mut();
-            if request.term != state.term {
+            if term != state.term {
                 return Err(LeaderError::InvalidTerm {
-                    term: request.term,
+                    term,
                     current: state.term,
                 });
             }
-            if state.status != ServingStatus::LEADER {
-                return Err(LeaderError::InvalidStatus {
-                    status: state.status,
-                });
+            if state.role != Role::Leader {
+                return Err(LeaderError::InvalidStatus { role: state.role });
             }
-            state.frozen = request.frozen;
+            state.frozen = frozen;
         }
         // The writes accepted before the freeze are in the log, but the head
         // offset covers them only once they are synced
-        if request.frozen {
+        if frozen {
             self.sync().await?;
         }
         let head_offset = self
@@ -79,23 +73,20 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
-            frozen = request.frozen,
-            term = request.term,
+            frozen,
+            term,
             head_offset,
             "Set shard write-freeze"
         );
-        Ok(FreezeShardResponse {
-            head_offset,
-            ..FreezeShardResponse::default()
-        })
+        Ok(head_offset)
     }
 
     /// The status of the shard, as Go's `GetStatus`, with the statistics of
     /// its database while it has one.
-    pub async fn get_status(&self) -> GetStatusResponse {
+    pub async fn get_status(&self) -> ShardStatus {
         let _role = self.role.read().await;
         let db = self.db.borrow().clone();
-        let shard_stats = match db {
+        let stats = match db {
             Some(db) => Some(db.stats().await),
             None => None,
         };
@@ -110,18 +101,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                         leading.tracker.commit_offset(),
                     )
                 });
-        GetStatusResponse {
+        ShardStatus {
             term: state.term,
-            status: state.status.into(),
+            role: state.role,
             head_offset,
             commit_offset,
-            shard_stats: shard_stats.into(),
-            term_features: TermFeatures {
-                features: state.term_options.features.clone(),
-                ..TermFeatures::default()
-            }
-            .into(),
-            ..GetStatusResponse::default()
+            stats,
+            term_features: Some(state.term_options.features.clone()),
         }
     }
 }

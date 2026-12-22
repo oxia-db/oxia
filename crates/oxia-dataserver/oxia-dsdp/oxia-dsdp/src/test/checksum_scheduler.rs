@@ -17,11 +17,6 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 
-use buffa::{Message, MessageView};
-use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderRequestView, NewTermOptions, NewTermRequest,
-    NewTermRequestView,
-};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use std::future::pending;
@@ -30,6 +25,7 @@ use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shards_director::ShardDirector;
 use crate::controller::shards_director::tests::{Leaders, NoTable};
+use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_wal as wal;
@@ -161,36 +157,18 @@ async fn lead(shards: &Rc<Shards>, shard: i64, features: &[Feature]) -> Rc<Leade
         .await
         .unwrap();
     let features: Vec<_> = features.iter().map(|f| (*f).into()).collect();
-    let new_term = NewTermRequest {
-        shard,
-        term: 1,
-        options: NewTermOptions {
-            features: features.clone(),
-            ..NewTermOptions::default()
-        }
-        .into(),
-        ..NewTermRequest::default()
-    }
-    .encode_to_vec();
-    leader
-        .new_term(&NewTermRequestView::decode_view(&new_term).unwrap())
-        .await
-        .unwrap();
-    let become_leader = BecomeLeaderRequest {
-        shard,
+    let config = TermConfig {
+        features: features.clone(),
+        ..TermConfig::default()
+    };
+    leader.new_term(1, Some(&config)).await.unwrap();
+    let leadership = Leadership {
         term: 1,
         replication_factor: 1,
         features_supported: features,
-        ..BecomeLeaderRequest::default()
-    }
-    .encode_to_vec();
-    leader
-        .become_leader(
-            &BecomeLeaderRequestView::decode_view(&become_leader).unwrap(),
-            pending(),
-        )
-        .await
-        .unwrap();
+        ..Leadership::default()
+    };
+    leader.become_leader(&leadership, pending()).await.unwrap();
     leader
 }
 
