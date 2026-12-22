@@ -185,7 +185,7 @@ pub fn feature_enable(features: &[Feature]) -> ControlRequest {
 }
 
 /// Reads what `request` asks for.
-pub async fn get(db: &Db<SimFs>, request: &GetRequest) -> Result<GetResponse, DbError> {
+pub async fn get<F: Fs>(db: &Db<F>, request: &GetRequest) -> Result<GetResponse, DbError> {
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
     let mut response = GetResponse::default();
@@ -220,7 +220,7 @@ pub async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
 }
 
 /// The keys that `request` lists, as text.
-pub async fn list(db: &Db<SimFs>, request: &ListRequest) -> Vec<String> {
+pub async fn list<F: Fs>(db: &Db<F>, request: &ListRequest) -> Vec<String> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
     let mut it = db.list(&view).await.unwrap();
@@ -486,7 +486,7 @@ pub fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
 
 /// The notification batch that the write at `offset` recorded, if it is
 /// stored, as Go's `readNotificationBatch`.
-pub async fn notification_batch(db: &Db<SimFs>, offset: i64) -> Option<NotificationBatch> {
+pub async fn notification_batch<F: Fs>(db: &Db<F>, offset: i64) -> Option<NotificationBatch> {
     let mut buf = GetBuf::new();
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     let key = batch_key(offset);
@@ -535,8 +535,8 @@ pub async fn first_notification(db: &Db<SimFs>) -> i64 {
 /// Reads the next batches of `reader` as Go's `ReadNextNotifications` does,
 /// and decodes them as the clients get them, as Go's `readNotifications`, or
 /// returns `None` where that read waits, rather than wait.
-pub async fn read_notifications(
-    db: &Db<SimFs>,
+pub async fn read_notifications<F: Fs>(
+    db: &Db<F>,
     reader: &mut NotificationsReader,
 ) -> Result<Option<Vec<NotificationBatch>>, DbError> {
     let mut batches = NotificationBatches::default();

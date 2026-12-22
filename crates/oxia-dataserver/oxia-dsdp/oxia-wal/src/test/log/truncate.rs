@@ -378,6 +378,37 @@ fn test_wal_truncate_with_pending_segments_fails_on_filesystem_errors() {
     }
 }
 
+/// A clear that stops, as when its process is killed, leaves the first entries
+/// of the log, without a gap, as a truncation does. Go's removes the files in
+/// any order.
+#[test]
+fn test_wal_clear_that_stops_leaves_no_gap() {
+    let mut left = Vec::new();
+    for n in 1.. {
+        let cleared = simulate(async |fs, runtime| {
+            let wal = open(&fs, &runtime, SMALL).await;
+            append_entries(&wal, 0..30, "v").await;
+            fs.pause_at(n);
+            let cleared = poll_now(pin!(wal.clear())).is_ready();
+            drop(wal);
+
+            let wal = open(&fs, &runtime, SMALL).await;
+            let entries = read_forward(&wal, INVALID_OFFSET).await;
+            assert_eq!(entries, expected(0..wal.last_offset() + 1, "v"), "{n}");
+            left.push(entries.len());
+            wal.close().await.unwrap();
+            cleared
+        });
+        if cleared {
+            break;
+        }
+    }
+    left.dedup();
+    assert!(left.is_sorted_by(|a, b| a > b), "{left:?}");
+    assert_eq!((left[0], left.last()), (30, Some(&0)));
+    assert!(left.len() > 3, "{left:?}");
+}
+
 #[test]
 fn test_wal_clear_fails_on_filesystem_errors() {
     for n in 1.. {

@@ -397,7 +397,11 @@ them with the entries. Older entries are read from the segments, as in Go.
 
 **Clearing and deleting** remove the log's files and leave its directory, empty, where
 the Go log removes the directory: roble's filesystem doesn't remove one, as for the
-database. A clear then creates `0.txnx` in it, as in Go.
+database. A clear then creates `0.txnx` in it, as in Go. It removes the last segment
+first, as a truncation does, so a process killed halfway leaves the first entries of the
+log (D22). The Go log removes them in the order of the directory, which can leave the
+last ones alone: the entries between the database and the log are then missing, and the
+follower acknowledges new entries that it never applies.
 
 ### 2.3 Snapshots
 
@@ -434,9 +438,8 @@ and 3, a machine crash could keep the removal of the backup and lose the rename 
 replaced it, which leaves no store at all. The tests stop the installation at each
 operation on the disk, by a failure, the death of the process and a crash of the
 machine, on Pebble's crashable filesystem in Go and on the simulated disk in Rust
-([implementation plan](implementation-plan.md) §3), and check that the shard opens
-with the old store or the new one. Until step 4, the shard takes the disk of both
-stores.
+([testing](5-testing.md) §2), and check that the shard opens with the old store or the
+new one. Until step 4, the shard takes the disk of both stores.
 
 It uses the same names in both: either server clears `snapshots` when it starts, and
 either, when it opens a shard, puts a backup back if the store is missing and removes it

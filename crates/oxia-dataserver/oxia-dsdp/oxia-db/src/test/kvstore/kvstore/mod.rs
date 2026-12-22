@@ -17,6 +17,7 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
+mod dir_fs;
 mod factory;
 mod fixtures;
 mod iterators;
@@ -26,6 +27,7 @@ mod read_errors;
 mod snapshots;
 mod write_batch;
 
+pub use self::dir_fs::DirFs;
 pub use self::fixtures::put_all;
 pub use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric, on_disk};
 pub use self::fixtures::{NAMESPACE, new_kv, put_keys, read_snapshot, simulate};
