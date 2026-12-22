@@ -63,15 +63,26 @@ pub fn meter_provider() -> &'static SdkMeterProvider {
 /// promhttp handler serves them on `/metrics`: those of the SDK, as the
 /// official exporter gives them, nanometer's histograms, named and labelled
 /// the same way, and the metrics of the process, as client_golang's process
-/// collector gives them.
+/// collector gives them. Every family has a `# HELP` line, empty for a family
+/// without a description, as client_golang writes it.
 #[must_use]
 pub fn gather() -> String {
     let mut families = PIPELINE.registry.gather();
     families.extend(PIPELINE.histograms.gather());
     families.sort_by(|a, b| a.name().cmp(b.name()));
-    TextEncoder::new()
-        .encode_to_string(&families)
-        .expect("checked: a registry gives no family without a metric, nor without a name")
+    let encoder = TextEncoder::new();
+    let mut text = String::new();
+    for family in &families {
+        if family.help().is_empty() {
+            text.push_str("# HELP ");
+            text.push_str(family.name());
+            text.push_str(" \n");
+        }
+        encoder
+            .encode_utf8(std::slice::from_ref(family), &mut text)
+            .expect("checked: a registry gives no family without a metric, nor without a name");
+    }
+    text
 }
 
 struct Collection {

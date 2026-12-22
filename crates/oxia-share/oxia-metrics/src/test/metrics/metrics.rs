@@ -140,6 +140,24 @@ fn test_gather_orders_the_series_of_a_family() {
 }
 
 #[test]
+fn test_gather_writes_the_help_of_a_family_without_description() {
+    meter_provider()
+        .meter(METER_NAME)
+        .u64_counter("oxia_test_undescribed")
+        .build()
+        .add(1, &[]);
+
+    let text = gather();
+
+    assert!(
+        text.contains(
+            "# HELP oxia_test_undescribed_total \n# TYPE oxia_test_undescribed_total counter\n"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
 fn test_no_cardinality_limit() {
     let counter = meter_provider()
         .meter("oxia-test")
