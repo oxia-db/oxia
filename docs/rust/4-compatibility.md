@@ -346,7 +346,7 @@ operations:
 | Opening an empty directory | A segment `0.txnx`. |
 | Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. When the segment before the last one has no entry, the last one is deleted, and recovery goes on from the one before. |
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
-| Clearing | The directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
+| Clearing | The segments are deleted, from the last to the first, so that a killed process leaves no gap in the log. Then the directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
 | Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
 
 **Durability** is `storage.wal.sync`, on by default: an entry is acknowledged after it
@@ -397,11 +397,10 @@ them with the entries. Older entries are read from the segments, as in Go.
 
 **Clearing and deleting** remove the log's files and leave its directory, empty, where
 the Go log removes the directory: roble's filesystem doesn't remove one, as for the
-database. A clear then creates `0.txnx` in it, as in Go. It removes the last segment
-first, as a truncation does, so a process killed halfway leaves the first entries of the
-log (D22). The Go log removes them in the order of the directory, which can leave the
-last ones alone: the entries between the database and the log are then missing, and the
-follower acknowledges new entries that it never applies.
+database. A clear then creates `0.txnx` in it, as in Go. Both logs remove the last
+segment first, as a truncation does, so a process killed halfway leaves the first entries
+of the log. If it left the last ones alone, the entries between the database and the log
+would be missing, and the follower would acknowledge new entries that it never applies.
 
 ### 2.3 Snapshots
 
