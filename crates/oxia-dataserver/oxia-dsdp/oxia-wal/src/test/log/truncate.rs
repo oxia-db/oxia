@@ -378,9 +378,8 @@ fn test_wal_truncate_with_pending_segments_fails_on_filesystem_errors() {
     }
 }
 
-/// A clear that stops, as when its process is killed, leaves the first entries
-/// of the log, without a gap, as a truncation does. Go's removes the files in
-/// any order.
+/// As Go's `TestWalClearLeavesNoGapWhenKilled`: a clear that stops, as when its
+/// process is killed, leaves the first entries of the log, without a gap.
 #[test]
 fn test_wal_clear_that_stops_leaves_no_gap() {
     let mut left = Vec::new();
