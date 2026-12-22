@@ -16,6 +16,10 @@ use std::time::Duration;
 
 use crate::{Client, Cluster, Coordinator, History};
 
+#[cfg(test)]
+#[path = "test/checks.rs"]
+mod tests;
+
 /// How often [`wait_caught_up`] asks a follower how far it is.
 const CATCH_UP_POLL: Duration = Duration::from_millis(100);
 

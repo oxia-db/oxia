@@ -64,5 +64,5 @@ fn test_get_log_state_fails_when_the_commit_offset_cant_be_read() {
         })
     });
     assert!(db_errors > 0);
-    assert!(wal_errors > 0);
+    assert_eq!(wal_errors, 0);
 }

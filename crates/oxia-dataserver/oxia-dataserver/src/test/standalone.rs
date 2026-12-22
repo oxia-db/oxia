@@ -41,7 +41,6 @@ use super::*;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_db::tests::OnDisk;
 use oxia_db::{Db, NoOpCallback, TermOptions};
-use oxia_wal::codec::Codec;
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -141,11 +140,9 @@ fn test_standalone_corrupted_committed_wal_entry() {
     assert_eq!(response.puts[0].status, EnumValue::from(PbStatus::OK));
     standalone.close().unwrap();
 
-    let codec = Codec::LATEST;
-    let segment = dir.0.join("wal/default/shard-0/0");
-    let segment = PathBuf::from(format!("{}{}", segment.display(), codec.txn_extension()));
+    let segment = dir.0.join("wal/default/shard-0/0.txnx");
     let mut bytes = fs::read(&segment).unwrap();
-    let payload = usize::try_from(codec.header_size()).unwrap();
+    let payload = 12;
     bytes[payload] ^= 0xff;
     fs::write(&segment, bytes).unwrap();
 

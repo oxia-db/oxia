@@ -255,8 +255,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 /// A sync that fails is left to the callers, which sync their entries again,
 /// and get its error. If they left, the next proposal syncs the entries, as in
 /// Go.
-pub(super) async fn sync_proposals<F: Fs>(
-    wal: Rc<Wal<F>>,
+pub(super) async fn sync_proposals(
+    wal: Rc<Wal>,
     tracker: Rc<QuorumAckTracker>,
     proposals: Rc<Proposals>,
 ) {

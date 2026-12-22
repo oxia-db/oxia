@@ -12,31 +12,58 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io;
 use std::path::PathBuf;
-
-use super::codec;
 
 /// What failed in the log.
 #[derive(Debug, thiserror::Error)]
 pub enum WalError {
-    /// An operation of the filesystem failed.
+    /// The filesystem failed. If a write failed, the log fails too: it
+    /// takes nothing more, and only a reopen recovers it.
     #[error("{context} {}: {source}", path.display())]
     Io {
         /// What the log was doing.
         context: &'static str,
-        /// The file or the directory.
+        /// The directory of the log.
         path: PathBuf,
         /// Why.
-        source: roble::Error,
+        source: io::Error,
     },
-    /// The entry isn't in the segment, as `ErrOffsetOverflow` in Go.
-    #[error("offset overflow: entry {offset} isn't in the segment, from {first} to {last}")]
+    /// A segment is damaged where an entry must be, as Go's
+    /// `ErrDataCorrupted`: a record fails its CRC, ends early or is missing.
+    #[error("data corrupted: wal segment {segment} of {} at byte {position}", path.display())]
+    Corrupt {
+        /// The directory of the log.
+        path: PathBuf,
+        /// The first offset of the segment.
+        segment: u64,
+        /// Where in the segment's file.
+        position: u64,
+    },
+    /// The log can't be opened: its directory holds segments of the format
+    /// before `.txnx`, or its options can't work.
+    #[error("failed to open the wal in {}: {source}", path.display())]
+    Open {
+        /// The directory of the log.
+        path: PathBuf,
+        /// Why.
+        source: fanwal::Error,
+    },
+    /// An earlier write failed: the log takes nothing more until it is
+    /// opened again, as the shard is when its controller is replaced.
+    #[error("an earlier write of the wal in {} failed: it must be opened again", path.display())]
+    Failed {
+        /// The directory of the log.
+        path: PathBuf,
+    },
+    /// The log doesn't hold the entry, as `ErrOffsetOverflow` in Go.
+    #[error("offset overflow: entry {offset} isn't in the wal, from {first} to {last}")]
     OffsetOutOfRange {
         /// The entry asked for.
         offset: i64,
-        /// The first entry of the segment.
+        /// The first entry of the log.
         first: i64,
-        /// The last entry of the segment.
+        /// The last durable entry of the log.
         last: i64,
     },
     /// An append isn't of the entry after the last one, as
@@ -48,60 +75,22 @@ pub enum WalError {
         /// The entry after the last one.
         expected: i64,
     },
-    /// The entry doesn't fit in what is left of the segment, as
-    /// `ErrWALSegmentFull` in Go.
-    #[error("wal segment full: no room for an entry of {size} bytes")]
-    SegmentFull {
+    /// The entry, as encoded, is larger than [`Wal::max_entry_size`], as
+    /// `ErrWALEntryTooLarge` in Go.
+    ///
+    /// [`Wal::max_entry_size`]: crate::Wal::max_entry_size
+    #[error("wal entry of {size} bytes is larger than {max}")]
+    EntryTooLarge {
         /// The size of the entry.
         size: usize,
+        /// The largest entry the log takes.
+        max: usize,
     },
     /// An append of an entry with no bytes, which can't be told from where the
     /// records end, as `ErrWALEmptyPayload` in Go.
     #[error("empty payload")]
     EmptyPayload,
-    /// The record of an entry is corrupted, cut short, or not there.
-    #[error("read record failed in {}. entryOffset: {offset}: {error}", path.display())]
-    Record {
-        /// The segment's file.
-        path: PathBuf,
-        /// The entry.
-        offset: i64,
-        /// What is wrong with it.
-        #[source]
-        error: codec::CodecError,
-    },
-    /// Rebuilding the index of a segment found a corrupted record that may
-    /// have been acknowledged.
-    #[error("failed to rebuild the index of segment file {}: {error}", path.display())]
-    Recovery {
-        /// The segment's file.
-        path: PathBuf,
-        /// The record.
-        #[source]
-        error: codec::RecoveryError,
-    },
-    /// The segment holds no entry, so it can't be read, as
-    /// `ErrWALEmptySegment` in Go.
-    #[error("wal segment {} holds no entry", path.display())]
-    EmptySegment {
-        /// The segment's file.
-        path: PathBuf,
-    },
-    /// No segment of the log holds the entry, as `ErrOffsetOverflow` in Go.
-    #[error("offset overflow: no wal segment holds entry {offset}")]
-    SegmentNotFound {
-        /// The entry asked for.
-        offset: i64,
-    },
-    /// A file of the log's directory is named as a segment, but not after an
-    /// offset.
-    #[error("invalid wal segment file name {}", path.display())]
-    InvalidSegmentName {
-        /// The file.
-        path: PathBuf,
-    },
-    /// The log is closed, or a failed truncation or clear left it without a
-    /// segment to append to, as `ErrResourceUnavailable` in Go.
+    /// The log is closed, as `ErrResourceUnavailable` in Go.
     #[error("the wal is closed")]
     Closed,
     /// An append of an entry at a negative offset.
@@ -110,11 +99,11 @@ pub enum WalError {
         /// The offset of the entry.
         offset: i64,
     },
-    /// A reader asked to start at an entry that the log no longer holds, as
-    /// `ErrNotFound` in Go.
+    /// A read of an entry that the log no longer holds, as `ErrNotFound` in
+    /// Go.
     #[error("not found: entry {offset} is before the first entry of the wal, {first}")]
     Trimmed {
-        /// The first entry that the reader would read.
+        /// The entry asked for.
         offset: i64,
         /// The first entry of the log.
         first: i64,
@@ -122,21 +111,6 @@ pub enum WalError {
     /// A read through a closed reader, as `ErrAlreadyClosed` in Go.
     #[error("reader: already closed")]
     ReaderClosed,
-    /// An entry that the trimming read doesn't decode.
-    #[error("failed to decode the wal entry {offset}: {source}")]
-    Decode {
-        /// The offset of the entry.
-        offset: i64,
-        /// Why.
-        source: buffa::DecodeError,
-    },
-    /// The flush of the database, before the trimming removes segments,
-    /// failed.
-    #[error("failed to flush the database: {source}")]
-    FlushDatabase {
-        /// Why.
-        source: Box<dyn std::error::Error>,
-    },
     /// A namespace that can't name the directory of its logs.
     #[error("{source}")]
     InvalidNamespace {
@@ -145,33 +119,6 @@ pub enum WalError {
     },
 }
 
-impl WalError {
-    pub(super) fn io(
-        context: &'static str,
-        path: impl Into<PathBuf>,
-        source: roble::Error,
-    ) -> Self {
-        WalError::Io {
-            context,
-            path: path.into(),
-            source,
-        }
-    }
-}
-
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
+#[cfg(test)]
 #[path = "test/error.rs"]
-pub mod tests;
+mod tests;

@@ -12,15 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::labels_for_shard;
 use oxia_rt::Runtime;
-use roble::Fs;
 
-use super::{CommitOffsetProvider, Options, Trimmer, TrimmerOptions, Wal, WalError};
+use super::trimmer::Trimming;
+use super::{CommitOffsetProvider, Options, TrimmerOptions, Wal, WalError};
+
+/// The memory of the logs of a core by default: their caches share it.
+pub const DEFAULT_MEMORY_LIMIT: usize = 64 * 1024 * 1024;
 
 /// Where and how a [`Factory`] opens the logs of the shards, as
 /// `FactoryOptions` in Go.
@@ -30,10 +34,15 @@ pub struct FactoryOptions {
     /// `<base_dir>/<namespace>/shard-<shard>`.
     pub base_dir: PathBuf,
     /// How the logs write their segments. A segment size of zero is the
-    /// default one.
+    /// default one. The memory limit is ignored: the factory splits
+    /// [`memory_limit`](Self::memory_limit) between its logs.
     pub log: Options,
     /// How the logs are trimmed.
     pub trimmer: TrimmerOptions,
+    /// The memory of the caches of the factory's logs, which run on one
+    /// core: a log opens with this divided by the logs open then, itself
+    /// included.
+    pub memory_limit: usize,
 }
 
 impl Default for FactoryOptions {
@@ -42,36 +51,41 @@ impl Default for FactoryOptions {
             base_dir: PathBuf::from("data/wal"),
             log: Options::default(),
             trimmer: TrimmerOptions::default(),
+            memory_limit: DEFAULT_MEMORY_LIMIT,
         }
     }
 }
 
-/// Opens the log of each shard of a data server, and starts its trimming, as
-/// the `Factory` of the Go log.
+/// Opens the log of each shard of a core, with its trimming, as the
+/// `Factory` of the Go log.
 #[derive(Debug)]
-pub struct Factory<F: Fs> {
-    fs: F,
+pub struct Factory {
     runtime: Runtime,
     options: FactoryOptions,
+    open_logs: Rc<Cell<usize>>,
 }
 
-impl<F: Fs + 'static> Factory<F> {
-    /// A factory of the logs in `options.base_dir`, on `fs`.
-    pub fn new(fs: F, runtime: Runtime, mut options: FactoryOptions) -> Self {
+impl Factory {
+    /// A factory of the logs in `options.base_dir`, on the core of `runtime`.
+    #[must_use]
+    pub fn new(runtime: Runtime, mut options: FactoryOptions) -> Self {
         if options.log.segment_size == 0 {
             options.log.segment_size = Options::default().segment_size;
         }
         Factory {
-            fs,
             runtime,
             options,
+            open_logs: Rc::default(),
         }
     }
 
-    /// Opens the log of `shard` of `namespace`, as `NewWal` in Go, and starts
-    /// its [`Trimmer`], which [`Wal::close`] stops. `provider` gives the
-    /// recovery and the trimming the commit offset, and flushes the database
-    /// before the trimming removes segments.
+    /// Opens the log of `shard` of `namespace`, as `NewWal` in Go. `provider`
+    /// gives the recovery and the trimming the commit offset, and flushes the
+    /// database before the trimming removes segments.
+    ///
+    /// The log trims itself each time a segment fills up: the segments
+    /// whose entries are all committed and older than the retention go, as
+    /// Go's trimmer removes them every ten minutes.
     ///
     /// # Errors
     ///
@@ -82,35 +96,31 @@ impl<F: Fs + 'static> Factory<F> {
         namespace: &str,
         shard: i64,
         provider: P,
-    ) -> Result<Rc<Wal<F>>, WalError>
+    ) -> Result<Rc<Wal>, WalError>
     where
         P: CommitOffsetProvider + 'static,
     {
         validate_namespace(namespace).map_err(|source| WalError::InvalidNamespace { source })?;
-        let provider = Rc::new(provider);
-        let commit_offset = {
-            let provider = provider.clone();
-            Rc::new(move || provider.commit_offset())
+        let logs = self.open_logs.get() + 1;
+        let options = Options {
+            memory_limit: self.options.memory_limit / logs,
+            ..self.options.log
         };
-        let wal = Rc::new(
-            Wal::open(
-                self.fs.clone(),
-                self.runtime.clone(),
-                &wal_path(&self.options.base_dir, namespace, shard),
-                self.options.log,
-                Some(commit_offset),
-                &labels_for_shard(namespace, shard),
-            )
-            .await?,
-        );
-        let trimmer = Trimmer::start(
-            wal.clone(),
-            provider,
-            self.runtime.clone(),
-            self.options.trimmer,
-        );
-        wal.set_trimmer(trimmer);
-        Ok(wal)
+        let trimming = Trimming::new(provider, self.runtime.clone(), self.options.trimmer);
+        let mut wal = Wal::open_with(
+            &wal_path(&self.options.base_dir, namespace, shard),
+            options,
+            &labels_for_shard(namespace, shard),
+            |builder, metrics| {
+                let mut trimming = trimming;
+                trimming.set_metrics(Rc::clone(metrics));
+                let slot = trimming.slot();
+                (builder.commit(trimming), Some(slot))
+            },
+        )
+        .await?;
+        wal.count_in(Rc::clone(&self.open_logs));
+        Ok(Rc::new(wal))
     }
 }
 
@@ -118,19 +128,6 @@ fn wal_path(base_dir: &Path, namespace: &str, shard: i64) -> PathBuf {
     base_dir.join(namespace).join(format!("shard-{shard}"))
 }
 
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
+#[cfg(test)]
 #[path = "test/factory.rs"]
-pub mod tests;
+mod tests;

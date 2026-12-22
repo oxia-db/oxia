@@ -12,29 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::RefCell;
+use std::io;
 use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::Message;
+use fanwal::{Commit, Log};
 use oxia_proto::replication::LogEntry;
-use oxia_rt::{JoinHandle, Runtime};
-use roble::Fs;
-use tokio::sync::Notify;
+use oxia_rt::Runtime;
 
-use super::{INVALID_OFFSET, Wal, WalError};
+use crate::metrics::Metrics;
 
 /// How long the entries stay in the log by default, as `DefaultRetention` in
 /// Go.
 pub const DEFAULT_RETENTION: Duration = Duration::from_secs(60 * 60);
 
-/// How often the trimming runs by default, as `DefaultCheckInterval` in Go.
-pub const DEFAULT_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
-
 /// What the trimming of a log asks of its shard, as `CommitOffsetProvider` in
 /// Go.
 pub trait CommitOffsetProvider {
     /// The offset up to which the entries are committed: the trimming never
-    /// removes one after it, which a follower may still need.
+    /// removes one after it, which a follower may still need. Opening the
+    /// log asks it too: a damaged record after it is one that a crash cut
+    /// short, and is discarded.
     fn commit_offset(&self) -> i64;
 
     /// Makes durable the entries applied to the database, which keeps no log
@@ -54,181 +54,143 @@ impl<P: CommitOffsetProvider + ?Sized> CommitOffsetProvider for Rc<P> {
     }
 }
 
-/// How a [`Trimmer`] trims its log, as the trimming options of the Go log's
+/// How a log is trimmed, as the trimming options of the Go log's
 /// `FactoryOptions`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct TrimmerOptions {
     /// How long an entry stays in the log, from its timestamp. Zero is
     /// [`DEFAULT_RETENTION`].
     pub retention: Duration,
-    /// How long the trimmer waits between two trimmings. Zero is
-    /// [`DEFAULT_CHECK_INTERVAL`].
-    pub check_interval: Duration,
 }
 
 impl Default for TrimmerOptions {
     fn default() -> Self {
         TrimmerOptions {
             retention: DEFAULT_RETENTION,
-            check_interval: DEFAULT_CHECK_INTERVAL,
         }
     }
 }
 
-/// Removes the entries of a [`Wal`] that are older than the retention, as
-/// `trimmer.go` does in Go: every check interval, it finds the last entry
-/// whose timestamp is past the retention, at most the commit offset, makes it
-/// the first entry of the log, and removes the segments before the one that
-/// holds it, after flushing the database.
-///
-/// It runs as a task of the shard's thread, until [`close`](Self::close),
-/// which the owner of the log calls before it closes the log.
-#[derive(Debug)]
-pub struct Trimmer {
-    stop: Rc<Notify>,
-    task: JoinHandle<()>,
-}
+#[derive(Clone, Default)]
+pub(crate) struct LogSlot(Rc<RefCell<Option<Log>>>);
 
-impl Trimmer {
-    /// Starts trimming `wal`.
-    pub fn start<F, P>(
-        wal: Rc<Wal<F>>,
-        provider: P,
-        runtime: Runtime,
-        options: TrimmerOptions,
-    ) -> Self
-    where
-        F: Fs + 'static,
-        P: CommitOffsetProvider + 'static,
-    {
-        let check_interval = check_interval(&options);
-        let stop = Rc::new(Notify::new());
-        let trimming = Trimming::new(wal, provider, options.retention);
-        let task = runtime.clone().spawn({
-            let stop = stop.clone();
-            async move {
-                while runtime
-                    .timeout(check_interval, stop.notified())
-                    .await
-                    .is_err()
-                {
-                    if let Err(error) = trimming.trim(runtime.system_time()).await {
-                        tracing::error!(
-                            wal_path = %trimming.wal.path().display(),
-                            %error,
-                            "Failed to trim the wal"
-                        );
-                    }
-                }
-            }
-        });
-        Trimmer { stop, task }
+impl LogSlot {
+    pub(crate) fn set(&self, log: Log) {
+        *self.0.borrow_mut() = Some(log);
     }
 
-    /// Stops the trimming, and waits for the one in progress to end.
-    pub async fn close(self) {
-        self.stop.notify_one();
-        self.task.await;
+    pub(crate) fn clear(&self) {
+        drop(self.0.borrow_mut().take());
+    }
+
+    fn log(&self) -> Option<Log> {
+        self.0.borrow().clone()
     }
 }
 
-pub(super) struct Trimming<F: Fs, P> {
-    wal: Rc<Wal<F>>,
+pub(crate) struct Trimming<P> {
     provider: P,
     retention: Duration,
+    runtime: Runtime,
+    slot: LogSlot,
+    metrics: Option<Rc<Metrics>>,
 }
 
-impl<F: Fs, P: CommitOffsetProvider> Trimming<F, P> {
-    pub(super) fn new(wal: Rc<Wal<F>>, provider: P, retention: Duration) -> Self {
-        let retention = if retention.is_zero() {
+impl<P: CommitOffsetProvider> Trimming<P> {
+    pub(crate) fn new(provider: P, runtime: Runtime, options: TrimmerOptions) -> Self {
+        let retention = if options.retention.is_zero() {
             DEFAULT_RETENTION
         } else {
-            retention
+            options.retention
         };
         Trimming {
-            wal,
             provider,
             retention,
+            runtime,
+            slot: LogSlot::default(),
+            metrics: None,
         }
     }
 
-    pub(super) async fn trim(&self, now: SystemTime) -> Result<(), WalError> {
-        let generation = self.wal.generation();
-        let last = self.wal.last_offset();
-        if last == INVALID_OFFSET {
-            return Ok(());
+    pub(crate) fn slot(&self) -> LogSlot {
+        self.slot.clone()
+    }
+
+    pub(crate) fn set_metrics(&mut self, metrics: Rc<Metrics>) {
+        self.metrics = Some(metrics);
+    }
+
+    async fn trim_offset(
+        &self,
+        log: &Log,
+        commit: u64,
+        now: SystemTime,
+    ) -> io::Result<Option<u64>> {
+        let first = log.first_offset();
+        if log.head() <= first {
+            return Ok(None);
+        }
+        let last = commit.min(log.head() - 1);
+        if last < first {
+            return Ok(None);
         }
         let now = now.duration_since(UNIX_EPOCH).unwrap_or_default();
         let cutoff = i128::try_from(now.as_millis()).unwrap_or(i128::MAX)
             - i128::try_from(self.retention.as_millis()).unwrap_or(i128::MAX);
-
-        let mut buf = Vec::new();
-        let first = self.wal.first_offset();
-        if cutoff < self.timestamp(first, &mut buf).await? {
-            return Ok(());
+        if cutoff < timestamp(log, first).await? {
+            return Ok(None);
         }
-        let trim_offset = self
-            .binary_search(first, last, cutoff, &mut buf)
-            .await?
-            .min(self.provider.commit_offset());
-        self.wal
-            .trim(trim_offset, generation, async || {
-                self.provider
-                    .flush_database()
-                    .await
-                    .map_err(|source| WalError::FlushDatabase { source })
-            })
-            .await
-    }
-
-    async fn binary_search(
-        &self,
-        mut first: i64,
-        mut last: i64,
-        cutoff: i128,
-        buf: &mut Vec<u8>,
-    ) -> Result<i64, WalError> {
-        while first < last {
-            let middle = (first + last) / 2 + (first + last) % 2;
-            if cutoff < self.timestamp(middle, buf).await? {
-                last = middle - 1;
+        let (mut low, mut high) = (first, last);
+        while low < high {
+            let middle = low + (high - low).div_ceil(2);
+            if cutoff < timestamp(log, middle).await? {
+                high = middle - 1;
             } else {
-                first = middle;
+                low = middle;
             }
         }
-        Ok(first)
-    }
-
-    async fn timestamp(&self, offset: i64, buf: &mut Vec<u8>) -> Result<i128, WalError> {
-        let mut reader = self.wal.reader(offset - 1)?;
-        let record = reader.read_next(buf).await?;
-        let entry = LogEntry::decode_from_slice(record.payload)
-            .map_err(|source| WalError::Decode { offset, source })?;
-        Ok(i128::from(entry.timestamp))
+        Ok(low.checked_sub(1))
     }
 }
 
-fn check_interval(options: &TrimmerOptions) -> Duration {
-    if options.check_interval.is_zero() {
-        DEFAULT_CHECK_INTERVAL
-    } else {
-        options.check_interval
+impl<P: CommitOffsetProvider> Commit for Trimming<P> {
+    async fn commit_offset(&self) -> Option<u64> {
+        let commit = u64::try_from(self.provider.commit_offset()).ok()?;
+        let Some(log) = self.slot.log() else {
+            return Some(commit);
+        };
+        match self
+            .trim_offset(&log, commit, self.runtime.system_time())
+            .await
+        {
+            Ok(offset) => offset,
+            Err(error) => {
+                tracing::error!(%error, "Failed to trim the wal");
+                None
+            }
+        }
+    }
+
+    async fn before_trim(&self, _offset: u64) -> io::Result<()> {
+        self.provider
+            .flush_database()
+            .await
+            .map_err(|error| io::Error::other(format!("failed to flush the database: {error}")))?;
+        self.metrics
+            .iter()
+            .for_each(|metrics| metrics.trim_ops.inc());
+        Ok(())
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
+async fn timestamp(log: &Log, offset: u64) -> io::Result<i128> {
+    let mut cursor = log.cursor(offset).map_err(io::Error::other)?;
+    let next = cursor.next().await.map_err(io::Error::other)?;
+    let entry = next.ok_or_else(|| io::Error::other("the wal is closed"))?;
+    let entry = LogEntry::decode_from_slice(&entry).map_err(io::Error::other)?;
+    Ok(i128::from(entry.timestamp))
+}
+
+#[cfg(test)]
 #[path = "test/trimmer.rs"]
-pub mod tests;
+pub(crate) mod tests;

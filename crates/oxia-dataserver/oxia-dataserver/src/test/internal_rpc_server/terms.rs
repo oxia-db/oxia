@@ -120,10 +120,9 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
     };
     simulate_with(rpc, async |env| {
         let wal = wal::Factory::new(
-            env.fs.clone(),
             env.runtime.clone(),
             wal::FactoryOptions {
-                base_dir: "wal".into(),
+                base_dir: env.wal_dir.path().to_path_buf(),
                 ..wal::FactoryOptions::default()
             },
         );

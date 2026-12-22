@@ -437,28 +437,24 @@ fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode(
 /// that is gone: when the log fails it, it only logs it.
 #[test]
 fn test_leader_controller_become_leader_logs_a_failed_delete_of_orphaned_ephemerals() {
-    let mut logs = Vec::new();
-    for n in 1..=30 {
-        logs.extend(capture_logs(|| {
-            simulate(async |env| {
-                let db = Db::open(&env.kv, NAMESPACE, SHARD, Some(Encoder::Natural));
-                let db = db.await.unwrap();
-                let entry = StorageEntry {
-                    session_id: Some(1),
-                    ..StorageEntry::default()
-                };
-                put_raw(&db, b"e", &entry.encode_to_vec()).await;
-                put_raw(&db, &shadow_of(1, b"e"), &[]).await;
-                db.close().await.unwrap();
-                let lc = env.open_with(Encoder::Natural).await;
-                new_term(&lc, 1).await.unwrap();
-                env.fs.fail_at(n);
-                let _ = become_leader(&lc, 1, 1, &[]).await;
-                env.fs.stop_failing();
-                let _ = lc.close().await;
-            });
-        }));
-    }
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let db = Db::open(&env.kv, NAMESPACE, SHARD, Some(Encoder::Natural));
+            let db = db.await.unwrap();
+            let entry = StorageEntry {
+                session_id: Some(1),
+                ..StorageEntry::default()
+            };
+            put_raw(&db, b"e", &entry.encode_to_vec()).await;
+            put_raw(&db, &shadow_of(1, b"e"), &[]).await;
+            db.close().await.unwrap();
+            let lc = env.open_with(Encoder::Natural).await;
+            new_term(&lc, 1).await.unwrap();
+            lc.wal.close().await.unwrap();
+            let _ = become_leader(&lc, 1, 1, &[]).await;
+            let _ = lc.close().await;
+        });
+    });
     let failed = "Failed to delete the ephemeral records of sessions that are gone";
     assert!(logs.iter().any(|line| line.contains(failed)));
 }
@@ -467,24 +463,17 @@ fn test_leader_controller_become_leader_logs_a_failed_delete_of_orphaned_ephemer
 /// started and stays fenced: a later call leads it. Not in the Go tests.
 #[test]
 fn test_leader_controller_become_leader_failure_stops_the_term() {
-    let mut failed = 0;
-    for n in 1..=30 {
-        simulate(async |env| {
-            env.append_writes(0..3).await;
-            let lc = env.open().await;
-            new_term(&lc, 2).await.unwrap();
-            env.fs.fail_at(n);
-            let led = become_leader(&lc, 2, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
-            env.fs.stop_failing();
-            if led.is_err() {
-                failed += 1;
-                assert_eq!(lc.role(), Role::Fenced);
-                assert!(lc.state.borrow().leading.is_none());
-            }
-            let _ = lc.close().await;
-        });
-    }
-    assert!(failed > 0);
+    simulate(async |env| {
+        env.append_writes(0..3).await;
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        lc.wal.close().await.unwrap();
+        let led = become_leader(&lc, 2, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
+        assert!(led.is_err());
+        assert_eq!(lc.role(), Role::Fenced);
+        assert!(lc.state.borrow().leading.is_none());
+        let _ = lc.close().await;
+    });
 }
 
 #[test]
@@ -552,48 +541,35 @@ fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
 
 #[test]
 fn test_leader_controller_new_term_fails_when_the_wal_sync_fails() {
-    let mut errors = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            let value = write_entry_value(puts(vec![put("a", "a")]));
-            lc.propose(|_| value, None).await.unwrap();
-
-            let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
-            if let Err(err) = fenced
-                && lc.term() == 2
-            {
-                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-                errors += 1;
-            }
-            let _ = lc.close().await;
-            failed
-        })
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let value = write_entry_value(puts(vec![put("a", "a")]));
+        lc.propose(|_| value, None).await.unwrap();
+        lc.wal.close().await.unwrap();
+        let err = new_term(&lc, 2).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+        assert_eq!(lc.term(), 2);
+        let _ = lc.close().await;
     });
-    assert!(errors > 0);
 }
 
 #[test]
 fn test_leader_controller_new_term_fails_when_the_head_entry_cant_be_read() {
-    let mut errors = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            write(&lc, "a").await.unwrap();
-            lc.close().await.unwrap();
-            let lc = env.open().await;
-
-            let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
-            if let Err(LeaderError::Wal(_)) = fenced
-                && lc.term() == 2
-            {
-                errors += 1;
-            }
-            let _ = lc.close().await;
-            failed
-        })
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        lc.close().await.unwrap();
+        let lc = env.open().await;
+        lc.wal.close().await.unwrap();
+        let fenced = new_term(&lc, 2).await;
+        assert!(
+            matches!(fenced, Err(LeaderError::Wal(_))),
+            "{:?}",
+            fenced.err()
+        );
+        assert_eq!(lc.term(), 2);
+        let _ = lc.close().await;
     });
-    assert!(errors > 0);
 }
 
 fn next_offset(lc: &Lc) -> i64 {

@@ -187,7 +187,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     }
     /// The leader of the shard, which it opens if it has none, as Go's
     /// `GetOrCreateLeader`, with its database in `key_sorting`, or in the
-    /// database's own without one. A follower of the shard closes first.
+    /// database's own without one. A follower of the shard closes first, and
+    /// so does a leader whose log failed, which the new one opens again.
     ///
     /// # Errors
     ///
@@ -202,13 +203,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         if self.closed.get() {
             return Err(DirectorError::Closed);
         }
-        let follower = match &*self.controller.borrow() {
-            Controller::Leader(leader) => return Ok(Rc::clone(leader)),
-            Controller::Follower(follower) => Some(Rc::clone(follower)),
-            Controller::None => None,
+        let (follower, failed) = match &*self.controller.borrow() {
+            Controller::Leader(leader) if !leader.is_wal_failed() => return Ok(Rc::clone(leader)),
+            Controller::Leader(leader) => (None, Some(Rc::clone(leader))),
+            Controller::Follower(follower) => (Some(Rc::clone(follower)), None),
+            Controller::None => (None, None),
         };
         if let Some(follower) = follower {
             follower.close().await?;
+            self.set_controller(Controller::None);
+        }
+        if let Some(failed) = failed {
+            failed.close().await?;
             self.set_controller(Controller::None);
         }
         let leader = LeaderController::open(
@@ -229,6 +235,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// `GetOrCreateFollower`, with the term's configuration `config`, if any.
     /// A leader of the shard closes first, if it is in `term`, or if `term`
     /// is -1, that of a leader that predates the term of the streams.
+    /// A follower whose log failed closes too, and the new one opens it again.
     ///
     /// # Errors
     ///
@@ -246,11 +253,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         if self.closed.get() {
             return Err(DirectorError::Closed);
         }
-        let leader = match &*self.controller.borrow() {
-            Controller::Follower(follower) => return Ok(Rc::clone(follower)),
-            Controller::Leader(leader) => Some(Rc::clone(leader)),
-            Controller::None => None,
+        let (leader, failed) = match &*self.controller.borrow() {
+            Controller::Follower(follower) if !follower.is_wal_failed() => {
+                return Ok(Rc::clone(follower));
+            }
+            Controller::Follower(follower) => (None, Some(Rc::clone(follower))),
+            Controller::Leader(leader) => (Some(Rc::clone(leader)), None),
+            Controller::None => (None, None),
         };
+        if let Some(failed) = failed {
+            failed.close().await?;
+            self.set_controller(Controller::None);
+        }
         if let Some(leader) = leader {
             if term >= 0 && term != leader.term() {
                 return Err(DirectorError::InvalidTerm {

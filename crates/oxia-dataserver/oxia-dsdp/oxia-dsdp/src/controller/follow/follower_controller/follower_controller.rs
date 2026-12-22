@@ -64,10 +64,10 @@ pub struct FollowerController<F: Fs> {
     pub(super) advertised_commit_offset: Rc<Cell<i64>>,
     /// The offset of the last entry appended, and not synced yet maybe.
     pub(super) last_appended_offset: Rc<Cell<i64>>,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: Rc<Wal>,
     /// None while a snapshot replaces it, or once closed.
     pub(super) db: RefCell<Option<Rc<Db<F>>>>,
-    pub(super) log_synchronizer: RefCell<Option<Rc<LogSynchronizer<F>>>>,
+    pub(super) log_synchronizer: RefCell<Option<Rc<LogSynchronizer>>>,
     /// Incremented when a snapshot replaces the log and the database: the
     /// state applier discards the entries it read before.
     pub(super) snapshot_generation: Cell<u64>,
@@ -145,7 +145,7 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// - Those of [`wal::Factory::new_wal`].
     pub async fn new(
         kv_factory: Rc<kvstore::Factory<F>>,
-        wal_factory: &wal::Factory<F>,
+        wal_factory: &wal::Factory,
         runtime: Runtime,
         namespace: &str,
         shard: i64,
@@ -282,6 +282,12 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// The offset of the last entry applied to the database.
     pub fn commit_offset(&self) -> i64 {
         self.commit_offset.get()
+    }
+
+    /// Whether a write of its log failed: the log takes nothing more, and the
+    /// shard replaces this follower, opening the log again, at its next term.
+    pub fn is_wal_failed(&self) -> bool {
+        self.wal.is_failed()
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's

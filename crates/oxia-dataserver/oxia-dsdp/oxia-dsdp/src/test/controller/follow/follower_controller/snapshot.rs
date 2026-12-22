@@ -253,7 +253,6 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
         }
         for context in [
             "failed to close Database",
-            "failed to clear WAL",
             "failed to create snapshot loader",
             "failed to add snapshot chunk",
             "failed to complete snapshot",
@@ -264,6 +263,18 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
                 "{context}: {contexts:?}"
             );
         }
+        let env = Env::sim(runtime.clone());
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let chunks = env.snapshot_chunks(1).await;
+        fc.wal.close().await.unwrap();
+        match env.install_snapshot(&fc, &chunks).await {
+            Err(FollowerError::Unavailable { context, .. }) => {
+                assert_eq!(context, "failed to clear WAL");
+            }
+            result => panic!("{:?}", result.err()),
+        }
+        let _ = fc.close().await;
     });
 }
 

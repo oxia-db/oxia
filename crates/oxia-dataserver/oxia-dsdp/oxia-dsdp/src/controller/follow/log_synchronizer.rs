@@ -24,7 +24,6 @@ use bytes::Bytes;
 use oxia_metrics::LatencyHistogram;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use oxia_rt::{JoinHandle, Runtime};
-use roble::Fs;
 use tokio::sync::{Notify, watch};
 
 use super::appended_entries::AppendedEntries;
@@ -37,12 +36,12 @@ use oxia_wal::Wal;
 /// router reads ahead of the appends.
 const REPLICATE_CREDIT: u32 = 64;
 
-pub(super) struct LogSynchronizerParams<F: Fs> {
+pub(super) struct LogSynchronizerParams {
     pub(super) namespace: String,
     pub(super) shard: i64,
     pub(super) term: i64,
     pub(super) runtime: Runtime,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: Rc<Wal>,
     pub(super) advertised_commit_offset: Rc<Cell<i64>>,
     pub(super) last_appended_offset: Rc<Cell<i64>>,
     pub(super) state_applier_cond: Rc<Notify>,
@@ -51,11 +50,11 @@ pub(super) struct LogSynchronizerParams<F: Fs> {
     pub(super) write_latency: Rc<LatencyHistogram>,
 }
 
-pub(super) struct LogSynchronizer<F: Fs> {
+pub(super) struct LogSynchronizer {
     namespace: String,
     shard: i64,
     term: i64,
-    wal: Rc<Wal<F>>,
+    wal: Rc<Wal>,
     advertised_commit_offset: Rc<Cell<i64>>,
     last_appended_offset: Rc<Cell<i64>>,
     state_applier_cond: Rc<Notify>,
@@ -74,8 +73,8 @@ pub(super) struct LogSynchronizer<F: Fs> {
     pub(super) appended: RefCell<AppendedEntries>,
 }
 
-impl<F: Fs + 'static> LogSynchronizer<F> {
-    pub(super) fn new(params: LogSynchronizerParams<F>) -> Rc<Self> {
+impl LogSynchronizer {
+    pub(super) fn new(params: LogSynchronizerParams) -> Rc<Self> {
         let stream = Rc::new(params.stream);
         stream.grant(REPLICATE_CREDIT);
         let ls = Rc::new(LogSynchronizer {

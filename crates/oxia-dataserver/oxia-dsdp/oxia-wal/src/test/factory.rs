@@ -12,179 +12,104 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use roble::FileFs;
-use roble::sim::SimFs;
+use std::fs;
+
+use oxia_rt::Runtime;
 
 use super::*;
-use crate::log::tests::{append_entries, expected, simulate};
-use crate::readonly_segments::list_segments;
-use crate::readonly_segments::tests::TempDir;
-use crate::trimmer::tests::{
-    CHECK_INTERVAL, Provider, RETENTION, append, append_around, eventually,
-};
-use crate::{DEFAULT_CHECK_INTERVAL, DEFAULT_RETENTION, INVALID_OFFSET};
+use crate::tests::{OPTIONS, append_entries, run, temp_dir};
+use crate::trimmer::tests::FakeProvider;
 
-const BASE_DIR: &str = "wal";
+fn factory(runtime: &Runtime, dir: &Path) -> Factory {
+    Factory::new(
+        runtime.clone(),
+        FactoryOptions {
+            base_dir: dir.to_path_buf(),
+            log: Options {
+                segment_size: 0,
+                ..OPTIONS
+            },
+            ..FactoryOptions::default()
+        },
+    )
+}
+
+fn provider(commit: i64) -> Rc<FakeProvider> {
+    let provider = Rc::new(FakeProvider::default());
+    provider.commit.set(commit);
+    provider
+}
 
 #[test]
 fn test_factory_new_wal() {
-    simulate(async |fs, runtime| {
-        let factory = factory(&fs, &runtime);
-        let wal = factory
-            .new_wal("default", 1, Provider::default())
-            .await
-            .unwrap();
-        assert!(!wal.reverse_reader().has_next());
-        assert!(!wal.reader(INVALID_OFFSET).unwrap().has_next());
+    let dir = temp_dir();
+    run(async |runtime| {
+        let factory = factory(&runtime, dir.path());
+        assert_eq!(
+            factory.options.log.segment_size,
+            Options::default().segment_size
+        );
+        let wal = factory.new_wal("default", 3, provider(-1)).await.unwrap();
+        append_entries(&wal, 0..2, "A").await;
         wal.close().await.unwrap();
+        assert!(dir.path().join("default/shard-3/0.txnx").exists());
     });
 }
 
 #[test]
 fn test_factory_new_wal_rejects_invalid_namespace() {
-    simulate(async |fs, runtime| {
-        let err = factory(&fs, &runtime)
-            .new_wal("../escape", 1, Provider::default())
+    let dir = temp_dir();
+    run(async |runtime| {
+        let factory = factory(&runtime, dir.path());
+        let error = factory.new_wal("../x", 1, provider(-1)).await.unwrap_err();
+        assert!(
+            matches!(error, WalError::InvalidNamespace { .. }),
+            "{error}"
+        );
+    });
+}
+
+#[test]
+fn test_factory_splits_the_memory_between_its_logs() {
+    let dir = temp_dir();
+    run(async |runtime| {
+        let factory = factory(&runtime, dir.path());
+        let first = factory.new_wal("default", 1, provider(-1)).await.unwrap();
+        let second = factory.new_wal("default", 2, provider(-1)).await.unwrap();
+        assert_eq!(first.options.memory_limit, DEFAULT_MEMORY_LIMIT);
+        assert_eq!(second.options.memory_limit, DEFAULT_MEMORY_LIMIT / 2);
+        assert_eq!(factory.open_logs.get(), 2);
+        second.close().await.unwrap();
+        drop(second);
+        assert_eq!(factory.open_logs.get(), 1);
+        first.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_factory_new_wal_recovers_by_the_commit_offset() {
+    let dir = temp_dir();
+    run(async |runtime| {
+        let factory = factory(&runtime, dir.path());
+        let wal = factory.new_wal("default", 1, provider(-1)).await.unwrap();
+        append_entries(&wal, 0..3, "A").await;
+        wal.close().await.unwrap();
+    });
+    let segment = dir.path().join("default/shard-1/0.txnx");
+    let mut bytes = fs::read(&segment).unwrap();
+    let size = u32::from_be_bytes(bytes[..4].try_into().unwrap()) as usize;
+    let last = 2 * (12 + size);
+    bytes[last + 12] ^= 0xff;
+    fs::write(&segment, bytes).unwrap();
+    run(async |runtime| {
+        let factory = factory(&runtime, dir.path());
+        let error = factory
+            .new_wal("default", 1, provider(2))
             .await
             .unwrap_err();
-        assert!(matches!(err, WalError::InvalidNamespace { .. }), "{err}");
-        assert!(err.to_string().contains("path traversal"), "{err}");
-    });
-}
-
-#[test]
-fn test_factory_new_wal_in_shard_directory() {
-    simulate(async |fs, runtime| {
-        let provider = Provider::default();
-        let wal = factory(&fs, &runtime)
-            .new_wal("ns", 7, provider.clone())
-            .await
-            .unwrap();
-        append(&wal, 0..=2, runtime.system_time()).await;
+        assert!(matches!(error, WalError::Corrupt { .. }), "{error}");
+        let wal = factory.new_wal("default", 1, provider(1)).await.unwrap();
+        assert_eq!(wal.last_offset(), 1);
         wal.close().await.unwrap();
-        let dir = Path::new(BASE_DIR).join("ns").join("shard-7");
-        assert_eq!(list_segments(&fs, &dir).await.unwrap(), [0]);
-        assert!(provider.commit_offset_calls.get() > 0);
     });
-}
-
-#[test]
-fn test_factory_new_wal_fails_when_log_cannot_be_opened() {
-    simulate(async |fs, runtime| {
-        fs.fail_at(1);
-        let err = factory(&fs, &runtime)
-            .new_wal("ns", 1, Provider::default())
-            .await
-            .unwrap_err();
-        fs.stop_failing();
-        assert!(matches!(err, WalError::Io { .. }), "{err}");
-    });
-}
-
-#[test]
-fn test_factory_new_wal_trims_until_closed() {
-    simulate(async |fs, runtime| {
-        let provider = Provider::default();
-        let wal = factory(&fs, &runtime)
-            .new_wal("default", 1, provider.clone())
-            .await
-            .unwrap();
-        append_around(&wal, runtime.system_time()).await;
-
-        eventually(&runtime, || wal.first_offset() == 49).await;
-        assert!(provider.flushes.get() > 0);
-
-        // The close stops the trimmer: ten passes go by without one
-        wal.close().await.unwrap();
-        let calls = provider.commit_offset_calls.get();
-        runtime.sleep(CHECK_INTERVAL * 10).await;
-        assert_eq!(provider.commit_offset_calls.get(), calls);
-    });
-}
-
-#[test]
-fn test_factory_on_file_fs() {
-    let dir = TempDir::new("factory");
-    compio::runtime::Runtime::new().unwrap().block_on(async {
-        // The entries' timestamps are 0, which the trimming would find past
-        // any retention by the system's clock: it runs every 10 minutes.
-        let options = FactoryOptions {
-            base_dir: dir.0.clone(),
-            log: options().log,
-            trimmer: TrimmerOptions::default(),
-        };
-        let factory = Factory::new(FileFs, Runtime::compio(), options);
-        let wal = factory
-            .new_wal("default", 3, Provider::default())
-            .await
-            .unwrap();
-        append_entries(&wal, 0..100, "entry").await;
-        wal.close().await.unwrap();
-
-        let wal = factory
-            .new_wal("default", 3, Provider::default())
-            .await
-            .unwrap();
-        assert_eq!((wal.first_offset(), wal.last_offset()), (0, 99));
-        let mut reader = wal.reader(INVALID_OFFSET).unwrap();
-        let mut values = Vec::new();
-        let mut buf = Vec::new();
-        while reader.has_next() {
-            let record = reader.read_next(&mut buf).await.unwrap();
-            let entry = <oxia_proto::replication::LogEntry as buffa::Message>::decode_from_slice(
-                record.payload,
-            )
-            .unwrap();
-            values.push(String::from_utf8(entry.value).unwrap());
-        }
-        assert_eq!(values, expected(0..100, "entry"));
-        wal.delete().await.unwrap();
-        assert!(dir.0.join("default").join("shard-3").is_dir());
-    });
-}
-
-#[test]
-fn test_factory_uses_default_segment_size_for_zero() {
-    simulate(async |fs, runtime| {
-        let mut options = options();
-        options.log.segment_size = 0;
-        let factory = Factory::new(fs, runtime, options);
-        assert_eq!(factory.options.log, Options::default());
-    });
-}
-
-#[test]
-fn test_factory_options_default() {
-    assert_eq!(
-        FactoryOptions::default(),
-        FactoryOptions {
-            base_dir: PathBuf::from("data/wal"),
-            log: Options {
-                segment_size: 64 * 1024 * 1024,
-                sync_data: true,
-            },
-            trimmer: TrimmerOptions {
-                retention: DEFAULT_RETENTION,
-                check_interval: DEFAULT_CHECK_INTERVAL,
-            },
-        }
-    );
-}
-
-fn options() -> FactoryOptions {
-    FactoryOptions {
-        base_dir: PathBuf::from(BASE_DIR),
-        log: Options {
-            segment_size: 1024,
-            sync_data: true,
-        },
-        trimmer: TrimmerOptions {
-            retention: RETENTION,
-            check_interval: CHECK_INTERVAL,
-        },
-    }
-}
-
-fn factory(fs: &SimFs, runtime: &Runtime) -> Factory<SimFs> {
-    Factory::new(fs.clone(), runtime.clone(), options())
 }

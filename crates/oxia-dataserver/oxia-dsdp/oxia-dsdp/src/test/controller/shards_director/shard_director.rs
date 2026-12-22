@@ -18,7 +18,6 @@ use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::term::{Leadership, Role, TermConfig};
 use oxia_db::kvstore;
 use oxia_error::ProtocolError;
-use oxia_wal as wal;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -564,7 +563,7 @@ async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
     let append = Append {
         term: 1,
         entry: entry.into(),
-        commit_offset: INVALID_OFFSET,
+        commit_offset: 0,
         ..Append::default()
     };
     caller.credit().await;
@@ -602,6 +601,7 @@ pub struct Env {
     pub fs: SimFs,
     pub director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
     pub assignments: Rc<Leaders>,
+    pub wal_dir: Rc<tempfile::TempDir>,
 }
 
 impl Env {
@@ -640,12 +640,12 @@ impl Env {
                 sync_data: false,
             },
         ));
-        let wal = wal::Factory::new(
-            fs.clone(),
+        let wal_dir = tempfile::tempdir().unwrap();
+        let wal = oxia_wal::Factory::new(
             runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: "wal".into(),
-                ..wal::FactoryOptions::default()
+            oxia_wal::FactoryOptions {
+                base_dir: wal_dir.path().to_path_buf(),
+                ..oxia_wal::FactoryOptions::default()
             },
         );
         let assignments = Rc::new(Leaders::default());
@@ -655,6 +655,7 @@ impl Env {
             fs,
             director,
             assignments,
+            wal_dir: Rc::new(wal_dir),
         }
     }
 }
@@ -682,4 +683,62 @@ pub struct NoTable;
 
 impl TableEntry for NoTable {
     fn leave(self: Box<Self>) {}
+}
+
+#[test]
+fn test_shards_director_replaces_the_follower_whose_log_failed() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        let follower = sd.get_or_create_follower(NAMESPACE, 1, None).await.unwrap();
+        follower.new_term(1, None).await.unwrap();
+        let shard = env.wal_dir.path().join(NAMESPACE).join("shard-1");
+        set_mode(&shard, 0o555);
+        let truncate = TruncateRequest {
+            shard: 1,
+            term: 1,
+            head_entry_id: EntryId {
+                term: 1,
+                offset: INVALID_OFFSET,
+                ..EntryId::default()
+            }
+            .into(),
+            ..TruncateRequest::default()
+        }
+        .encode_to_vec();
+        let truncate = TruncateRequestView::decode_view(&truncate).unwrap();
+        let truncated = follower.truncate(&truncate).await;
+        set_mode(&shard, 0o755);
+        assert!(truncated.is_err());
+        assert!(follower.is_wal_failed());
+
+        let replaced = sd.get_or_create_follower(NAMESPACE, 1, None).await.unwrap();
+        assert!(!Rc::ptr_eq(&replaced, &follower));
+        assert!(!replaced.is_wal_failed());
+        sd.close_controller().await;
+    });
+}
+
+#[test]
+fn test_shards_director_replaces_the_leader_whose_log_failed() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let leader = sd.leader().unwrap();
+        let namespace = env.wal_dir.path().join(NAMESPACE);
+        set_mode(&namespace, 0o555);
+        let deleted = sd.delete_shard(NAMESPACE, 1).await;
+        set_mode(&namespace, 0o755);
+        assert!(deleted.is_err());
+        assert!(leader.is_wal_failed());
+
+        let replaced = sd.get_or_create_leader(NAMESPACE, None).await.unwrap();
+        assert!(!Rc::ptr_eq(&replaced, &leader));
+        assert!(!replaced.is_wal_failed());
+        sd.close_controller().await;
+    });
+}
+
+#[cfg(test)]
+fn set_mode(dir: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
 }

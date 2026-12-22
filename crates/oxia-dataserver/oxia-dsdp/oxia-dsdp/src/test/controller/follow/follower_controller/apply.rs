@@ -26,11 +26,12 @@ use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::follow::appended_entries::MAX_APPENDED_ENTRIES;
 use crate::controller::lead::WrapperUpdateCallback;
+use crate::controller::lead::leader_controller::tests::trimming_wal_factory;
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::Role;
 use oxia_db::tests::{delete_range, list, put, puts};
 use oxia_db::{Db, INVALID_TERM};
-use oxia_wal::{self as wal, INVALID_OFFSET};
+use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_follower() {
@@ -325,51 +326,28 @@ fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
 
 #[test]
 fn test_follower_controller_state_applier_retries_when_the_log_fails_to_read() {
-    logged_test(|runtime| async move {
+    simulate(async move |env| {
         let logs = capture_logs();
-        for n in 1..=10 {
-            let env = Env::sim(runtime.clone());
-            let fc = env.replicating_follower().await;
-            env.append_uncommitted_entries(&fc, 5).await;
-            fc.close().await.unwrap();
-            let fc = env.open().await;
-            truncate(&fc, 1, 1, 4).await.unwrap();
-            let stream = env.append_entries(&fc, 1);
-            env.fs.fail_at(n);
-            stream.add_request(advertisement(4)).await;
-            env.eventually(|| fc.commit_offset() == 4).await;
-            env.fs.stop_failing();
-            assert_eq!(read_value(&fc, "a").await.as_deref(), Some("4"));
-            assert!(matches!(
-                stream.cancel().await,
-                Err(FollowerError::Canceled)
-            ));
-            fc.close().await.unwrap();
-        }
-        let logs = logs.lines("follower_controller");
-        assert!(
-            logs.iter()
-                .any(|line| line.contains("Error reading committed entry")),
-            "{logs:#?}"
-        );
+        let (_wal, fc, last) = env.follower_failing_to_read().await;
+        let stream = env.append_entries(&fc, 1);
+        stream.add_request(advertisement(last)).await;
+        let read_failed = || {
+            logs.lines("follower_controller")
+                .iter()
+                .filter(|line| line.contains("Error reading committed entry"))
+                .count()
+        };
+        env.eventually(|| read_failed() > 1).await;
+        assert_eq!(fc.commit_offset(), 4);
+        stream.cancel().await.unwrap_err();
+        fc.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_follower_crash_after_wal_trim() {
-    let wal_options = || wal::FactoryOptions {
-        base_dir: "wal".into(),
-        log: wal::Options {
-            segment_size: 4 * 1024,
-            sync_data: true,
-        },
-        trimmer: wal::TrimmerOptions {
-            retention: Duration::from_secs(3600),
-            check_interval: Duration::from_millis(10),
-        },
-    };
     simulate(async move |env| {
-        let wal = wal::Factory::new(env.fs.clone(), env.runtime.clone(), wal_options());
+        let wal = trimming_wal_factory(&env.runtime, env.wal_dir.path(), Duration::from_secs(3600));
         let fc = FollowerController::new(
             Rc::clone(&env.kv),
             &wal,
@@ -383,20 +361,24 @@ fn test_follower_crash_after_wal_trim() {
         new_term(&fc, 1).await.unwrap();
         let stream = env.append_entries(&fc, 1);
         let value = "v".repeat(500);
-        // Written two hours ago: past the retention
+        // Written two hours ago: past the retention. A roll-over trims the
+        // segments before it once their entries are committed
         let timestamp = fc.now_millis() - 2 * 3600 * 1000;
-        for offset in 0..=20 {
-            let key = format!("key-{offset:02}");
-            let mut append = add_request(1, offset, &[(&key, &value)], offset - 1);
+        let mut last = -1;
+        while fc.wal.first_offset() <= 0 {
+            assert!(last < 2000, "the log isn't trimmed");
+            last += 1;
+            let key = format!("key-{last:04}");
+            let mut append = add_request(1, last, &[(&key, &value)], last - 1);
             append.entry.as_option_mut().unwrap().timestamp = timestamp;
             stream.add_request(append).await;
+            assert_eq!(stream.get_response().await, last);
+            env.eventually(|| fc.commit_offset() == last - 1).await;
         }
-        env.eventually(|| fc.commit_offset() == 19).await;
-        env.eventually(|| fc.wal.first_offset() == 19).await;
 
         drop(stream);
         let crashed = env.crash(fc);
-        let wal = wal::Factory::new(env.fs.clone(), env.runtime.clone(), wal_options());
+        let wal = trimming_wal_factory(&env.runtime, env.wal_dir.path(), Duration::from_secs(3600));
         let fc = FollowerController::new(
             Rc::clone(&crashed.kv),
             &wal,
@@ -408,16 +390,18 @@ fn test_follower_crash_after_wal_trim() {
         .await
         .unwrap();
         assert!(fc.wal.first_offset() > 0);
-        assert_eq!(fc.commit_offset(), 19);
+        assert!(fc.commit_offset() >= fc.wal.first_offset() - 1);
 
         new_term(&fc, 2).await.unwrap();
         let stream = env.append_entries(&fc, 2);
+        let next = last + 1;
+        let key = format!("key-{next:04}");
         stream
-            .add_request(add_request(2, 21, &[("key-21", &value)], 21))
+            .add_request(add_request(2, next, &[(&key, &value)], next))
             .await;
-        env.eventually(|| fc.commit_offset() == 21).await;
-        for offset in 0..=21 {
-            let key = format!("key-{offset:02}");
+        env.eventually(|| fc.commit_offset() == next).await;
+        for offset in 0..=next {
+            let key = format!("key-{offset:04}");
             assert_eq!(read_value(&fc, &key).await, Some(value.clone()), "{key}");
         }
         fc.close().await.unwrap();
@@ -617,6 +601,27 @@ fn test_follower_controller_process_committed_entries_loop_stops_at_wal_end() {
             .await
             .unwrap();
         assert_eq!(fc.commit_offset(), 1);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_process_committed_entries_discards_the_entries_read_before_a_snapshot()
+{
+    simulate(async |env| {
+        let logs = capture_logs();
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 2).await;
+        let read_before = fc.snapshot_generation.get();
+        fc.snapshot_generation.set(read_before + 1);
+        let mut callback = WrapperUpdateCallback::default();
+        fc.apply_wal_entries(read_before, 1, &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
+        assert!(logs.lines("follower_controller").iter().any(|line| {
+            line.contains("Discarded the committed entries read before the snapshot install")
+        }));
         fc.close().await.unwrap();
     });
 }

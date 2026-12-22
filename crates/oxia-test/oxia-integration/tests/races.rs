@@ -266,6 +266,12 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
             let leader = coordinator.elect_and_add_followers().await;
             let follower = (leader + 1) % cluster.len();
             put_small(&client, leader, APPLIED as usize, &mut history).await;
+            let pad = vec![b'p'; MIB];
+            for n in 0..SEALING_PADS {
+                let key = format!("pad-{n}");
+                let written = client.write(leader, &key, &pad).await;
+                history.record(&key, &pad, &written);
+            }
             cluster.kill(follower);
 
             let disk = cluster.disk(follower);
@@ -290,16 +296,17 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
             )
             .await;
             let snapshots = counter(SNAPSHOTS);
-            let applying = disk.ops(&reads) - reads_before;
+            let reading = disk.ops(&reads);
             net::heal_all();
             wait_for(&runtime, || counter(SNAPSHOTS) > snapshots).await;
+            let read_since = disk.ops(&reads) - reading;
             disk.stop_failing();
 
             let mut failures = Vec::new();
-            if applying >= APPLIED {
-                failures.push(format!(
-                    "the follower had read its {applying} entries before the snapshot came"
-                ));
+            if read_since == 0 {
+                failures.push(
+                    "the follower had read all its entries before the snapshot came".to_owned(),
+                );
             }
             match coordinator.check_status(follower).await {
                 Ok(status) if status.commit_offset >= head => {}
@@ -321,6 +328,8 @@ const SNAPSHOTS: &str = "oxia_server_snapshots_completed_count_total";
 
 const APPLIED: u64 = 50;
 
+const SEALING_PADS: usize = 3;
+
 const SLOW_READS: u64 = 100;
 
 const SLOW_READ: Duration = Duration::from_secs(20);
@@ -329,6 +338,11 @@ const MIB: usize = 1024 * 1024;
 
 fn short_retention(options: &mut Options) {
     options.storage.wal.retention = oxia_config::Duration::from_secs(60);
+    small_cache(options);
+}
+
+fn small_cache(options: &mut Options) {
+    options.storage.wal.cache_size_mb = 1;
 }
 
 async fn put_small(client: &Client<'_>, leader: usize, count: usize, history: &mut History) {
@@ -359,8 +373,15 @@ async fn lag_behind_trimmed_log(
         history.record(&key, &value, &written);
     }
     let trims = counter(TRIMS);
-    runtime.sleep(Duration::from_secs(11 * 60)).await;
-    assert!(counter(TRIMS) > trims, "the leader didn't trim its log");
+    runtime.sleep(Duration::from_secs(61)).await;
+    let mut n = 70;
+    while counter(TRIMS) <= trims {
+        assert!(n < 200, "the leader didn't trim its log");
+        let key = format!("big-{n}");
+        let written = client.write(leader, &key, &value).await;
+        history.record(&key, &value, &written);
+        n += 1;
+    }
     coordinator
         .check_status(leader)
         .await

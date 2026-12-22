@@ -65,9 +65,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
 /// The id of the last entry that the log synced, or the invalid one if it holds
 /// none, as Go's `getLastEntryIdInWal`.
-pub(super) async fn get_last_entry_id_in_wal<F, E>(wal: &Wal<F>) -> Result<EntryId, E>
+pub(super) async fn get_last_entry_id_in_wal<E>(wal: &Wal) -> Result<EntryId, E>
 where
-    F: Fs,
     E: From<WalError> + From<StateMachineError>,
 {
     let mut reader = wal.reverse_reader();
@@ -92,13 +91,13 @@ where
 /// The head of the log, and the commit offset of the database, as Go's
 /// `GetLogState`: with an empty log, the head is at the commit offset, of no
 /// term. A follower reports them for its election too.
-pub(crate) async fn log_state<F, E>(wal: &Wal<F>, db: &Db<F>) -> Result<(EntryId, i64), E>
+pub(crate) async fn log_state<F, E>(wal: &Wal, db: &Db<F>) -> Result<(EntryId, i64), E>
 where
     F: Fs,
     E: From<WalError> + From<DbError> + From<StateMachineError>,
 {
     let commit_offset = db.read_commit_offset().await?;
-    let mut head = get_last_entry_id_in_wal::<F, E>(wal).await?;
+    let mut head = get_last_entry_id_in_wal::<E>(wal).await?;
     if head.offset == INVALID_OFFSET && commit_offset != INVALID_OFFSET {
         head = EntryId {
             term: INVALID_TERM,
@@ -111,8 +110,8 @@ where
 
 /// The id of the last entry of `wal` of `term` or an earlier one, or the
 /// invalid one if it has none, as Go's `getHighestEntryOfTerm`.
-pub(super) async fn get_highest_entry_of_term<F: Fs>(
-    wal: &Wal<F>,
+pub(super) async fn get_highest_entry_of_term(
+    wal: &Wal,
     term: i64,
 ) -> Result<EntryId, LeaderError> {
     let mut reader = wal.reverse_reader();

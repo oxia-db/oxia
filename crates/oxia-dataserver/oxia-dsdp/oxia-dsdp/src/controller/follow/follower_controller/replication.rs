@@ -65,7 +65,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         &self,
         stream: ShardEnd,
         term: i64,
-    ) -> Result<Rc<LogSynchronizer<F>>, Box<(FollowerError, ShardEnd)>> {
+    ) -> Result<Rc<LogSynchronizer>, Box<(FollowerError, ShardEnd)>> {
         if self.closed.get() {
             return Err(Box::new((FollowerError::Closed, stream)));
         }

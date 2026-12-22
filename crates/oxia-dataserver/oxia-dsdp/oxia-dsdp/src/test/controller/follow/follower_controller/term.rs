@@ -329,14 +329,17 @@ fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() 
             contexts.iter().any(|c| c == "persistent term failed"),
             "{contexts:?}"
         );
-        assert!(
-            contexts.iter().any(|c| c == "wal sync failed"),
-            "{contexts:?}"
-        );
-        assert!(
-            contexts.iter().any(|c| c == "get head entry failed"),
-            "{contexts:?}"
-        );
+        let env = Env::sim(runtime.clone());
+        let fc = env.replicating_follower().await;
+        fc.wal.append_async(&entry(1, 0), None).await.unwrap();
+        fc.wal.close().await.unwrap();
+        match new_term(&fc, 2).await {
+            Err(FollowerError::Unavailable { context, .. }) => {
+                assert_eq!(context, "wal sync failed")
+            }
+            result => panic!("{:?}", result.err()),
+        }
+        let _ = fc.close().await;
     });
 }
 
@@ -389,9 +392,10 @@ fn test_follower_controller_truncate_fails_when_wal_truncate_fails() {
                 let fc = env.replicating_follower().await;
                 append(&fc, 1, 0..3).await;
                 new_term(&fc, 2).await.unwrap();
-                env.fs.fail_at(n);
+                if n == 1 {
+                    fc.wal.close().await.unwrap();
+                }
                 let result = truncate(&fc, 2, 1, 0).await;
-                env.fs.stop_failing();
                 let _ = fc.close().await;
                 result.err()
             };
@@ -499,6 +503,33 @@ fn test_follower_duplicate_new_term_in_follower_state() {
 }
 
 #[test]
+fn test_follower_controller_new_term_reports_the_advertised_commit_offset_while_reads_fail() {
+    simulate(async move |env| {
+        let logs = capture_logs();
+        let (_wal, fc, last) = env.follower_failing_to_read().await;
+        let stream = env.append_entries(&fc, 1);
+        stream.add_request(advertisement(last)).await;
+        env.eventually(|| fc.advertised_commit_offset.get() == last)
+            .await;
+        env.eventually(|| {
+            logs.lines("follower_controller")
+                .iter()
+                .any(|line| line.contains("Error reading committed entry"))
+        })
+        .await;
+        assert!(matches!(
+            stream.cancel().await,
+            Err(FollowerError::Canceled)
+        ));
+
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!(res.commit_offset, last);
+        assert_eq!(fc.commit_offset(), 4);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
 fn test_follower_new_term_waits_for_pending_syncs() {
     simulate(async |env| {
         let fc = env.open().await;
@@ -536,39 +567,17 @@ fn test_follower_new_term_waits_for_pending_syncs() {
 }
 
 #[test]
-fn test_follower_controller_new_term_reports_the_advertised_commit_offset_while_reads_fail() {
-    simulate(async move |env| {
-        let logs = capture_logs();
+fn test_follower_controller_new_term_fails_when_the_head_entry_cant_be_read() {
+    simulate(async |env| {
         let fc = env.replicating_follower().await;
-        env.append_uncommitted_entries(&fc, 3).await;
-        fc.close().await.unwrap();
-        let fc = env.open().await;
-        truncate(&fc, 1, 1, 2).await.unwrap();
-
-        let stream = env.append_entries(&fc, 1);
-        env.fs.fail_at(1);
-        stream.add_request(advertisement(1)).await;
-        env.eventually(|| fc.advertised_commit_offset.get() == 1)
-            .await;
-        assert!(matches!(
-            stream.cancel().await,
-            Err(FollowerError::Canceled)
-        ));
-
-        let res = new_term(&fc, 2).await.unwrap();
-        assert_eq!(res.commit_offset, 1);
-        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
-
-        env.eventually(|| fc.commit_offset() == 1).await;
-        let res = truncate(&fc, 2, INVALID_TERM, 1).await.unwrap();
-        assert_eq!(res.head_entry_id.offset, 1);
-        assert_eq!(fc.commit_offset(), 1);
-        fc.close().await.unwrap();
-        let logs = logs.lines("follower_controller");
-        assert!(
-            logs.iter()
-                .any(|line| line.contains("Error reading committed entry")),
-            "{logs:#?}"
-        );
+        append(&fc, 1, 0..2).await;
+        fc.wal.close_fanwal().await;
+        match new_term(&fc, 2).await {
+            Err(FollowerError::Unavailable { context, .. }) => {
+                assert_eq!(context, "get head entry failed");
+            }
+            result => panic!("{:?}", result.err()),
+        }
+        let _ = fc.close().await;
     });
 }

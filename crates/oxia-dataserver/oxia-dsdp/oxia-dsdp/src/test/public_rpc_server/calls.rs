@@ -192,9 +192,9 @@ fn test_public_rpc_server_logs_the_failed_calls() {
             let led = lead(&env, &[]).await;
             let calls = Calls::new();
             let write = puts(vec![put("a", "v")]);
-            env.fs.fail_at(1);
+            crate::controller::lead::leader_controller::tests::close_wal(&led.leader().unwrap())
+                .await;
             calls.call(&led, "Write", &write).await;
-            env.fs.stop_failing();
 
             led.leader().unwrap().close().await.unwrap();
             calls.call(&led, "Write", &write).await;

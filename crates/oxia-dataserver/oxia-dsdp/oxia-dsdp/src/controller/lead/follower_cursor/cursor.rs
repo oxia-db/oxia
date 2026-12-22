@@ -47,7 +47,7 @@ pub(super) struct Cursor<F: Fs, R> {
     pub(super) provider: Rc<R>,
     pub(super) tracker: Rc<QuorumAckTracker>,
     pub(super) acker: RefCell<CursorAcker>,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: Rc<Wal>,
     pub(super) db: Rc<Db<F>>,
     pub(super) offsets: Rc<Offsets>,
     pub(super) role: Role,
@@ -282,7 +282,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     async fn stream_entries_loop(
         &self,
         stream: &R::Replicate,
-        reader: &mut Reader<'_, F>,
+        reader: &mut Reader<'_>,
         mut current_offset: i64,
     ) -> Result<(), CursorError> {
         let mut waiter = self.tracker.waiter();
@@ -332,7 +332,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     async fn wait_at_head(
         &self,
         stream: &R::Replicate,
-        reader: &Reader<'_, F>,
+        reader: &Reader<'_>,
         waiter: &mut ProgressWaiter,
         current_offset: i64,
         last_sent_commit_offset: i64,

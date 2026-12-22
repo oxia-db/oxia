@@ -13,10 +13,3 @@
 // limitations under the License.
 
 pub mod fixtures;
-mod golden;
-mod lifecycle;
-mod metrics;
-
-pub(crate) use fixtures::{
-    OPTIONS, append_entries, entry, expected, forget_recent, open, simulate, txn_path,
-};

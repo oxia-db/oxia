@@ -92,6 +92,10 @@ compio-dst-tls = { version = "=0.10.0-dst.5", default-features = false, features
 # compio_sim` only. Each of its versions works with one compio-dst: the one
 # grpc-compio pins.
 compio-sim = { version = "0.4.8", default-features = false }
+# The log of a shard (oxia-wal): its V1 format is the Go log's, byte for
+# byte. Without its `opentelemetry` feature: oxia-wal records the metrics of
+# the Go log under their names.
+fanwal = { version = "0.5.1", default-features = false }
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
@@ -199,6 +203,8 @@ signal-hook = "0.4.6"
 # version, with the features that compio turns on: `all` adds the count of the
 # keep-alive probes.
 socket2 = { version = "0.6", features = ["all"] }
+# The directories of the tests, removed when they end.
+tempfile = "3"
 # The `Display` and `Error` impls of the error types, derived.
 thiserror = "2"
 # The locks of the log, and the queues between the cores, with none of tokio's

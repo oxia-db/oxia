@@ -15,25 +15,11 @@
 mod append;
 mod log;
 mod read;
-mod recovery;
 mod sync;
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
-#[path = "../test/log/mod.rs"]
-pub mod tests;
-mod trim;
 mod truncate;
 
-pub use self::log::{CommitOffset, Wal};
+pub use self::log::Wal;
+#[cfg(any(test, feature = "test-util"))]
+#[allow(missing_docs, clippy::must_use_candidate, clippy::unwrap_used)]
+#[path = "../test/log/mod.rs"]
+pub mod tests;

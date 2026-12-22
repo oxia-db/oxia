@@ -809,6 +809,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1123,6 +1132,50 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
  "pin-project-lite",
+]
+
+[[package]]
+name = "fanwal"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4b54431a5ee5b5420864d238a1eb5fdc2ab005052d4e56ddb627a8eb2c7de68"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "fanwal-cache",
+ "fanwal-codec",
+ "fanwal-segment",
+ "futures-core",
+ "thiserror",
+]
+
+[[package]]
+name = "fanwal-cache"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4b9dce00198f56b801c000afa434700451151aeac27b659f0f651ac7afd16f38"
+
+[[package]]
+name = "fanwal-codec"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2adf9cad176aaa6ee9628322f5fe7f2320530779e94afe5c8fd56c25a545b650"
+dependencies = [
+ "crc32c",
+ "thiserror",
+]
+
+[[package]]
+name = "fanwal-segment"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc87e8617c30685454225aa5349954777272a1d5421e45079190d1b608871ae9"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "fanwal-codec",
+ "libc",
+ "thiserror",
 ]
 
 [[package]]
@@ -1997,6 +2050,7 @@ dependencies = [
  "rustix",
  "serde",
  "serde_json",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
@@ -2081,6 +2135,7 @@ dependencies = [
  "oxia-tls",
  "oxia-wal",
  "roble",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
@@ -2314,18 +2369,16 @@ dependencies = [
  "buffa",
  "compio",
  "compio-dst",
- "compio-sim",
+ "fanwal",
  "oxia-checksum",
- "oxia-db",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rt",
- "roble",
+ "tempfile",
  "thiserror",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]

@@ -205,34 +205,28 @@ the shard concerned waits.
 ## 4. The log
 
 The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2.
-What changes is how the log reaches its files.
+The log is [fanwal](https://crates.io/crates/fanwal), in its V1 format, which is the Go
+log's files byte for byte; `oxia-wal` keeps the Go log's API, offsets, errors and
+metrics on top of it.
 
-- **Appending.** The Go log copies an entry into the mapped segment. The Rust log puts
-  it in memory and writes it to the segment at its position, through the disk seam.
-- **Syncing.** One sync at a time, of the data, for everything written before
-  it began. With `storage.wal.sync` off, an entry counts as synced as soon as it is
-  appended, as today.
-- **Reading.** Cursors and the follower's applier read what was just appended. The Go
-  log gives it to a leader's cursors from the mapping, and the Go follower keeps its
-  last entries in a buffer for its applier (`appendedEntries`: 1,024 entries or 4 MiB
-  of values). The Rust log keeps the recent entries in memory with that same bound, on
-  a leader as on a follower, and reads older ones from the segment files. Readers see
-  only what is synced.
-- **Segments, indexes, recovery, truncation, clearing, trimming**: as the Go log, file
-  for file.
-- **Its locks** (the log's mutex, its truncation lock, the segments' locks) go with the
-  threads. Its generation counter stays (§3.2).
-- **One log per shard, as today.** Every shard syncs its own segment file, so many
-  shards on a core mean many small syncs. A log shared by the shards of a core would
-  group them, and would be a new format: no change of that kind belongs to this
-  project. It can be revisited later, apart from it.
-
-**Measured** ([implementation plan](implementation-plan.md) §5): on an EBS volume,
-where a sync takes about 1 ms, a flush matches the mapping's sync with one shard,
-although it is one more operation. With 64 shards on one core it gives 1.1x to 2.1x of
-the throughput, with about half the p99, at about its CPU time per entry. With 16
-shards of 10 entries of 1 KiB it gives 0.86x, unexplained. On a VM, whose syncs are
-cheap, one shard gave 0.7x to 0.8x.
+- **Appending.** fanwal's writer, one per log on the shard's core, batches the entries
+  appended while a write runs, and writes them with direct I/O where the filesystem
+  allows it.
+- **Syncing.** A sync waits for the entries appended before it to be durable, and sets
+  the CRCs of their records, which fanwal knows once they are. With `storage.wal.sync`
+  off, an entry counts once it is written, as today.
+- **Reading.** Readers read through cursors that share one cache of the segments'
+  chunks per log, whose memory is the core's divided between its logs. The follower
+  keeps its last appended entries for its applier, as Go's `appendedEntries` does.
+  Readers see only what is synced.
+- **Recovery, truncation, clearing**: fanwal's, leaving what the Go log leaves.
+- **Trimming**: when a segment fills up, the log asks its shard for the commit offset
+  and the retention's cutoff, flushes the database, and removes the segments below
+  both. Go's trimmer runs every ten minutes instead.
+- **A failed write** fails the log; the shard opens it again when its next term
+  replaces its controller.
+- **One log per shard, as today.** A log shared by the shards of a core would be a new
+  format: no change of that kind belongs to this project.
 
 ## 5. The database
 

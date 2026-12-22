@@ -37,7 +37,6 @@ use oxia_db::tests::{
     puts, read_notifications, simulate, status_of, write_with,
 };
 use oxia_db::{INVALID_OFFSET, NoOpCallback, Rejection};
-use oxia_wal as wal;
 
 /// A write applies as the follower receives it from the leader.
 #[test]
@@ -253,12 +252,12 @@ fn test_apply_log_entry_multiple_entries() {
 fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let wal_factory = wal::Factory::new(
-            stores.fs.clone(),
+        let wal_dir = tempfile::tempdir().unwrap();
+        let wal_factory = oxia_wal::Factory::new(
             stores.runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: "wal".into(),
-                ..wal::FactoryOptions::default()
+            oxia_wal::FactoryOptions {
+                base_dir: wal_dir.path().to_path_buf(),
+                ..oxia_wal::FactoryOptions::default()
             },
         );
         let wal = wal_factory.new_wal("default", 1, NoProvider).await.unwrap();
@@ -301,7 +300,7 @@ fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() 
 
 struct NoProvider;
 
-impl wal::CommitOffsetProvider for NoProvider {
+impl oxia_wal::CommitOffsetProvider for NoProvider {
     fn commit_offset(&self) -> i64 {
         INVALID_OFFSET
     }

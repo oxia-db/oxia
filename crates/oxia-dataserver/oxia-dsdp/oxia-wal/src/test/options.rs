@@ -15,12 +15,9 @@
 use super::*;
 
 #[test]
-fn test_options_default() {
-    assert_eq!(
-        Options::default(),
-        Options {
-            segment_size: 64 * 1024 * 1024,
-            sync_data: true,
-        }
-    );
+fn test_options_default_is_go_segment_size_with_sync() {
+    let options = Options::default();
+    assert_eq!(options.segment_size, 64 * 1024 * 1024);
+    assert!(options.sync_data);
+    assert_eq!(options.memory_limit, 64 * 1024 * 1024);
 }

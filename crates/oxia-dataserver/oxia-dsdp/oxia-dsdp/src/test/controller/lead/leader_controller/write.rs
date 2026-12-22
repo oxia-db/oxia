@@ -38,7 +38,6 @@ use buffa::EnumValue;
 use oxia_db::DbError;
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
-use oxia_wal::INVALID_OFFSET;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tokio::sync::oneshot;
@@ -258,24 +257,6 @@ fn test_leader_controller_applies_a_write_whose_caller_left() {
     });
 }
 
-/// A write syncs its entry itself when the task that syncs the proposals failed
-/// to.
-#[test]
-fn test_leader_controller_write_syncs_again_after_a_failed_sync() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
-        env.fs.fail_at(1);
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        env.fs.stop_failing();
-        assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
-
-        written.await.unwrap();
-        assert_eq!((lc.wal.last_offset(), lc.commit_offset()), (0, 0));
-        lc.close().await.unwrap();
-    });
-}
-
 /// The answer of a write that is applied doesn't wait for the sync of the writes
 /// proposed after it, such as the next ones of its stream.
 #[test]
@@ -319,26 +300,17 @@ fn test_leader_controller_new_term_fails_the_entries_not_applied() {
 #[test]
 fn test_leader_controller_write_fails_when_the_log_fails() {
     let value = "v".repeat(1024);
-    let mut failed = 0;
-    for n in 1..=10 {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            let request = |i: usize| puts(vec![put(format!("k{i:03}"), &value)]);
-            for i in 0..120 {
-                lc.write(request(i)).await.unwrap();
-            }
-            env.fs.fail_at(n);
-            for i in 120..140 {
-                if lc.write(request(i)).await.is_err() {
-                    failed += 1;
-                    break;
-                }
-            }
-            env.fs.stop_failing();
-            let _ = lc.close().await;
-        });
-    }
-    assert!(failed > 0);
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let request = |i: usize| puts(vec![put(format!("k{i:03}"), &value)]);
+        for i in 0..120 {
+            lc.write(request(i)).await.unwrap();
+        }
+        lc.wal.close().await.unwrap();
+        let err = lc.write(request(120)).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+        let _ = lc.close().await;
+    });
 }
 
 /// Not in the Go tests.
@@ -395,9 +367,8 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
 fn test_leader_controller_write_fails_when_the_wal_append_fails() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        env.fs.fail_at(1);
+        lc.wal.close().await.unwrap();
         let err = write(&lc, "a").await.unwrap_err();
-        env.fs.stop_failing();
         assert!(matches!(err, LeaderError::Wal(_)), "{err}");
         let _ = lc.close().await;
     });

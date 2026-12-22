@@ -76,7 +76,7 @@ fn test_checksum_scheduler_skips_closed_leaders() {
 #[test]
 fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
     Runtime::block_on_compio(async |runtime| {
-        let (director, shards) = director(&runtime);
+        let (director, shards, _wal_dir) = director(&runtime);
         let leader = lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         let start = head(&leader).await;
         let interval = Duration::from_millis(200);
@@ -110,13 +110,13 @@ fn test_checksum_scheduler_run_ends_with_the_director() {
 fn simulate(test: impl AsyncFn(Runtime, Rc<Director>, Rc<Shards>) + Sync) {
     let test = &test;
     Runtime::block_on_compio(|runtime| async move {
-        let (director, shards) = director(&runtime);
+        let (director, shards, _wal_dir) = director(&runtime);
         test(runtime, director, shards).await;
     })
     .expect("compio starts");
 }
 
-fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>) {
+fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>, tempfile::TempDir) {
     let fs = SimFs::new();
     let kv = Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
@@ -127,11 +127,11 @@ fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>) {
             sync_data: false,
         },
     );
+    let wal_dir = tempfile::tempdir().unwrap();
     let wal = wal::Factory::new(
-        fs,
         runtime.clone(),
         wal::FactoryOptions {
-            base_dir: "wal".into(),
+            base_dir: wal_dir.path().to_path_buf(),
             ..wal::FactoryOptions::default()
         },
     );
@@ -147,7 +147,7 @@ fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>) {
         director: Rc::clone(&director),
         running: RefCell::default(),
     });
-    (director, shards)
+    (director, shards, wal_dir)
 }
 
 async fn lead(shards: &Rc<Shards>, shard: i64, features: &[Feature]) -> Rc<Leader> {

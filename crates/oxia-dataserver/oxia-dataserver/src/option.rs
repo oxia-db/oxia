@@ -135,6 +135,11 @@ pub struct WalOptions {
     /// How long a log keeps its entries.
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
+    /// The memory of the logs' caches of their entries, in MiB: divided between
+    /// the cores, then between the shards of a core. Zero is 64 MiB a core. Go has
+    /// no such option: its log maps its segments in memory.
+    #[serde(rename = "cacheSizeMB", deserialize_with = "null_as_default")]
+    pub cache_size_mb: i64,
 }
 
 impl WalOptions {

@@ -98,7 +98,7 @@ fn add_entries(a: &mut AppendedEntries, first_offset: i64, last_offset: i64, val
             value: vec![0; value_size],
             ..LogEntry::default()
         };
-        a.add(entry, offset as u32);
+        a.add(entry, (offset as u32).into());
     }
 }
 
@@ -107,7 +107,7 @@ fn assert_takes(a: &mut AppendedEntries, first_offset: i64, last_offset: i64) {
         let (taken, _) = a.take(offset);
         let taken = taken.unwrap_or_else(|| panic!("take of offset {offset}"));
         assert_eq!(taken.entry.offset, offset);
-        assert_eq!(taken.entry_crc, offset as u32);
+        assert_eq!(taken.entry_crc.crc(), Some(offset as u32));
     }
 }
 

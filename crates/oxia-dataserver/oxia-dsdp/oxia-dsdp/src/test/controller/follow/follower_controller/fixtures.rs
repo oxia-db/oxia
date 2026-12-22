@@ -39,6 +39,7 @@ use roble::Fs;
 
 use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
+use crate::controller::lead::leader_controller::tests::{trimming_wal_factory, wal_factory};
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{FencedHead, ShardStatus, TermConfig};
@@ -63,9 +64,10 @@ pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnap
 pub(super) struct Env<F: Fs = SimFs> {
     pub(super) kv: Rc<Factory<F>>,
     pub(super) leader_kv: Factory<F>,
-    pub(super) wal: wal::Factory<F>,
+    pub(super) wal: wal::Factory,
     pub(super) runtime: Runtime,
     pub(super) fs: F,
+    pub(super) wal_dir: Rc<tempfile::TempDir>,
     pub(super) streams: Rc<Streams>,
     pub(super) _inbox: Inbox<Letter>,
 }
@@ -86,18 +88,8 @@ impl<F: Fs + 'static> Env<F> {
             StoreEnv::new(fs.clone(), runtime.clone()),
             kv_options("leader"),
         );
-        let wal = wal::Factory::new(
-            fs.clone(),
-            runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: base_dir.join("wal"),
-                log: wal::Options {
-                    segment_size: 128 * 1024,
-                    sync_data: true,
-                },
-                ..wal::FactoryOptions::default()
-            },
-        );
+        let wal_dir = Rc::new(tempfile::tempdir().unwrap());
+        let wal = wal_factory(&runtime, wal_dir.path());
         let (sender, inbox) = inbox();
         let streams = Streams::new(CoreId(0), vec![sender]);
         Env {
@@ -107,6 +99,7 @@ impl<F: Fs + 'static> Env<F> {
             runtime,
             fs,
             streams,
+            wal_dir,
             _inbox: inbox,
         }
     }
@@ -612,18 +605,7 @@ impl Env<SimFs> {
                     sync_data: false,
                 },
             )),
-            wal: wal::Factory::new(
-                self.fs.clone(),
-                self.runtime.clone(),
-                wal::FactoryOptions {
-                    base_dir: "wal".into(),
-                    log: wal::Options {
-                        segment_size: 128 * 1024,
-                        sync_data: true,
-                    },
-                    ..wal::FactoryOptions::default()
-                },
-            ),
+            wal: wal_factory(&self.runtime, self.wal_dir.path()),
             runtime: self.runtime.clone(),
         }
     }
@@ -631,7 +613,7 @@ impl Env<SimFs> {
 
 pub(super) struct Crashed {
     pub(super) kv: Rc<Factory<SimFs>>,
-    pub(super) wal: wal::Factory<SimFs>,
+    pub(super) wal: wal::Factory,
     pub(super) runtime: Runtime,
 }
 
@@ -664,4 +646,118 @@ pub(super) fn reads_of(logs: &[String], offset: i64) -> usize {
     logs.iter()
         .filter(|line| line.contains("Reading entry") && line.ends_with(&field))
         .count()
+}
+
+impl<F: Fs + 'static> Env<F> {
+    pub(super) fn set_wal_read_only(&self, read_only: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if read_only { 0o555 } else { 0o755 };
+        let namespace = self.wal_dir.path().join(NAMESPACE);
+        std::fs::set_permissions(namespace, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+impl<F: Fs + 'static> Env<F> {
+    pub(super) fn segments(&self) -> Vec<std::path::PathBuf> {
+        let dir = self
+            .wal_dir
+            .path()
+            .join(NAMESPACE)
+            .join(format!("shard-{SHARD}"));
+        let mut segments: Vec<(u64, std::path::PathBuf)> = std::fs::read_dir(dir)
+            .map(|entries| {
+                entries
+                    .map(|entry| entry.unwrap().path())
+                    .filter_map(|path| {
+                        let base = path
+                            .file_name()?
+                            .to_str()?
+                            .strip_suffix(".txnx")?
+                            .parse()
+                            .ok()?;
+                        Some((base, path))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        segments.sort();
+        segments.into_iter().map(|(_, path)| path).collect()
+    }
+
+    pub(super) fn corrupt_record(&self, segment: &Path, index: usize) {
+        let mut corrupted = std::fs::read(segment).unwrap();
+        let mut at = 0;
+        for _ in 0..index {
+            let size = u32::from_be_bytes(corrupted[at..at + 4].try_into().unwrap()) as usize;
+            at += 12 + size;
+        }
+        corrupted[at + 12] ^= 0xff;
+        std::fs::write(segment, corrupted).unwrap();
+    }
+}
+
+impl Env<SimFs> {
+    pub(super) async fn follower_failing_to_read(
+        &self,
+    ) -> (wal::Factory, Rc<FollowerController<SimFs>>, i64) {
+        let wal = trimming_wal_factory(
+            &self.runtime,
+            self.wal_dir.path(),
+            Duration::from_secs(3600),
+        );
+        let open = async || {
+            FollowerController::new(
+                Rc::clone(&self.kv),
+                &wal,
+                self.runtime.clone(),
+                NAMESPACE,
+                SHARD,
+                None,
+            )
+            .await
+            .unwrap()
+        };
+        let fc = open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = self.append_entries(&fc, 1);
+        let value = "v".repeat(1000);
+        let mut last = -1;
+        while self.segments().len() < 2 {
+            last += 1;
+            let key = format!("key-{last:03}");
+            stream
+                .add_request(add_request(1, last, &[(&key, &value)], INVALID_OFFSET))
+                .await;
+            assert_eq!(stream.get_response().await, last);
+        }
+        stream.cancel().await.unwrap_err();
+        fc.close().await.unwrap();
+        self.corrupt_record(&self.segments()[0], 5);
+        let fc = open().await;
+        truncate(&fc, 1, 1, last).await.unwrap();
+        (wal, fc, last)
+    }
+}
+
+impl<F: Fs + 'static> Env<F> {
+    pub(super) fn block_wal(&self) {
+        let shard = self
+            .wal_dir
+            .path()
+            .join(NAMESPACE)
+            .join(format!("shard-{SHARD}"));
+        std::fs::create_dir_all(&shard).unwrap();
+        std::fs::rename(&shard, shard.with_extension("blocked")).unwrap();
+        std::fs::write(&shard, b"blocked").unwrap();
+    }
+
+    pub(super) fn unblock_wal(&self) {
+        let shard = self
+            .wal_dir
+            .path()
+            .join(NAMESPACE)
+            .join(format!("shard-{SHARD}"));
+        std::fs::remove_file(&shard).unwrap();
+        std::fs::rename(shard.with_extension("blocked"), &shard).unwrap();
+    }
 }

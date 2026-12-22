@@ -14,15 +14,16 @@
 
 use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
+use crate::controller::lead::leader_controller::tests::wal_factory;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
 use oxia_proto::replication::LogEntry;
 use oxia_rt::Runtime;
+use oxia_wal::CommitOffsetProvider;
 use oxia_wal::INVALID_OFFSET;
 use oxia_wal::Wal;
-use oxia_wal::{self as wal, CommitOffsetProvider};
 use std::rc::Rc;
 
 use std::time::Duration;
@@ -44,8 +45,7 @@ pub(super) const SHARD: i64 = 2;
 pub(super) struct Env {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
-    pub(super) wal_factory: Rc<wal::Factory<SimFs>>,
-    pub(super) wal: Rc<Wal<SimFs>>,
+    pub(super) wal: Rc<Wal>,
     pub(super) db: Rc<Db<SimFs>>,
     pub(super) provider: Rc<FakeReplicationRpc>,
     pub(super) appended: usize,
@@ -138,15 +138,6 @@ impl Env {
         }
     }
 
-    pub(super) async fn reopen_wal(&mut self) {
-        self.wal.close().await.unwrap();
-        self.wal = self
-            .wal_factory
-            .new_wal(NAMESPACE, SHARD, NoProvider)
-            .await
-            .unwrap();
-    }
-
     pub(super) async fn next_append(&mut self) -> Append {
         let append = self
             .runtime
@@ -201,18 +192,8 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
 
 async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     let fs = SimFs::new();
-    let factory = Rc::new(wal::Factory::new(
-        fs.clone(),
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            log: wal::Options {
-                segment_size: 128 * 1024,
-                sync_data: true,
-            },
-            ..wal::FactoryOptions::default()
-        },
-    ));
+    let wal_dir = tempfile::tempdir().unwrap();
+    let factory = wal_factory(&runtime, wal_dir.path());
     let kv_factory = kvstore::Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
         kvstore::FactoryOptions {
@@ -233,7 +214,6 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     test(Env {
         runtime: runtime.clone(),
         fs,
-        wal_factory: Rc::clone(&factory),
         wal: Rc::clone(&wal),
         db: Rc::clone(&db),
         provider,

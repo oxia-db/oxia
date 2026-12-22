@@ -275,10 +275,8 @@ fn test_leader_controller_freeze_fails_when_the_wal_sync_fails() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
-        let fs = roble::Env::fs(env.kv.env()).clone();
-        fs.fail_at(1);
+        lc.wal.close().await.unwrap();
         let err = freeze(&lc, 1, true).await.unwrap_err();
-        fs.stop_failing();
         assert!(matches!(err, LeaderError::Wal(_)), "{err}");
         drop(written);
         let _ = lc.close().await;

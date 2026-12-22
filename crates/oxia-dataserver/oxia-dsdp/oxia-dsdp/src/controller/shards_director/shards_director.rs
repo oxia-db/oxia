@@ -37,7 +37,7 @@ use oxia_wal as wal;
 pub struct ShardsDirector<F: Fs, R> {
     pub(super) runtime: Runtime,
     pub(super) kv_factory: Rc<kvstore::Factory<F>>,
-    pub(super) wal_factory: wal::Factory<F>,
+    pub(super) wal_factory: wal::Factory,
     pub(super) rpc: Rc<R>,
     pub(super) assignments: Rc<dyn LeaderLookup>,
     /// The leaders of the core's shards, by shard, as Go's director's
@@ -57,7 +57,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
     pub fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
-        wal_factory: wal::Factory<F>,
+        wal_factory: wal::Factory,
         rpc: Rc<R>,
         assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {

@@ -126,11 +126,10 @@ pub(super) fn seed_shard(
         let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
         let (db, wal) = open_shard(&runtime, dir, namespace, Encoder::Hierarchical).await;
-        let mut previous_crc = Some(1);
         for offset in 0..=entries.end().max(&applied).to_owned() {
             let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
             if entries.contains(&offset) {
-                previous_crc = Some(wal.append_async(&entry, previous_crc).await.unwrap());
+                wal.append_async(&entry, Some(1)).await.unwrap();
             }
             if offset <= applied {
                 let bytes = entry.encode_to_vec();
@@ -154,7 +153,7 @@ pub(super) async fn open_shard(
     dir: &DataDir,
     namespace: &str,
     encoder: Encoder,
-) -> (Db<FileFs>, Rc<Wal<FileFs>>) {
+) -> (Db<FileFs>, Rc<Wal>) {
     let kv_factory = kvstore::Factory::new(
         StoreEnv::new(FileFs, runtime.clone()),
         kvstore::FactoryOptions {
@@ -168,7 +167,6 @@ pub(super) async fn open_shard(
         .await
         .unwrap();
     let wal_factory = wal::Factory::new(
-        FileFs,
         runtime.clone(),
         wal::FactoryOptions {
             base_dir: dir.0.join("wal"),

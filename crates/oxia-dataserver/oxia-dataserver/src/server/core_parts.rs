@@ -90,7 +90,6 @@ pub(super) fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>
     .notifications_retention(storage.notification.retention.to_duration())
     .meter_provider(Arc::new(metric::meter_provider().clone()));
     let wal_factory = wal::Factory::new(
-        fs.clone(),
         runtime.clone(),
         wal::FactoryOptions {
             base_dir: storage.wal.dir.clone(),
@@ -100,8 +99,8 @@ pub(super) fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>
             },
             trimmer: TrimmerOptions {
                 retention: storage.wal.retention.to_duration(),
-                ..TrimmerOptions::default()
             },
+            memory_limit: wal_memory_limit(storage.wal.cache_size_mb, cores),
         },
     );
     ShardsDirector::new(
@@ -111,6 +110,13 @@ pub(super) fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>
         Rc::clone(rpc),
         Rc::<ShardAssignmentsDispatcher>::clone(assignments),
     )
+}
+
+fn wal_memory_limit(cache_size_mb: i64, cores: usize) -> usize {
+    match usize::try_from(cache_size_mb) {
+        Ok(mb) if mb > 0 => mb * 1024 * 1024 / cores.max(1),
+        _ => wal::DEFAULT_MEMORY_LIMIT,
+    }
 }
 
 pub(super) fn director_parts<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(

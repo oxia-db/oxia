@@ -12,16 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
-
-use roble::Fs;
+use std::future::{Future, poll_fn};
+use std::pin::Pin;
+use std::task::Poll;
 
 use super::Wal;
-use super::log::{State, release};
+use super::log::{Operation, State};
 use crate::WalError;
-use crate::readwrite_segment::ReadWriteSegment;
 
-impl<F: Fs> Wal<F> {
+impl Wal {
     /// Makes the entries appended before it durable, and moves
     /// [`last_offset`] to the last of them, as [`sync_to`](Self::sync_to) does
     /// up to an entry.
@@ -36,51 +35,42 @@ impl<F: Fs> Wal<F> {
         self.sync_to(last_appended).await
     }
 
-    /// Makes the entries up to `offset` durable, with every entry appended
-    /// before it syncs, and moves [`last_offset`] to the last of them.
+    /// Waits until the entries up to `offset`, and every entry appended
+    /// before the call, are durable, sets their [`EntryCrc`]s, and moves
+    /// [`last_offset`] to the last of them.
     ///
-    /// One sync runs at a time: one that starts while another runs waits for
-    /// it, and then syncs if entries up to `offset` are left. So the writers
-    /// that wait for a sync share the next one, as Go's sync goroutine answers
-    /// the requests that it drains together, and an entry that is durable
-    /// doesn't wait for the ones appended since.
-    ///
-    /// The segments rolled over since the last sync are synced and closed
-    /// first. Without [`Options::sync_data`], the entries are written to their
-    /// segments, and not synced, and a roll-over closes its segment itself: a
-    /// sync closes it only when the roll-over failed or was dropped first.
+    /// The log writes the entries as they are appended, batching those that
+    /// arrive while a write runs; a sync only waits. One sync waits at a
+    /// time: one that starts while another waits waits for it, and returns
+    /// at once if its entries are durable by then, as the writers that wait
+    /// for Go's sync goroutine share its next sync.
     ///
     /// # Errors
     ///
     /// - [`WalError::Closed`]: the log is closed.
-    /// - [`WalError::Io`]: a write or a sync failed. The next sync tries again.
+    /// - [`WalError::Failed`], [`WalError::Io`]: a write failed, which fails
+    ///   the log.
     ///
+    /// [`EntryCrc`]: crate::EntryCrc
     /// [`last_offset`]: Self::last_offset
-    /// [`Options::sync_data`]: crate::Options::sync_data
     pub async fn sync_to(&self, offset: i64) -> Result<(), WalError> {
         if self.state.borrow().is_synced_to(offset) {
             return Ok(());
         }
-        let _files = self.files.read().await;
         let _turn = self.syncs.lock().await;
-        let (current, pending, last_appended) = {
+        self.check_open()?;
+        let last_appended = {
             let state = self.state.borrow();
-            if state.closed {
-                return Err(WalError::Closed);
-            }
             if state.is_synced_to(offset) {
                 return Ok(());
             }
-            let current = state.current.clone().ok_or(WalError::Closed)?;
-            (current, state.pending_close.clone(), state.last_appended)
+            state.last_appended
         };
-        let timer = self.sync_latency.timer();
-        let synced = self.sync_segments(current, pending).await;
-        if synced.is_err() {
-            // Go records the syncs that succeed only
+        let timer = self.metrics.sync_latency.timer();
+        if let Err(error) = self.wait_durable(last_appended).await {
             timer.discard();
-            self.write_errors.inc();
-            return synced;
+            self.metrics.write_errors.inc();
+            return Err(error);
         }
         timer.stop();
         self.state.borrow_mut().last_synced = last_appended;
@@ -88,71 +78,54 @@ impl<F: Fs> Wal<F> {
         Ok(())
     }
 
-    async fn sync_segments(
-        &self,
-        current: Rc<ReadWriteSegment<F>>,
-        pending: Vec<Rc<ReadWriteSegment<F>>>,
-    ) -> Result<(), WalError> {
-        self.close_pending(pending).await?;
-        if self.options.sync_data {
-            current.sync_file_if_needed().await?;
-            current.flush().await?;
-        } else {
-            current.write().await?;
+    pub(super) async fn drain(&self) -> Result<(), WalError> {
+        let last_appended = self.state.borrow().last_appended;
+        let drained = self.wait_durable(last_appended).await;
+        let mut state = self.state.borrow_mut();
+        state.pending.clear();
+        if drained.is_ok() {
+            state.last_synced = last_appended;
         }
-        Ok(())
+        drained
     }
 
-    /// Closes the segments rolled over, `pending`, oldest first, once their
-    /// records are synced, or without [`Options::sync_data`] written to their
-    /// files: until then a segment stays pending, and readable, for the next
-    /// sync to close if this fails or is dropped. The caller holds the turn of
-    /// the syncs.
-    ///
-    /// [`Options::sync_data`]: crate::Options::sync_data
-    pub(super) async fn close_pending(
-        &self,
-        pending: Vec<Rc<ReadWriteSegment<F>>>,
-    ) -> Result<(), WalError> {
-        for segment in pending {
-            segment.sync_file_if_needed().await?;
-            if self.options.sync_data {
-                segment.flush().await?;
-            } else {
-                segment.write().await?;
-            }
-            {
+    async fn wait_durable(&self, offset: i64) -> Result<(), WalError> {
+        loop {
+            let resolved = poll_fn(|cx| {
                 let mut state = self.state.borrow_mut();
-                state.pending_close.remove(0);
-                state.read_only.add(segment.base_offset());
+                let Some(front) = state
+                    .pending
+                    .front_mut()
+                    .filter(|front| front.offset <= offset)
+                else {
+                    return Poll::Ready(None);
+                };
+                match Pin::new(&mut front.append).poll(cx) {
+                    Poll::Pending => Poll::Pending,
+                    Poll::Ready(result) => {
+                        let pending = state.pending.pop_front().expect("the front is there");
+                        Poll::Ready(Some((pending, result)))
+                    }
+                }
+            })
+            .await;
+            let Some((pending, result)) = resolved else {
+                return Ok(());
+            };
+            match result {
+                Ok(meta) => pending.crc.set(meta.checksum.unwrap_or_default()),
+                Err(error) => return Err(self.error(error, Operation::Write, pending.offset)),
             }
-            release(segment).await?;
         }
-        Ok(())
     }
 }
 
-impl<F: Fs> State<F> {
-    /// Whether the entries up to `offset` are durable, and the segments rolled
-    /// over closed.
+impl State {
     fn is_synced_to(&self, offset: i64) -> bool {
-        !self.closed && self.pending_close.is_empty() && self.last_synced >= offset
+        !self.closed && !self.failed && self.last_synced >= offset
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
+#[cfg(test)]
 #[path = "../test/log/sync.rs"]
-pub mod tests;
+mod tests;

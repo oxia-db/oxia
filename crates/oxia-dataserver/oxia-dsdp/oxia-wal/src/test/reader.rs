@@ -12,261 +12,139 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
-use std::time::Duration;
-
 use buffa::Message;
 use oxia_proto::replication::LogEntry;
-use oxia_rt::Runtime;
-use roble::FileFs;
 
 use super::*;
-use crate::Options;
-use crate::log::tests::{OPTIONS, append_entries, entry, expected, open, simulate};
-use crate::readonly_segments::tests::TempDir;
+use crate::tests::{append_entries, entry, expected, open, read_forward, run, temp_dir};
 
 #[test]
-fn test_reader_append() {
-    simulate(async |fs, runtime| {
-        let wal = open(&fs, &runtime, OPTIONS).await;
-        for (i, value) in ["A", "B", "C"].into_iter().enumerate() {
-            wal.append(&entry(i as i64, value)).await.unwrap();
-        }
-
-        let mut reverse = wal.reverse_reader();
-        assert_eq!(read_all(&mut reverse).await, ["C", "B", "A"]);
-        reverse.close();
-        let mut forward = wal.reader(INVALID_OFFSET).unwrap();
-        assert_eq!(read_all(&mut forward).await, ["A", "B", "C"]);
-        let mut forward = wal.reader(1).unwrap();
-        assert_eq!(read_all(&mut forward).await, ["C"]);
-
-        let mut waiting = wal.reader(0).unwrap();
-        assert_eq!(read_all(&mut waiting).await, ["B", "C"]);
-        wal.append(&entry(3, "D")).await.unwrap();
-        assert_eq!(read_all(&mut waiting).await, ["D"]);
-        waiting.close();
-
-        let err = wal.append(&entry(88, "E")).await.unwrap_err();
-        assert!(matches!(err, WalError::InvalidNextOffset { .. }), "{err}");
+fn test_reader_read_next() {
+    let dir = temp_dir();
+    run(async |_| {
+        let wal = open(dir.path()).await;
+        append_entries(&wal, 0..5, "A").await;
+        assert_eq!(
+            read_forward(&wal, INVALID_OFFSET).await,
+            expected(0..5, "A")
+        );
+        assert_eq!(read_forward(&wal, 2).await, expected(3..5, "A"));
         wal.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_reader_sees_only_synced_entries() {
-    simulate(async |fs, runtime| {
-        let wal = open(&fs, &runtime, OPTIONS).await;
-        for (i, value) in ["A", "B", "C"].into_iter().enumerate() {
-            wal.append_async(&entry(i as i64, value), None)
-                .await
-                .unwrap();
-        }
-        assert_eq!(wal.last_offset(), INVALID_OFFSET);
-        assert!(!wal.reader(INVALID_OFFSET).unwrap().has_next());
-        assert!(!wal.reverse_reader().has_next());
-
-        wal.sync().await.unwrap();
-        assert_eq!(wal.last_offset(), 2);
-        assert!(wal.reader(INVALID_OFFSET).unwrap().has_next());
-        assert!(wal.reverse_reader().has_next());
-        wal.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_reader_read_next() {
-    simulate(async |fs, runtime| {
-        let wal = open(&fs, &runtime, OPTIONS).await;
-        append_entries(&wal, 0..100, "entry").await;
-
-        let mut reader = wal.reader(98).unwrap();
-        let mut buf = Vec::new();
-        let record = reader.read_next(&mut buf).await.unwrap();
-        let entry = LogEntry::decode_from_slice(record.payload).unwrap();
-        assert_eq!((entry.term, entry.offset), (1, 99));
-        assert_eq!(entry.value, b"entry-99");
-        let err = reader.read_next(&mut buf).await.unwrap_err();
-        assert!(matches!(err, WalError::OffsetOutOfRange { .. }), "{err}");
+    let dir = temp_dir();
+    run(async |_| {
+        let wal = open(dir.path()).await;
+        append_entries(&wal, 0..2, "A").await;
+        let held = wal.hold_syncs().await;
+        wal.append_async(&entry(2, "A-2"), None).await.unwrap();
+        let reader = wal.reader(1).unwrap();
         assert!(!reader.has_next());
+        drop((reader, held));
+        wal.sync().await.unwrap();
+        assert!(wal.reader(1).unwrap().has_next());
+        wal.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_reader_read_next_returns_crc() {
-    simulate(async |fs, runtime| {
-        let wal = open(&fs, &runtime, OPTIONS).await;
-        append_entries(&wal, 0..10, "entry").await;
-
+    let dir = temp_dir();
+    run(async |_| {
+        let wal = open(dir.path()).await;
+        let mut crcs = Vec::new();
+        for offset in 0..3 {
+            crcs.push(wal.append(&entry(offset, "A")).await.unwrap());
+        }
         let mut reader = wal.reader(INVALID_OFFSET).unwrap();
         let mut buf = Vec::new();
         let mut previous = 0;
-        while reader.has_next() {
+        for crc in crcs {
             let record = reader.read_next(&mut buf).await.unwrap();
-            assert_ne!(record.payload_crc, 0);
-            assert_ne!(record.payload_crc, previous);
-            assert_eq!(record.previous_crc, previous);
-            previous = record.payload_crc;
+            assert_eq!((record.previous_crc, record.payload_crc), (previous, crc));
+            previous = crc;
         }
+        let error = reader.read_next(&mut buf).await.unwrap_err();
+        assert!(
+            matches!(error, WalError::OffsetOutOfRange { offset: 3, .. }),
+            "{error}"
+        );
+        wal.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_reader_read_next_fails_when_closed() {
-    simulate(async |fs, runtime| {
-        let wal = open(&fs, &runtime, OPTIONS).await;
-        append_entries(&wal, 0..2, "v").await;
+    let dir = temp_dir();
+    run(async |_| {
+        let wal = open(dir.path()).await;
+        append_entries(&wal, 0..2, "A").await;
+        let mut reader = wal.reader(INVALID_OFFSET).unwrap();
+        reader.close();
+        assert!(!reader.has_next());
+        let mut buf = Vec::new();
+        assert!(matches!(
+            reader.read_next(&mut buf).await,
+            Err(WalError::ReaderClosed)
+        ));
+        assert!(format!("{reader:?}").contains("closed: true"));
+        wal.close().await.unwrap();
+    });
+}
 
-        for mut reader in [wal.reader(INVALID_OFFSET).unwrap(), wal.reverse_reader()] {
-            assert!(reader.has_next());
-            reader.close();
-            assert!(!reader.has_next());
-            let err = reader.read_next(&mut Vec::new()).await.unwrap_err();
-            assert!(matches!(err, WalError::ReaderClosed), "{err}");
+#[test]
+fn test_reverse_reader() {
+    let dir = temp_dir();
+    run(async |_| {
+        let wal = open(dir.path()).await;
+        append_entries(&wal, 0..4, "A").await;
+        let mut reader = wal.reverse_reader();
+        let mut buf = Vec::new();
+        let mut offsets = Vec::new();
+        while reader.has_next() {
+            let record = reader.read_next(&mut buf).await.unwrap();
+            offsets.push(LogEntry::decode_from_slice(record.payload).unwrap().offset);
         }
+        assert_eq!(offsets, vec![3, 2, 1, 0]);
+        wal.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_reverse_reader_read_next_fails_on_empty_wal() {
-    simulate(async |fs, runtime| {
-        let wal = open(&fs, &runtime, OPTIONS).await;
+    let dir = temp_dir();
+    run(async |_| {
+        let wal = open(dir.path()).await;
         let mut reader = wal.reverse_reader();
         assert!(!reader.has_next());
-        let err = reader.read_next(&mut Vec::new()).await.unwrap_err();
-        assert!(matches!(err, WalError::SegmentNotFound { .. }), "{err}");
+        let mut buf = Vec::new();
+        assert!(reader.read_next(&mut buf).await.is_err());
+        wal.close().await.unwrap();
     });
 }
 
 #[test]
-fn test_reader_fails_before_first_entry() {
-    simulate(async |fs, runtime| {
-        let wal = open(&fs, &runtime, OPTIONS).await;
-        append_entries(&wal, 10..12, "v").await;
-        assert_eq!(wal.first_offset(), 10);
-
-        let err = wal.reader(5).unwrap_err();
+fn test_reader_fails_before_the_first_entry() {
+    let dir = temp_dir();
+    run(async |_| {
+        let wal = open(dir.path()).await;
+        wal.append_async(&entry(10, "A"), None).await.unwrap();
+        wal.sync().await.unwrap();
+        let error = wal.reader(5).unwrap_err();
         assert!(
             matches!(
-                err,
+                error,
                 WalError::Trimmed {
                     offset: 6,
                     first: 10
                 }
             ),
-            "{err}"
+            "{error}"
         );
-        let mut reader = wal.reader(9).unwrap();
-        assert_eq!(read_all(&mut reader).await, expected(10..12, "v"));
-        let mut reverse = wal.reverse_reader();
-        assert_eq!(read_all(&mut reverse).await, ["v-11", "v-10"]);
-    });
-}
-
-#[test]
-fn test_reader_reads_across_segments_and_recent_entries() {
-    simulate(async |fs, runtime| {
-        let options = Options {
-            segment_size: 16 * 1024,
-            sync_data: true,
-        };
-        let wal = open(&fs, &runtime, options).await;
-        append_entries(&wal, 0..2000, "entry").await;
-
-        let mut reader = wal.reader(INVALID_OFFSET).unwrap();
-        assert_eq!(read_all(&mut reader).await, expected(0..2000, "entry"));
-        let mut reverse = wal.reverse_reader();
-        let mut backward = expected(0..2000, "entry");
-        backward.reverse();
-        assert_eq!(read_all(&mut reverse).await, backward);
-    });
-}
-
-#[test]
-fn test_reader_concurrent_with_appends() {
-    simulate(async |fs, runtime| {
-        let options = Options {
-            segment_size: 16 * 1024,
-            sync_data: true,
-        };
-        let wal = Rc::new(open(&fs, &runtime, options).await);
-        const ENTRIES: i64 = 5_000;
-        let value = |offset: i64| format!("{}-{offset}", "x".repeat(100));
-
-        let readers: Vec<_> = (0..3)
-            .map(|_| {
-                let wal = wal.clone();
-                let runtime = runtime.clone();
-                runtime.clone().spawn(async move {
-                    let mut reader = wal.reader(INVALID_OFFSET).unwrap();
-                    let mut buf = Vec::new();
-                    for offset in 0..ENTRIES {
-                        while !reader.has_next() {
-                            runtime.sleep(Duration::from_millis(1)).await;
-                        }
-                        let record = reader.read_next(&mut buf).await.unwrap();
-                        let entry = LogEntry::decode_from_slice(record.payload).unwrap();
-                        assert_eq!(entry.value, value(offset).as_bytes());
-                    }
-                })
-            })
-            .collect();
-
-        for offset in 0..ENTRIES {
-            let entry = LogEntry {
-                term: 1,
-                offset,
-                value: value(offset).into_bytes(),
-                ..Default::default()
-            };
-            wal.append_async(&entry, None).await.unwrap();
-            if offset % 10 == 9 {
-                wal.sync().await.unwrap();
-                runtime.sleep(Duration::from_millis(1)).await;
-            }
-        }
-        wal.sync().await.unwrap();
-        for reader in readers {
-            reader.await;
-        }
+        assert!(wal.reader(9).is_ok());
         wal.close().await.unwrap();
     });
-}
-
-#[test]
-fn test_reader_on_file_fs() {
-    let dir = TempDir::new("reader");
-    compio::runtime::Runtime::new().unwrap().block_on(async {
-        let open = async || {
-            Wal::open(FileFs, Runtime::compio(), &dir.0, OPTIONS, None, &[])
-                .await
-                .unwrap()
-        };
-        let mut backward = expected(0..2000, "entry");
-        backward.reverse();
-
-        let wal = open().await;
-        append_entries(&wal, 0..2000, "entry").await;
-        let mut reader = wal.reader(INVALID_OFFSET).unwrap();
-        assert_eq!(read_all(&mut reader).await, expected(0..2000, "entry"));
-        assert_eq!(read_all(&mut wal.reverse_reader()).await, backward);
-        wal.close().await.unwrap();
-
-        let wal = open().await;
-        let mut reader = wal.reader(INVALID_OFFSET).unwrap();
-        assert_eq!(read_all(&mut reader).await, expected(0..2000, "entry"));
-        assert_eq!(read_all(&mut wal.reverse_reader()).await, backward);
-        wal.delete().await.unwrap();
-    });
-}
-
-async fn read_all<F: Fs>(reader: &mut Reader<'_, F>) -> Vec<String> {
-    let mut values = Vec::new();
-    let mut buf = Vec::new();
-    while reader.has_next() {
-        let record = reader.read_next(&mut buf).await.unwrap();
-        let entry = LogEntry::decode_from_slice(record.payload).unwrap();
-        values.push(String::from_utf8(entry.value).unwrap());
-    }
-    values
 }

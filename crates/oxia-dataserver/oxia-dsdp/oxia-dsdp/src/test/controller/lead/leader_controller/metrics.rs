@@ -147,7 +147,7 @@ fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
         become_leader(&lc, 2, 1, &[checksum]).await.unwrap();
         assert_eq!(
             kv_metric("oxia_dataserver_wal_checksum_count", namespace),
-            Some(f64::from(entry_crc))
+            entry_crc.crc().map(f64::from)
         );
         assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
         lc.close().await.unwrap();

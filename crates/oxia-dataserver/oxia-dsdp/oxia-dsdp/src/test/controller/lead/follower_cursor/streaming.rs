@@ -321,20 +321,14 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
 #[test]
 fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
     for error in [
-        None,
-        Some(Status::new(Code::Unknown, "injected")),
-        Some(Status::new(Code::Canceled, "canceled")),
+        Status::new(Code::Unknown, "injected"),
+        Status::new(Code::Canceled, "canceled"),
     ] {
         simulate(async |mut env| {
             env.append_entries(1).await;
-            if let Some(error) = error.clone() {
-                let fail_send = Cell::new(Some(error));
-                *env.provider.send.borrow_mut() =
-                    Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
-            } else {
-                env.reopen_wal().await;
-                env.fs.fail_at(1);
-            }
+            let fail_send = Cell::new(Some(error.clone()));
+            *env.provider.send.borrow_mut() =
+                Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
             let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
 
             let fc = env.cursor(&tracker, INVALID_OFFSET, false);

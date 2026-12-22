@@ -13,18 +13,16 @@
 // limitations under the License.
 
 use std::mem;
-use std::rc::Rc;
 
 use buffa::Message;
 use oxia_proto::replication::LogEntry;
-use roble::Fs;
 
 use super::Wal;
-use super::log::unique;
-use crate::readwrite_segment::ReadWriteSegment;
+use super::log::{Operation, Pending};
+use crate::entry_crc::EntryCrc;
 use crate::{INVALID_OFFSET, WalError};
 
-impl<F: Fs> Wal<F> {
+impl Wal {
     /// Appends `entry`, syncs it, and returns the CRC of its record, which
     /// chains after the CRCs of the entries before it.
     ///
@@ -37,28 +35,29 @@ impl<F: Fs> Wal<F> {
     pub async fn append(&self, entry: &LogEntry) -> Result<u32, WalError> {
         let crc = self.append_async(entry, None).await?;
         self.sync().await?;
-        Ok(crc)
+        Ok(crc.crc().unwrap_or_default())
     }
 
-    /// Appends `entry` without syncing it, and returns the CRC of its record:
-    /// [`sync`] makes it durable, and [`last_offset`] reach it. The entry is
-    /// encoded before it returns, and isn't kept.
+    /// Appends `entry` without waiting for it to be durable: [`sync`] waits
+    /// for it, sets the returned [`EntryCrc`] and moves [`last_offset`] to it.
+    /// The entry is encoded and copied before it returns, and isn't kept.
     ///
     /// The first entry of an empty log can be at any offset, after a snapshot
-    /// is installed: its record then chains after `previous_crc`, or after 0.
-    /// A segment that fills up is rolled over: the next one starts at the
-    /// entry.
+    /// is installed: its record then chains after `previous_crc`, or after 0,
+    /// as Go restarts its log there.
     ///
     /// # Errors
     ///
-    /// - [`WalError::Closed`]: the log is closed.
+    /// - [`WalError::Closed`], [`WalError::Failed`]: the log takes nothing
+    ///   more.
     /// - [`WalError::InvalidOffset`]: the offset is negative.
-    /// - [`WalError::InvalidNextOffset`]: the offset isn't the one after the last
-    ///   entry.
+    /// - [`WalError::InvalidNextOffset`]: the offset isn't the one after the
+    ///   last entry.
     /// - [`WalError::EmptyPayload`]: the entry encodes to nothing.
-    /// - [`WalError::SegmentFull`]: the entry is larger than
+    /// - [`WalError::EntryTooLarge`]: the entry is larger than
     ///   [`max_entry_size`].
-    /// - [`WalError::Io`]: rolling the segment over failed.
+    /// - [`WalError::Io`]: restarting an empty log at the offset failed, which
+    ///   fails the log.
     ///
     /// [`sync`]: Self::sync
     /// [`last_offset`]: Self::last_offset
@@ -67,13 +66,14 @@ impl<F: Fs> Wal<F> {
         &self,
         entry: &LogEntry,
         previous_crc: Option<u32>,
-    ) -> Result<u32, WalError> {
-        let _timer = self.append_latency.timer();
+    ) -> Result<EntryCrc, WalError> {
+        let _timer = self.metrics.append_latency.timer();
         let _writes = self.writes.lock().await;
         let appended = self.append_entry(entry, previous_crc).await;
-        match &appended {
-            Ok(_) | Err(WalError::Closed) => {}
-            Err(_) => self.write_errors.inc(),
+        if let Err(error) = &appended
+            && !matches!(error, WalError::Closed)
+        {
+            self.metrics.write_errors.inc();
         }
         appended
     }
@@ -82,7 +82,7 @@ impl<F: Fs> Wal<F> {
         &self,
         entry: &LogEntry,
         previous_crc: Option<u32>,
-    ) -> Result<u32, WalError> {
+    ) -> Result<EntryCrc, WalError> {
         self.check_next_offset(entry.offset)?;
         let mut payload = mem::take(&mut self.state.borrow_mut().payload);
         payload.clear();
@@ -91,24 +91,22 @@ impl<F: Fs> Wal<F> {
             .append_payload(entry.offset, &payload, previous_crc)
             .await;
         if appended.is_ok() {
-            self.append_bytes.add(payload.len() as u64);
+            self.metrics.append_bytes.add(payload.len() as u64);
         }
         self.state.borrow_mut().payload = payload;
         appended
     }
 
     fn check_next_offset(&self, offset: i64) -> Result<(), WalError> {
-        let state = self.state.borrow();
-        if state.closed {
-            return Err(WalError::Closed);
-        }
+        self.check_open()?;
         if offset < 0 {
             return Err(WalError::InvalidOffset { offset });
         }
-        if state.last_appended != INVALID_OFFSET && offset != state.last_appended + 1 {
+        let last_appended = self.state.borrow().last_appended;
+        if last_appended != INVALID_OFFSET && offset != last_appended + 1 {
             return Err(WalError::InvalidNextOffset {
                 offset,
-                expected: state.last_appended + 1,
+                expected: last_appended + 1,
             });
         }
         Ok(())
@@ -119,97 +117,35 @@ impl<F: Fs> Wal<F> {
         offset: i64,
         payload: &[u8],
         previous_crc: Option<u32>,
-    ) -> Result<u32, WalError> {
-        let restart = {
-            let state = self.state.borrow();
-            state.last_appended == INVALID_OFFSET
-                && offset != 0
-                && state.current.as_ref().is_none_or(|c| c.base_offset() == 0)
-        };
-        if restart {
-            self.restart_at(offset, previous_crc.unwrap_or(0)).await?;
+    ) -> Result<EntryCrc, WalError> {
+        if payload.is_empty() {
+            return Err(WalError::EmptyPayload);
         }
-        let mut current = self.current()?;
-        let previous_crc = current.last_crc();
-        match current.append(offset, payload) {
-            Ok(()) => {}
-            Err(WalError::SegmentFull { .. }) => {
-                current = self.roll_over(current).await?;
-                current.append(offset, payload)?;
-            }
-            Err(e) => return Err(e),
+        let (size, max) = (payload.len(), self.max_entry_size());
+        if size > max {
+            return Err(WalError::EntryTooLarge { size, max });
         }
-        let payload_crc = current.last_crc();
+        let empty = self.state.borrow().last_appended == INVALID_OFFSET;
+        let next = u64::try_from(offset).unwrap_or_default();
+        if empty && (next != 0 || self.log.next_offset() != 0) {
+            self.log
+                .reset(next, previous_crc.unwrap_or_default())
+                .await
+                .map_err(|error| self.error(error, Operation::Write, offset))?;
+        }
+        let append = self.log.append(payload);
+        let crc = EntryCrc::default();
         let mut state = self.state.borrow_mut();
         state.last_appended = offset;
-        let first = state.first_offset == INVALID_OFFSET;
-        if first {
-            state.first_offset = offset;
-        }
-        state
-            .recent
-            .push(offset, payload, previous_crc, payload_crc);
-        drop(state);
-        if first {
-            self.record_entries();
-        }
-        Ok(payload_crc)
-    }
-
-    async fn restart_at(&self, offset: i64, last_crc: u32) -> Result<(), WalError> {
-        let _files = self.files.write().await;
-        let current = {
-            let mut state = self.state.borrow_mut();
-            state.recent.clear();
-            state.current.take()
-        };
-        if let Some(current) = current {
-            unique(current).delete().await?;
-        }
-        let current = self.open_segment(offset, last_crc).await?;
-        self.state.borrow_mut().current = Some(Rc::new(current));
-        Ok(())
-    }
-
-    /// Opens the next segment for the appends, and leaves `rolled` pending
-    /// until its records are in its file: a sync closes it, or without
-    /// [`Options::sync_data`] the roll-over itself, as Go's does. If that
-    /// fails, or the append is dropped, the next sync closes it.
-    ///
-    /// [`Options::sync_data`]: crate::Options::sync_data
-    async fn roll_over(
-        &self,
-        rolled: Rc<ReadWriteSegment<F>>,
-    ) -> Result<Rc<ReadWriteSegment<F>>, WalError> {
-        let base_offset = self.state.borrow().last_appended + 1;
-        let next = Rc::new(self.open_segment(base_offset, rolled.last_crc()).await?);
-        {
-            let mut state = self.state.borrow_mut();
-            state.current = Some(next.clone());
-            state.pending_close.push(rolled);
-        }
-        if !self.options.sync_data {
-            let _turn = self.syncs.lock().await;
-            let pending = self.state.borrow().pending_close.clone();
-            self.close_pending(pending).await?;
-        }
-        Ok(next)
+        state.pending.push_back(Pending {
+            offset,
+            append,
+            crc: crc.clone(),
+        });
+        Ok(crc)
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
+#[cfg(test)]
 #[path = "../test/log/append.rs"]
-pub mod tests;
+mod tests;

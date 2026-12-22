@@ -52,6 +52,7 @@ storage:
     dir: "/tmp/wal"
     sync: true
     retention: "2h"
+    cacheSizeMB: 256
   database:
     dir: "/tmp/db"
     readCacheSizeMB: 512
@@ -101,6 +102,7 @@ observability:
                 dir: PathBuf::from("/tmp/wal"),
                 sync: Some(true),
                 retention: Duration::from_secs(2 * 60 * 60),
+                cache_size_mb: 256,
             },
             database: DatabaseOptions {
                 dir: PathBuf::from("/tmp/db"),
@@ -298,6 +300,7 @@ fn test_options_fill_defaults() {
                 dir: PathBuf::from("./data/wal"),
                 sync: Some(true),
                 retention: Duration::from_secs(60 * 60),
+                cache_size_mb: 0,
             },
             database: DatabaseOptions {
                 dir: PathBuf::from("./data/db"),

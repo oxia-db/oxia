@@ -25,11 +25,13 @@ use compio_sim::fs::{DiskOp, OpFilter};
 use oxia_dataserver::option::Options;
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
-    counter, join, join_all, wait_caught_up,
+    counter, join, join_all, scenario, wait_caught_up,
 };
 use oxia_rt::Runtime;
 
 const CATCH_UP: Duration = Duration::from_secs(120);
+
+const WAL_WRITE_ERRORS: &str = "oxia_server_wal_write_errors_count_total";
 
 const KV_READ_ERRORS: &str = "oxia_server_kv_read_errors_count_total";
 
@@ -132,8 +134,58 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
     );
 }
 
+#[test]
+fn test_leader_whose_wal_write_fails_recovers_at_its_next_term() {
+    scenario(
+        "test_leader_whose_wal_write_fails_recovers_at_its_next_term",
+        |_| async move {
+            let cores = NonZeroUsize::new(2).expect("2 is not 0");
+            let cluster = Cluster::new(3, cores);
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let mut history = History::new();
+            for i in 0..cluster.len() {
+                cluster.start(i).await.expect("a server starts");
+            }
+            let leader = coordinator.elect_and_add_followers().await;
+            let written = client.write(leader, "a", b"1").await;
+            history.record("a", b"1", &written);
+
+            let write_errors = counter(WAL_WRITE_ERRORS);
+            let wal_writes = OpFilter::any().under(WAL_DIR).kinds([DiskOp::Write]);
+            cluster.disk(leader).fail_at(1, libc::EIO, wal_writes);
+            let written = client.write(leader, "b", b"2").await;
+            history.record("b", b"2", &written);
+            let written = client.write(leader, "c", b"3").await;
+            history.record("c", b"3", &written);
+            cluster.disk(leader).stop_failing();
+
+            let mut failures = Vec::new();
+            if counter(WAL_WRITE_ERRORS) == write_errors {
+                failures.push("no write of the WAL failed".to_owned());
+            }
+            let leader = coordinator.elect_and_add_followers().await;
+            let written = client.write(leader, "d", b"4").await;
+            if written.is_err() {
+                failures.push(format!("the write after the new term failed: {written:?}"));
+            }
+            history.record("d", b"4", &written);
+            if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                failures.extend(caught_up);
+            }
+            failures.extend(check_history(&client, &history, leader).await);
+            failures
+        },
+    );
+}
+
 fn short_retention(options: &mut Options) {
     options.storage.wal.retention = oxia_config::Duration::from_secs(60);
+    small_cache(options);
+}
+
+fn small_cache(options: &mut Options) {
+    options.storage.wal.cache_size_mb = 1;
 }
 
 async fn wait_for(runtime: &Runtime, done: impl Fn() -> bool) {

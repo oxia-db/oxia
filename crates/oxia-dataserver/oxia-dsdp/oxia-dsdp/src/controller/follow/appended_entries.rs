@@ -18,6 +18,7 @@
 use std::collections::VecDeque;
 
 use oxia_proto::replication::LogEntry;
+use oxia_wal::EntryCrc;
 
 /// The most entries that [`AppendedEntries`] holds. A follower that keeps up
 /// with the leader only needs the entries between its commit offset and its
@@ -31,8 +32,8 @@ pub const MAX_APPENDED_ENTRIES_BYTES: usize = 4 * 1024 * 1024;
 pub struct AppendedEntry {
     /// The entry.
     pub entry: LogEntry,
-    /// The chained CRC of the WAL after the entry.
-    pub entry_crc: u32,
+    /// The chained CRC of the WAL after the entry, once it is synced.
+    pub entry_crc: EntryCrc,
 }
 
 /// A bounded FIFO of the entries that a follower's replication stream appended
@@ -61,7 +62,7 @@ impl AppendedEntries {
 
     /// Holds an entry appended to the WAL, with the chained CRC of the WAL after
     /// it, unless it doesn't follow the last entry held, or doesn't fit.
-    pub fn add(&mut self, entry: LogEntry, entry_crc: u32) {
+    pub fn add(&mut self, entry: LogEntry, entry_crc: EntryCrc) {
         if let Some(last) = self.ring.back()
             && entry.offset != last.entry.offset + 1
         {

@@ -101,8 +101,12 @@ impl<F: Fs + 'static> FollowerController<F> {
             let Some(next) = next else {
                 return Ok(first_offset);
             };
-            self.apply_entry(&next.entry, next.entry_crc, callback)
-                .await?;
+            self.apply_entry(
+                &next.entry,
+                next.entry_crc.crc().unwrap_or_default(),
+                callback,
+            )
+            .await?;
         }
     }
 

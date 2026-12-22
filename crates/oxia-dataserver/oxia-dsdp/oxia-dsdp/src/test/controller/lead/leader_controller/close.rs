@@ -134,21 +134,15 @@ fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
 
 #[test]
 fn test_leader_controller_delete_shard_fails_when_the_wal_fails() {
-    let mut failed = 0;
-    for n in 1..=20 {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            write(&lc, "a").await.unwrap();
-            env.fs.fail_at(n);
-            let result = delete_shard(&lc, 1).await;
-            env.fs.stop_failing();
-            assert_eq!(lc.role(), Role::NotMember);
-            if let Err(LeaderError::Wal(_)) = result {
-                failed += 1;
-            }
-        });
-    }
-    assert!(failed > 0);
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        env.set_wal_read_only(true);
+        let result = delete_shard(&lc, 1).await;
+        env.set_wal_read_only(false);
+        assert_eq!(lc.role(), Role::NotMember);
+        assert!(matches!(result, Err(LeaderError::Wal(_))), "{result:?}");
+    });
 }
 
 #[test]
@@ -236,7 +230,11 @@ fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
 
             let (opened, failed) = env.failing_at(n, async || env.try_open().await).await;
             match opened {
-                Ok(lc) => lc.close().await.unwrap(),
+                Ok(lc) => {
+                    if lc.close().await.is_err() {
+                        db_errors += 1;
+                    }
+                }
                 Err(LeaderError::Db(_)) => db_errors += 1,
                 Err(LeaderError::Wal(_)) => wal_errors += 1,
                 Err(err) => panic!("{err}"),
@@ -248,7 +246,23 @@ fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
         })
     });
     assert!(db_errors > 0);
-    assert!(wal_errors > 0);
+    assert_eq!(wal_errors, 0);
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        lc.close().await.unwrap();
+        env.block_wal();
+        let opened = env.try_open().await;
+        env.unblock_wal();
+        assert!(
+            matches!(opened, Err(LeaderError::Wal(_))),
+            "{:?}",
+            opened.err()
+        );
+        let lc = env.open().await;
+        assert_eq!(lc.term(), 1);
+        lc.close().await.unwrap();
+    });
 }
 
 #[test]

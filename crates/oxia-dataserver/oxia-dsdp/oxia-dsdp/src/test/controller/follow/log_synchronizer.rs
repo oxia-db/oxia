@@ -14,17 +14,17 @@
 
 use std::time::Duration;
 
+use crate::controller::lead::leader_controller::tests::wal_factory;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::Append;
-use roble::sim::SimFs;
 
 use super::*;
 use oxia_db::tests::{CapturedLogs, logged_test};
 use oxia_stream::inbox::{Inbox, inbox};
 use oxia_stream::method::{Port, find};
 use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller, credit_of};
-use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, WalError};
+use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET, WalError};
 
 #[test]
 fn test_log_synchronizer_duplicate_ack_only_synced() {
@@ -161,7 +161,11 @@ fn test_log_synchronizer_keeps_the_wal_crc_of_the_entries() {
             let record = reader.read_next(&mut buf).await.unwrap();
             let (kept, _) = ls.appended.borrow_mut().take(offset);
             let kept = kept.unwrap_or_else(|| panic!("take of offset {offset}"));
-            assert_eq!(kept.entry_crc, record.payload_crc, "offset {offset}");
+            assert_eq!(
+                kept.entry_crc.crc(),
+                Some(record.payload_crc),
+                "offset {offset}"
+            );
         }
         env.close(&ls).await;
     });
@@ -287,7 +291,7 @@ fn test_log_synchronizer_rejects_another_term_and_undecodable_messages() {
 
 struct Env {
     runtime: Runtime,
-    wal: Rc<Wal<SimFs>>,
+    wal: Rc<Wal>,
     advertised_commit_offset: Rc<Cell<i64>>,
     last_appended_offset: Rc<Cell<i64>>,
     state_applier_cond: Rc<Notify>,
@@ -298,7 +302,7 @@ struct Env {
 }
 
 impl Env {
-    fn log_synchronizer(&self, last_appended_offset: i64) -> Rc<LogSynchronizer<SimFs>> {
+    fn log_synchronizer(&self, last_appended_offset: i64) -> Rc<LogSynchronizer> {
         self.last_appended_offset.set(last_appended_offset);
         LogSynchronizer::new(LogSynchronizerParams {
             namespace: "test".into(),
@@ -359,7 +363,7 @@ impl Env {
         drop(std::mem::replace(&mut self.caller, caller));
     }
 
-    async fn close(&self, ls: &LogSynchronizer<SimFs>) {
+    async fn close(&self, ls: &LogSynchronizer) {
         ls.close().await;
         let stream = ls
             .stream
@@ -406,18 +410,8 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
     logged_test(move |runtime| {
         let test = test.clone();
         async move {
-            let factory = wal::Factory::new(
-                SimFs::new(),
-                runtime.clone(),
-                wal::FactoryOptions {
-                    base_dir: "wal".into(),
-                    log: wal::Options {
-                        segment_size: 256,
-                        sync_data: true,
-                    },
-                    ..wal::FactoryOptions::default()
-                },
-            );
+            let wal_dir = tempfile::tempdir().unwrap();
+            let factory = wal_factory(&runtime, wal_dir.path());
             let (sender, inbox) = inbox();
             let streams = Streams::new(CoreId(0), vec![sender]);
             let (caller, end) = streams.open_here(head(), None);

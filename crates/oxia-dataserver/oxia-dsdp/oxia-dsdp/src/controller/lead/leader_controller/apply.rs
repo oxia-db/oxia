@@ -36,15 +36,15 @@ use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
 use crate::controller::statemachine::StateMachineError;
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
 use oxia_db::{Db, DbError};
-use oxia_wal::Wal;
+use oxia_wal::{EntryCrc, Wal};
 
 pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 
 #[derive(Debug)]
 pub(super) struct Proposal {
     pub(super) entry: LogEntry,
-    /// The CRC of the record of the entry in the log.
-    pub(super) crc: u32,
+    /// The CRC of the record of the entry in the log, once it is synced.
+    pub(super) crc: EntryCrc,
     /// When the entry was proposed, which its write latency runs from.
     pub(super) proposed_at: Instant,
     pub(super) answer: Option<Answer>,
@@ -116,7 +116,7 @@ pub(super) struct Applying<F: Fs> {
     pub(super) shard: i64,
     pub(super) term: i64,
     pub(super) runtime: Runtime,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: Rc<Wal>,
     pub(super) db: Rc<Db<F>>,
     pub(super) proposals: Rc<Proposals>,
     pub(super) waiter: ProgressWaiter,
@@ -155,7 +155,8 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
                     ..
                 }) = result
                 {
-                    applying.metrics.record_checksums(checksum, proposal.crc);
+                    let crc = proposal.crc.crc().unwrap_or_default();
+                    applying.metrics.record_checksums(checksum, crc);
                 }
             } else {
                 ended = true;

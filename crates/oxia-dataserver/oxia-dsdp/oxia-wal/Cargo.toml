@@ -24,43 +24,30 @@ publish.workspace = true
 
 [dependencies]
 buffa.workspace = true
-oxia-checksum.workspace = true
+fanwal.workspace = true
 oxia-key.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
-roble.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
-oxia-db = { workspace = true, optional = true }
-tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
-oxia-db = { workspace = true, features = ["test-util"] }
+oxia-checksum.workspace = true
 oxia-rt = { workspace = true, features = ["test-util"] }
-roble = { workspace = true, features = ["sim"] }
-tokio = { workspace = true, features = ["io-util"] }
-tracing-subscriber.workspace = true
+tempfile.workspace = true
 
 [lints]
 workspace = true
 
 [target.'cfg(not(compio_sim))'.dev-dependencies]
-compio = { workspace = true, features = ["net"] }
+compio.workspace = true
 
 [target.'cfg(compio_sim)'.dev-dependencies]
-compio-dst = { workspace = true, features = ["net"] }
-compio-sim.workspace = true
-
-[target.'cfg(compio_sim)'.dependencies]
-compio-dst = { optional = true, workspace = true, features = ["net"] }
-compio-sim = { workspace = true, optional = true }
-
-[target.'cfg(not(compio_sim))'.dependencies]
-compio = { optional = true, workspace = true, features = ["net"] }
+compio-dst.workspace = true
 
 [features]
-# The fixtures of the tests, for the tests of the crates that build on this one.
-# Only dev-dependencies turn it on.
-test-util = ["dep:compio", "dep:compio-dst", "dep:compio-sim", "dep:oxia-db", "dep:tracing-subscriber", "oxia-rt/test-util", "roble/sim", "tokio/io-util"]
+# What the tests of the crates that build on this one need of the log. Only
+# dev-dependencies turn it on.
+test-util = []

@@ -330,8 +330,9 @@ integers are 32 bits, big-endian.
   that appends it. A follower encodes the entry again, it doesn't copy the leader's
   bytes (§3).
 - **Which format.** A new segment is written in the newer format. A segment that exists
-  in the older one is still appended to in the older one. The Rust log reads and writes
-  both.
+  in the older one is still appended to in the older one. The Rust log, on fanwal, reads
+  and writes the newer format only: a directory that holds a segment of the older one,
+  which only a Go server from before `.txnx` leaves, fails to open.
 - **The index** is written when a segment is closed, without a sync, and is rebuilt
   from the segment when it is missing or doesn't match.
 - **A segment is full** when the next entry wouldn't fit in 64 MiB. The next segment
@@ -346,57 +347,35 @@ operations:
 | Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. When the segment before the last one has no entry, the last one is deleted, and recovery goes on from the one before. |
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
 | Clearing | The directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
-| Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
+| Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. Go trims every ten minutes; the Rust log, when a segment fills up and the next one starts, so a log that takes no entries keeps its segments. |
 
 **Durability** is `storage.wal.sync`, on by default: an entry is acknowledged after it
 is synced, and readers of the log see only what is synced. The Go log maps its segments
-in memory and syncs the mapping. The Rust log doesn't map files, because a page fault
-would stop the shard's event loop: it writes and syncs through the disk seam, and keeps
-the entries its readers need in memory. It gives the Go log's files, the same
-throughput with one shard, and more with many shards on a core, with a lower p99
-([implementation plan](implementation-plan.md) §5).
+in memory and syncs the mapping. The Rust log is [fanwal](https://crates.io/crates/fanwal)
+in its V1 format, which writes the Go log's files byte for byte: one writer per log
+batches the appends and writes them with direct I/O where the filesystem allows it,
+`O_DSYNC` with the sync on, and the log's readers share a cache of the segments' chunks
+(`storage.wal.cacheSizeMB`, 64 MiB a core by default, divided between the core's logs).
+A directory moves between the Go log and the Rust log, both ways.
 
-The Go log never syncs its directory, so a segment it has just created or deleted may
-not survive a crash of the machine. The Rust log syncs the directory at both (D22). It
-changes no file, only when one is certain to be there. It syncs a segment and its
-directory before the first entries it acknowledges after each open of the segment, not
-only after the open that creates it: an earlier open may have created it and closed it
-before any sync, as a shard's controllers do when a new term makes a server a
-follower.
+fanwal syncs the directory when it creates, renames or deletes a segment (D22), and
+writes the index of a segment beside the writer after it rolls over; a close, a trim
+and a truncation wait for it, so a closed directory always has the indexes the Go log
+reads. Its recovery scans the last segment, and discards a damaged record after the
+commit offset, as the Go log does.
 
-**A crash between a roll-over and the next sync** can leave the segment before the
-last one short: its last entry isn't the one just before the last one's first. The Rust
-log keeps the entries it hasn't synced in memory, so a crash of the process loses them.
-The Go log writes them into its mapping, which only a crash of the machine loses. The
-Go recovery then opens the last segment, and counts the missing entries as the log's. The
-Rust recovery deletes the last segment, as when the one before it has no entry, and
-goes on from that one (D22): the syncs close the segments rolled over in order before
-they acknowledge, so none of the deleted entries was acknowledged. When the index file
-of that segment says it is short, the recovery rebuilds the index from the records
-before it deletes anything: an index file older than the records, as a Go server before
-0.17 leaves beside a segment it reopens for writes, would make a whole segment look
-short.
-
-**A failed sync** is retried by writing the entries again. After a write-back error,
-Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
-the entries not on the disk. The Go log only syncs its mapping again. The Rust log keeps
-the entries in memory until a sync succeeds, and the next flush writes them, and the
-zeroes of a truncation, again before it syncs. The files are the same either way.
+**A failed write** fails the Rust log: it takes nothing more, and every call returns
+`WalError::Failed`, so no entry is acknowledged after the entries that the disk lost.
+The shard opens it again, through the recovery, when its next term or leadership replaces
+its controller (`Wal::is_failed`). The Go log retries the sync instead.
 
 **Without the sync**, the Go log leaves the entries in its mapping, where the kernel
-writes them back. The Rust log writes them to the segment when the log would sync, and
-doesn't sync it, so that a crash of the process loses none: a crash of the machine may
-lose them, in both.
+writes them back. The Rust log writes them to the segment and doesn't sync it, so that
+a crash of the process loses none: a crash of the machine may lose them, in both.
 
-**The recent entries** that the log appended, the last 1,024 or 4 MiB of them, as
-encoded, stay in memory, and reads of them don't go to the segments: the Go leader
-reads them from its mapping, and the Go follower keeps them for its applier
-(`appendedEntries`, which counts the values' bytes). A truncation or a clear drops
-them with the entries. Older entries are read from the segments, as in Go.
-
-**Clearing and deleting** remove the log's files and leave its directory, empty, where
-the Go log removes the directory: roble's filesystem doesn't remove one, as for the
-database. A clear then creates `0.txnx` in it, as in Go.
+**Clearing and deleting**: a clear removes the log's segments and starts it again at
+zero, and the next append at another offset restarts it there, its chain from the CRC
+the leader sent, as in Go. A delete removes the directory, as in Go.
 
 ### 2.3 Snapshots
 
@@ -552,8 +531,9 @@ What the ported tests define (D5). The parts that no file or message shows:
   its I/O polls with epoll, and the file system's operations run on compio's pool of
   threads.
 - **Periods and limits.** Log retention and notification retention, 1 hour each. The
-  trimmer runs every 10 minutes. A session's timeout is the client's, refused with
-  `INVALID_SESSION_TIMEOUT` outside the server's minimum and `MaxSessionTimeout`.
+  Go trimmer runs every 10 minutes; the Rust log trims when a segment fills up (§2.2). A
+  session's timeout is the client's, refused with `INVALID_SESSION_TIMEOUT` outside the
+  server's minimum and `MaxSessionTimeout`.
 - **Configuration.** The same YAML keys and the same flags, with the same defaults
   (`oxiad/dataserver/option`, `cmd/server`, `cmd/standalone`). A file that the Go
   server accepts is one the Rust server accepts, but for a float where an integer goes,
@@ -563,7 +543,10 @@ What the ported tests define (D5). The parts that no file or message shows:
   yaml.v3 does, the Rust server ignores the keys it doesn't know, refuses a key given
   twice, reads the first document only, a null as the default, YAML 1.1's booleans
   (`yes`, `off`) and merge keys. Unlike Go, which reads a null first document as no
-  options, it skips the null documents before the first one with options.
+  options, it skips the null documents before the first one with options. The Rust server
+  has one key more, `storage.wal.cacheSizeMB`: the memory of the logs' caches, divided
+  between the cores and their shards, 64 MiB a core when it is zero or missing. The Go
+  server ignores it, as it ignores every key it doesn't know.
 - **Metrics.** What Oxia itself measures keeps its names, units and labels on
   `/metrics`, since dashboards and alerts read them: about sixty under `oxia_server_`
   and `oxia_dataserver_`, and the gRPC counters. They are named as Go 0.18 names them

@@ -106,6 +106,7 @@ pub(super) type Sd<R = ReplicationRpcProvider> = ShardDirector<SimFs, R>;
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
+    pub(super) wal_dir: Rc<tempfile::TempDir>,
     shards: Rc<Shards<Sd<R>>>,
     pub(super) streams: Rc<Streams>,
     _inbox: Inbox<ToCore>,
@@ -295,11 +296,11 @@ impl<R: ReplicationRpc + 'static> Env<R> {
                 sync_data: false,
             },
         ));
+        let wal_dir = Rc::new(tempfile::tempdir().unwrap());
         let wal = wal::Factory::new(
-            fs.clone(),
             runtime.clone(),
             wal::FactoryOptions {
-                base_dir: "wal".into(),
+                base_dir: wal_dir.path().to_path_buf(),
                 ..wal::FactoryOptions::default()
             },
         );
@@ -314,6 +315,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         Env {
             runtime,
             fs,
+            wal_dir,
             shards,
             streams,
             _inbox: core_inbox,

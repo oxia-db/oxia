@@ -119,6 +119,20 @@ fn test_sim_file_fs_fails_as_its_disk() {
     });
 }
 
+#[test]
+fn test_sim_file_disk_sizes_and_syncs_its_file() {
+    crate::test("test_sim_file_disk_sizes_and_syncs_its_file", |_| async {
+        write("/d/a", b"abc").await;
+        let disk = SimFileFs
+            .open(Path::new("/d/a"), roble::Access::ReadWrite)
+            .await
+            .unwrap();
+        disk.set_len(10).await.unwrap();
+        disk.sync_data(()).await.unwrap();
+        assert_eq!(disk.len().await.unwrap(), 10);
+    });
+}
+
 /// Writes `bytes` to the file at `path`, making its directories.
 async fn write(path: &str, bytes: &[u8]) {
     let path = Path::new(path);

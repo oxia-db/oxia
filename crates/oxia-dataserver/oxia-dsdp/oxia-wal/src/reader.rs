@@ -12,27 +12,39 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use roble::Fs;
+use std::fmt;
 
-use super::codec::Record;
+use fanwal::Cursor;
+
 use super::{INVALID_OFFSET, Wal, WalError};
+
+/// An entry that the log holds, as it reads it back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Record<'a> {
+    /// The entry, encoded.
+    pub payload: &'a [u8],
+    /// The CRC that the record chains from: the previous record's.
+    pub previous_crc: u32,
+    /// The CRC of the record.
+    pub payload_crc: u32,
+}
 
 /// Reads the entries of a [`Wal`] one after the other, as the readers of
 /// `wal_reader.go` do in Go: forward from an offset, or backward from the
 /// last entry.
 ///
 /// A reader sees the entries that are synced: [`has_next`] stops at
-/// [`Wal::last_offset`]. [`read_next`] reads the next entry whatever it says,
-/// as Go's `ReadNext` does, and fails past the end of the log.
+/// [`Wal::last_offset`]. [`read_next`] reads the next durable entry whatever
+/// it says, as Go's `ReadNext` does, and fails past them.
 ///
 /// [`has_next`]: Self::has_next
 /// [`read_next`]: Self::read_next
-#[derive(Debug)]
-pub struct Reader<'a, F: Fs> {
-    wal: &'a Wal<F>,
+pub struct Reader<'a> {
+    wal: &'a Wal,
     next_offset: i64,
     direction: Direction,
     closed: bool,
+    cursor: Option<Cursor>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -41,7 +53,17 @@ enum Direction {
     Backward,
 }
 
-impl<F: Fs> Wal<F> {
+impl fmt::Debug for Reader<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Reader")
+            .field("next_offset", &self.next_offset)
+            .field("direction", &self.direction)
+            .field("closed", &self.closed)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Wal {
     /// A reader of the entries after `after`, towards the end of the log, as
     /// `NewReader` in Go. [`INVALID_OFFSET`] reads from the first entry.
     ///
@@ -49,7 +71,7 @@ impl<F: Fs> Wal<F> {
     ///
     /// [`WalError::Trimmed`]: the entry after `after` is before the first entry
     /// of the log.
-    pub fn reader(&self, after: i64) -> Result<Reader<'_, F>, WalError> {
+    pub fn reader(&self, after: i64) -> Result<Reader<'_>, WalError> {
         let next_offset = after + 1;
         let first = self.first_offset();
         if next_offset < first {
@@ -58,27 +80,27 @@ impl<F: Fs> Wal<F> {
                 first,
             });
         }
-        Ok(Reader {
-            wal: self,
-            next_offset,
-            direction: Direction::Forward,
-            closed: false,
-        })
+        Ok(self.new_reader(next_offset, Direction::Forward))
     }
 
     /// A reader of the entries from the last synced one, towards the first
     /// one, as `NewReverseReader` in Go.
-    pub fn reverse_reader(&self) -> Reader<'_, F> {
+    pub fn reverse_reader(&self) -> Reader<'_> {
+        self.new_reader(self.last_offset(), Direction::Backward)
+    }
+
+    fn new_reader(&self, next_offset: i64, direction: Direction) -> Reader<'_> {
         Reader {
             wal: self,
-            next_offset: self.last_offset(),
-            direction: Direction::Backward,
+            next_offset,
+            direction,
             closed: false,
+            cursor: None,
         }
     }
 }
 
-impl<F: Fs> Reader<'_, F> {
+impl Reader<'_> {
     /// Whether there is an entry to read: a synced one, going forward, or one
     /// from the first entry on, going backward. A closed reader has none.
     #[must_use]
@@ -96,19 +118,25 @@ impl<F: Fs> Reader<'_, F> {
     }
 
     /// Reads the record of the next entry into `buf`, as [`Wal::read`] does,
-    /// and moves the reader past it.
+    /// and moves the reader past it. Going forward, it reads through one
+    /// cursor of the log; going backward, it opens one per entry.
     ///
     /// # Errors
     ///
     /// - [`WalError::ReaderClosed`]: the reader is closed.
-    /// - Those of [`Wal::read`]: past the end of the log, or before its first
-    ///   entry, [`WalError::OffsetOutOfRange`] or [`WalError::SegmentNotFound`].
-    ///   The reader doesn't move.
+    /// - Those of [`Wal::read`]. The reader doesn't move.
     pub async fn read_next<'b>(&mut self, buf: &'b mut Vec<u8>) -> Result<Record<'b>, WalError> {
         if self.closed {
             return Err(WalError::ReaderClosed);
         }
-        let record = self.wal.read(self.next_offset, buf).await?;
+        let record = match self.direction {
+            Direction::Forward => {
+                self.wal
+                    .read_with(&mut self.cursor, self.next_offset, buf)
+                    .await?
+            }
+            Direction::Backward => self.wal.read(self.next_offset, buf).await?,
+        };
         match self.direction {
             Direction::Forward => self.next_offset += 1,
             Direction::Backward => self.next_offset -= 1,
@@ -119,22 +147,10 @@ impl<F: Fs> Reader<'_, F> {
     /// Closes the reader: it reads nothing more.
     pub fn close(&mut self) {
         self.closed = true;
+        self.cursor = None;
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
+#[cfg(test)]
 #[path = "test/reader.rs"]
-pub mod tests;
+mod tests;

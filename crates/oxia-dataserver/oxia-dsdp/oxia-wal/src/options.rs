@@ -15,15 +15,20 @@
 #[cfg(doc)]
 use super::Wal;
 
-/// How a [`Wal`] writes its segments, as the `FactoryOptions` of the Go log.
+/// How a [`Wal`] writes its segments.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Options {
-    /// The size of a segment file, in bytes.
+    /// The size of a segment file, in bytes, as `SegmentSize` in Go: a whole
+    /// number of 32 KiB blocks, at least two, below 4 GiB. Go reads the
+    /// segments whatever their size.
     pub segment_size: u32,
-    /// Whether [`Wal::sync`] syncs the entries to the disk. Without it, they
-    /// count as synced once they are written to the segment, as
+    /// Whether an entry counts as synced only once it is on the disk.
+    /// Without it, it counts once it is written to its segment, as
     /// `storage.wal.sync` off does in Go.
     pub sync_data: bool,
+    /// The memory of the log's cache of the entries, which its readers
+    /// share, in bytes: at least two 32 KiB blocks.
+    pub memory_limit: usize,
 }
 
 impl Default for Options {
@@ -31,23 +36,11 @@ impl Default for Options {
         Options {
             segment_size: 64 * 1024 * 1024,
             sync_data: true,
+            memory_limit: 64 * 1024 * 1024,
         }
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
+#[cfg(test)]
 #[path = "test/options.rs"]
-pub mod tests;
+mod tests;

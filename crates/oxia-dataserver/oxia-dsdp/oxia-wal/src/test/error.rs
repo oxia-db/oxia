@@ -12,120 +12,45 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::error::Error as _;
-use std::io;
-
-use buffa::Message;
-use oxia_proto::replication::LogEntry;
+use std::path::PathBuf;
 
 use super::*;
-use crate::codec::{self, RecoveryError};
 
 #[test]
-fn test_error_display() {
-    let io_error = || roble::Error::Io(io::Error::other("boom"));
-    let cases: [(WalError, &str, bool); 15] = [
+fn test_wal_error_messages_name_go_errors() {
+    let path = PathBuf::from("wal");
+    let cases = [
         (
-            WalError::io("failed to open segment file", "wal/0.txnx", io_error()),
-            "failed to open segment file wal/0.txnx: ",
-            true,
+            WalError::Corrupt {
+                path: path.clone(),
+                segment: 9,
+                position: 12,
+            },
+            "data corrupted: wal segment 9 of wal at byte 12",
         ),
         (
             WalError::OffsetOutOfRange {
-                offset: 9,
-                first: 10,
-                last: 12,
+                offset: 7,
+                first: 0,
+                last: 5,
             },
-            "offset overflow: entry 9 isn't in the segment, from 10 to 12",
-            false,
+            "offset overflow: entry 7 isn't in the wal, from 0 to 5",
         ),
         (
             WalError::InvalidNextOffset {
-                offset: 8,
-                expected: 7,
-            },
-            "invalid next offset in wal: 8, where 7 is next",
-            false,
-        ),
-        (
-            WalError::SegmentFull { size: 100 },
-            "wal segment full: no room for an entry of 100 bytes",
-            false,
-        ),
-        (WalError::EmptyPayload, "empty payload", false),
-        (
-            WalError::Record {
-                path: "wal/0.txnx".into(),
                 offset: 3,
-                error: codec::CodecError::EmptyPayload,
+                expected: 2,
             },
-            "read record failed in wal/0.txnx. entryOffset: 3: empty payload",
-            true,
+            "invalid next offset in wal: 3, where 2 is next",
         ),
         (
-            WalError::Recovery {
-                path: "wal/0.txnx".into(),
-                error: RecoveryError {
-                    entry_offset: 2,
-                    error: codec::CodecError::EmptyPayload,
-                },
-            },
-            "failed to rebuild the index of segment file wal/0.txnx: entry 2: empty payload",
-            true,
+            WalError::Failed { path: path.clone() },
+            "an earlier write of the wal in wal failed: it must be opened again",
         ),
-        (
-            WalError::EmptySegment {
-                path: "wal/0.txnx".into(),
-            },
-            "wal segment wal/0.txnx holds no entry",
-            false,
-        ),
-        (
-            WalError::SegmentNotFound { offset: 7 },
-            "offset overflow: no wal segment holds entry 7",
-            false,
-        ),
-        (
-            WalError::InvalidSegmentName {
-                path: "wal/x.txnx".into(),
-            },
-            "invalid wal segment file name wal/x.txnx",
-            false,
-        ),
-        (
-            WalError::Trimmed {
-                offset: 3,
-                first: 10,
-            },
-            "not found: entry 3 is before the first entry of the wal, 10",
-            false,
-        ),
-        (WalError::ReaderClosed, "reader: already closed", false),
-        (
-            WalError::Decode {
-                offset: 4,
-                source: LogEntry::decode_from_slice(&[0xff]).unwrap_err(),
-            },
-            "failed to decode the wal entry 4: ",
-            true,
-        ),
-        (
-            WalError::FlushDatabase {
-                source: "boom".into(),
-            },
-            "failed to flush the database: boom",
-            true,
-        ),
-        (
-            WalError::InvalidNamespace {
-                source: oxia_key::validation::validate_namespace("../x").unwrap_err(),
-            },
-            "namespace \"../x\" contains invalid path traversal sequence",
-            true,
-        ),
+        (WalError::Closed, "the wal is closed"),
+        (WalError::ReaderClosed, "reader: already closed"),
     ];
-    for (error, message, has_source) in cases {
-        assert!(error.to_string().starts_with(message), "{error}");
-        assert_eq!(error.source().is_some(), has_source, "{error}");
+    for (error, message) in cases {
+        assert_eq!(error.to_string(), message);
     }
 }

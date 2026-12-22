@@ -19,16 +19,15 @@ use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, NotificationBatch, Status,
 };
 use roble::sim::SimFs;
-use roble::{Access, Disk, ReadBuf, WriteBuf};
 use std::path::Path;
 use std::time::Duration;
+use tempfile::TempDir;
 
 use crate::controller::statemachine::tests::write_entry;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use oxia_db::tests::{put, puts};
-use oxia_wal::codec::Codec;
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::controller::lead::WrapperUpdateCallback;
@@ -57,7 +56,8 @@ pub(crate) type Lc = LeaderController<SimFs, FakeReplicationRpc>;
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
-    pub(in crate::controller::lead::leader_controller) wal: wal::Factory<SimFs>,
+    pub(in crate::controller::lead::leader_controller) wal: wal::Factory,
+    pub(crate) wal_dir: Rc<TempDir>,
     pub(crate) runtime: Runtime,
     pub(crate) rpc: Rc<FakeReplicationRpc>,
 }
@@ -283,22 +283,13 @@ impl Env {
                 sync_data: false,
             },
         );
-        let wal = wal::Factory::new(
-            fs.clone(),
-            runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: "wal".into(),
-                log: wal::Options {
-                    segment_size: 128 * 1024,
-                    sync_data: true,
-                },
-                ..wal::FactoryOptions::default()
-            },
-        );
+        let wal_dir = Rc::new(tempfile::tempdir().unwrap());
+        let wal = wal_factory(&runtime, wal_dir.path());
         Env {
             kv: Rc::new(kv),
             fs,
             wal,
+            wal_dir,
             runtime,
             rpc: Rc::default(),
         }
@@ -480,18 +471,8 @@ impl Env {
         Env {
             kv: Rc::new(kv),
             fs: self.fs.clone(),
-            wal: wal::Factory::new(
-                self.fs.clone(),
-                self.runtime.clone(),
-                wal::FactoryOptions {
-                    base_dir: "wal".into(),
-                    log: wal::Options {
-                        segment_size: 128 * 1024,
-                        sync_data: true,
-                    },
-                    ..wal::FactoryOptions::default()
-                },
-            ),
+            wal: wal_factory(&self.runtime, self.wal_dir.path()),
+            wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
             rpc: Rc::clone(&self.rpc),
         }
@@ -510,25 +491,32 @@ impl Env {
     }
 
     pub(super) async fn corrupt_wal_entry(&self, offset: usize) {
-        let path = Path::new("wal/default/shard-1/0.txnx");
-        let disk = self.fs.open(path, Access::ReadWrite).await.unwrap();
-        let len = disk.len().await.unwrap();
-        let (read, buf) = disk.read(ReadBuf::with_len(len as usize), 0, ()).await;
-        read.unwrap();
-        let codec = Codec::V2;
+        let path = self.wal_dir.path().join("default/shard-1/0.txnx");
+        let mut segment = std::fs::read(&path).unwrap();
         let mut position = 0;
         for _ in 0..offset {
-            let record = codec.read_record(buf.as_slice(), position).unwrap();
-            position += codec.header_size() + record.payload.len() as u32;
+            let size = u32::from_be_bytes(segment[position..position + 4].try_into().unwrap());
+            position += RECORD_HEADER_SIZE + size as usize;
         }
-        let at = position + codec.header_size();
-        let byte = buf.as_slice()[at as usize] ^ 0xff;
-        let (written, _) = disk
-            .write(WriteBuf::new(vec![byte]), u64::from(at), ())
-            .await;
-        written.unwrap();
-        disk.sync(()).await.unwrap();
+        segment[position + RECORD_HEADER_SIZE] ^= 0xff;
+        std::fs::write(&path, segment).unwrap();
     }
+}
+
+const RECORD_HEADER_SIZE: usize = 12;
+
+pub(crate) fn wal_factory(runtime: &Runtime, dir: &Path) -> wal::Factory {
+    wal::Factory::new(
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: dir.to_path_buf(),
+            log: wal::Options {
+                segment_size: 128 * 1024,
+                ..wal::Options::default()
+            },
+            ..wal::FactoryOptions::default()
+        },
+    )
 }
 
 pub(in crate::controller::lead::leader_controller) fn for_each_failing_op(
@@ -538,4 +526,59 @@ pub(in crate::controller::lead::leader_controller) fn for_each_failing_op(
     while test(n) {
         n += 1;
     }
+}
+
+pub(crate) fn trimming_wal_factory(
+    runtime: &Runtime,
+    dir: &Path,
+    retention: Duration,
+) -> wal::Factory {
+    wal::Factory::new(
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: dir.to_path_buf(),
+            log: wal::Options {
+                segment_size: 64 * 1024,
+                ..wal::Options::default()
+            },
+            trimmer: wal::TrimmerOptions { retention },
+            ..wal::FactoryOptions::default()
+        },
+    )
+}
+
+impl Env {
+    pub(crate) fn block_wal(&self) {
+        let shard = self
+            .wal_dir
+            .path()
+            .join(NAMESPACE)
+            .join(format!("shard-{SHARD}"));
+        std::fs::create_dir_all(&shard).unwrap();
+        std::fs::rename(&shard, shard.with_extension("blocked")).unwrap();
+        std::fs::write(&shard, b"blocked").unwrap();
+    }
+
+    pub(crate) fn unblock_wal(&self) {
+        let shard = self
+            .wal_dir
+            .path()
+            .join(NAMESPACE)
+            .join(format!("shard-{SHARD}"));
+        std::fs::remove_file(&shard).unwrap();
+        std::fs::rename(shard.with_extension("blocked"), &shard).unwrap();
+    }
+
+    pub(crate) fn set_wal_read_only(&self, read_only: bool) {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if read_only { 0o555 } else { 0o755 };
+        let namespace = self.wal_dir.path().join(NAMESPACE);
+        std::fs::set_permissions(namespace, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+}
+
+pub(crate) async fn close_wal<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    lc: &LeaderController<F, R>,
+) {
+    lc.wal.close().await.unwrap();
 }

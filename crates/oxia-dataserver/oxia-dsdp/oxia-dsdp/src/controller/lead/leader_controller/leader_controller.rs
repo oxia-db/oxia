@@ -85,7 +85,7 @@ pub struct LeaderController<F: Fs, R> {
     kv_factory: Rc<kvstore::Factory<F>>,
     /// The database, until the shard closes.
     pub(super) db: RefCell<Option<Rc<Db<F>>>>,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: Rc<Wal>,
     /// The offset of the last entry applied to the database, which the trimming
     /// of the log keeps the entries after.
     pub(super) applied_offset: Rc<Cell<i64>>,
@@ -193,7 +193,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - Those of [`wal::Factory::new_wal`].
     pub async fn open(
         kv_factory: &Rc<kvstore::Factory<F>>,
-        wal_factory: &wal::Factory<F>,
+        wal_factory: &wal::Factory,
         runtime: Runtime,
         rpc: Rc<R>,
         namespace: &str,
@@ -272,6 +272,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// `CommitOffset`.
     pub fn commit_offset(&self) -> i64 {
         self.applied_offset.get()
+    }
+
+    /// Whether a write of its log failed: the log takes nothing more, and the
+    /// shard replaces this leader, opening the log again, when it is asked to
+    /// lead again.
+    pub fn is_wal_failed(&self) -> bool {
+        self.wal.is_failed()
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's
