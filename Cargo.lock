@@ -1342,6 +1342,7 @@ dependencies = [
  "futures-io",
  "h2",
  "http",
+ "httparse",
  "libc",
  "nix",
  "percent-encoding",
@@ -2194,18 +2195,19 @@ dependencies = [
 name = "oxia-metrics"
 version = "0.0.0-dev"
 dependencies = [
+ "bytes",
  "compio",
  "compio-dst",
  "compio-dst-tls",
  "compio-tls",
  "futures-io",
+ "grpc-compio",
  "http",
  "libc",
  "nanometer",
  "opentelemetry",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
- "oxia-backoff",
  "oxia-http",
  "oxia-rt",
  "oxia-tls",
