@@ -118,11 +118,3 @@ pub enum AuthError {
     #[error("{0}")]
     Verify(String),
 }
-
-impl AuthError {
-    /// Whether the error is Go's `ErrUnauthenticated`.
-    #[must_use]
-    pub fn is_unauthenticated(&self) -> bool {
-        matches!(self, AuthError::Unauthenticated(_))
-    }
-}

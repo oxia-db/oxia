@@ -131,7 +131,7 @@ fn test_id_token_verifier_verify_errors() {
     }
 
     let error = verifier.verify(&with("aud", json!("other"))).unwrap_err();
-    assert!(error.is_unauthenticated(), "{error}");
+    assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
     assert_eq!(error.to_string(), "forbidden audience: unauthenticated");
 }
 

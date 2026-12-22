@@ -41,18 +41,6 @@ pub enum RpcType {
 }
 
 impl RpcType {
-    /// The type of a method whose requests and responses stream as said, as
-    /// Go's `streamType`.
-    #[must_use]
-    pub fn of(client_streaming: bool, server_streaming: bool) -> Self {
-        match (client_streaming, server_streaming) {
-            (false, false) => RpcType::Unary,
-            (true, false) => RpcType::ClientStream,
-            (false, true) => RpcType::ServerStream,
-            (true, true) => RpcType::BidiStream,
-        }
-    }
-
     fn as_str(self) -> &'static str {
         match self {
             RpcType::Unary => "unary",
