@@ -271,11 +271,6 @@ pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
     })
 }
 
-#[cfg(compio_sim)]
-pub(crate) fn simulated<T>(test: impl AsyncFnOnce(Env) -> T) -> T {
-    oxia_db::tests::logged(|| oxia_rt::dst::run(async move |runtime| test(Env::new(runtime)).await))
-}
-
 impl Env {
     fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();

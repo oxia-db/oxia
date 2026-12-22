@@ -23,7 +23,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::grpcmetrics::RpcType;
-use oxia_rpc::sim_faults::NO_FAULTS;
 
 use super::cluster::Cluster;
 use super::coordinator::SHARD;
@@ -75,10 +74,7 @@ impl<'c> Client<'c> {
             }],
             ..WriteRequest::default()
         };
-        let metadata = HeaderMap::new();
-        let response = self
-            .call(i, "Write", RpcType::Unary, &request, metadata)
-            .await?;
+        let response = self.call(i, "Write", RpcType::Unary, &request).await?;
         let response = decode::<WriteResponse>(&response)?;
         Ok(response.puts.into_iter().next().unwrap_or_default())
     }
@@ -89,32 +85,24 @@ impl<'c> Client<'c> {
     ///
     /// The status that the call failed with.
     pub async fn get(&self, i: usize, key: &str) -> Result<Option<Vec<u8>>, Status> {
-        let get = self.read(i, key, HeaderMap::new()).await?;
+        let get = self.read(i, key).await?;
         Ok(get
             .filter(|get| get.status == KvStatus::OK)
             .and_then(|get| get.value))
     }
 
     /// The record of `key` that server `i` reads, with its version, if it has
-    /// one: a read of a test's checks, which the gRPC faults leave alone
-    /// ([`NO_FAULTS`]).
+    /// one: a read of a test's checks, once its faults are healed.
     ///
     /// # Errors
     ///
     /// The status that the call failed with.
     pub async fn check_get(&self, i: usize, key: &str) -> Result<Option<GetResponse>, Status> {
-        let mut metadata = HeaderMap::new();
-        metadata.insert(NO_FAULTS, http::HeaderValue::from_static("1"));
-        let get = self.read(i, key, metadata).await?;
+        let get = self.read(i, key).await?;
         Ok(get.filter(|get| get.status == KvStatus::OK))
     }
 
-    async fn read(
-        &self,
-        i: usize,
-        key: &str,
-        metadata: HeaderMap,
-    ) -> Result<Option<GetResponse>, Status> {
+    async fn read(&self, i: usize, key: &str) -> Result<Option<GetResponse>, Status> {
         let request = ReadRequest {
             shard: Some(SHARD),
             gets: vec![GetRequest {
@@ -125,7 +113,7 @@ impl<'c> Client<'c> {
             ..ReadRequest::default()
         };
         let response = self
-            .call(i, "Read", RpcType::ServerStream, &request, metadata)
+            .call(i, "Read", RpcType::ServerStream, &request)
             .await?;
         let response = decode::<ReadResponse>(&response)?;
         Ok(response.gets.into_iter().next())
@@ -137,12 +125,11 @@ impl<'c> Client<'c> {
         method: &str,
         rpc_type: RpcType,
         request: &impl Message,
-        metadata: HeaderMap,
     ) -> Result<bytes::Bytes, Status> {
         let connection = self.pool.replication_rpc(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
         let stream = connection
-            .new_stream(&method, rpc_type, metadata, Some(REQUEST_TIMEOUT))
+            .new_stream(&method, rpc_type, HeaderMap::new(), Some(REQUEST_TIMEOUT))
             .await?;
         stream.send_msg(request.encode_to_bytes()).await?;
         stream.close_send();

@@ -42,10 +42,6 @@ compio-tls.workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]
 compio-dst-tls.workspace = true
-# The per-simulation switch of the gRPC faults (`rpc::sim_faults`), and the
-# faults of the calls of the clients
-compio-sim-buggify.workspace = true
-grpc-compio-fault.workspace = true
 
 [dev-dependencies]
 oxia-tls = { workspace = true, features = ["test-util"] }

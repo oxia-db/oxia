@@ -175,9 +175,6 @@ impl Connection {
                 );
                 Status::new(Code::Unavailable, message)
             });
-        // The faults of the calls of a simulated cluster (`rpc::sim_faults`)
-        #[cfg(compio_sim)]
-        let channel = channel.map(|channel| channel.layer(crate::sim_faults::ClientFaults));
         let connection = Rc::new(Connection {
             runtime: runtime.clone(),
             target: target.to_owned(),

@@ -56,20 +56,23 @@ const HANG: &str = "/test.Fake/Hang";
 /// server that restarted on another machine once the name moved there.
 #[test]
 fn test_connection_reconnects_to_new_address_of_restarted_server() {
-    simulated(|runtime| async move {
-        let old = machine::add("old", machine::add_datacenter());
-        let new = machine::add("new", machine::add_datacenter());
-        net::add_host("oxia.test", old.ip());
-        let server = serve_on(old);
-        let connection = connect(&runtime, &format!("oxia.test:{PORT}"));
-        until_answered(&runtime, &connection).await;
+    simulated(
+        "test_connection_reconnects_to_new_address_of_restarted_server",
+        |runtime| async move {
+            let old = machine::add("old", machine::add_datacenter());
+            let new = machine::add("new", machine::add_datacenter());
+            net::add_host("oxia.test", old.ip());
+            let server = serve_on(old);
+            let connection = connect(&runtime, &format!("oxia.test:{PORT}"));
+            until_answered(&runtime, &connection).await;
 
-        process::kill(server);
-        net::remove_host("oxia.test");
-        net::add_host("oxia.test", new.ip());
-        let _server = serve_on(new);
-        until_answered(&runtime, &connection).await;
-    });
+            process::kill(server);
+            net::remove_host("oxia.test");
+            net::add_host("oxia.test", new.ip());
+            let _server = serve_on(new);
+            until_answered(&runtime, &connection).await;
+        },
+    );
 }
 
 /// With a call open and the server's answers lost, the connection pings once
@@ -77,25 +80,28 @@ fn test_connection_reconnects_to_new_address_of_restarted_server() {
 /// no answer comes within 3 s, as grpc-go's keep-alive with Oxia's settings.
 #[test]
 fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
-    simulated(|runtime| async move {
-        let server = machine::add("server", machine::add_datacenter());
-        let _process = serve_on(server);
-        let connection = connect(&runtime, &target_of(server));
-        until_answered(&runtime, &connection).await;
-        let stream = connection
-            .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
-            .await
-            .unwrap();
-        let started = runtime.now();
-        net::partition(Group::outside(), server);
+    simulated(
+        "test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer",
+        |runtime| async move {
+            let server = machine::add("server", machine::add_datacenter());
+            let _process = serve_on(server);
+            let connection = connect(&runtime, &target_of(server));
+            until_answered(&runtime, &connection).await;
+            let stream = connection
+                .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
+                .await
+                .unwrap();
+            let started = runtime.now();
+            net::partition(Group::outside(), server);
 
-        let status = stream.recv_msg().await.unwrap_err();
+            let status = stream.recv_msg().await.unwrap_err();
 
-        assert_eq!(status.code(), Code::Unavailable, "{status}");
-        let waited = runtime.now() - started;
-        assert!(waited >= Duration::from_secs(10), "{waited:?}");
-        assert!(waited <= Duration::from_secs(14), "{waited:?}");
-    });
+            assert_eq!(status.code(), Code::Unavailable, "{status}");
+            let waited = runtime.now() - started;
+            assert!(waited >= Duration::from_secs(10), "{waited:?}");
+            assert!(waited <= Duration::from_secs(14), "{waited:?}");
+        },
+    );
 }
 
 /// The server takes the pings of Oxia's clients, one every 10 s, which its
@@ -103,42 +109,48 @@ fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
 /// up, and its call open as long as it waits.
 #[test]
 fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
-    simulated(|runtime| async move {
-        let server = machine::add("server", machine::add_datacenter());
-        let _process = serve_on(server);
-        let connection = connect(&runtime, &target_of(server));
-        until_answered(&runtime, &connection).await;
-        let stream = connection
-            .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
-            .await
-            .unwrap();
-        let received = runtime.timeout(Duration::from_secs(120), stream.recv_msg());
-        assert!(received.await.is_err(), "the call ended");
-        drop(stream);
-        runtime.sleep(Duration::from_secs(120)).await;
-        invoke(&connection, UNARY).await.unwrap();
-    });
+    simulated(
+        "test_connection_keepalive_keeps_a_connection_whose_server_answers",
+        |runtime| async move {
+            let server = machine::add("server", machine::add_datacenter());
+            let _process = serve_on(server);
+            let connection = connect(&runtime, &target_of(server));
+            until_answered(&runtime, &connection).await;
+            let stream = connection
+                .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
+                .await
+                .unwrap();
+            let received = runtime.timeout(Duration::from_secs(120), stream.recv_msg());
+            assert!(received.await.is_err(), "the call ended");
+            drop(stream);
+            runtime.sleep(Duration::from_secs(120)).await;
+            invoke(&connection, UNARY).await.unwrap();
+        },
+    );
 }
 
 /// A dial that the server never answers fails with `Unavailable` after
 /// grpc-go's 20 s.
 #[test]
 fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
-    simulated(|runtime| async move {
-        let server = machine::add("server", machine::add_datacenter());
-        let _process = serve_on(server);
-        net::partition(Group::outside(), server);
-        let target = target_of(server);
-        let connection = connect(&runtime, &target);
-        let started = runtime.now();
+    simulated(
+        "test_connection_invoke_fails_with_unavailable_when_the_dial_times_out",
+        |runtime| async move {
+            let server = machine::add("server", machine::add_datacenter());
+            let _process = serve_on(server);
+            net::partition(Group::outside(), server);
+            let target = target_of(server);
+            let connection = connect(&runtime, &target);
+            let started = runtime.now();
 
-        let status = invoke(&connection, UNARY).await.unwrap_err();
+            let status = invoke(&connection, UNARY).await.unwrap_err();
 
-        assert_eq!(status.code(), Code::Unavailable, "{status}");
-        assert!(status.message().contains(&target), "{status}");
-        let waited = runtime.now() - started;
-        assert!(waited >= Duration::from_secs(20), "{waited:?}");
-    });
+            assert_eq!(status.code(), Code::Unavailable, "{status}");
+            assert!(status.message().contains(&target), "{status}");
+            let waited = runtime.now() - started;
+            assert!(waited >= Duration::from_secs(20), "{waited:?}");
+        },
+    );
 }
 
 /// The server takes pings as often as every 5 s, with no call open, as Go's
@@ -147,39 +159,43 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
 /// its connection, which the server ends with GOAWAY `too_many_pings`.
 #[test]
 fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
-    simulated(|runtime| async move {
-        let server = GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::new(Fake), None, None);
-        let server = server.await.unwrap();
-        let pinging = |interval| {
-            Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
-                .unwrap()
-                .http2_keep_alive_interval(interval)
-                .keep_alive_while_idle(true)
-                .http2_max_pings_without_data(None)
-                .connect_lazy()
-        };
+    simulated(
+        "test_grpc_server_start_takes_the_pings_of_oxias_clients",
+        |runtime| async move {
+            let server =
+                GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::new(Fake), None, None);
+            let server = server.await.unwrap();
+            let pinging = |interval| {
+                Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
+                    .unwrap()
+                    .http2_keep_alive_interval(interval)
+                    .keep_alive_while_idle(true)
+                    .http2_max_pings_without_data(None)
+                    .connect_lazy()
+            };
 
-        // Idle, at Go's limit: as many pings as make the three strikes after
-        // which a stricter server sends GOAWAY
-        let at_the_limit = pinging(GO_KEEP_ALIVE_MIN_TIME + Duration::from_millis(100));
-        assert!(call(&at_the_limit, UNARY, b"before").await.is_ok());
-        runtime.sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
-        assert_eq!(
-            call(&at_the_limit, UNARY, b"after").await,
-            Ok(vec![Bytes::from("after")])
-        );
+            // Idle, at Go's limit: as many pings as make the three strikes after
+            // which a stricter server sends GOAWAY
+            let at_the_limit = pinging(GO_KEEP_ALIVE_MIN_TIME + Duration::from_millis(100));
+            assert!(call(&at_the_limit, UNARY, b"before").await.is_ok());
+            runtime.sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
+            assert_eq!(
+                call(&at_the_limit, UNARY, b"after").await,
+                Ok(vec![Bytes::from("after")])
+            );
 
-        // More often: the server ends the connection after a few strikes,
-        // with the call that it carries
-        let too_often = pinging(Duration::from_millis(100));
-        let hung = call(&too_often, HANG, b"");
-        let status = runtime.timeout(Duration::from_secs(60), hung).await;
-        let status = status
-            .expect("the server keeps the connection")
-            .unwrap_err();
-        assert_eq!(status.code(), Code::Unavailable, "{status}");
-        server.close().await;
-    });
+            // More often: the server ends the connection after a few strikes,
+            // with the call that it carries
+            let too_often = pinging(Duration::from_millis(100));
+            let hung = call(&too_often, HANG, b"");
+            let status = runtime.timeout(Duration::from_secs(60), hung).await;
+            let status = status
+                .expect("the server keeps the connection")
+                .unwrap_err();
+            assert_eq!(status.code(), Code::Unavailable, "{status}");
+            server.close().await;
+        },
+    );
 }
 
 /// A service whose methods answer as their names say.
@@ -210,9 +226,9 @@ impl Service for Fake {
     }
 }
 
-/// Runs `test` as a simulated test of the harness, with the logs, from the
-/// debug level, going nowhere: so that they are written.
-fn simulated<F, Fut>(test: F)
+/// Runs `test`, the test `name`, as a simulated test of the harness, with the
+/// logs, from the debug level, going nowhere: so that they are written.
+fn simulated<F, Fut>(name: &str, test: F)
 where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = ()>,
@@ -223,7 +239,7 @@ where
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(io::sink)
         .finish();
-    tracing::subscriber::with_default(subscriber, || oxia_integration::test(test));
+    tracing::subscriber::with_default(subscriber, || oxia_integration::test(name, test));
 }
 
 /// The target of the server of `machine`.

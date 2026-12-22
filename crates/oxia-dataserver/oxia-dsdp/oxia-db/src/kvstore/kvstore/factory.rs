@@ -58,11 +58,6 @@ pub const MAX_SNAPSHOT_CHUNK_SIZE: u64 = 1024 * 1024;
 /// given no retention, as the default of Go's `storage.notification.retention`.
 pub const DEFAULT_NOTIFICATIONS_RETENTION: Duration = Duration::from_secs(60 * 60);
 
-/// The failpoint, compio-sim's `buggify!`, that fails [`WriteBatch::get`] with an
-/// I/O error of the [`io::ErrorKind`] that a test forces, as the failpoint of the same name fails the get of a
-/// batch of Pebble in Go.
-pub const BATCH_GET_NEW_ITER: &str = "batchGet.newIter";
-
 /// What the stores of a core run on: a filesystem, and the core's runtime,
 /// which runs their flushes and compactions.
 #[derive(Clone, Debug)]

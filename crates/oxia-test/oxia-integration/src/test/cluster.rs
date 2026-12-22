@@ -23,57 +23,62 @@ use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::sim_faults::MethodClass;
 
 use super::*;
 
 #[test]
 fn test_cluster_starts_its_servers_on_the_network() {
-    crate::test(|_| async {
-        let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
-        assert_eq!(cluster.len(), 3);
-        assert!(!cluster.is_empty());
-        for i in 0..cluster.len() {
-            cluster.start(i).await.unwrap();
-        }
-        for i in 0..cluster.len() {
-            assert_eq!(health(&cluster, &cluster.internal_address(i)).await, Ok(()));
-            assert_eq!(health(&cluster, &cluster.public_address(i)).await, Ok(()));
-        }
-        let ip = cluster.machine(2).ip();
-        assert_eq!(cluster.internal_address(2), format!("{ip}:6649"));
-        assert_eq!(cluster.public_address(2), format!("{ip}:6648"));
-        assert_eq!(
-            format!("{cluster:?}"),
-            "Cluster { running: [true, true, true], .. }"
-        );
-    });
+    crate::test(
+        "test_cluster_starts_its_servers_on_the_network",
+        |_| async {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
+            assert_eq!(cluster.len(), 3);
+            assert!(!cluster.is_empty());
+            for i in 0..cluster.len() {
+                cluster.start(i).await.unwrap();
+            }
+            for i in 0..cluster.len() {
+                assert_eq!(health(&cluster, &cluster.internal_address(i)).await, Ok(()));
+                assert_eq!(health(&cluster, &cluster.public_address(i)).await, Ok(()));
+            }
+            let ip = cluster.machine(2).ip();
+            assert_eq!(cluster.internal_address(2), format!("{ip}:6649"));
+            assert_eq!(cluster.public_address(2), format!("{ip}:6648"));
+            assert_eq!(
+                format!("{cluster:?}"),
+                "Cluster { running: [true, true, true], .. }"
+            );
+        },
+    );
 }
 
 #[test]
 fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
-    crate::test(|_| async {
-        let cluster = Cluster::new(1, NonZeroUsize::MIN);
-        cluster.start(0).await.unwrap();
-        cluster.crash(0);
-        assert!(!cluster.is_running(0));
-        let status = health(&cluster, &cluster.internal_address(0)).await;
-        assert_eq!(status.unwrap_err().code(), Code::Unavailable);
-        let manifest = PathBuf::from("/oxia/db/MANIFEST");
-        assert!(cluster.disk(0).snapshot().read(&manifest).is_some());
+    crate::test(
+        "test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced",
+        |_| async {
+            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            cluster.start(0).await.unwrap();
+            cluster.crash(0);
+            assert!(!cluster.is_running(0));
+            let status = health(&cluster, &cluster.internal_address(0)).await;
+            assert_eq!(status.unwrap_err().code(), Code::Unavailable);
+            let manifest = PathBuf::from("/oxia/db/MANIFEST");
+            assert!(cluster.disk(0).snapshot().read(&manifest).is_some());
 
-        cluster.start(0).await.unwrap();
-        assert_eq!(health(&cluster, &cluster.internal_address(0)).await, Ok(()));
-        cluster.close(0).await;
-        assert!(!cluster.is_running(0));
-        cluster.close(0).await;
-        cluster.crash(0);
-    });
+            cluster.start(0).await.unwrap();
+            assert_eq!(health(&cluster, &cluster.internal_address(0)).await, Ok(()));
+            cluster.close(0).await;
+            assert!(!cluster.is_running(0));
+            cluster.close(0).await;
+            cluster.crash(0);
+        },
+    );
 }
 
 #[test]
 fn test_cluster_start_fails_as_the_server() {
-    crate::test(|_| async {
+    crate::test("test_cluster_start_fails_as_the_server", |_| async {
         let cluster = Cluster::new(2, NonZeroUsize::MIN);
         cluster.disk(0).fail_at(1, libc::EIO, OpFilter::any());
         let error = cluster.start(0).await.unwrap_err();
@@ -104,7 +109,7 @@ fn test_cluster_start_fails_as_the_server() {
 #[test]
 #[should_panic(expected = "server 0 runs already")]
 fn test_cluster_start_refuses_a_server_that_runs() {
-    crate::test(|_| async {
+    crate::test("test_cluster_start_refuses_a_server_that_runs", |_| async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         cluster.start(0).await.unwrap();
         let _ = cluster.start(0).await;
@@ -125,18 +130,3 @@ async fn health(cluster: &Cluster, address: &str) -> Result<(), Status> {
 }
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
-
-#[test]
-fn test_cluster_set_grpc_faults_lasts_as_long_as_the_cluster() {
-    crate::test(|_| async {
-        let faults = GrpcFaults::none().with_rate(MethodClass::Write, 10);
-        {
-            let cluster = Cluster::new(1, NonZeroUsize::MIN);
-            cluster.set_grpc_faults(faults);
-            let forced = compio_sim::buggify::value::<GrpcFaults>(GrpcFaults::SWITCH);
-            assert_eq!(forced, Some(faults));
-        }
-        let forced = compio_sim::buggify::value::<GrpcFaults>(GrpcFaults::SWITCH);
-        assert_eq!(forced, Some(GrpcFaults::none()));
-    });
-}

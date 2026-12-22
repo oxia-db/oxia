@@ -24,8 +24,7 @@
 //! - **In simulated builds** (`RUSTFLAGS="--cfg compio_sim"`), compio-sim
 //!   simulates compio itself: a seeded scheduler, virtual time, and simulated
 //!   machines, disks and networks. The runtime reads its virtual clock and its
-//!   seeded random numbers. A test whose body runs through [`dst::test()`] runs
-//!   on compio in a normal build, and once per seed there
+//!   seeded random numbers. The scenarios of oxia-integration run there
 //!   (docs/rust/5-testing.md).
 //!
 //! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
@@ -36,13 +35,14 @@
 // Not on MSVC, which jemalloc doesn't support (`allocation`).
 #[cfg(all(any(test, feature = "test-util"), not(target_env = "msvc")))]
 pub mod allocation;
-pub mod dst;
 mod rng;
 mod runtime;
 mod test_global_allocator;
 mod time;
 
 pub use runtime::{JoinHandle, Runtime, panic_message};
+#[cfg(compio_sim)]
+pub use time::start_date;
 pub use time::{Elapsed, Instant};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

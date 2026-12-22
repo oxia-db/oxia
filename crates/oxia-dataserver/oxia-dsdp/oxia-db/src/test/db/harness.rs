@@ -20,8 +20,6 @@ use std::process::{Command, Output, Stdio};
 use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 use oxia_rt::Runtime;
-#[cfg(compio_sim)]
-use oxia_rt::dst;
 use tracing::subscriber::DefaultGuard;
 
 use crate::tests::Logs;
@@ -101,24 +99,6 @@ where
     Fut: Future<Output = ()>,
 {
     logged(|| Runtime::block_on_compio(body).expect("compio starts"));
-}
-
-/// Runs the async test `body` through [`dst::test`], with its logs written to
-/// nowhere as in [`logged`]. compio-sim runs each seed on a thread of its own,
-/// so the body sets where the logs go, on the thread that runs its tasks.
-#[cfg(compio_sim)]
-pub fn dst_test<F, Fut>(body: F)
-where
-    F: Fn(Runtime) -> Fut + Sync,
-    Fut: Future<Output = ()>,
-{
-    dst::test(|runtime| {
-        let body = body(runtime);
-        async move {
-            let _logged = log_to_nowhere();
-            body.await;
-        }
-    });
 }
 
 /// Writes the logs of this thread to nowhere, at the trace level, while the

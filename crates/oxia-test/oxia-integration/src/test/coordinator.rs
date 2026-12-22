@@ -27,38 +27,41 @@ use crate::Client;
 
 #[test]
 fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
-    crate::test(|_| async {
-        let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
-        for i in 0..cluster.len() {
-            cluster.start(i).await.unwrap();
-        }
-        let coordinator = Coordinator::new(&cluster);
-        let client = Client::new(&cluster);
-        let leader = coordinator.elect().await.unwrap();
-        assert!(coordinator.leader_serves().await);
-        assert_eq!(client.put(leader, "a", b"1").await, Ok(KvStatus::OK));
-        assert_eq!(client.get(leader, "a").await.unwrap(), Some(b"1".to_vec()));
+    crate::test(
+        "test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash",
+        |_| async {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
+            for i in 0..cluster.len() {
+                cluster.start(i).await.unwrap();
+            }
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let leader = coordinator.elect().await.unwrap();
+            assert!(coordinator.leader_serves().await);
+            assert_eq!(client.put(leader, "a", b"1").await, Ok(KvStatus::OK));
+            assert_eq!(client.get(leader, "a").await.unwrap(), Some(b"1".to_vec()));
 
-        cluster.crash(leader);
-        assert!(!coordinator.leader_serves().await);
-        let next = coordinator.elect().await.unwrap();
-        assert_ne!(next, leader);
-        assert_eq!(client.get(next, "a").await.unwrap(), Some(b"1".to_vec()));
-        cluster.start(leader).await.unwrap();
-        // As Go's coordinator, which retries: its channel to the crashed
-        // server fails fast for a while, as gRPC's does after refused dials
-        while coordinator.add_follower(leader).await.is_err() {
-            cluster.runtime().sleep(Duration::from_millis(100)).await;
-        }
-        assert_eq!(client.put(next, "b", b"2").await, Ok(KvStatus::OK));
-        while coordinator.status(leader).await.unwrap().status != ServingStatus::FOLLOWER {
-            cluster.runtime().sleep(Duration::from_millis(100)).await;
-        }
-        coordinator.add_follower(leader).await.unwrap();
-        assert_eq!(coordinator.elected(), [(1, leader), (2, next)]);
-        assert_eq!(coordinator.term(), 2);
-        assert_eq!(coordinator.leader(), Some(next));
-    });
+            cluster.crash(leader);
+            assert!(!coordinator.leader_serves().await);
+            let next = coordinator.elect().await.unwrap();
+            assert_ne!(next, leader);
+            assert_eq!(client.get(next, "a").await.unwrap(), Some(b"1".to_vec()));
+            cluster.start(leader).await.unwrap();
+            // As Go's coordinator, which retries: its channel to the crashed
+            // server fails fast for a while, as gRPC's does after refused dials
+            while coordinator.add_follower(leader).await.is_err() {
+                cluster.runtime().sleep(Duration::from_millis(100)).await;
+            }
+            assert_eq!(client.put(next, "b", b"2").await, Ok(KvStatus::OK));
+            while coordinator.status(leader).await.unwrap().status != ServingStatus::FOLLOWER {
+                cluster.runtime().sleep(Duration::from_millis(100)).await;
+            }
+            coordinator.add_follower(leader).await.unwrap();
+            assert_eq!(coordinator.elected(), [(1, leader), (2, next)]);
+            assert_eq!(coordinator.term(), 2);
+            assert_eq!(coordinator.leader(), Some(next));
+        },
+    );
 }
 
 #[test]
@@ -67,42 +70,45 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
     ignore = "the WAL and shard store directories are created without syncing their parent directory, so a crash can lose them; un-skip once Oxia syncs the parent after creating them (see #2255)"
 )]
 fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
-    crate::test(|_| async {
-        let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
-        for i in 0..cluster.len() {
-            cluster.start(i).await.unwrap();
-        }
-        let coordinator = Coordinator::new(&cluster);
-        let client = Client::new(&cluster);
-        let leader = coordinator.elect().await.unwrap();
-        for key in ["a", "b", "c"] {
-            assert_eq!(client.put(leader, key, b"v").await, Ok(KvStatus::OK));
-        }
-        let follower = (leader + 1) % cluster.len();
-        while coordinator.status(follower).await.unwrap().head_offset < 2 {
-            cluster.runtime().sleep(Duration::from_millis(100)).await;
-        }
-        cluster.crash(follower);
-        cluster.start(follower).await.unwrap();
-        coordinator.add_follower(follower).await.unwrap();
-        let other = (leader + 2) % cluster.len();
-        cluster.crash(other);
+    crate::test(
+        "test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log",
+        |_| async {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).unwrap());
+            for i in 0..cluster.len() {
+                cluster.start(i).await.unwrap();
+            }
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let leader = coordinator.elect().await.unwrap();
+            for key in ["a", "b", "c"] {
+                assert_eq!(client.put(leader, key, b"v").await, Ok(KvStatus::OK));
+            }
+            let follower = (leader + 1) % cluster.len();
+            while coordinator.status(follower).await.unwrap().head_offset < 2 {
+                cluster.runtime().sleep(Duration::from_millis(100)).await;
+            }
+            cluster.crash(follower);
+            cluster.start(follower).await.unwrap();
+            coordinator.add_follower(follower).await.unwrap();
+            let other = (leader + 2) % cluster.len();
+            cluster.crash(other);
 
-        let put = client.put(leader, "d", b"v");
-        let put = cluster
-            .runtime()
-            .timeout(Duration::from_secs(60), put)
-            .await;
-        assert_eq!(put, Ok(Ok(KvStatus::OK)));
-        let status = coordinator.status(follower).await.unwrap();
-        assert_eq!(status.status, ServingStatus::FOLLOWER);
-        assert_eq!(status.head_offset, 3);
-    });
+            let put = client.put(leader, "d", b"v");
+            let put = cluster
+                .runtime()
+                .timeout(Duration::from_secs(60), put)
+                .await;
+            assert_eq!(put, Ok(Ok(KvStatus::OK)));
+            let status = coordinator.status(follower).await.unwrap();
+            assert_eq!(status.status, ServingStatus::FOLLOWER);
+            assert_eq!(status.head_offset, 3);
+        },
+    );
 }
 
 #[test]
 fn test_coordinator_elect_fails_without_a_quorum() {
-    crate::test(|_| async {
+    crate::test("test_coordinator_elect_fails_without_a_quorum", |_| async {
         let cluster = Cluster::new(3, NonZeroUsize::MIN);
         let coordinator = Coordinator::new(&cluster);
         let status = coordinator.elect().await.unwrap_err();
@@ -115,7 +121,7 @@ fn test_coordinator_elect_fails_without_a_quorum() {
 
 #[test]
 fn test_coordinator_add_follower_needs_a_leader() {
-    crate::test(|_| async {
+    crate::test("test_coordinator_add_follower_needs_a_leader", |_| async {
         let cluster = Cluster::new(1, NonZeroUsize::MIN);
         let coordinator = Coordinator::new(&cluster);
         let status = coordinator.add_follower(0).await.unwrap_err();
@@ -132,82 +138,91 @@ fn test_coordinator_add_follower_needs_a_leader() {
 
 #[test]
 fn test_coordinator_elect_with_retries_waits_for_a_quorum() {
-    crate::test(|_| async {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
-        cluster.start(0).await.unwrap();
-        let coordinator = Coordinator::new(&cluster);
-        let start_the_others = async {
-            cluster.runtime().sleep(Duration::from_millis(1500)).await;
-            for i in 1..cluster.len() {
-                cluster.start(i).await.unwrap();
-            }
-        };
-        let (leader, ()) = both(coordinator.elect_with_retries(), start_the_others).await;
-        assert_eq!(coordinator.leader(), Some(leader));
-        assert!(coordinator.term() > 1);
-        assert!(coordinator.leader_serves().await);
-    });
+    crate::test(
+        "test_coordinator_elect_with_retries_waits_for_a_quorum",
+        |_| async {
+            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            cluster.start(0).await.unwrap();
+            let coordinator = Coordinator::new(&cluster);
+            let start_the_others = async {
+                cluster.runtime().sleep(Duration::from_millis(1500)).await;
+                for i in 1..cluster.len() {
+                    cluster.start(i).await.unwrap();
+                }
+            };
+            let (leader, ()) = both(coordinator.elect_with_retries(), start_the_others).await;
+            assert_eq!(coordinator.leader(), Some(leader));
+            assert!(coordinator.term() > 1);
+            assert!(coordinator.leader_serves().await);
+        },
+    );
 }
 
 #[test]
 fn test_coordinator_add_follower_with_retries_waits_for_the_follower_in_its_term() {
-    crate::test(|_| async {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
-        let coordinator = Coordinator::new(&cluster);
-        let status = coordinator.add_follower_with_retries(0).await.unwrap_err();
-        assert_eq!(status.code(), Code::FailedPrecondition);
+    crate::test(
+        "test_coordinator_add_follower_with_retries_waits_for_the_follower_in_its_term",
+        |_| async {
+            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            let coordinator = Coordinator::new(&cluster);
+            let status = coordinator.add_follower_with_retries(0).await.unwrap_err();
+            assert_eq!(status.code(), Code::FailedPrecondition);
 
-        for i in 0..cluster.len() {
-            cluster.start(i).await.unwrap();
-        }
-        let leader = coordinator.elect().await.unwrap();
-        let follower = (leader + 1) % cluster.len();
-        cluster.crash(follower);
-        let restart = async {
-            cluster.runtime().sleep(Duration::from_millis(1500)).await;
-            cluster.start(follower).await.unwrap();
-        };
-        let (added, ()) = both(coordinator.add_follower_with_retries(follower), restart).await;
-        assert_eq!(added, Ok(()));
+            for i in 0..cluster.len() {
+                cluster.start(i).await.unwrap();
+            }
+            let leader = coordinator.elect().await.unwrap();
+            let follower = (leader + 1) % cluster.len();
+            cluster.crash(follower);
+            let restart = async {
+                cluster.runtime().sleep(Duration::from_millis(1500)).await;
+                cluster.start(follower).await.unwrap();
+            };
+            let (added, ()) = both(coordinator.add_follower_with_retries(follower), restart).await;
+            assert_eq!(added, Ok(()));
 
-        let other = (leader + 2) % cluster.len();
-        cluster.crash(other);
-        let elect = async {
-            cluster.runtime().sleep(Duration::from_millis(1500)).await;
-            coordinator.elect().await.unwrap();
-        };
-        let (added, ()) = both(coordinator.add_follower_with_retries(other), elect).await;
-        let status = added.unwrap_err();
-        assert_eq!(status.code(), Code::Aborted);
-        assert_eq!(status.message(), "a new term started");
-    });
+            let other = (leader + 2) % cluster.len();
+            cluster.crash(other);
+            let elect = async {
+                cluster.runtime().sleep(Duration::from_millis(1500)).await;
+                coordinator.elect().await.unwrap();
+            };
+            let (added, ()) = both(coordinator.add_follower_with_retries(other), elect).await;
+            let status = added.unwrap_err();
+            assert_eq!(status.code(), Code::Aborted);
+            assert_eq!(status.message(), "a new term started");
+        },
+    );
 }
 
 #[test]
 fn test_coordinator_elect_pushes_the_assignments_until_each_server_takes_them() {
-    crate::test(|_| async {
-        let cluster = Cluster::new(3, NonZeroUsize::MIN);
-        for i in 0..cluster.len() {
-            cluster.start(i).await.unwrap();
-        }
-        let coordinator = Coordinator::new(&cluster);
-        let cut = cluster.machine(2);
-        net::partition(Group::outside(), cut);
-        let heal = async {
-            cluster.runtime().sleep(Duration::from_secs(45)).await;
-            net::heal(Group::outside(), cut);
-        };
-        let start = cluster.runtime().now();
-        let elect = async {
-            let leader = coordinator.elect().await;
-            (leader, cluster.runtime().now())
-        };
-        let ((leader, elected_at), ()) = both(elect, heal).await;
-        assert_ne!(leader.unwrap(), 2);
-        // It pushed to the server cut off until the network healed
-        assert!(elected_at - start >= Duration::from_secs(45));
-        assert!(coordinator.leader_serves().await);
-    });
+    crate::test(
+        "test_coordinator_elect_pushes_the_assignments_until_each_server_takes_them",
+        |_| async {
+            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            for i in 0..cluster.len() {
+                cluster.start(i).await.unwrap();
+            }
+            let coordinator = Coordinator::new(&cluster);
+            let cut = cluster.machine(2);
+            net::partition(Group::outside(), cut);
+            let heal = async {
+                cluster.runtime().sleep(Duration::from_secs(45)).await;
+                net::heal(Group::outside(), cut);
+            };
+            let start = cluster.runtime().now();
+            let elect = async {
+                let leader = coordinator.elect().await;
+                (leader, cluster.runtime().now())
+            };
+            let ((leader, elected_at), ()) = both(elect, heal).await;
+            assert_ne!(leader.unwrap(), 2);
+            // It pushed to the server cut off until the network healed
+            assert!(elected_at - start >= Duration::from_secs(45));
+            assert!(coordinator.leader_serves().await);
+        },
+    );
 }
 
 /// Runs `a` and `b` together, and returns both of their outputs.

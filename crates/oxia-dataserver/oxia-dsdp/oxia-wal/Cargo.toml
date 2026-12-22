@@ -24,7 +24,6 @@ publish.workspace = true
 
 [dependencies]
 buffa.workspace = true
-compio-sim-buggify.workspace = true
 oxia-checksum.workspace = true
 oxia-key.workspace = true
 oxia-metrics.workspace = true

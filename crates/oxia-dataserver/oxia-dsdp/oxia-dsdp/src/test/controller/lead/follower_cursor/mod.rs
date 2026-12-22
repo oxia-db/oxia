@@ -14,7 +14,5 @@
 
 mod commit_offset;
 mod fixtures;
-#[cfg(compio_sim)]
-mod hold_back;
 mod snapshots;
 mod streaming;

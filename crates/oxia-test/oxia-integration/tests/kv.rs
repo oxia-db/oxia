@@ -22,10 +22,10 @@
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
+use compio_sim::net::{self, Group};
 use oxia_integration::{
     Client, Cluster, Coordinator, History, check_history, scenario, wait_caught_up,
 };
-use oxia_rpc::sim_faults::GrpcFaults;
 use oxia_rt::Runtime;
 
 /// The rounds of a scenario, each of `PUTS` puts to `KEYS` keys, then a fault.
@@ -42,8 +42,8 @@ const CATCH_UP: Duration = Duration::from_secs(120);
 /// none is applied twice or out of order, and the followers catch up.
 #[test]
 fn test_kv_survives_leader_crashes() {
-    scenario(|runtime| async move {
-        let cluster = started_cluster(None).await;
+    scenario("test_kv_survives_leader_crashes", |runtime| async move {
+        let cluster = started_cluster().await;
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
         let mut history = History::new();
@@ -61,24 +61,24 @@ fn test_kv_survives_leader_crashes() {
     });
 }
 
-/// The gRPC calls fail, stall and lose their responses after the server
-/// applied them (`oxia_rpc::sim_faults`), and a random server crashes after
-/// each round: a put whose call failed may or may not be applied, and every
-/// acknowledged one survives.
+/// The network between the clients and the leader resets, holds and slows
+/// down the calls, so that some lose their responses after the server applied
+/// them, and a random server crashes after each round: a put whose call failed
+/// may or may not be applied, and every acknowledged one survives.
 #[test]
 #[cfg_attr(
     compio_sim,
     ignore = "the WAL and shard store directories are created without syncing their parent directory, so a crash can lose them; un-skip once Oxia syncs the parent after creating them (see #2255)"
 )]
 fn test_kv_survives_lost_responses() {
-    scenario(|runtime| async move {
-        let cluster = started_cluster(Some(GrpcFaults::from_env())).await;
+    scenario("test_kv_survives_lost_responses", |runtime| async move {
+        let cluster = started_cluster().await;
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
         let mut history = History::new();
         let mut leader = coordinator.elect_and_add_followers().await;
         for round in 0..ROUNDS {
-            put_round(&runtime, &client, leader, round, &mut history).await;
+            faulty_put_round(&runtime, &cluster, &client, leader, round, &mut history).await;
             let crashed = usize::try_from(runtime.random_u64() % 3).expect("a server's index");
             cluster.crash(crashed);
             cluster
@@ -94,20 +94,13 @@ fn test_kv_survives_lost_responses() {
                     .expect("no other election runs");
             }
         }
-        // The faults stop, as a network heals
-        cluster.set_grpc_faults(GrpcFaults::none());
         check(&cluster, &coordinator, &client, &history).await
     });
 }
 
-/// A cluster of 3 servers of 2 cores each, all started, with the gRPC faults
-/// `faults`, if any, from the start: without them the simulation draws no
-/// random number for gRPC faults.
-async fn started_cluster(faults: Option<GrpcFaults>) -> Cluster {
+/// A cluster of 3 servers of 2 cores each, all started.
+async fn started_cluster() -> Cluster {
     let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
-    if let Some(faults) = faults {
-        cluster.set_grpc_faults(faults);
-    }
     for i in 0..cluster.len() {
         cluster.start(i).await.expect("a server starts");
     }
@@ -145,4 +138,37 @@ async fn check(
     }
     let leader = coordinator.leader().expect("checked: a leader");
     check_history(client, history, leader).await
+}
+
+async fn faulty_put_round(
+    runtime: &Runtime,
+    cluster: &Cluster,
+    client: &Client<'_>,
+    leader: usize,
+    round: usize,
+    history: &mut History,
+) {
+    let machine = cluster.machine(leader);
+    for n in 0..PUTS {
+        let key = format!("k{}", runtime.random_u64() % KEYS);
+        let value = format!("{round}-{n}");
+        let fault = runtime.random_u64() % 4;
+        let after = Duration::from_millis(runtime.random_u64() % 5);
+        let injected = runtime.spawn({
+            let runtime = runtime.clone();
+            async move {
+                runtime.sleep(after).await;
+                match fault {
+                    0 => net::reset(Group::outside(), machine),
+                    1 => net::clog(Group::outside(), machine, Duration::from_secs(40)),
+                    2 => net::add_latency(Group::outside(), machine, Duration::from_millis(200)),
+                    _ => {}
+                }
+            }
+        });
+        let result = client.write(leader, &key, value.as_bytes()).await;
+        history.record(&key, value.as_bytes(), &result);
+        let _ = injected.await;
+        net::heal_all();
+    }
 }

@@ -35,7 +35,6 @@ use oxia_proto::replication::{
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::grpc::METADATA_INSTANCE_ID;
 use oxia_rpc::grpcmetrics::RpcType;
-use oxia_rpc::sim_faults::NO_FAULTS;
 
 use super::cluster::Cluster;
 
@@ -283,8 +282,8 @@ impl<'c> Coordinator<'c> {
         decode(&response)
     }
 
-    /// The status of server `i` for the shard, for the checks of a test: the
-    /// gRPC faults leave the call alone ([`NO_FAULTS`]).
+    /// The status of server `i` for the shard, for the checks of a test, once
+    /// its faults are healed.
     ///
     /// # Errors
     ///
@@ -294,9 +293,7 @@ impl<'c> Coordinator<'c> {
             shard: SHARD,
             ..GetStatusRequest::default()
         };
-        let mut metadata = HeaderMap::new();
-        metadata.insert(NO_FAULTS, http::HeaderValue::from_static("1"));
-        let response = self.call_with(i, "GetStatus", &request, metadata).await?;
+        let response = self.call(i, "GetStatus", &request).await?;
         decode(&response)
     }
 
@@ -405,23 +402,15 @@ impl<'c> Coordinator<'c> {
     }
 
     async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
-        self.call_with(i, method, request, HeaderMap::new()).await
-    }
-
-    async fn call_with(
-        &self,
-        i: usize,
-        method: &str,
-        request: &impl Message,
-        metadata: HeaderMap,
-    ) -> Result<Bytes, Status> {
         let connection = self
             .pool
             .replication_rpc(&self.cluster.internal_address(i))?;
         let method = format!("/replication.OxiaCoordination/{method}");
         let request = request.encode_to_bytes();
         let timeout = Some(RPC_TIMEOUT);
-        connection.invoke(&method, request, metadata, timeout).await
+        connection
+            .invoke(&method, request, HeaderMap::new(), timeout)
+            .await
     }
 }
 

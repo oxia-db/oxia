@@ -118,11 +118,7 @@ impl GrpcServer {
             // shards of the call may be half-updated
             .handler_panics(grpc_compio::server::HandlerPanics::Propagate)
             .observer(crate::grpc_server::on_grpc_compio::GoMetrics);
-        // The faults of the calls of a simulated cluster (`rpc::sim_faults`)
-        #[cfg(compio_sim)]
-        let server = server.layer(crate::sim_faults::ServerFaults);
-        // The check of the token of each call, as Go's interceptors, inside the
-        // simulated faults, which stand for the network
+        // The check of the token of each call, as Go's interceptors
         let server = match authentication {
             Some(provider) => {
                 let delegator = GrpcAuthenticationDelegator::new(runtime.clone(), provider);

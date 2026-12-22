@@ -26,7 +26,6 @@ publish.workspace = true
 backon.workspace = true
 buffa.workspace = true
 bytes.workspace = true
-compio-sim-buggify.workspace = true
 http.workspace = true
 oxia-backoff.workspace = true
 oxia-checksum.workspace = true

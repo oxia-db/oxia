@@ -40,6 +40,9 @@ oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
+# Calibrated before the first seed, outside any simulation (`runner`): see
+# compio-sim's caveat on clock spins, which a calibration in a seed is.
+quanta = "0.13"
 roble.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 

@@ -19,24 +19,14 @@
 [profile.sim]
 # Every failing test, and its seed, in one run
 fail-fast = false
-# A seed that runs past its virtual-time limit fails on its own (dst.rs); this
+# A seed that runs past its virtual-time limit fails on its own (the runner); this
 # only names the tests that take long
 slow-timeout = { period = "60s" }
 # The slow tests in the summary, where the next one to tune the seeds of shows
 final-status-level = "slow"
-# What the simulated runs run: the scenarios of oxia-integration, and the unit
-# tests that still need the simulation until they move there. Every other unit
-# test runs plain only (`just rust-test`): compio-dst starts no runtime
+# What the simulated runs run: the scenarios of oxia-integration. The unit
+# tests run plain only (`just rust-test`): compio-dst starts no runtime
 # outside a simulation, so it would fail in this build.
 default-filter = """
 package(oxia-integration)
-| (package(oxia-dsdp) & (
-    test(/^controller::lead::leader_controller::tests::failpoints::/)
-    | test(/^controller::lead::quorum_ack_tracker::tests::holds::/)
-    | test(/^controller::follow::follower_controller::tests::holds::/)
-    | test(/^controller::lead::follower_cursor::tests::hold_back::/)
-  ))
-| (package(oxia-rt) & (
-    test(/^dst::tests::/)
-  ))
 """

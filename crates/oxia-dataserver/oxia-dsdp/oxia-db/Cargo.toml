@@ -26,7 +26,6 @@ publish.workspace = true
 base64.workspace = true
 buffa.workspace = true
 bytes.workspace = true
-compio-sim-buggify.workspace = true
 opentelemetry.workspace = true
 oxia-checksum.workspace = true
 oxia-key.workspace = true

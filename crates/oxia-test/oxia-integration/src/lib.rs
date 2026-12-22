@@ -47,4 +47,4 @@ pub use coordinator::{Coordinator, SHARD};
 #[cfg(compio_sim)]
 pub use history::History;
 #[cfg(compio_sim)]
-pub use runner::{REAL_CALLS, scenario, test};
+pub use runner::{ENV_PREFIX, REAL_CALLS, scenario, test};

@@ -21,55 +21,64 @@ use super::*;
 
 #[test]
 fn test_sim_file_fs_list_gives_the_files_and_directories_in_order() {
-    crate::test(|_| async {
-        write("/d/b", b"abc").await;
-        SimFileFs.mkdir_all(Path::new("/d/a")).await.unwrap();
-        let entries = SimFileFs.list(Path::new("/d")).await.unwrap();
-        assert_eq!(
-            entries,
-            [DirEntry::new("a", 0, true), DirEntry::new("b", 3, false)]
-        );
-    });
+    crate::test(
+        "test_sim_file_fs_list_gives_the_files_and_directories_in_order",
+        |_| async {
+            write("/d/b", b"abc").await;
+            SimFileFs.mkdir_all(Path::new("/d/a")).await.unwrap();
+            let entries = SimFileFs.list(Path::new("/d")).await.unwrap();
+            assert_eq!(
+                entries,
+                [DirEntry::new("a", 0, true), DirEntry::new("b", 3, false)]
+            );
+        },
+    );
 }
 
 #[test]
 fn test_sim_file_fs_disk_usage_counts_the_files_of_every_directory() {
-    crate::test(|_| async {
-        write("/d/a", b"abc").await;
-        write("/d/e/f/b", b"defgh").await;
-        let usage = SimFileFs.disk_usage(Path::new("/d")).await.unwrap();
-        assert_eq!(usage, DiskUsage::new(8));
-    });
+    crate::test(
+        "test_sim_file_fs_disk_usage_counts_the_files_of_every_directory",
+        |_| async {
+            write("/d/a", b"abc").await;
+            write("/d/e/f/b", b"defgh").await;
+            let usage = SimFileFs.disk_usage(Path::new("/d")).await.unwrap();
+            assert_eq!(usage, DiskUsage::new(8));
+        },
+    );
 }
 
 #[test]
 fn test_sim_file_fs_leaves_out_what_is_removed_while_it_lists() {
-    crate::test(|runtime| async move {
-        write("/d/a", b"abc").await;
-        write("/d/b", b"de").await;
-        let stat = || OpFilter::any().under("/d/a").kinds([DiskOp::Stat]);
-        let removed = async |runtime: &Runtime| {
-            runtime.sleep(Duration::from_millis(1)).await;
-            SimFileFs.remove(Path::new("/d/a")).await.unwrap();
-        };
+    crate::test(
+        "test_sim_file_fs_leaves_out_what_is_removed_while_it_lists",
+        |runtime| async move {
+            write("/d/a", b"abc").await;
+            write("/d/b", b"de").await;
+            let stat = || OpFilter::any().under("/d/a").kinds([DiskOp::Stat]);
+            let removed = async |runtime: &Runtime| {
+                runtime.sleep(Duration::from_millis(1)).await;
+                SimFileFs.remove(Path::new("/d/a")).await.unwrap();
+            };
 
-        SimDisk::current().pause_at(1, Duration::from_millis(10), stat());
-        let listing = runtime.spawn(SimFileFs.list(Path::new("/d")));
-        removed(&runtime).await;
-        let entries = listing.await.unwrap();
-        assert_eq!(entries, [DirEntry::new("b", 2, false)]);
+            SimDisk::current().pause_at(1, Duration::from_millis(10), stat());
+            let listing = runtime.spawn(SimFileFs.list(Path::new("/d")));
+            removed(&runtime).await;
+            let entries = listing.await.unwrap();
+            assert_eq!(entries, [DirEntry::new("b", 2, false)]);
 
-        write("/d/a", b"abc").await;
-        SimDisk::current().pause_at(1, Duration::from_millis(10), stat());
-        let usage = runtime.spawn(SimFileFs.disk_usage(Path::new("/d")));
-        removed(&runtime).await;
-        assert_eq!(usage.await.unwrap(), DiskUsage::new(2));
-    });
+            write("/d/a", b"abc").await;
+            SimDisk::current().pause_at(1, Duration::from_millis(10), stat());
+            let usage = runtime.spawn(SimFileFs.disk_usage(Path::new("/d")));
+            removed(&runtime).await;
+            assert_eq!(usage.await.unwrap(), DiskUsage::new(2));
+        },
+    );
 }
 
 #[test]
 fn test_sim_file_fs_link_shares_the_file() {
-    crate::test(|_| async {
+    crate::test("test_sim_file_fs_link_shares_the_file", |_| async {
         write("/d/a", b"abc").await;
         SimFileFs
             .link(Path::new("/d/a"), Path::new("/d/b"))
@@ -81,18 +90,21 @@ fn test_sim_file_fs_link_shares_the_file() {
 
 #[test]
 fn test_sim_file_fs_lock_keeps_out_a_second_owner() {
-    crate::test(|_| async {
-        SimFileFs.mkdir_all(Path::new("/d")).await.unwrap();
-        let lock = SimFileFs.lock(Path::new("/d/LOCK")).await.unwrap();
-        let second = SimFileFs.lock(Path::new("/d/LOCK")).await;
-        assert!(matches!(second, Err(roble::Error::Locked)), "{second:?}");
-        drop(lock);
-    });
+    crate::test(
+        "test_sim_file_fs_lock_keeps_out_a_second_owner",
+        |_| async {
+            SimFileFs.mkdir_all(Path::new("/d")).await.unwrap();
+            let lock = SimFileFs.lock(Path::new("/d/LOCK")).await.unwrap();
+            let second = SimFileFs.lock(Path::new("/d/LOCK")).await;
+            assert!(matches!(second, Err(roble::Error::Locked)), "{second:?}");
+            drop(lock);
+        },
+    );
 }
 
 #[test]
 fn test_sim_file_fs_fails_as_its_disk() {
-    crate::test(|_| async {
+    crate::test("test_sim_file_fs_fails_as_its_disk", |_| async {
         let missing = Path::new("/missing");
         assert!(SimFileFs.list(missing).await.is_err());
         assert!(SimFileFs.disk_usage(missing).await.is_err());

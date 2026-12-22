@@ -199,12 +199,6 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     oxia_db::tests::logged_test(|runtime| with_env(runtime, test));
 }
 
-#[cfg(compio_sim)]
-pub(super) fn simulated(test: impl AsyncFn(Env) + Sync) {
-    let test = &test;
-    oxia_db::tests::dst_test(|runtime| with_env(runtime, test));
-}
-
 async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     let fs = SimFs::new();
     let factory = Rc::new(wal::Factory::new(

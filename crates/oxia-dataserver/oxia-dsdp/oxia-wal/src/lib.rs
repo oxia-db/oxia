@@ -45,7 +45,7 @@ pub use error::WalError;
 pub use factory::{Factory, FactoryOptions};
 pub use log::{CommitOffset, Wal};
 pub use options::Options;
-pub use reader::{READ_NEXT, Reader};
+pub use reader::Reader;
 pub use readonly_segment::ReadOnlySegment;
 pub use readwrite_segment::ReadWriteSegment;
 pub use trimmer::{

@@ -285,8 +285,8 @@ coverage_ignore := '/crates/(.+/)?[^/]+/src/(.*/)?test/'
 
 # Run the Rust tests under cargo-llvm-cov, writing target/coverage.json, then
 # the simulated tests (the `sim` profile of .config/nextest.toml) under
-# `--cfg compio_sim`, writing target/sim/coverage.json: only they reach the
-# failpoints, which a test forces in a simulation, and the simulated cluster.
+# `--cfg compio_sim`, writing target/sim/coverage.json: the scenarios of the
+# simulated cluster, which reach the paths of disk, network and process faults.
 # The summary counts a line that either runs. Needs cargo-nextest.
 rust-coverage: && sim-coverage
     cargo llvm-cov --workspace --locked --ignore-filename-regex "{{ coverage_ignore }}" \
@@ -318,9 +318,8 @@ rust-check-coverage fail_under="99":
 # networks. Under `--cfg compio_sim`, compio is the compio-dst crates, the same
 # release with the hooks compio-sim needs, so the build has a target directory
 # of its own. The simulated runs run the tests of the `sim` profile of
-# .config/nextest.toml: the scenarios of oxia-integration, and the unit tests
-# that still need the simulation, whose bodies run through `oxia_rt::dst`. The
-# other unit tests run plain only: compio-dst starts no runtime outside a
+# .config/nextest.toml: the scenarios of oxia-integration. The unit tests run
+# plain only: compio-dst starts no runtime outside a
 # simulation, so they would fail in this build. The recipes need cargo-nextest.
 sim_flags := "--cfg compio_sim"
 sim_env := 'RUSTFLAGS="' + sim_flags + '" RUSTDOCFLAGS="' + sim_flags + '" CARGO_TARGET_DIR=target/sim'

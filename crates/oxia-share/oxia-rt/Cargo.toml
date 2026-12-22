@@ -36,9 +36,6 @@ compio = { workspace = true, features = ["polling", "time"] }
 [target.'cfg(compio_sim)'.dependencies]
 compio-dst = { workspace = true, features = ["polling", "time"] }
 compio-sim.workspace = true
-# Calibrated outside any simulation, before the first seed (`dst`): see
-# compio-sim's caveat on clock spins, which a calibration in a seed is.
-quanta = "0.13"
 
 [features]
 # The counter of the bytes that a thread allocates, and the allocator that keeps

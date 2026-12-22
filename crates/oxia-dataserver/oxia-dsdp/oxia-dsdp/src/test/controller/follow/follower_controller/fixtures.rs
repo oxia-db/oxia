@@ -50,8 +50,6 @@ use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use oxia_db::tests::CapturedLogs;
-#[cfg(compio_sim)]
-pub(super) use oxia_db::tests::dst_test;
 pub(super) use oxia_db::tests::logged_test;
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, TermOptions};
