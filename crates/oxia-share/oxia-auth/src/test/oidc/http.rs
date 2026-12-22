@@ -102,6 +102,47 @@ fn test_http_client_get_json_fails() {
 }
 
 #[test]
+fn diag_http_client_get_json_fails_loop() {
+    run(|runtime| async move {
+        let driver = compio::runtime::Runtime::with_current(|r| format!("{:?}", r.driver_type()));
+        eprintln!("DIAG driver {driver}");
+        let mut failures = 0;
+        for round in 0..2000 {
+            crate::tests::DIAG.with(|log| log.borrow_mut().clear());
+            let server = HttpServer::start(&runtime, None).await;
+            server.route("/text", Route::Respond(200, "text".to_owned()));
+            server.route(
+                "/large",
+                Route::Respond(200, " ".repeat(16 * MAX_BODY_SIZE)),
+            );
+            server.route("/close", Route::Close);
+            let client = HttpClient::system();
+            let url = |path: &str| format!("{}{path}", server.url);
+            let cases = [
+                ("http://127.0.0.1:1/".to_owned(), "get http://127.0.0.1:1/: "),
+                (url("/missing"), "unexpected status 404 Not Found"),
+                (url("/text"), "decode "),
+                (url("/large"), "length limit exceeded"),
+                (url("/close"), "connection closed"),
+            ];
+            for (url, expected) in cases {
+                let error = client.get_json::<Value>(&runtime, &url).await.unwrap_err();
+                if !error.contains(expected) {
+                    failures += 1;
+                    for _ in 0..20 {
+                        runtime.sleep(Duration::from_millis(5)).await;
+                    }
+                    let log = crate::tests::DIAG.with(|log| log.borrow().clone());
+                    eprintln!("DIAG round {round} {url}: {error}\nDIAG log {log:#?}");
+                }
+            }
+        }
+        eprintln!("DIAG failures {failures} of 2000 rounds");
+        assert_eq!(failures, 0);
+    });
+}
+
+#[test]
 fn test_http_client_get_json_times_out() {
     run(|runtime| async move {
         let server = HttpServer::start(&runtime, None).await;

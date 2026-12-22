@@ -84,6 +84,7 @@ where
             return Err(Error::HeadTooLarge);
         }
         if !connection.fill().await? {
+            eprintln!("DIAG client: EOF in head after {:?}", String::from_utf8_lossy(connection.buffered()));
             return Err(Error::ConnectionClosed);
         }
     }
@@ -132,6 +133,7 @@ where
 {
     while connection.buffered().len() < len {
         if !connection.fill().await? {
+            eprintln!("DIAG client: EOF in body after {:?}", String::from_utf8_lossy(connection.buffered()));
             return Err(Error::ConnectionClosed);
         }
     }
