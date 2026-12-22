@@ -248,6 +248,16 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
+# Each Go test of a package that has a table in the tests' ledger,
+# crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
+# that it is owed (docs/rust/5-testing.md §2): no build needed. It reads the Go
+# tests with git, at the baseline commit of Cargo.toml, which a shallow clone
+# lacks.
+
+# Check that the tests' ledger has the Go tests of the baseline
+rust-ledger:
+    python3 .github/scripts/rust/ledger.py
+
 # The workspace denies unsafe code and warns on missing docs: -D warnings
 # keeps both from decaying one allow at a time.
 

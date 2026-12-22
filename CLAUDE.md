@@ -25,6 +25,7 @@ just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-
 just rust-module-files # Check that lib.rs and mod.rs hold declarations only, and that the tests are in src/test/
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
 just rust-sim-ignores  # Check that no new test is ignored under compio-sim (sim-ignore-allowlist.txt; --update shrinks it)
+just rust-ledger      # Check that the tests' ledger has an entry for each Go test of the baseline
 just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
 just rust-test        # Run the Rust tests
 ```
