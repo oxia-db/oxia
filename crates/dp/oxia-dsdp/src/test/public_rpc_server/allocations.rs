@@ -34,7 +34,6 @@ use crate::public_rpc_server::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
 use crate::public_rpc_server::serve;
-use crate::router::shards::Shard;
 use oxia_db::tests::{get_value, poll_now, put, puts};
 
 /// A Read allocates only the buffers of its messages, each of them once but
@@ -80,7 +79,7 @@ fn test_public_rpc_server_read_allocations() {
         assert_eq!(messages.len(), 2);
         assert_eq!(two_n - one_n, buffer_of_last(messages));
         drop(leader);
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -128,7 +127,7 @@ fn test_public_rpc_server_list_allocations() {
             last_n = n;
         }
         drop(leader);
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -174,7 +173,7 @@ fn test_public_rpc_server_range_scan_allocations() {
             last_n = n;
         }
         drop(leader);
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 

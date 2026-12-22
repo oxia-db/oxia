@@ -36,7 +36,6 @@ use roble::sim::SimFs;
 use tokio::sync::Barrier;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 
-use crate::assignment::ShardAssignmentsDispatcher;
 use crate::manifest::Manifest;
 use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
 use crate::router::no_shard::{CoordinatorRequest, serve_coordinator};
@@ -44,6 +43,7 @@ use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbo
 use crate::router::shards::{Entry, Shard, Shards};
 use crate::router::stream::{Cancelled, CoreId, ShardEnd, Streams, ToShard};
 use crate::router::table::{ShardTable, ToControl};
+use oxia_dscp::assignment::ShardAssignmentsDispatcher;
 
 pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
 pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";

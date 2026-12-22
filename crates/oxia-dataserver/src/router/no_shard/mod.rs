@@ -14,19 +14,19 @@
 
 //! The calls for no shard
 //! ([routing](../../../../../docs/rust/3-routing.md) §9), which the core that
-//! accepts them serves: `GetShardAssignments` from its copy of the
-//! assignments, and `GetInfo` from the features of the binary. Those of the
-//! health service are in [`health`](super::health).
+//! accepts them serves with the handlers of the control plane
+//! ([`oxia_dscp::no_shard`]).
 //!
 //! `PushShardAssignments` and `Handshake` change the whole server. The core
 //! passes what they ask to the control thread ([`serve_coordinator`]), which
 //! does one thing at a time and tells every core, as Go does under the locks
 //! of its dispatcher and of its manifest.
 
-mod no_shard;
+mod coordinator;
 
-pub use self::no_shard::{CoordinatorRequest, serve_coordinator};
-pub(super) use self::no_shard::{serve_internal, serve_public};
+pub use self::coordinator::serve_coordinator;
+pub use oxia_dscp::no_shard::CoordinatorRequest;
+pub(super) use oxia_dscp::no_shard::{serve_internal, serve_public};
 
 #[cfg(test)]
 #[path = "../../test/router/no_shard/mod.rs"]

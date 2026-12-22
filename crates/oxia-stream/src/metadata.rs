@@ -368,5 +368,5 @@ fn ascii(token: &[u8]) -> String {
 }
 
 #[cfg(test)]
-#[path = "../test/router/metadata.rs"]
+#[path = "test/metadata.rs"]
 mod tests;

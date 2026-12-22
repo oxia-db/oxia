@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The queue that the threads of a server send to one of them by
-//! ([routing](../../../../../docs/rust/3-routing.md) §5): its inbox, with
+//! ([routing](../../../../docs/rust/3-routing.md) §5): its inbox, with
 //! many senders, and one task that takes the letters.
 //!
 //! The queue is tokio's unbounded channel, which needs none of tokio's
@@ -24,44 +24,17 @@
 //!
 //! Its senders share one tail, so a letter comes behind every one that was
 //! sent before it: by the same thread, or by another whose own letter, to any
-//! inbox, led to this one. The table of the shards counts on it
-//! ([`table`](super::table)).
+//! inbox, led to this one. The table of the shards of a data server
+//! counts on it.
 
 use std::future::poll_fn;
-use std::sync::Arc;
 use std::task::{Poll, ready};
 
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
-use tokio::sync::oneshot;
-
-use super::stream::Letter;
-use super::table::Update;
-use crate::assignment::Assignments;
 
 #[cfg(test)]
-#[path = "../test/router/inbox.rs"]
+#[path = "test/inbox.rs"]
 mod tests;
-
-/// What comes into the inbox of a core.
-#[derive(Debug)]
-pub enum ToCore {
-    /// From another core: something of a stream between the two.
-    Stream(Letter),
-    /// From the control thread: what it tells the core of the table of the
-    /// shards.
-    Shards(Update),
-    /// From the control thread: a new version of the assignments, which all
-    /// the cores share.
-    Assignments(Arc<Assignments>),
-    /// From the control thread: a handshake has bound the server to an
-    /// instance, which it does once.
-    Bound {
-        /// The id of the instance.
-        instance_id: String,
-        /// Tells the control thread that the core has it.
-        done: oneshot::Sender<()>,
-    },
-}
 
 /// The letters that an inbox hands over in a row, before it leaves its core
 /// to the other tasks.

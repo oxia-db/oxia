@@ -28,24 +28,20 @@ use oxia_proto::grpc::health::v1::{
     HealthCheckRequest, HealthCheckResponse, HealthListRequest, HealthListResponse,
 };
 use oxia_rpc::grpc_server::{Call, Responses};
+use oxia_stream::method::{Method, decode_status};
 
-use super::method::{Method, decode_status};
 use crate::assignment::ShardAssignmentsDispatcher;
 
-#[cfg(test)]
-#[path = "../test/router/health.rs"]
-mod tests;
-
 /// The full name of the health service.
-pub(super) const SERVICE: &str = "grpc.health.v1.Health";
+pub use oxia_stream::method::HEALTH_SERVICE as SERVICE;
 
 /// The service whose status says whether the server is ready for the clients,
 /// as Go's `ReadinessProbeService`.
-const READINESS: &str = "oxia-readiness";
+pub const READINESS: &str = "oxia-readiness";
 
 /// Serves a call to `method` of the health service, whose request is
 /// `message`, from the core's copy of the `assignments`.
-pub(super) async fn serve(
+pub async fn serve(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,

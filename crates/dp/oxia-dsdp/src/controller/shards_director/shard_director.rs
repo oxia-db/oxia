@@ -28,13 +28,10 @@ use tokio::sync::Mutex;
 
 use super::director_error::DirectorError;
 use super::shards_director::ShardsDirector;
-use crate::assignment::ShardAssignmentsDispatcher;
+use super::{LeaderLookup, TableEntry};
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::router::shards::{Entry, Shard};
-use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::{internal_rpc_server, public_rpc_server};
 use oxia_db::Checkpoint;
 
 /// A shard of the server, and the controller that serves it.
@@ -42,7 +39,7 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
     pub(super) director: Rc<ShardsDirector<F, R>>,
     pub(super) shard: i64,
     /// What the shard leaves the table by, once it is deleted.
-    pub(super) entry: Cell<Option<Entry<ShardDirector<F, R>>>>,
+    pub(super) entry: Cell<Option<Box<dyn TableEntry>>>,
     pub(super) controller: RefCell<Controller<F, R>>,
     /// The turn of the changes of the controller, as Go's director's lock.
     pub(super) lock: Mutex<()>,
@@ -77,9 +74,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         &self.director.runtime
     }
 
-    /// The core's copy of the assignments.
-    pub fn assignments(&self) -> &ShardAssignmentsDispatcher {
-        &self.director.assignments
+    /// Where the clients find the leader of a shard that the core doesn't lead.
+    pub fn assignments(&self) -> &dyn LeaderLookup {
+        &*self.director.assignments
     }
 
     /// The leader of the shard, as Go's `GetLeader`.
@@ -393,25 +390,19 @@ fn key_sorting(options: &NewTermOptionsView<'_>) -> Option<Encoder> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R> {
-    fn open(self: Rc<Self>, stream: ShardEnd) {
-        let runtime = self.director.runtime.clone();
-        runtime
-            .spawn(async move {
-                if stream.head().method.service.starts_with("replication.") {
-                    internal_rpc_server::serve(&self, stream).await;
-                } else {
-                    public_rpc_server::serve(&self, stream).await;
-                }
-            })
-            .detach();
-    }
-
-    async fn close(self: Rc<Self>) {
-        self.close_controller().await;
-    }
-}
-
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
 #[path = "../../test/controller/shards_director/shard_director.rs"]
-pub(crate) mod tests;
+pub mod tests;

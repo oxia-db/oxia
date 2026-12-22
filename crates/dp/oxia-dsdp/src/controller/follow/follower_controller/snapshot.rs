@@ -26,10 +26,10 @@ use roble::Fs;
 use super::database::{close_db, init_database};
 use super::error::{FollowerError, unavailable};
 use super::follower_controller::{FollowerController, HOLD_SNAPSHOT_RESPONSE};
-use crate::router::stream::{ShardEnd, ToShard};
 use oxia_db::{
     Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filter_db_for_split, kvstore,
 };
+use oxia_stream::stream::{ShardEnd, ToShard};
 use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static> FollowerController<F> {

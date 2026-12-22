@@ -166,7 +166,7 @@ pub(super) fn capture_logs_at(level: tracing::Level, run: impl FnOnce()) -> Vec<
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_dataserver::controller::lead::leader_controller"))
+        .filter(|line| line.contains(" oxia_dsdp::controller::lead::leader_controller"))
         .map(|line| line.trim_start().to_owned())
         .collect()
 }

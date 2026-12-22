@@ -14,8 +14,6 @@
 
 use std::collections::HashMap;
 use std::pin::pin;
-use std::rc::Rc;
-use std::sync::Arc;
 
 use buffa::Message;
 use bytes::Bytes;
@@ -25,44 +23,28 @@ use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::google::rpc::ErrorInfo;
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, ListRequest, NamespaceShardsAssignment, RangeScanRequest, ReadRequest,
-    ShardAssignment, ShardAssignments,
+    CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
 
 use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message, write_on};
 use crate::controller::shards_director::tests::{simulate, simulate_once};
 use crate::public_rpc_server::serve;
-use crate::router::inbox::inbox;
-use crate::router::method::{Port, find};
-use crate::router::shards::Shard;
-use crate::router::stream::{CoreId, Open, Streams, ToCaller};
 use oxia_db::tests::{poll_now, put, puts};
+use oxia_stream::inbox::inbox;
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{CoreId, Letter, Open, Streams, ToCaller};
 
 #[test]
 fn test_leader_hint_without_client() {
     simulate(async |env| {
-        let namespace = NamespaceShardsAssignment {
-            assignments: vec![ShardAssignment {
-                shard: 2,
-                leader: b"leader:6648".to_vec(),
-                ..Default::default()
-            }],
-            ..Default::default()
-        };
-        let assignments = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
-        env.assignments.update(Arc::new(assignments.into()));
+        env.assignments.set(2, b"leader:6648");
         let followed = env.shard(2);
         followed
             .get_or_create_follower(DEFAULT_NAMESPACE, 1, None)
             .await
             .unwrap();
 
-        let (sender, _inbox) = inbox();
+        let (sender, _inbox) = inbox::<Letter>();
         let streams = Streams::new(CoreId(0), vec![sender]);
         let head = Open {
             method: find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Read").unwrap(),
@@ -72,7 +54,7 @@ fn test_leader_hint_without_client() {
             deadline: None,
         };
         let (caller, end) = streams.open_here(head, Some(Bytes::from_static(b"\x08\x02")));
-        Rc::clone(&followed).open(end);
+        serve(&followed, end).await;
 
         let ToCaller::Close(status) = caller.next().await else {
             panic!("the call got a response")
@@ -86,7 +68,7 @@ fn test_leader_hint_without_client() {
         let expected = [("shard", "2"), ("leader", "leader:6648")]
             .map(|(key, value)| (key.to_owned(), value.to_owned()));
         assert_eq!(hint, HashMap::from(expected));
-        Shard::close(followed).await;
+        followed.close_controller().await;
     });
 }
 
@@ -114,7 +96,7 @@ fn test_public_rpc_server_call_cancelled_before_its_request() {
             drop(caller);
             serve(&led, end).await;
         }
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -135,7 +117,7 @@ fn test_public_rpc_server_call_cancelled_after_its_request() {
             drop(caller);
             served.await;
         }
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -169,7 +151,7 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
                 "{method}: {status}"
             );
         }
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -183,7 +165,7 @@ fn test_public_rpc_server_method_not_for_a_shard() {
         let (_, status) = finish(&caller).await;
         assert_eq!(status.code(), Code::Unimplemented, "{}", status.message());
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -191,7 +173,7 @@ fn test_public_rpc_server_method_not_for_a_shard() {
 fn test_public_rpc_server_closed_director() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        Shard::close(Rc::clone(&led)).await;
+        led.close_controller().await;
         let (_, status) = Calls::new().call(&led, "Write", &puts(vec![])).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -224,7 +206,7 @@ fn test_public_rpc_server_logs_the_failed_calls() {
             calls.call(&led, "List", &ListRequest::default()).await;
             let scan = RangeScanRequest::default();
             calls.call(&led, "RangeScan", &scan).await;
-            Shard::close(led).await;
+            led.close_controller().await;
         });
     });
     let expected = [

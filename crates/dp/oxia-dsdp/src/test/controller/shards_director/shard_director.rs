@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::follow::follower_controller::FollowerError;
 use crate::controller::lead::leader_controller::LeaderError;
@@ -33,25 +32,23 @@ use oxia_proto::replication::{
     NewTermRequest, NewTermRequestView, ServingStatus, TruncateRequest, TruncateRequestView,
 };
 use roble::sim::SimFs;
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::future::pending;
 
 use super::*;
 use crate::controller::shards_director::{director_error::*, shards_director::*};
 use crate::controller::statemachine::tests::write_entry;
-use crate::router::inbox::{Inbox, inbox};
-use crate::router::method::{Port, find};
-use crate::router::shards::{Shard, Shards};
-use crate::router::stream::{CoreId, Open, Streams, ToCaller};
-use crate::router::table::ToControl;
-use crate::router::table::Update;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{Logs, put, puts};
+use oxia_stream::inbox::inbox;
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{CoreId, Letter, Open, Streams, ToCaller};
 use oxia_wal::INVALID_OFFSET;
 
-const NAMESPACE: &str = "default";
+pub const NAMESPACE: &str = "default";
 
 #[test]
 fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller() {
@@ -561,58 +558,6 @@ fn test_director_error_status() {
 
 const INVALID_NAMESPACE: &str = "../invalid";
 
-#[test]
-fn test_shard_director_open_routes_each_port_to_its_server() {
-    simulate(async |env| {
-        let sd = env.shard(1);
-        let (sender, _inbox) = inbox();
-        let streams = Streams::new(CoreId(0), vec![sender]);
-        let call = |path: &str, port: Port, request: Vec<u8>| {
-            let head = Open {
-                method: find(port, path).unwrap(),
-                shard: 1,
-                term: None,
-                metadata: HeaderMap::new(),
-                deadline: None,
-            };
-            let (caller, end) = streams.open_here(head, Some(Bytes::from(request)));
-            Shard::open(Rc::clone(&sd), end);
-            caller
-        };
-        let caller = call(
-            "/replication.OxiaCoordination/NewTerm",
-            Port::Internal,
-            NewTermRequest {
-                namespace: NAMESPACE.into(),
-                shard: 1,
-                term: 1,
-                ..NewTermRequest::default()
-            }
-            .encode_to_vec(),
-        );
-        assert!(matches!(caller.next().await, ToCaller::Message(_)));
-        let ToCaller::Close(status) = caller.next().await else {
-            panic!("the call got a second response")
-        };
-        assert_eq!(status.code(), oxia_error::Code::Ok, "{status}");
-
-        let caller = call(
-            "/io.oxia.proto.v1.OxiaClient/Write",
-            Port::Public,
-            Vec::new(),
-        );
-        let ToCaller::Close(status) = caller.next().await else {
-            panic!("the call got a response")
-        };
-        assert_eq!(
-            ProtocolError::from_status(&status),
-            Some(ProtocolError::NodeIsNotLeader),
-            "{status}"
-        );
-        Shard::close(sd).await;
-    });
-}
-
 fn new_term(shard: i64, term: i64) -> Vec<u8> {
     NewTermRequest {
         shard,
@@ -657,7 +602,7 @@ async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
     .encode_to_vec();
     let truncate = TruncateRequestView::decode_view(&truncate).unwrap();
     follower.truncate(&truncate).await.unwrap();
-    let (sender, _inbox) = inbox();
+    let (sender, _inbox) = inbox::<Letter>();
     let streams = Streams::new(CoreId(0), vec![sender]);
     let head = Open {
         method: find(Port::Internal, "/replication.OxiaLogReplication/Replicate").unwrap(),
@@ -720,37 +665,31 @@ async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<KeySortingTy
     sd
 }
 
-pub(crate) type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
+pub type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
 
-pub(crate) struct Env {
-    pub(crate) fs: SimFs,
-    pub(crate) shards: Rc<Shards<Sd>>,
-    pub(crate) director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
-    pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
-    _inbox: Inbox<ToControl>,
+pub struct Env {
+    pub fs: SimFs,
+    pub director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
+    pub assignments: Rc<Leaders>,
 }
 
 impl Env {
     /// The director of `shard`, which the core runs.
-    pub(crate) fn shard(&self, shard: i64) -> Rc<Sd> {
-        self.shards.take(Update::Added {
-            shard,
-            core: CoreId(1),
-        });
-        self.shards.running(shard).unwrap()
+    pub fn shard(&self, shard: i64) -> Rc<Sd> {
+        Rc::new(self.director.new_shard(shard, Box::new(NoTable)))
     }
 }
 
 /// Runs `test` on compio, on the director
 /// of a core.
-pub(crate) fn simulate(test: impl AsyncFn(Env) + Sync) {
+pub fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
     oxia_db::tests::logged_test(|runtime| async move { test(Env::new(runtime)).await });
 }
 
 /// Runs `test` once on compio, for a test
 /// that keeps what it finds across runs.
-pub(crate) fn simulate_once(test: impl AsyncFnOnce(Env)) {
+pub fn simulate_once(test: impl AsyncFnOnce(Env)) {
     oxia_db::tests::logged(|| {
         oxia_rt::Runtime::block_on_compio(async move |runtime| test(Env::new(runtime)).await)
             .expect("compio starts")
@@ -778,20 +717,38 @@ impl Env {
                 ..wal::FactoryOptions::default()
             },
         );
-        let assignments = Rc::new(ShardAssignmentsDispatcher::new());
+        let assignments = Rc::new(Leaders::default());
         let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-        let director = ShardsDirector::new(runtime, kv, wal, rpc, Rc::clone(&assignments));
-        let (control, _inbox) = inbox();
-        let shards = Shards::new(CoreId(1), control, {
-            let director = Rc::clone(&director);
-            move |shard, entry| director.new_shard(shard, entry)
-        });
+        let director = ShardsDirector::new(runtime, kv, wal, rpc, assignments.clone());
         Env {
             fs,
-            shards,
             director,
             assignments,
-            _inbox,
         }
     }
+}
+
+/// The leaders that the clients are told of, which a test sets.
+#[derive(Debug, Default)]
+pub struct Leaders(RefCell<HashMap<i64, Vec<u8>>>);
+
+impl Leaders {
+    /// Names `leader` the leader of `shard`.
+    pub fn set(&self, shard: i64, leader: &[u8]) {
+        self.0.borrow_mut().insert(shard, leader.to_vec());
+    }
+}
+
+impl LeaderLookup for Leaders {
+    fn leader(&self, shard: i64) -> Option<Vec<u8>> {
+        self.0.borrow().get(&shard).cloned()
+    }
+}
+
+/// The entry of a shard that no table keeps.
+#[derive(Debug)]
+pub struct NoTable;
+
+impl TableEntry for NoTable {
+    fn leave(self: Box<Self>) {}
 }

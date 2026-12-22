@@ -114,5 +114,5 @@ impl Drop for CallerEnd {
 }
 
 #[cfg(test)]
-#[path = "../../test/router/stream/caller_end.rs"]
+#[path = "../test/stream/caller_end.rs"]
 mod tests;

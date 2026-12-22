@@ -23,8 +23,8 @@ use oxia_proto::replication::{KeySortingType, ServingStatus};
 
 use super::super::error::FollowerError;
 use super::fixtures::*;
-use crate::router::stream::ToCaller;
 use oxia_db::INVALID_TERM;
+use oxia_stream::stream::ToCaller;
 use oxia_wal::INVALID_OFFSET;
 
 #[test]

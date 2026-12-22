@@ -127,7 +127,7 @@ fn test_session_manager_logs() {
         manager.close_session(1).unwrap();
         manager.keep_alive(1, at(1)).unwrap_err();
     });
-    let prefix = "oxia_dataserver::controller::lead";
+    let prefix = "oxia_dsdp::controller::lead";
     assert_eq!(
         logs,
         [

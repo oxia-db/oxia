@@ -22,7 +22,6 @@ use oxia_proto::io::oxia::proto::v1::{
 
 use super::fixtures::{Calls, SHARD, capture_logs, lead};
 use crate::controller::shards_director::tests::simulate;
-use crate::router::shards::Shard;
 
 #[test]
 fn test_public_rpc_server_sessions_not_leader() {
@@ -59,7 +58,7 @@ fn test_public_rpc_server_sessions_not_leader() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::NodeIsNotLeader)
             );
-            Shard::close(led).await;
+            led.close_controller().await;
         })
     });
     assert!(
@@ -111,7 +110,7 @@ fn test_public_rpc_server_sessions() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::SessionNotFound)
             );
-            Shard::close(led).await;
+            led.close_controller().await;
         })
     });
     // The heartbeats are logged at debug level
@@ -154,7 +153,7 @@ fn test_public_rpc_server_close_session_error() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::NodeIsNotLeader)
             );
-            Shard::close(led).await;
+            led.close_controller().await;
         })
     });
     // A session that is already gone is not worth a warning

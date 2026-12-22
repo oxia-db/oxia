@@ -24,8 +24,8 @@ use roble::Fs;
 
 use super::public_rpc_server::{complain, decode_error, request, respond, send, until_cancelled};
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_stream::stream::ShardEnd;
 
 pub(super) async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
     leader: &LeaderController<F, R>,

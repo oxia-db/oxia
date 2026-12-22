@@ -19,4 +19,4 @@ mod fake_replication_rpc;
 mod fixtures;
 mod replication_rpc_provider;
 
-pub(crate) use fixtures::{FakeReplicationRpc, SnapshotEvent};
+pub use fixtures::{FakeReplicationRpc, SnapshotEvent};

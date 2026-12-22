@@ -46,10 +46,6 @@ use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
-use crate::router::inbox::{Inbox, ToCore, inbox};
-use crate::router::method::{Port, find};
-use crate::router::stream::ShardEnd;
-use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
@@ -59,6 +55,10 @@ pub(super) use oxia_db::tests::dst_test;
 pub(super) use oxia_db::tests::logged_test;
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, TermOptions};
+use oxia_stream::inbox::{Inbox, inbox};
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::ShardEnd;
+use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller, credit_of};
 use oxia_wal::{self as wal, INVALID_OFFSET};
 
 pub(super) const NAMESPACE: &str = "default";
@@ -73,7 +73,7 @@ pub(super) struct Env<F: Fs = SimFs> {
     pub(super) runtime: Runtime,
     pub(super) fs: F,
     pub(super) streams: Rc<Streams>,
-    pub(super) _inbox: Inbox<ToCore>,
+    pub(super) _inbox: Inbox<Letter>,
 }
 
 impl<F: Fs + 'static> Env<F> {

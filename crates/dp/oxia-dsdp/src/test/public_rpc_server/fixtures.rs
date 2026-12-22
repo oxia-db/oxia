@@ -30,10 +30,12 @@ use oxia_proto::replication::{
 
 use crate::controller::shards_director::tests::{Env, Sd};
 use crate::public_rpc_server::serve;
-use crate::router::inbox::{Inbox, ToCore, inbox};
-use crate::router::method::{Port, find};
-use crate::router::stream::{CallerEnd, CoreId, Open, ShardEnd, Streams, ToCaller, credit_of};
 use oxia_db::tests::Logs;
+use oxia_stream::inbox::{Inbox, inbox};
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{
+    CallerEnd, CoreId, Letter, Open, ShardEnd, Streams, ToCaller, credit_of,
+};
 
 pub(super) const SHARD: i64 = 1;
 
@@ -132,7 +134,7 @@ pub(super) async fn finish(caller: &CallerEnd) -> (Vec<Bytes>, Status) {
 /// The calls of the public port to the shards of a core.
 pub(super) struct Calls {
     streams: Rc<Streams>,
-    _inbox: Inbox<ToCore>,
+    _inbox: Inbox<Letter>,
 }
 
 impl Calls {
@@ -215,7 +217,7 @@ pub(in crate::public_rpc_server) fn capture_logs(run: impl FnOnce()) -> Vec<Stri
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_dataserver::public_rpc_server::"))
+        .filter(|line| line.contains(" oxia_dsdp::public_rpc_server::"))
         .map(str::to_owned)
         .collect()
 }

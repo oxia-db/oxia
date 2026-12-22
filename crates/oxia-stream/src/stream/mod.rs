@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The frames of a call that the router passes to the shard of the call, and
-//! back ([routing](../../../../../docs/rust/3-routing.md) §4, §8): the head
+//! back ([routing](../../../../docs/rust/3-routing.md) §4, §8): the head
 //! of the call, its request messages, the end of its request, or its cancel,
 //! to the shard; its response messages, and its status, back; and the credit
 //! that each side grants the other.
@@ -30,7 +30,7 @@
 //! cores share nothing but their inboxes.
 //!
 //! A router can be behind on where a shard runs
-//! ([`shards`](super::shards)): a core that gets a call for a shard that it
+//! (its copy of the table of the shards): a core that gets a call for a shard that it
 //! doesn't run opens no end for it, and sends the call back.
 //!
 //! The credit bounds what a stream holds, in its halves and in the inboxes.
@@ -52,5 +52,5 @@ pub use self::stream::{
 };
 
 #[cfg(test)]
-#[path = "../../test/router/stream/mod.rs"]
+#[path = "../test/stream/mod.rs"]
 mod tests;

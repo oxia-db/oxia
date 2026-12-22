@@ -119,5 +119,5 @@ impl Drop for ShardEnd {
 }
 
 #[cfg(test)]
-#[path = "../../test/router/stream/shard_end.rs"]
+#[path = "../test/stream/shard_end.rs"]
 mod tests;

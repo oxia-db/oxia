@@ -14,27 +14,24 @@
 
 use std::future::poll_fn;
 use std::pin::pin;
-use std::sync::Arc;
 use std::task::Poll;
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
-use oxia_db::feature;
-use oxia_error::ProtocolError;
-use oxia_error::{Code, Status};
-use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
+use oxia_dsdp::feature;
+use oxia_error::{Code, ProtocolError, Status};
+use oxia_proto::io::oxia::proto::v1::ShardAssignmentsRequest;
 use oxia_proto::replication::{
     Feature, GetInfoRequest, GetInfoResponse, HandshakeRequest, HandshakeResponse, HandshakeStatus,
 };
 use oxia_rpc::grpc_server::{Call, Requests};
-use roble::Fs;
+use oxia_stream::inbox::Sender;
+use oxia_stream::method::{Method, decode_status};
 use tokio::sync::oneshot;
 
-use crate::assignment::{Assignments, ShardAssignmentsDispatcher};
-use crate::manifest::{Manifest, ManifestError};
-use crate::router::health;
-use crate::router::inbox::{Inbox, Sender, ToCore};
-use crate::router::method::{Method, decode_status};
+use crate::assignment::ShardAssignmentsDispatcher;
+use crate::health;
+use crate::manifest::ManifestError;
 
 /// What the coordinator asks of the whole server, which the core that accepts
 /// the call passes to the control thread.
@@ -55,82 +52,15 @@ pub enum CoordinatorRequest {
     Bind {
         /// The id of the instance.
         instance_id: String,
-        /// Gets what [`Manifest::set_instance_id`] returns.
+        /// Gets what [`Manifest::set_instance_id`](crate::manifest::Manifest::set_instance_id)
+        /// returns.
         answer: oneshot::Sender<Result<bool, ManifestError>>,
     },
 }
 
-/// Serves the `requests` of the coordinator, on the control thread, which owns
-/// the `manifest`, until no core can send one. It tells the `cores` of the
-/// server, all of them, what changes.
-///
-/// It takes one request at a time. So the cores get the assignments in one
-/// order, and end up with the same, when two coordinators push them at once,
-/// each to a core of its own.
-pub async fn serve_coordinator<F: Fs>(
-    mut requests: Inbox<CoordinatorRequest>,
-    mut manifest: Manifest<F>,
-    cores: Vec<Sender<ToCore>>,
-) {
-    // A call that has ended meanwhile doesn't wait for its answer
-    while let Some(request) = requests.next().await {
-        match request {
-            CoordinatorRequest::Assign { message, answer } => {
-                let _ = answer.send(assign(&message, &cores));
-            }
-            CoordinatorRequest::Bind {
-                instance_id,
-                answer,
-            } => {
-                let _ = answer.send(bind(&mut manifest, &instance_id, &cores).await);
-            }
-        }
-    }
-}
-
-/// Gives the `cores` the assignments of `message`, as Go's
-/// `updateShardAssignment`.
-fn assign(message: &[u8], cores: &[Sender<ToCore>]) -> Result<(), Status> {
-    let message = ShardAssignments::decode_from_slice(message).map_err(decode_status)?;
-    let assignments = Arc::new(Assignments::from(message));
-    if tracing::enabled!(tracing::Level::DEBUG) {
-        tracing::debug!(?assignments, "Update shard assignments.");
-    } else {
-        tracing::info!("Update shard assignments.");
-    }
-    for core in cores {
-        core.send(ToCore::Assignments(Arc::clone(&assignments)));
-    }
-    Ok(())
-}
-
-/// Binds the server to the instance `instance_id`, and returns whether this
-/// request bound it, once every one of the `cores` knows: the calls that
-/// follow carry the id, those of the coordinator and those of the leaders on
-/// other servers, and any core may get them.
-async fn bind<F: Fs>(
-    manifest: &mut Manifest<F>,
-    instance_id: &str,
-    cores: &[Sender<ToCore>],
-) -> Result<bool, ManifestError> {
-    let bound = manifest.set_instance_id(instance_id).await?;
-    if bound {
-        for core in cores {
-            let (done, told) = oneshot::channel();
-            core.send(ToCore::Bound {
-                instance_id: instance_id.to_owned(),
-                done,
-            });
-            // Fails for a core that has stopped, which gets no more calls
-            let _ = told.await;
-        }
-    }
-    Ok(bound)
-}
-
 /// Serves a call for no shard to `method`, of the public port, whose request
 /// is `message`.
-pub(in crate::router) async fn serve_public(
+pub async fn serve_public(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
@@ -171,9 +101,9 @@ async fn get_shard_assignments(
 }
 
 /// Serves a call for no shard to `method`, of the internal port, whose request
-/// is `message` unless it is a stream: `coordinator` is the inbox of
-/// [`serve_coordinator`].
-pub(in crate::router) async fn serve_internal(
+/// is `message` unless it is a stream: `coordinator` is the inbox of the
+/// control thread of the data server, which serves the [`CoordinatorRequest`]s.
+pub async fn serve_internal(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,

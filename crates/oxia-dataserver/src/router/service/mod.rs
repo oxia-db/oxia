@@ -22,7 +22,6 @@
 
 mod service;
 
-pub(crate) use self::service::not_leader;
 pub use self::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
 
 #[cfg(test)]

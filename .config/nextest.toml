@@ -30,7 +30,7 @@ final-status-level = "slow"
 # outside a simulation, so it would fail in this build.
 default-filter = """
 package(oxia-integration)
-| (package(oxia-dataserver) & (
+| (package(oxia-dsdp) & (
     test(/^controller::lead::leader_controller::tests::failpoints::/)
     | test(/^controller::lead::quorum_ack_tracker::tests::holds::/)
     | test(/^controller::follow::follower_controller::tests::holds::/)

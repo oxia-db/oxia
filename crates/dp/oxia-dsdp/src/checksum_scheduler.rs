@@ -30,14 +30,20 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 #[path = "test/checksum_scheduler.rs"]
 mod tests;
 
-pub(crate) struct ChecksumScheduler<F: Fs, R> {
+/// Records, every interval, the checksum of the database of each shard that the
+/// core leads, whose leader enables the feature.
+#[derive(Debug)]
+pub struct ChecksumScheduler<F: Fs, R> {
     runtime: Runtime,
     interval: Duration,
     shards_director: Weak<ShardsDirector<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
-    pub(crate) fn new(
+    /// The scheduler of the leaders of `shards_director`, on `runtime`, every
+    /// `interval`.
+    #[must_use]
+    pub fn new(
         runtime: Runtime,
         interval: Duration,
         shards_director: &Rc<ShardsDirector<F, R>>,
@@ -49,7 +55,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
         }
     }
 
-    pub(crate) async fn run(self) {
+    /// Records the checksums every interval, until the shards director is gone.
+    pub async fn run(self) {
         let mut tick = self.runtime.now() + self.interval;
         loop {
             self.runtime.sleep_until(tick).await;

@@ -214,11 +214,17 @@ pub(super) fn capture_logs(level: Level, run: impl FnOnce()) -> Vec<String> {
         })
         .finish();
     tracing::subscriber::with_default(subscriber, run);
-    let module = " oxia_dataserver::router::no_shard::no_shard: ";
+    // The handlers of the control plane, and the control thread
+    let modules = [
+        " oxia_dscp::no_shard::no_shard: ",
+        " oxia_dataserver::router::no_shard::coordinator: ",
+    ];
     logs.text()
         .lines()
-        .filter(|line| line.contains(module))
-        .map(|line| without_span(&line.trim_start().replacen(module, " ", 1)))
+        .filter_map(|line| {
+            let module = modules.iter().find(|module| line.contains(*module))?;
+            Some(without_span(&line.trim_start().replacen(module, " ", 1)))
+        })
         .collect()
 }
 

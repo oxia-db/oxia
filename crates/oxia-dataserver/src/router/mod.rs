@@ -27,16 +27,18 @@
 //! any refusal of the router's. The call of a client-streaming method is
 //! routed from its headers, before any message.
 
-pub mod health;
+mod director;
 pub mod inbox;
-pub mod metadata;
-pub mod method;
 pub mod no_shard;
 mod router;
 pub mod service;
 pub mod shards;
-pub mod stream;
 pub mod table;
+
+// The calls that the router passes, and the health service, which it serves
+// for no shard
+pub use oxia_dscp::health;
+pub use oxia_stream::{metadata, method, stream};
 
 pub use self::router::{Route, route_internal, route_public, validate_authority};
 

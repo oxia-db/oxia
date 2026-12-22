@@ -21,8 +21,8 @@ use roble::Fs;
 use super::error::FollowerError;
 use super::follower_controller::FollowerController;
 use crate::controller::follow::log_synchronizer::{LogSynchronizer, LogSynchronizerParams};
-use crate::router::stream::ShardEnd;
 use oxia_db::INVALID_TERM;
+use oxia_stream::stream::ShardEnd;
 
 impl<F: Fs + 'static> FollowerController<F> {
     /// Serves the replication stream `stream` of the leader of `term`, or of a

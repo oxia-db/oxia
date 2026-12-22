@@ -17,9 +17,9 @@
 //! them. Each core keeps a copy of the latest, which it sends to the clients
 //! that ask for them, checks the authority of the requests against, and names
 //! the leader of a shard from (`docs/rust/3-routing.md` §9). The calls that
-//! push them and ask for them are in [`no_shard`](crate::router::no_shard).
+//! push them and ask for them are in [`no_shard`](crate::no_shard).
 //! The health of the server is told from them too, in
-//! [`health`](crate::router::health).
+//! [`health`](crate::health).
 
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -31,6 +31,7 @@ use std::task::{Poll, Waker};
 
 use crate::sharding::generate_shards;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_dsdp::controller::shards_director::LeaderLookup;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
@@ -327,6 +328,12 @@ impl ShardAssignmentsDispatcher {
         self.shared.closed.set(true);
         self.shared.changed.notify_waiters();
         self.shared.wake_clients();
+    }
+}
+
+impl LeaderLookup for ShardAssignmentsDispatcher {
+    fn leader(&self, shard: i64) -> Option<Vec<u8>> {
+        ShardAssignmentsDispatcher::leader(self, shard)
     }
 }
 

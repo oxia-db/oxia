@@ -28,8 +28,8 @@ use tokio::sync::mpsc;
 
 use super::public_rpc_server::{cancelled, complain, decode_error, request, respond};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
-use crate::router::stream::{ShardEnd, ToShard};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_stream::stream::{ShardEnd, ToShard};
 
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 

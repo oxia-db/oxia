@@ -20,10 +20,10 @@ use oxia_proto::replication::Append;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::router::inbox::{Inbox, ToCore, inbox};
-use crate::router::method::{Port, find};
-use crate::router::stream::{CallerEnd, CoreId, Open, Streams, ToCaller, credit_of};
 use oxia_db::tests::{CapturedLogs, logged_test};
+use oxia_stream::inbox::{Inbox, inbox};
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller, credit_of};
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, WalError};
 
 #[test]
@@ -294,7 +294,7 @@ struct Env {
     streams: Rc<Streams>,
     caller: CallerEnd,
     end: RefCell<Option<ShardEnd>>,
-    _inbox: Inbox<ToCore>,
+    _inbox: Inbox<Letter>,
 }
 
 impl Env {

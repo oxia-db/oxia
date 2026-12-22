@@ -137,10 +137,10 @@ fn test_read_sessions_skips_malformed_sessions() {
     assert_eq!(
         logs,
         [
-            "INFO oxia_dataserver::controller::lead::session_manager::read: Recovered sessions count=3",
-            "WARN oxia_dataserver::controller::lead::session_manager::read: error unmarshalling session \
+            "INFO oxia_dsdp::controller::lead::session_manager::read: Recovered sessions count=3",
+            "WARN oxia_dsdp::controller::lead::session_manager::read: error unmarshalling session \
              metadata error=unexpected end of buffer session_id=7777 key=__oxia/session/0000000000001e61",
-            "WARN oxia_dataserver::controller::lead::session_manager::read: error parsing session key \
+            "WARN oxia_dsdp::controller::lead::session_manager::read: error parsing session key \
              key=__oxia/session/zzzzzzzzzzzzzzzz",
         ]
     );

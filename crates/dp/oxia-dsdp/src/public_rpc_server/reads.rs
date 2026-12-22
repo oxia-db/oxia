@@ -26,8 +26,8 @@ use roble::Fs;
 
 use super::public_rpc_server::{complain, decode_error, request, send};
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_stream::stream::ShardEnd;
 
 pub(super) const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
 pub(super) const MAX_TOTAL_LIST_KEY_SIZE: usize = 2 << (10 * 2);

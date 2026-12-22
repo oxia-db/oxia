@@ -25,7 +25,7 @@ const DIR: &str = "db";
 /// The MANIFESTs that Go's TestManifestGolden writes, one per directory.
 const GO_MANIFESTS: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../oxiad/dataserver/manifest/testdata"
+    "/../../../oxiad/dataserver/manifest/testdata"
 );
 
 /// The operations of a write of the `MANIFEST`, as SimFs counts them from one.

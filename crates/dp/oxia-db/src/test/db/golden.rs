@@ -17,7 +17,7 @@ use super::*;
 /// The databases that the Go database writes, and the records that Pebble
 const GO_DATABASES_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../oxiad/dataserver/database/testdata"
+    "/../../../oxiad/dataserver/database/testdata"
 );
 
 /// The key encoding of each shard of the Go databases.
@@ -32,7 +32,7 @@ const GOLDEN_TIMESTAMP: u64 = 1_767_225_600_000;
 /// `oxiad/dataserver/controller/lead/secondary_indexes_test.go`.
 const GO_BATCHES_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../oxiad/dataserver/controller/lead/testdata"
+    "/../../../oxiad/dataserver/controller/lead/testdata"
 );
 
 /// The features that the releases enable, with which the Go database wrote the

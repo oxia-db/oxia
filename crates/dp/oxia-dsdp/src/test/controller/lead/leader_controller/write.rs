@@ -384,7 +384,7 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
     });
     assert!(
         logs.iter().any(|line| line
-            == "WARN oxia_dataserver::controller::lead::leader_controller::write: Failed to record \
+            == "WARN oxia_dsdp::controller::lead::leader_controller::write: Failed to record \
                 checksum namespace=\"default\" shard=1 term=1 error=oxia: node is not leader"),
         "{logs:#?}"
     );

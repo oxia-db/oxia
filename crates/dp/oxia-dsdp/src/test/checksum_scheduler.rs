@@ -14,6 +14,9 @@
 
 // Not in the Go tests, which don't test the scheduler.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
+
 use buffa::{Message, MessageView};
 use oxia_proto::replication::{
     BecomeLeaderRequest, BecomeLeaderRequestView, NewTermOptions, NewTermRequest,
@@ -26,10 +29,7 @@ use std::future::pending;
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shards_director::ShardDirector;
-use crate::router::inbox::inbox;
-use crate::router::shards::Shards;
-use crate::router::stream::CoreId;
-use crate::router::table::Update;
+use crate::controller::shards_director::tests::{Leaders, NoTable};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_wal as wal;
@@ -111,10 +111,7 @@ fn test_checksum_scheduler_run_ends_with_the_director() {
     });
 }
 
-fn simulate(
-    test: impl AsyncFn(Runtime, Rc<Director>, Rc<Shards<ShardDirector<SimFs, ReplicationRpcProvider>>>)
-    + Sync,
-) {
+fn simulate(test: impl AsyncFn(Runtime, Rc<Director>, Rc<Shards>) + Sync) {
     let test = &test;
     Runtime::block_on_compio(|runtime| async move {
         let (director, shards) = director(&runtime);
@@ -123,12 +120,7 @@ fn simulate(
     .expect("compio starts");
 }
 
-fn director(
-    runtime: &Runtime,
-) -> (
-    Rc<Director>,
-    Rc<Shards<ShardDirector<SimFs, ReplicationRpcProvider>>>,
-) {
+fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>) {
     let fs = SimFs::new();
     let kv = Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
@@ -148,26 +140,23 @@ fn director(
         },
     );
     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-    let director = ShardsDirector::new(runtime.clone(), Rc::new(kv), wal, rpc, Rc::default());
-    let shards = Shards::new(CoreId(0), inbox().0, {
-        let director = Rc::clone(&director);
-        move |shard, entry| director.new_shard(shard, entry)
+    let director = ShardsDirector::new(
+        runtime.clone(),
+        Rc::new(kv),
+        wal,
+        rpc,
+        Rc::new(Leaders::default()),
+    );
+    let shards = Rc::new(Shards {
+        director: Rc::clone(&director),
+        running: RefCell::default(),
     });
     (director, shards)
 }
 
-async fn lead(
-    shards: &Rc<Shards<ShardDirector<SimFs, ReplicationRpcProvider>>>,
-    shard: i64,
-    features: &[Feature],
-) -> Rc<Leader> {
-    shards.take(Update::Added {
-        shard,
-        core: CoreId(0),
-    });
+async fn lead(shards: &Rc<Shards>, shard: i64, features: &[Feature]) -> Rc<Leader> {
     let leader = shards
-        .running(shard)
-        .unwrap()
+        .add(shard)
         .get_or_create_leader(NAMESPACE, None)
         .await
         .unwrap();
@@ -209,8 +198,26 @@ async fn head(leader: &Leader) -> i64 {
     leader.get_status().await.head_offset
 }
 
-async fn close(shards: &Rc<Shards<ShardDirector<SimFs, ReplicationRpcProvider>>>, ids: &[i64]) {
+async fn close(shards: &Rc<Shards>, ids: &[i64]) {
     for id in ids {
         shards.running(*id).unwrap().close_controller().await;
+    }
+}
+
+/// The shards of the core, by id.
+struct Shards {
+    director: Rc<Director>,
+    running: RefCell<HashMap<i64, Rc<ShardDirector<SimFs, ReplicationRpcProvider>>>>,
+}
+
+impl Shards {
+    fn add(&self, shard: i64) -> Rc<ShardDirector<SimFs, ReplicationRpcProvider>> {
+        let added = Rc::new(self.director.new_shard(shard, Box::new(NoTable)));
+        self.running.borrow_mut().insert(shard, Rc::clone(&added));
+        added
+    }
+
+    fn running(&self, shard: i64) -> Option<Rc<ShardDirector<SimFs, ReplicationRpcProvider>>> {
+        self.running.borrow().get(&shard).cloned()
     }
 }

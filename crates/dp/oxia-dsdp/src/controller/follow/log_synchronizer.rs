@@ -29,8 +29,8 @@ use tokio::sync::{Notify, watch};
 
 use super::appended_entries::AppendedEntries;
 use super::follower_controller::FollowerError;
-use crate::router::stream::{ShardEnd, ToShard};
 use oxia_db::INVALID_TERM;
+use oxia_stream::stream::{ShardEnd, ToShard};
 use oxia_wal::Wal;
 
 /// The request messages that a replication stream has in flight, which the

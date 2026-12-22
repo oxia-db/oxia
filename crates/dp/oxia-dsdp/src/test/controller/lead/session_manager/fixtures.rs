@@ -258,7 +258,7 @@ pub(in crate::controller::lead::session_manager) fn capture_logs(
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_dataserver::controller::lead::session"))
+        .filter(|line| line.contains(" oxia_dsdp::controller::lead::session"))
         .map(|line| line.trim_start().to_owned())
         .collect()
 }

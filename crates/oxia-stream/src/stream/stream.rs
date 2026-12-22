@@ -14,6 +14,7 @@
 
 use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
+use std::fmt;
 use std::rc::Rc;
 use std::task::{Context, Waker};
 
@@ -26,8 +27,8 @@ use slotmap::{SecondaryMap, SlotMap, new_key_type};
 
 use super::caller_end::CallerEnd;
 use super::shard_end::ShardEnd;
-use crate::router::inbox::{Sender, ToCore};
-use crate::router::method::Method;
+use crate::inbox::Sender;
+use crate::method::Method;
 
 /// The credit that a stream starts with for its responses, in bytes: what
 /// grpc-go lets the `Send`s of a stream have on their way to the connection,
@@ -138,17 +139,25 @@ pub struct Streams {
     pub(super) core: CoreId,
     /// The senders to the inboxes of all the cores, in order. A core sends
     /// nothing to its own.
-    inboxes: Vec<Sender<ToCore>>,
+    inboxes: Vec<Box<dyn Post>>,
     /// The halves, by the core of the other end.
     pub(super) halves: Vec<RefCell<Halves>>,
 }
 
 impl Streams {
     /// The streams of `core`, which has none yet, with the senders to the
-    /// `inboxes` of all the cores, in order.
+    /// `inboxes` of all the cores, in order, which take a [`Letter`] as one of
+    /// their own.
     #[must_use]
-    pub fn new(core: CoreId, inboxes: Vec<Sender<ToCore>>) -> Rc<Self> {
+    pub fn new<L: From<Letter> + fmt::Debug + 'static>(
+        core: CoreId,
+        inboxes: Vec<Sender<L>>,
+    ) -> Rc<Self> {
         let halves = inboxes.iter().map(|_| RefCell::default()).collect();
+        let inboxes = inboxes
+            .into_iter()
+            .map(|inbox| Box::new(inbox) as Box<dyn Post>)
+            .collect();
         Rc::new(Streams {
             core,
             inboxes,
@@ -254,11 +263,11 @@ impl Streams {
     }
 
     fn send(&self, core: CoreId, stream: StreamId, content: Content) {
-        self.inboxes[core.0].send(ToCore::Stream(Letter {
+        self.inboxes[core.0].post(Letter {
             from: self.core,
             stream,
             content,
-        }));
+        });
     }
 
     pub(super) fn halves(&self, core: CoreId) -> RefMut<'_, Halves> {
@@ -364,5 +373,16 @@ pub(super) fn register(slot: &mut Option<Waker>, cx: &Context<'_>) {
 fn wake(slot: &mut Option<Waker>) {
     if let Some(waker) = slot.take() {
         waker.wake();
+    }
+}
+
+/// The inbox of a core, which takes a letter of a stream as one of its own.
+trait Post: fmt::Debug {
+    fn post(&self, letter: Letter);
+}
+
+impl<L: From<Letter> + fmt::Debug> Post for Sender<L> {
+    fn post(&self, letter: Letter) {
+        self.send(L::from(letter));
     }
 }

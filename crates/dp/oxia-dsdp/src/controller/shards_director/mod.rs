@@ -15,9 +15,8 @@
 //! The controllers of the shards of a data server, from
 //! `shards_director.go`.
 //!
-//! The router keeps the table of the shards and their cores
-//! ([`Shards`](crate::router::shards::Shards)), which is the map of Go's
-//! director. What is left of the director is each shard's own slot: the
+//! The data server keeps the table of the shards and their cores, which is
+//! the map of Go's director. What is left of the director is each shard's own slot: the
 //! controller that serves it, a leader or a follower, which the coordinator's
 //! and the leaders' calls create and switch, as Go's `GetOrCreateLeader` and
 //! `GetOrCreateFollower` do, one at a time, as Go's director's lock has them.
@@ -30,6 +29,21 @@ pub use self::director_error::DirectorError;
 pub use self::shard_director::ShardDirector;
 pub use self::shards_director::ShardsDirector;
 
+/// The entry of a shard in the table of the shards, which the data server keeps,
+/// and gives the shard when it places it on a core.
+pub trait TableEntry {
+    /// Takes the shard off the table, once it is deleted.
+    fn leave(self: Box<Self>);
+}
+
+/// Where the clients find the leader of a shard that the core doesn't lead, as
+/// Go's `resolveLeader` finds it: the assignments that the coordinator
+/// pushes to the data server.
+pub trait LeaderLookup: std::fmt::Debug {
+    /// The address of the leader of `shard`, if the assignments name one.
+    fn leader(&self, shard: i64) -> Option<Vec<u8>>;
+}
+
 // The tests of `shard_director`, whose helpers the tests of other modules use
-#[cfg(test)]
-pub(crate) use self::shard_director::tests;
+#[cfg(any(test, feature = "test-util"))]
+pub use self::shard_director::tests;

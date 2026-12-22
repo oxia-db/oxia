@@ -20,8 +20,7 @@ use std::pin::pin;
 use std::task::Poll;
 
 use bytes::Bytes;
-use oxia_error::ProtocolError;
-use oxia_error::{Code, Status};
+use oxia_error::{Code, LeaderHint, ProtocolError, Status};
 use roble::Fs;
 
 use super::notifications::{get_notifications, get_sequence_updates};
@@ -29,13 +28,12 @@ use super::reads::{list, range_scan, read};
 use super::sessions::{close_session, create_session, keep_alive};
 use super::writes::{write, write_stream};
 use crate::controller::lead::leader_controller::LeaderError;
-use crate::controller::shards_director::ShardDirector;
-use crate::router::service::not_leader;
-use crate::router::stream::{ShardEnd, ToShard};
+use crate::controller::shards_director::{LeaderLookup, ShardDirector};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_stream::stream::{ShardEnd, ToShard};
 
 /// Serves `stream`, a call of the public port to the shard of `director`.
-pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: ShardEnd,
 ) {
@@ -112,7 +110,7 @@ pub(crate) fn cancelled() -> Status {
 
 /// The request message of a unary call, or none if the client went away
 /// before it sent it.
-pub(crate) async fn request(stream: &ShardEnd) -> Option<Bytes> {
+pub async fn request(stream: &ShardEnd) -> Option<Bytes> {
     stream.grant(1);
     match stream.next().await {
         ToShard::Message(message) => Some(message),
@@ -121,22 +119,42 @@ pub(crate) async fn request(stream: &ShardEnd) -> Option<Bytes> {
 }
 
 /// Sends the response message of a unary call.
-pub(crate) async fn respond(stream: &ShardEnd, message: Vec<u8>) -> Result<(), Status> {
+pub async fn respond(stream: &ShardEnd, message: Vec<u8>) -> Result<(), Status> {
     stream
         .send(Bytes::from(message))
         .await
         .map_err(|_| cancelled())
 }
 
-pub(crate) fn decode_error(error: buffa::DecodeError) -> Status {
+/// The status of a request message that doesn't decode, as grpc-go answers it.
+#[must_use]
+pub fn decode_error(error: buffa::DecodeError) -> Status {
     Status::new(
         Code::Internal,
         format!("error decoding the request message: {error}"),
     )
 }
 
-pub(crate) fn ok() -> Status {
+/// The status of a call that succeeded.
+#[must_use]
+pub fn ok() -> Status {
     Status::new(Code::Ok, "")
+}
+
+/// `ErrNodeIsNotLeader`, for `shard`, with the leader that the `assignments`
+/// name, if any, as Go's `resolveLeader` gives it on the public port.
+#[must_use]
+pub fn not_leader<L: LeaderLookup + ?Sized>(shard: i64, assignments: Option<&L>) -> Status {
+    let Some(assignments) = assignments else {
+        return ProtocolError::NodeIsNotLeader.into();
+    };
+    let leader = assignments.leader(shard).unwrap_or_default();
+    let leader = String::from_utf8_lossy(&leader);
+    let hint = LeaderHint {
+        shard,
+        leader: &leader,
+    };
+    ProtocolError::NodeIsNotLeader.status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint))
 }
 
 #[cfg(test)]

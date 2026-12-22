@@ -16,10 +16,10 @@ use std::pin::pin;
 use std::sync::atomic::Ordering;
 use std::task::Poll;
 
-use crate::router::stream::tests::fixtures::{
+use crate::stream::tests::fixtures::{
     READ, REPLICATE, counting_waker, head, message, on_one_core_and_two, poll, poll_now, taking,
 };
-use crate::router::stream::{Cancelled, RESPONSE_CREDIT, ToShard};
+use crate::stream::{Cancelled, RESPONSE_CREDIT, ToShard};
 
 /// The router passes a request message of a stream only with the shard's
 /// credit, which wakes it, and which adds up.

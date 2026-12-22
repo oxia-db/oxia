@@ -33,9 +33,9 @@ use oxia_proto::replication::{
     NewTermOptionsView, NewTermRequest, NewTermRequestView,
 };
 
-use crate::controller::shards_director::DirectorError;
 use crate::option::Options;
 use crate::server::{Server, StandaloneShard, StandaloneShards, StartError, ThreadError};
+use oxia_dsdp::controller::shards_director::DirectorError;
 
 #[cfg(test)]
 #[path = "test/standalone.rs"]

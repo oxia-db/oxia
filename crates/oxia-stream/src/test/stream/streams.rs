@@ -32,8 +32,8 @@ use super::fixtures::{
     Cores, NEW_TERM, READ, REPLICATE, assert_no_halves, connect, counting_waker, head, message,
     on_one_core_and_two, poll, poll_now, take, taking,
 };
-use crate::router::inbox::inbox;
-use crate::router::stream::{
+use crate::inbox::inbox;
+use crate::stream::{
     CoreId, Open, RESPONSE_CREDIT, ShardEnd, Streams, ToCaller, ToShard, credit_of,
 };
 

@@ -177,17 +177,17 @@ type Acks = Queue<Result<Option<Ack>, Status>>;
 
 /// The streams that a call opened: the follower, and the headers.
 #[derive(Debug, Clone)]
-pub(crate) struct Opened {
-    pub(crate) follower: String,
-    pub(crate) namespace: String,
-    pub(crate) shard: i64,
-    pub(crate) term: i64,
-    pub(crate) metadata: Vec<(&'static str, String)>,
+pub struct Opened {
+    pub follower: String,
+    pub namespace: String,
+    pub shard: i64,
+    pub term: i64,
+    pub metadata: Vec<(&'static str, String)>,
 }
 
 /// What a follower gets of a snapshot: its chunks, then its end.
 #[derive(Debug)]
-pub(crate) enum SnapshotEvent {
+pub enum SnapshotEvent {
     Chunk(SnapshotChunk),
     End,
 }
@@ -195,22 +195,22 @@ pub(crate) enum SnapshotEvent {
 /// The followers of a leader. Each acknowledges every entry it gets, unless the
 /// acks are manual; a snapshot fails unless the `send_snapshot` hook lets it
 /// through, and then waits for its response.
-pub(crate) struct FakeReplicationRpc {
-    pub(crate) get_replicate_stream: RefCell<OpenHook>,
-    pub(crate) send_snapshot: RefCell<OpenHook>,
-    pub(crate) truncate: RefCell<TruncateHook>,
-    pub(crate) close: RefCell<Box<dyn FnMut()>>,
-    pub(crate) send: Rc<SendHook>,
-    pub(crate) manual_acks: Cell<bool>,
-    pub(crate) block_snapshot: Rc<Cell<bool>>,
-    pub(crate) streams: RefCell<Vec<Opened>>,
+pub struct FakeReplicationRpc {
+    pub get_replicate_stream: RefCell<OpenHook>,
+    pub send_snapshot: RefCell<OpenHook>,
+    pub truncate: RefCell<TruncateHook>,
+    pub close: RefCell<Box<dyn FnMut()>>,
+    pub send: Rc<SendHook>,
+    pub manual_acks: Cell<bool>,
+    pub block_snapshot: Rc<Cell<bool>>,
+    pub streams: RefCell<Vec<Opened>>,
     /// The followers whose replicate streams ended, in that order.
-    pub(crate) ended: Rc<RefCell<Vec<String>>>,
-    pub(crate) snapshots: RefCell<Vec<Opened>>,
-    pub(crate) truncates: RefCell<Vec<(String, TruncateRequest)>>,
+    pub ended: Rc<RefCell<Vec<String>>>,
+    pub snapshots: RefCell<Vec<Opened>>,
+    pub truncates: RefCell<Vec<(String, TruncateRequest)>>,
     /// The streams and snapshots that are open.
-    pub(crate) open: Rc<Cell<u32>>,
-    pub(crate) snapshot_sends: Rc<Cell<u32>>,
+    pub open: Rc<Cell<u32>>,
+    pub snapshot_sends: Rc<Cell<u32>>,
     appends: Rc<RefCell<Vec<(String, Append)>>>,
     acks: RefCell<HashMap<String, Acks>>,
     snapshot_events: Queue<SnapshotEvent>,
@@ -252,7 +252,7 @@ impl Default for FakeReplicationRpc {
 
 impl FakeReplicationRpc {
     /// The appends that `follower` got.
-    pub(crate) fn appends(&self, follower: &str) -> Vec<Append> {
+    pub fn appends(&self, follower: &str) -> Vec<Append> {
         self.appends
             .borrow()
             .iter()
@@ -262,7 +262,7 @@ impl FakeReplicationRpc {
     }
 
     /// The entries that `follower` got.
-    pub(crate) fn entries(&self, follower: &str) -> Vec<LogEntry> {
+    pub fn entries(&self, follower: &str) -> Vec<LogEntry> {
         self.appends(follower)
             .into_iter()
             .filter_map(|append| append.entry.into_option())
@@ -270,7 +270,7 @@ impl FakeReplicationRpc {
     }
 
     /// The offsets of the entries that `follower` got.
-    pub(crate) fn sent(&self, follower: &str) -> Vec<i64> {
+    pub fn sent(&self, follower: &str) -> Vec<i64> {
         self.entries(follower)
             .iter()
             .map(|entry| entry.offset)
@@ -278,12 +278,12 @@ impl FakeReplicationRpc {
     }
 
     /// Waits for the append `index` of `follower`.
-    pub(crate) async fn append(&self, follower: &str, index: usize) -> Append {
+    pub async fn append(&self, follower: &str, index: usize) -> Append {
         until(&self.changed, || self.appends(follower).get(index).cloned()).await
     }
 
     /// Acknowledges `offset` from `follower`.
-    pub(crate) fn ack(&self, follower: &str, offset: i64) {
+    pub fn ack(&self, follower: &str, offset: i64) {
         let ack = Ack {
             offset,
             ..Ack::default()
@@ -292,13 +292,13 @@ impl FakeReplicationRpc {
     }
 
     /// Queues `reply` for the stream of `follower`, whether open or not yet.
-    pub(crate) fn reply(&self, follower: &str, reply: Result<Option<Ack>, Status>) {
+    pub fn reply(&self, follower: &str, reply: Result<Option<Ack>, Status>) {
         self.acks_of(follower).borrow_mut().push_back(reply);
         self.changed.notify_waiters();
     }
 
     /// Waits for the next event of a snapshot.
-    pub(crate) async fn snapshot_event(&self) -> SnapshotEvent {
+    pub async fn snapshot_event(&self) -> SnapshotEvent {
         until(&self.changed, || {
             self.snapshot_events.borrow_mut().pop_front()
         })
@@ -306,12 +306,12 @@ impl FakeReplicationRpc {
     }
 
     /// The next event of a snapshot, if any.
-    pub(crate) fn try_snapshot_event(&self) -> Option<SnapshotEvent> {
+    pub fn try_snapshot_event(&self) -> Option<SnapshotEvent> {
         self.snapshot_events.borrow_mut().pop_front()
     }
 
     /// Queues `response` for the end of a snapshot.
-    pub(crate) fn respond_snapshot(&self, response: Result<SnapshotResponse, Status>) {
+    pub fn respond_snapshot(&self, response: Result<SnapshotResponse, Status>) {
         self.snapshot_responses.borrow_mut().push_back(response);
         self.changed.notify_waiters();
     }
@@ -412,7 +412,7 @@ impl ReplicationRpc for FakeReplicationRpc {
 
 /// The stream of a follower: the acks of its earlier streams that it didn't
 /// read are left to the next one, its automatic acks are not.
-pub(crate) struct FakeReplicateClient {
+pub struct FakeReplicateClient {
     follower: String,
     appends: Rc<RefCell<Vec<(String, Append)>>>,
     acks: Acks,
@@ -459,7 +459,7 @@ impl Drop for FakeReplicateClient {
     }
 }
 
-pub(crate) struct FakeSendSnapshotClient {
+pub struct FakeSendSnapshotClient {
     events: Queue<SnapshotEvent>,
     responses: Queue<Result<SnapshotResponse, Status>>,
     sends: Rc<Cell<u32>>,

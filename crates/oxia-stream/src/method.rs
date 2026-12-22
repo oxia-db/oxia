@@ -14,7 +14,7 @@
 
 //! The methods that each port of a data server serves, as the Go server
 //! registers them, and where the shard of a call to each is
-//! ([routing](../../../../../docs/rust/3-routing.md) §3).
+//! ([routing](../../../../docs/rust/3-routing.md) §3).
 
 use buffa::{DecodeError, Message, MessageName};
 use oxia_error::{Code, Status};
@@ -29,8 +29,6 @@ use oxia_proto::replication::{
     GetInfoRequest, GetStatusRequest, HandshakeRequest, NewTermRequest, RemoveObserverRequest,
     SnapshotChunk, TruncateRequest,
 };
-
-use super::health;
 
 /// A port of a data server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,7 +80,7 @@ pub enum ShardIn {
 
 /// How the Go server's handler of a method finds the shard of a call in its
 /// shards director, which decides what the call gets when the core doesn't
-/// run the shard ([routing](../../../../../docs/rust/3-routing.md) §7).
+/// run the shard ([routing](../../../../docs/rust/3-routing.md) §7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Lookup {
     /// None: the method is for no shard.
@@ -153,7 +151,8 @@ impl Method {
 
 /// The status of a request message that doesn't decode, which grpc-go answers
 /// as `Internal`.
-pub(super) fn decode_status(error: DecodeError) -> Status {
+#[must_use]
+pub fn decode_status(error: DecodeError) -> Status {
     Status::new(
         Code::Internal,
         format!("error decoding the request message: {error}"),
@@ -332,24 +331,27 @@ static INTERNAL: [Method; 13] = {
     ]
 };
 
+/// The full name of the health service.
+pub const HEALTH_SERVICE: &str = "grpc.health.v1.Health";
+
 /// The methods of the health service, which both ports serve.
 static HEALTH: [Method; 3] = [
     Method::new::<HealthCheckRequest>(
-        health::SERVICE,
+        HEALTH_SERVICE,
         "Check",
         Kind::Unary,
         ShardIn::None,
         Lookup::None,
     ),
     Method::new::<HealthListRequest>(
-        health::SERVICE,
+        HEALTH_SERVICE,
         "List",
         Kind::Unary,
         ShardIn::None,
         Lookup::None,
     ),
     Method::new::<HealthCheckRequest>(
-        health::SERVICE,
+        HEALTH_SERVICE,
         "Watch",
         Kind::ServerStreaming,
         ShardIn::None,
@@ -358,5 +360,5 @@ static HEALTH: [Method; 3] = [
 ];
 
 #[cfg(test)]
-#[path = "../test/router/method.rs"]
+#[path = "test/method.rs"]
 mod tests;

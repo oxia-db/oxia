@@ -24,10 +24,10 @@ use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 
+use super::fixtures::NoProvider;
 use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
-use crate::controller::lead::leader_controller::tests::NoProvider;
 use crate::internal_rpc_server::serve;
 use crate::router::method::{Port, find};
 use crate::router::shards::Shard;

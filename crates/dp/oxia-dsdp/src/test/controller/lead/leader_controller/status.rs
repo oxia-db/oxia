@@ -183,33 +183,33 @@ fn test_leader_controller_logs() {
     assert_eq!(
         logs,
         [
-            "INFO oxia_dataserver::controller::lead::leader_controller::leader_controller: Created leader controller \
+            "INFO oxia_dsdp::controller::lead::leader_controller::leader_controller: Created leader controller \
              namespace=\"default\" shard=1 term=-1",
-            "WARN oxia_dataserver::controller::lead::leader_controller::term: Rejecting new term: it \
+            "WARN oxia_dsdp::controller::lead::leader_controller::term: Rejecting new term: it \
              pins features not supported by this binary namespace=\"default\" shard=1 term=1 \
              unsupported=[Unknown(999)]",
-            "INFO oxia_dataserver::controller::lead::leader_controller::term: Leader successfully \
+            "INFO oxia_dsdp::controller::lead::leader_controller::term: Leader successfully \
              initialized in new term namespace=\"default\" shard=1 term=1 head_term=-1 \
              head_offset=0 commit_offset=0",
-            "WARN oxia_dataserver::controller::lead::leader_controller::term: Refusing to lead: the \
+            "WARN oxia_dsdp::controller::lead::leader_controller::term: Refusing to lead: the \
              ensemble does not support features already enabled on the shard \
              namespace=\"default\" shard=1 term=1 missing=[FEATURE_DB_CHECKSUM]",
-            "INFO oxia_dataserver::controller::lead::leader_controller::term: Started leading the shard \
+            "INFO oxia_dsdp::controller::lead::leader_controller::term: Started leading the shard \
              namespace=\"default\" shard=1 term=1",
-            "WARN oxia_dataserver::controller::lead::leader_controller::close: Invalid term when \
+            "WARN oxia_dsdp::controller::lead::leader_controller::close: Invalid term when \
              deleting shard namespace=\"default\" shard=1 term=1 new_term=0",
-            "INFO oxia_dataserver::controller::lead::leader_controller::close: Closed leader controller \
+            "INFO oxia_dsdp::controller::lead::leader_controller::close: Closed leader controller \
              namespace=\"default\" shard=1",
-            "INFO oxia_dataserver::controller::lead::leader_controller::leader_controller: Created leader controller \
+            "INFO oxia_dsdp::controller::lead::leader_controller::leader_controller: Created leader controller \
              namespace=\"default\" shard=1 term=1",
-            "INFO oxia_dataserver::controller::lead::leader_controller::term: Leader successfully \
+            "INFO oxia_dsdp::controller::lead::leader_controller::term: Leader successfully \
              initialized in new term namespace=\"default\" shard=1 term=2 head_term=-1 \
              head_offset=0 commit_offset=0",
-            "INFO oxia_dataserver::controller::lead::leader_controller::term: Started leading the shard \
+            "INFO oxia_dsdp::controller::lead::leader_controller::term: Started leading the shard \
              namespace=\"default\" shard=1 term=2",
-            "INFO oxia_dataserver::controller::lead::leader_controller::close: Deleting shard \
+            "INFO oxia_dsdp::controller::lead::leader_controller::close: Deleting shard \
              namespace=\"default\" shard=1 term=2",
-            "INFO oxia_dataserver::controller::lead::leader_controller::close: Closed leader controller \
+            "INFO oxia_dsdp::controller::lead::leader_controller::close: Closed leader controller \
              namespace=\"default\" shard=1",
         ]
     );

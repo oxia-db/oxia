@@ -27,9 +27,8 @@ use crate::controller::shards_director::tests::simulate;
 use crate::public_rpc_server::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
-use crate::router::shards::Shard;
-use crate::router::stream::ToCaller;
 use oxia_db::tests::{get_value, put, puts};
+use oxia_stream::stream::ToCaller;
 
 #[test]
 fn test_public_rpc_server_read() {
@@ -77,7 +76,7 @@ fn test_public_rpc_server_read() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -111,7 +110,7 @@ fn test_public_rpc_server_list() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -152,7 +151,7 @@ fn test_public_rpc_server_range_scan() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -269,7 +268,7 @@ fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
                 );
             }
             assert_eq!(scanned, expected_keys(case.responses));
-            Shard::close(led).await;
+            led.close_controller().await;
         });
     }
 }
@@ -379,7 +378,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
             assert!(responses == expected, "{start} to {end}");
         }
         drop(leader);
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -447,7 +446,7 @@ fn test_public_rpc_server_list_messages() {
             assert!(responses == expected, "{counts:?}");
         }
         drop(leader);
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -523,6 +522,6 @@ fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
         let (responses, status) = calls.call(&led, "List", &list(&keys[1])).await;
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert_eq!(responses.len(), 1);
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }

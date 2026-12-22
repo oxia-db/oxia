@@ -24,8 +24,8 @@ use roble::Fs;
 use super::public_rpc_server::{complain, decode_error, request, respond};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::controller::lead::session_manager::SessionError;
-use crate::router::stream::ShardEnd;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_stream::stream::ShardEnd;
 
 pub(super) async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
     leader: &LeaderController<F, R>,

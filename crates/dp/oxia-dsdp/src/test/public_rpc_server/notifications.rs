@@ -26,9 +26,8 @@ use oxia_proto::io::oxia::proto::v1::{
 use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message};
 use crate::controller::shards_director::tests::simulate;
 use crate::public_rpc_server::serve;
-use crate::router::shards::Shard;
-use crate::router::stream::ToCaller;
 use oxia_db::tests::{poll_now, put, puts};
+use oxia_stream::stream::ToCaller;
 
 #[test]
 fn test_public_rpc_server_get_notifications() {
@@ -57,7 +56,7 @@ fn test_public_rpc_server_get_notifications() {
         // The client goes away
         drop(caller);
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -80,7 +79,7 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
             Some(ProtocolError::ResourceUnavailable)
         );
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -118,7 +117,7 @@ fn test_public_rpc_server_get_sequence_updates() {
             let (_, status) = finish(&caller).await;
             assert_eq!(status.code(), Code::Ok, "{}", status.message());
             served.await;
-            Shard::close(led).await;
+            led.close_controller().await;
         })
     });
     assert!(
@@ -142,7 +141,7 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
         led.runtime().sleep(Duration::from_secs(1)).await;
         drop(caller);
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -163,7 +162,7 @@ fn test_public_rpc_server_get_sequence_updates_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -193,6 +192,6 @@ fn test_public_rpc_server_get_sequence_updates_client_gone() {
             drop(caller);
             served.await;
         }
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }

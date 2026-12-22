@@ -20,10 +20,10 @@ use http::HeaderValue;
 use oxia_error::{Code, Status};
 use oxia_rt::Instant;
 
-use crate::router::stream::tests::fixtures::{
+use crate::stream::tests::fixtures::{
     READ, REPLICATE, counting_waker, head, message, on_one_core_and_two, poll, poll_now, taking,
 };
-use crate::router::stream::{RESPONSE_CREDIT, ToCaller};
+use crate::stream::{RESPONSE_CREDIT, ToCaller};
 
 #[test]
 fn test_shard_end_head() {

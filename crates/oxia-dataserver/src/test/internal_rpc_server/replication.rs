@@ -25,7 +25,7 @@ use oxia_rpc::grpc::{
 use super::fixtures::{
     Headers, NAMESPACE, NEW_TERM, REPLICATE, SEND_SNAPSHOT, TRUNCATE, new_term, simulate,
 };
-use crate::internal_rpc_server::internal_rpc_server::set_split_hash_range;
+
 use crate::internal_rpc_server::serve;
 use crate::router::method::{Port, find};
 use crate::router::stream::{Open, ToCaller};
@@ -65,40 +65,6 @@ fn test_internal_replication_invalid_split_metadata() {
             });
         }
     }
-}
-
-#[test]
-fn test_set_split_hash_range() {
-    simulate(async |env| {
-        let director = env.shard(1);
-        let follower = director
-            .get_or_create_follower(NAMESPACE, 2, None)
-            .await
-            .unwrap();
-        let headers = [
-            (METADATA_SPLIT_HASH_RANGE_MIN, "100"),
-            (METADATA_SPLIT_HASH_RANGE_MAX, "200"),
-            (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0"),
-            (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "300"),
-        ];
-        let (_caller, end) = env.open(&director, REPLICATE, &headers);
-        set_split_hash_range(&follower, &end, 2).await.unwrap();
-        let (range, parent) = follower.split_hash_ranges();
-        assert_eq!(range.map(|r| (r.min, r.max)), Some((100, 200)));
-        assert_eq!(parent.map(|r| (r.min, r.max)), Some((0, 300)));
-
-        let other = env.shard(2);
-        let follower = other
-            .get_or_create_follower(NAMESPACE, 2, None)
-            .await
-            .unwrap();
-        let (_caller, end) = env.open(&other, REPLICATE, &[]);
-        set_split_hash_range(&follower, &end, 2).await.unwrap();
-        assert_eq!(follower.split_hash_ranges(), (None, None));
-        for director in [director, other] {
-            director.follower().unwrap().close().await.unwrap();
-        }
-    });
 }
 
 #[test]

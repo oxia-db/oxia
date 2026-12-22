@@ -68,8 +68,6 @@ use tokio::sync::{Barrier, Semaphore};
 use super::core_parts::{Assignments, CloseShared, InstanceId};
 use super::server::start_cores;
 use super::*;
-use crate::controller::statemachine::apply_log_entry;
-use crate::controller::statemachine::tests::write_entry;
 use crate::manifest::Manifest;
 use crate::option::Options;
 use crate::router::no_shard::tests::ok;
@@ -84,6 +82,8 @@ use oxia_db::kvstore::{self, GetBuf, StoreEnv};
 use oxia_db::tests::{OnDisk, output};
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, NoOpCallback};
+use oxia_dsdp::controller::statemachine::apply_log_entry;
+use oxia_dsdp::controller::statemachine::tests::write_entry;
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 mod close;

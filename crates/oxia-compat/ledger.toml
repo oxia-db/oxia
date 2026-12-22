@@ -109,14 +109,14 @@ TestConfigurableOptions_Interface = { not_applicable = "Go reads the options of 
 TestReadConf_NilConfig = { not_applicable = "Go's TryReadAndInitConf takes a pointer to the options, which can be nil, and refuses one that is. read_yaml returns the options: there are none that can be missing." }
 
 ["common/commonio"]
-TestReadJSONFromFile = { ported = "oxia_dataserver::manifest::tests::test_read_json_from_file" }
-TestWriteJSONAtomicallyCreatesParentDirectoryAndFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_creates_directory_and_file" }
-TestWriteJSONToFileParentIsFile = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_create_the_directory" }
+TestReadJSONFromFile = { ported = "oxia_dscp::manifest::tests::test_read_json_from_file" }
+TestWriteJSONAtomicallyCreatesParentDirectoryAndFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_creates_directory_and_file" }
+TestWriteJSONToFileParentIsFile = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_create_the_directory" }
 TestWriteJSONToFileUnsupportedValue = { not_applicable = "Go's WriteJSONToFile takes any value, and json.Marshal refuses some. The JSON files of the Rust server are the MANIFESTs, whose only field is a string, which always encodes." }
-TestWriteJSONToFileReadOnlyDirectory = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_create_the_temporary_file" }
-TestWriteJSONToFileUnreadableDirectory = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_sync_the_directory" }
-TestWriteJSONToFileTargetIsDirectory = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_rename" }
-TestWriteJSONToFileTempFileFailures = { ported = "oxia_dataserver::manifest::tests::test_write_fails_to_write_sync_or_close" }
+TestWriteJSONToFileReadOnlyDirectory = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_create_the_temporary_file" }
+TestWriteJSONToFileUnreadableDirectory = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_sync_the_directory" }
+TestWriteJSONToFileTargetIsDirectory = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_rename" }
+TestWriteJSONToFileTempFileFailures = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_write_sync_or_close" }
 TestNopCloserClose = { not_applicable = "Go's NopCloser, an io.Closer that does nothing, which no Go code uses outside its test." }
 
 ["common/compare"]
@@ -134,8 +134,8 @@ TestGetEncoder = { ported = "oxia_key::compare::tests::test_get_encoder" }
 TestEncodeGolden = { ported = "oxia_key::compare::tests::test_encode_golden" }
 
 ["common/concurrent"]
-TestBatcher_FlushByCounter = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_range_scan" }
-TestBatcher_FlushByBytes = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_read" }
+TestBatcher_FlushByCounter = { ported = "oxia_dsdp::public_rpc_server::tests::reads::test_public_rpc_server_range_scan" }
+TestBatcher_FlushByBytes = { ported = "oxia_dsdp::public_rpc_server::tests::reads::test_public_rpc_server_read" }
 TestBatcher_FlushError = { not_applicable = "Rust has no Batcher type: Read, List and RangeScan fill their responses inline and send each one that is full, whose failure, the client gone, ends the call through its ? as LeaderError::Cancelled. test_public_rpc_server_call_cancelled_after_its_request checks that a call ends once its client leaves." }
 TestCondCancelContext = { not_applicable = "Go's ConditionContext is a condition variable with a context, for the goroutines of the quorum ack tracker and the notifications tracker. The Rust trackers run on the single-threaded core of their shard and keep the wakers of their waiters (quorum_ack_tracker, db::notifications): a wait is cancelled by dropping its future, which test_progress_waiter_wait_dropped_while_pending checks." }
 TestCondContextWithTimeout = { not_applicable = "As TestCondCancelContext: a wait with a deadline is a future under Runtime::timeout, which drops it when the time is up." }
@@ -246,7 +246,7 @@ TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_dataserver::ser
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_compat::tests::proto::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::metadata_ext::tests::test_key_sorting_type_to_key_sorting" }
-TestWriteRequestValidateKeys = { ported = "oxia_dataserver::public_rpc_server::writes::tests::test_write_request_validate_keys" }
+TestWriteRequestValidateKeys = { ported = "oxia_dsdp::public_rpc_server::writes::tests::test_write_request_validate_keys" }
 TestMarshalToBuffer = { not_applicable = "MarshalToBuffer lets vtproto encode into a buffer that the caller reuses. buffa's encode appends to any buffer, and the log reuses its own (Wal::append_entry): test_stored_messages_allocations checks that encoding into a buffer with room allocates nothing." }
 TestMarshalToBufferReturnsSerializationError = { not_applicable = "Encoding a message can't fail in Rust: buffa's encode returns nothing." }
 TestClusterConfigurationGetConfirmedDrainedDataServers = { not_applicable = "Coordinator-side, phase 5: the annotations of the cluster's configuration are read by the coordinator alone; the data server never sees the configuration, and the coordinator ports it with its tests." }
@@ -285,7 +285,7 @@ TestVtprotoCodec_RoundTrip = { not_applicable = "grpc-go's codec pools the buffe
 TestVtprotoCodec_UnmarshalMultiBuffer = { not_applicable = "grpc-compio frames the messages of the calls since #2189, which deleted the deframer and its test" }
 TestVtprotoCodec_UnmarshalOwnsTheBytes = { not_applicable = "grpc-go reuses the buffer of a received message, so its codec copies the values out of it. A Rust message is decoded from Bytes, which count their references and are never written again: a value that a follower keeps holds the buffer alive, unchanged." }
 TestVtprotoCodec_StandardProtoFallback = { not_applicable = "grpc-go's codec falls back to the standard marshaling for messages without vtproto's methods, such as the health service's. In Rust every message, the health service's included, is generated by buffa (oxia_proto's grpc-proto files)." }
-TestVtprotoCodec_EncodedNotificationBatch = { ported = "oxia_dataserver::public_rpc_server::tests::notifications::test_public_rpc_server_get_notifications" }
+TestVtprotoCodec_EncodedNotificationBatch = { ported = "oxia_dsdp::public_rpc_server::tests::notifications::test_public_rpc_server_get_notifications" }
 TestVtprotoCodec_InvalidMessage = { not_applicable = "grpc-go's codec takes any value, and refuses one that is not a message. The Rust calls are typed: only messages are encoded and decoded." }
 TestVtprotoCodecMarshalReturnsSerializationError = { not_applicable = "Encoding a message can't fail in Rust: buffa's encode returns nothing." }
 
@@ -402,7 +402,7 @@ TestIsDrained = { not_applicable = "Coordinator-side, ported with the coordinato
 
 ["oxiad/common/entry"]
 TestCompareOrdersByTermThenOffset = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's election compares the head entries of the candidates; the data server never calls Compare." }
-TestNoOpValueIsAWriteWithoutOperations = { ported = "oxia_dataserver::controller::lead::leader_controller::leader_controller::tests::test_no_op_value_is_a_write_without_operations" }
+TestNoOpValueIsAWriteWithoutOperations = { ported = "oxia_dsdp::controller::lead::leader_controller::leader_controller::tests::test_no_op_value_is_a_write_without_operations" }
 
 ["oxiad/common/feature"]
 TestIsSupported = { ported = "oxia_db::feature::tests::test_is_supported" }
@@ -489,7 +489,7 @@ TestDurationMarshalJSONWritesDurationString = { not_applicable = "Command-side, 
 TestDurationJSONSchemaDescribesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: only oxia config createschema describes the schema of the options; the data server doesn't." }
 
 ["oxiad/common/quorum"]
-TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_dataserver::quorum::tests::test_majority_overlaps_any_other_majority" }
+TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_dsdp::quorum::tests::test_majority_overlaps_any_other_majority" }
 TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's election uses MajorityOverlap, to know when the heads it fenced overlap every majority of an ensemble; the data server never calls it." }
 
 ["oxiad/common/rpc"]
@@ -538,7 +538,7 @@ TestLoadPublicKeysFromFile = { ported = "oxia_auth::oidc::oidc::tests::test_load
 TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_auth::oidc::oidc::tests::test_new_oidc_provider_new_configuration" }
 
 ["oxiad/common/sharding"]
-TestGenerateShards = { ported = "oxia_dataserver::sharding::tests::test_generate_shards" }
+TestGenerateShards = { ported = "oxia_dscp::sharding::tests::test_generate_shards" }
 TestCandidatesLogValueGroupsByName = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
 TestCandidatesMoveMovesCandidate = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
 
@@ -552,7 +552,7 @@ TestWatchLoadPanicsWithoutValue = { not_applicable = "A tokio watch channel is c
 TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::try_new_with_options_watch takes the options as they change." }
 
 ["oxiad/dataserver"]
-TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_dataserver::router::health::tests::test_internal_health_check_remains_open_while_uninitialized" }
+TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_dataserver::router::no_shard::tests::health::test_internal_health_check_remains_open_while_uninitialized" }
 TestInternalGetInfoRejectedWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::refusals::test_internal_get_info_rejected_while_uninitialized" }
 TestInternalProtectedRpcRejectedWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::refusals::test_internal_protected_rpc_rejected_while_uninitialized" }
 TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_dataserver::router::service::tests::refusals::test_internal_replicate_rejects_wrong_instance_id" }
@@ -571,35 +571,35 @@ TestInternalGetStatusDirectorError = { ported = "oxia_dataserver::internal_rpc_s
 TestInternalRemoveObserver = { ported = "oxia_dataserver::internal_rpc_server::tests::followers::test_internal_remove_observer" }
 TestInternalFreezeShardError = { ported = "oxia_dataserver::internal_rpc_server::tests::shards::test_internal_freeze_shard_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::refusals::test_public_rpc_server_get_notifications_not_leader" }
-TestPublicRpcServerSessionsNotLeader = { ported = "oxia_dataserver::public_rpc_server::tests::sessions::test_public_rpc_server_sessions_not_leader" }
-TestWriteClientClose = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_client_close" }
-TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_rejects_key_that_is_not_valid_utf8" }
-TestWriteStreamRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_rejects_key_that_is_not_valid_utf8" }
-TestWriteStreamLeaderControllerClosed = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_leader_controller_closed" }
-TestWriteStreamSlowClientDoesNotBlockWriteCallbacks = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_slow_client_does_not_block_write_callbacks" }
-TestWriteStreamSendsNoResponseAfterAFailedWrite = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_sends_no_response_after_a_failed_write" }
-TestWriteStreamEndsAtOnceWhenAWriteFails = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_ends_at_once_when_a_write_fails" }
-TestLogFailure = { ported = "oxia_dataserver::public_rpc_server::public_rpc_server::tests::test_log_failure" }
-TestProcessWriteStreamStopsWhenStreamContextDone = { ported = "oxia_dataserver::public_rpc_server::tests::calls::test_public_rpc_server_call_cancelled_before_its_request" }
+TestPublicRpcServerSessionsNotLeader = { ported = "oxia_dsdp::public_rpc_server::tests::sessions::test_public_rpc_server_sessions_not_leader" }
+TestWriteClientClose = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_client_close" }
+TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_rejects_key_that_is_not_valid_utf8" }
+TestWriteStreamRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_rejects_key_that_is_not_valid_utf8" }
+TestWriteStreamLeaderControllerClosed = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_leader_controller_closed" }
+TestWriteStreamSlowClientDoesNotBlockWriteCallbacks = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_slow_client_does_not_block_write_callbacks" }
+TestWriteStreamSendsNoResponseAfterAFailedWrite = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_sends_no_response_after_a_failed_write" }
+TestWriteStreamEndsAtOnceWhenAWriteFails = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_ends_at_once_when_a_write_fails" }
+TestLogFailure = { ported = "oxia_dsdp::public_rpc_server::public_rpc_server::tests::test_log_failure" }
+TestProcessWriteStreamStopsWhenStreamContextDone = { ported = "oxia_dsdp::public_rpc_server::tests::calls::test_public_rpc_server_call_cancelled_before_its_request" }
 TestProcessWriteStreamNilRequest = { not_applicable = "Go's Recv can return a nil request with no error, which ends the stream with an error. A Rust shard reads frames, where a request is always a message, and the end of the client's requests is a HalfClose, which ends the stream as Go's io.EOF does: test_write_client_close checks it." }
-TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
+TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
 TestWriteStreamSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_write_stream_ends_when_the_client_cancels checks that the stream ends then." }
-TestWriteStreamEndsWhileWaitingForAResponse = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_write_stream_ends_while_waiting_for_a_response" }
+TestWriteStreamEndsWhileWaitingForAResponse = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_write_stream_ends_while_waiting_for_a_response" }
 TestCompatPublicRpcServer = { ported = "oxia_dataserver::standalone::tests::test_compat_public_rpc_server" }
 TestNewInternalRpcServerDefaultAuth = { ported = "oxia_dataserver::server::tests::security::test_server_start_does_not_authenticate_internal_requests_by_default" }
 TestNewInternalRpcServerBindError = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_startup_error" }
-TestPublicRpcServerWrite = { ported = "oxia_dataserver::public_rpc_server::tests::write_calls::test_public_rpc_server_write" }
-TestPublicRpcServerRead = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_read" }
-TestPublicRpcServerList = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_list" }
-TestPublicRpcServerRangeScan = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_range_scan" }
-TestPublicRpcServerListAndRangeScanEndInclusive = { ported = "oxia_dataserver::public_rpc_server::tests::reads::test_public_rpc_server_list_and_range_scan_end_inclusive" }
-TestPublicRpcServerGetNotifications = { ported = "oxia_dataserver::public_rpc_server::tests::notifications::test_public_rpc_server_get_notifications" }
-TestPublicRpcServerGetNotificationsLeaderClosed = { ported = "oxia_dataserver::public_rpc_server::tests::notifications::test_public_rpc_server_get_notifications_leader_closed" }
-TestPublicRpcServerGetSequenceUpdates = { ported = "oxia_dataserver::public_rpc_server::tests::notifications::test_public_rpc_server_get_sequence_updates" }
-TestPublicRpcServerGetSequenceUpdatesStreamDone = { ported = "oxia_dataserver::public_rpc_server::tests::notifications::test_public_rpc_server_get_sequence_updates_stream_done" }
+TestPublicRpcServerWrite = { ported = "oxia_dsdp::public_rpc_server::tests::write_calls::test_public_rpc_server_write" }
+TestPublicRpcServerRead = { ported = "oxia_dsdp::public_rpc_server::tests::reads::test_public_rpc_server_read" }
+TestPublicRpcServerList = { ported = "oxia_dsdp::public_rpc_server::tests::reads::test_public_rpc_server_list" }
+TestPublicRpcServerRangeScan = { ported = "oxia_dsdp::public_rpc_server::tests::reads::test_public_rpc_server_range_scan" }
+TestPublicRpcServerListAndRangeScanEndInclusive = { ported = "oxia_dsdp::public_rpc_server::tests::reads::test_public_rpc_server_list_and_range_scan_end_inclusive" }
+TestPublicRpcServerGetNotifications = { ported = "oxia_dsdp::public_rpc_server::tests::notifications::test_public_rpc_server_get_notifications" }
+TestPublicRpcServerGetNotificationsLeaderClosed = { ported = "oxia_dsdp::public_rpc_server::tests::notifications::test_public_rpc_server_get_notifications_leader_closed" }
+TestPublicRpcServerGetSequenceUpdates = { ported = "oxia_dsdp::public_rpc_server::tests::notifications::test_public_rpc_server_get_sequence_updates" }
+TestPublicRpcServerGetSequenceUpdatesStreamDone = { ported = "oxia_dsdp::public_rpc_server::tests::notifications::test_public_rpc_server_get_sequence_updates_stream_done" }
 TestPublicRpcServerGetSequenceUpdatesSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_public_rpc_server_get_sequence_updates_stream_done checks it, and the waiter is dropped with the handler." }
-TestPublicRpcServerGetSequenceUpdatesError = { ported = "oxia_dataserver::public_rpc_server::tests::notifications::test_public_rpc_server_get_sequence_updates_error" }
-TestPublicRpcServerCloseSessionError = { ported = "oxia_dataserver::public_rpc_server::tests::sessions::test_public_rpc_server_close_session_error" }
+TestPublicRpcServerGetSequenceUpdatesError = { ported = "oxia_dsdp::public_rpc_server::tests::notifications::test_public_rpc_server_get_sequence_updates_error" }
+TestPublicRpcServerCloseSessionError = { ported = "oxia_dsdp::public_rpc_server::tests::sessions::test_public_rpc_server_close_session_error" }
 TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_internal_push_shard_assignments_accepts_matching_instance_id" }
 TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::calls::test_internal_get_info_accepts_matching_instance_id" }
 TestInternalHandshakeBindsInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::handshake::test_internal_handshake_binds_instance_id" }
@@ -608,17 +608,17 @@ TestInternalHandshakeRejectsEmptyInstanceID = { ported = "oxia_dataserver::route
 TestInternalHandshakeAlreadyBound = { ported = "oxia_dataserver::router::no_shard::tests::handshake::test_internal_handshake_already_bound" }
 TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::handshake::test_internal_handshake_fails_to_bind_instance_id" }
 TestInternalPushShardAssignmentsError = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_internal_push_shard_assignments_error" }
-TestReadSplitHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_hash_range" }
-TestReadSplitParentHashRange = { ported = "oxia_dataserver::router::metadata::tests::test_read_split_parent_hash_range" }
+TestReadSplitHashRange = { ported = "oxia_stream::metadata::tests::test_read_split_hash_range" }
+TestReadSplitParentHashRange = { ported = "oxia_stream::metadata::tests::test_read_split_parent_hash_range" }
 TestInternalReplicateInvalidMetadata = { ported = "oxia_dataserver::router::router::tests::test_internal_replicate_invalid_metadata" }
 # TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
 TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_dataserver::router::router::tests::test_internal_send_snapshot_invalid_metadata" }
 # TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
-TestSetSplitHashRange = { ported = "oxia_dataserver::internal_rpc_server::tests::replication::test_set_split_hash_range" }
-TestReadHeader = { ported = "oxia_dataserver::router::metadata::tests::test_read_header" }
-TestReadHeaderInt64 = { ported = "oxia_dataserver::router::metadata::tests::test_read_header_int64" }
-TestReadTerm = { ported = "oxia_dataserver::router::metadata::tests::test_read_term" }
-TestReadHashRangeInvalidNumbers = { ported = "oxia_dataserver::router::metadata::tests::test_read_hash_range_invalid_numbers" }
+TestSetSplitHashRange = { ported = "oxia_dsdp::replication_rpc_server::replication_rpc_server::tests::test_set_split_hash_range" }
+TestReadHeader = { ported = "oxia_stream::metadata::tests::test_read_header" }
+TestReadHeaderInt64 = { ported = "oxia_stream::metadata::tests::test_read_header_int64" }
+TestReadTerm = { ported = "oxia_stream::metadata::tests::test_read_term" }
+TestReadHashRangeInvalidNumbers = { ported = "oxia_stream::metadata::tests::test_read_hash_range_invalid_numbers" }
 TestPublicHealthCheck = { ported = "oxia_dataserver::standalone::tests::test_public_health_check" }
 TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_dataserver::router::router::tests::test_validate_authority_rejects_wrong_authority" }
 TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_dataserver::router::router::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }
@@ -656,20 +656,20 @@ TestNewStandaloneFailsWhenMetricsPortIsInUse = { ported = "oxia_dataserver::stan
 TestNoOpReplicationRpcProvider = { not_applicable = "Go's standalone server gives its shards a replication provider whose calls panic. The Rust one gives them the provider of the data server, which a leader with a replication factor of one never calls: test_standalone_leads_every_shard_on_every_core leads every shard with it." }
 
 ["oxiad/dataserver/assignment"]
-TestUninitializedAssignmentDispatcher = { ported = "oxia_dataserver::assignment::tests::test_uninitialized_assignment_dispatcher" }
-TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_dataserver::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
+TestUninitializedAssignmentDispatcher = { ported = "oxia_dscp::assignment::tests::test_uninitialized_assignment_dispatcher" }
+TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_dscp::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
 TestShardAssignmentDispatcher_Initialized = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_reaches_every_core" }
-TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_dataserver::router::health::tests::test_shard_assignment_dispatcher_readiness_probe" }
+TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_dataserver::router::no_shard::tests::health::test_shard_assignment_dispatcher_readiness_probe" }
 TestShardAssignmentDispatcher_AddClient = { ported = "oxia_dataserver::router::no_shard::tests::get_shard_assignments::test_get_shard_assignments_sends_each_version" }
 TestShardAssignmentDispatcher_MultipleNamespaces = { ported = "oxia_dataserver::router::no_shard::tests::get_shard_assignments::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_reaches_every_core" }
 TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_reaches_every_core" }
 TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities = { ported = "oxia_dataserver::router::no_shard::tests::get_shard_assignments::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments = { ported = "oxia_dataserver::router::no_shard::tests::get_shard_assignments::test_get_shard_assignments_busy_client_gets_latest_assignments" }
-TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_dataserver::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
+TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_dscp::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
 TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { not_applicable = "Go's send to a client that is gone fails, and its error ends the stream, which leaves the clients. The Rust transport drops the call of such a client, so there is no error to return. test_client_updates_dropped_leaves_the_clients checks that the stream leaves the clients." }
 TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicable = "As for the first assignments, the Rust transport drops the call of a client that is gone, so there is no error to return, or to warn about. test_get_shard_assignments_client_gone has a client go away while the server sends it an update, and checks that the others get theirs." }
-TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dataserver::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
+TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dscp::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
 TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_dataserver::router::no_shard::tests::calls::test_calls_log" }
 TestValidateAuthorityAddress = { ported = "oxia_rpc::authority::tests::test_validate_authority_address" }
 TestStripAuthorityScheme = { ported = "oxia_rpc::authority::tests::test_strip_authority_scheme" }
@@ -682,392 +682,392 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
-TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_after_close" }
-TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_commit_offset_fails_when_closed" }
-TestShardsDirector_DeleteShardLeader = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_leader" }
-TestShardsDirector_GetOrCreateFollower = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower" }
-TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_invalid_namespace" }
-TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_leader_error" }
-TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_follower_error" }
-TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_not_hosted" }
-TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
-TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_checkpoint_fails_when_closed" }
-TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_with_database_fails_when_closed" }
-TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller" }
-TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_leader_follower_close_error" }
-TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { ported = "oxia_dataserver::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_leader_close_error" }
+TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_after_close" }
+TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_commit_offset_fails_when_closed" }
+TestShardsDirector_DeleteShardLeader = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_leader" }
+TestShardsDirector_GetOrCreateFollower = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower" }
+TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_invalid_namespace" }
+TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_leader_error" }
+TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_follower_error" }
+TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_not_hosted" }
+TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
+TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_checkpoint_fails_when_closed" }
+TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_with_database_fails_when_closed" }
+TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller" }
+TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_leader_follower_close_error" }
+TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_leader_close_error" }
 
 ["oxiad/dataserver/controller/follow"]
-TestAppendedEntries_Take = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_take" }
-TestAppendedEntries_ConsecutiveOnly = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_consecutive_only" }
-TestAppendedEntries_MaxEntries = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_max_entries" }
-TestAppendedEntries_MaxBytes = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_max_bytes" }
-TestAppendedEntries_Clear = { ported = "oxia_dataserver::controller::follow::appended_entries::tests::test_appended_entries_clear" }
-TestLogSynchronizer_DuplicateAckOnlySynced = { ported = "oxia_dataserver::controller::follow::log_synchronizer::tests::test_log_synchronizer_duplicate_ack_only_synced" }
-TestLogSynchronizer_RejectGapOnEmptyWal = { ported = "oxia_dataserver::controller::follow::log_synchronizer::tests::test_log_synchronizer_reject_gap_on_empty_wal" }
-TestLogSynchronizer_CommitOffsetAdvertisement = { ported = "oxia_dataserver::controller::follow::log_synchronizer::tests::test_log_synchronizer_commit_offset_advertisement" }
-TestLogSynchronizer_KeepsTheWalCrcOfTheEntries = { ported = "oxia_dataserver::controller::follow::log_synchronizer::tests::test_log_synchronizer_keeps_the_wal_crc_of_the_entries" }
-TestLogSynchronizerSyncEndsOnNilRequest = { ported = "oxia_dataserver::controller::follow::log_synchronizer::tests::test_log_synchronizer_sync_ends_on_nil_request" }
-TestLogSynchronizerSyncFailsWhenAckFails = { ported = "oxia_dataserver::controller::follow::log_synchronizer::tests::test_log_synchronizer_sync_fails_when_ack_fails" }
-TestLogSynchronizerSyncFailsWhenAppendFails = { ported = "oxia_dataserver::controller::follow::log_synchronizer::tests::test_log_synchronizer_sync_fails_when_append_fails" }
-TestLogSynchronizerLogsRequestsAtDebugLevel = { ported = "oxia_dataserver::controller::follow::log_synchronizer::tests::test_log_synchronizer_logs_requests_at_debug_level" }
-TestFollower_RestoreCommitOffset = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_restore_commit_offset" }
-TestFollower_NewTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_new_term" }
-TestFollower_TruncateAfterRestart = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_truncate_after_restart" }
-TestFollower_PersistentTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_persistent_term" }
-TestFollower_RejectTruncateInvalidTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_reject_truncate_invalid_term" }
-TestFollower_DuplicateEntryAckAfterReconnect = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_duplicate_entry_ack_after_reconnect" }
-TestFollower_DuplicateEntryAckConcurrentAppends = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_duplicate_entry_ack_concurrent_appends" }
-TestFollowerController_RejectEntriesWithDifferentTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_controller_reject_entries_with_different_term" }
-TestFollower_DisconnectLeader = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_disconnect_leader" }
-TestFollower_DupEntries = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_dup_entries" }
-TestFollowerControllerAppendEntriesReplacesStaleStream = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_controller_append_entries_replaces_stale_stream" }
-TestFollowerControllerAppendEntriesKeepsStreamOfCurrentTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_controller_append_entries_keeps_stream_of_current_term" }
-TestFollower_RejectGapOnEmptyWal = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_reject_gap_on_empty_wal" }
-TestFollower_CumulativeAcks = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_cumulative_acks" }
-TestFollowerControllerAppendEntriesRejectsNotMember = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_controller_append_entries_rejects_not_member" }
-TestFollowerController_DeleteShard = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_shard" }
-TestFollower_HandleSnapshot = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_handle_snapshot" }
-TestFollower_SnapshotRecoveryFromNotMember = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_snapshot_recovery_from_not_member" }
-TestFollower_NewTermAfterSnapshot = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_new_term_after_snapshot" }
-TestFollower_FailedSnapshotInstall = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_failed_snapshot_install" }
-TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_handle_snapshot_with_wrong_term" }
-TestFollower_HandleSnapshotWithFailingDatabaseClose = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
-TestFollower_SplitHashRangeFiltering = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::split::test_follower_split_hash_range_filtering" }
-TestFollower_SplitSnapshotFilterSurvivesCrash = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::split::test_follower_split_snapshot_filter_survives_crash" }
-TestFollower_SplitReplayAfterCrashKeepsFilter = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::split::test_follower_split_replay_after_crash_keeps_filter" }
-TestFollower_SplitHashRangeEndsAtNewTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::split::test_follower_split_hash_range_ends_at_new_term" }
-TestFollower_SplitDeferredFilter = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::split::test_follower_split_deferred_filter" }
-TestFollower_SplitDeferredFilterNotifications = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::split::test_follower_split_deferred_filter_notifications" }
-TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_shard_wrong_term" }
-TestFollowerController_Closed = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_closed" }
-TestFollower_GetStatus = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_get_status" }
-TestFollower = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower" }
-TestReadingUpToCommitOffset = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_reading_up_to_commit_offset" }
-TestFollower_AdvanceCommitOffsetToHead = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_advance_commit_offset_to_head" }
-TestFollower_DuplicateNewTermInFollowerState = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_duplicate_new_term_in_follower_state" }
-TestFollower_CommitOffsetLastEntry = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_commit_offset_last_entry" }
-TestFollower_RejectedWrite = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_rejected_write" }
-TestFollower_CrashAfterWalTrim = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim" }
-TestFollower_InstallSnapshotWhileApplyingEntries = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::holds::test_follower_install_snapshot_while_applying_entries" }
-TestFollower_InstallSnapshotBelowAppliedEntries = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::holds::test_follower_install_snapshot_below_applied_entries" }
-TestFollower_AppliesReceivedEntriesWithoutReadingWal = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_applies_received_entries_without_reading_wal" }
-TestFollower_ReadsEachCommittedEntryOnce = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_reads_each_committed_entry_once" }
-TestFollower_ReadsEntriesPastAppendedBoundFromWal = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_reads_entries_past_appended_bound_from_wal" }
-TestFollower_AppliesEntriesOnceSynced = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_applies_entries_once_synced" }
-TestFollower_AppliesEntriesReplacedAfterTruncate = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_applies_entries_replaced_after_truncate" }
-TestFollower_NewTermWaitsForPendingSyncs = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_new_term_waits_for_pending_syncs" }
-TestFollowerControllerStateApplierRetriesWalReadFailures = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_controller_state_applier_retries_when_the_log_fails_to_read" }
-TestFollowerControllerProcessCommittedEntriesLoopStopsAfterMaxInclusive = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_controller_process_committed_entries_loop_stops_after_max_inclusive" }
-TestFollowerStateApplierRetriesFailedApply = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_controller_state_applier_retries_when_the_log_fails_to_read" }
-TestFollowerControllerNewTermWakesTheStateApplier = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_controller_new_term_wakes_the_state_applier" }
+TestAppendedEntries_Take = { ported = "oxia_dsdp::controller::follow::appended_entries::tests::test_appended_entries_take" }
+TestAppendedEntries_ConsecutiveOnly = { ported = "oxia_dsdp::controller::follow::appended_entries::tests::test_appended_entries_consecutive_only" }
+TestAppendedEntries_MaxEntries = { ported = "oxia_dsdp::controller::follow::appended_entries::tests::test_appended_entries_max_entries" }
+TestAppendedEntries_MaxBytes = { ported = "oxia_dsdp::controller::follow::appended_entries::tests::test_appended_entries_max_bytes" }
+TestAppendedEntries_Clear = { ported = "oxia_dsdp::controller::follow::appended_entries::tests::test_appended_entries_clear" }
+TestLogSynchronizer_DuplicateAckOnlySynced = { ported = "oxia_dsdp::controller::follow::log_synchronizer::tests::test_log_synchronizer_duplicate_ack_only_synced" }
+TestLogSynchronizer_RejectGapOnEmptyWal = { ported = "oxia_dsdp::controller::follow::log_synchronizer::tests::test_log_synchronizer_reject_gap_on_empty_wal" }
+TestLogSynchronizer_CommitOffsetAdvertisement = { ported = "oxia_dsdp::controller::follow::log_synchronizer::tests::test_log_synchronizer_commit_offset_advertisement" }
+TestLogSynchronizer_KeepsTheWalCrcOfTheEntries = { ported = "oxia_dsdp::controller::follow::log_synchronizer::tests::test_log_synchronizer_keeps_the_wal_crc_of_the_entries" }
+TestLogSynchronizerSyncEndsOnNilRequest = { ported = "oxia_dsdp::controller::follow::log_synchronizer::tests::test_log_synchronizer_sync_ends_on_nil_request" }
+TestLogSynchronizerSyncFailsWhenAckFails = { ported = "oxia_dsdp::controller::follow::log_synchronizer::tests::test_log_synchronizer_sync_fails_when_ack_fails" }
+TestLogSynchronizerSyncFailsWhenAppendFails = { ported = "oxia_dsdp::controller::follow::log_synchronizer::tests::test_log_synchronizer_sync_fails_when_append_fails" }
+TestLogSynchronizerLogsRequestsAtDebugLevel = { ported = "oxia_dsdp::controller::follow::log_synchronizer::tests::test_log_synchronizer_logs_requests_at_debug_level" }
+TestFollower_RestoreCommitOffset = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_restore_commit_offset" }
+TestFollower_NewTerm = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_new_term" }
+TestFollower_TruncateAfterRestart = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_truncate_after_restart" }
+TestFollower_PersistentTerm = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_persistent_term" }
+TestFollower_RejectTruncateInvalidTerm = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_reject_truncate_invalid_term" }
+TestFollower_DuplicateEntryAckAfterReconnect = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_duplicate_entry_ack_after_reconnect" }
+TestFollower_DuplicateEntryAckConcurrentAppends = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_duplicate_entry_ack_concurrent_appends" }
+TestFollowerController_RejectEntriesWithDifferentTerm = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_controller_reject_entries_with_different_term" }
+TestFollower_DisconnectLeader = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_disconnect_leader" }
+TestFollower_DupEntries = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_dup_entries" }
+TestFollowerControllerAppendEntriesReplacesStaleStream = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_controller_append_entries_replaces_stale_stream" }
+TestFollowerControllerAppendEntriesKeepsStreamOfCurrentTerm = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_controller_append_entries_keeps_stream_of_current_term" }
+TestFollower_RejectGapOnEmptyWal = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_reject_gap_on_empty_wal" }
+TestFollower_CumulativeAcks = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_cumulative_acks" }
+TestFollowerControllerAppendEntriesRejectsNotMember = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_controller_append_entries_rejects_not_member" }
+TestFollowerController_DeleteShard = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_shard" }
+TestFollower_HandleSnapshot = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_handle_snapshot" }
+TestFollower_SnapshotRecoveryFromNotMember = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_snapshot_recovery_from_not_member" }
+TestFollower_NewTermAfterSnapshot = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_new_term_after_snapshot" }
+TestFollower_FailedSnapshotInstall = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_failed_snapshot_install" }
+TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_handle_snapshot_with_wrong_term" }
+TestFollower_HandleSnapshotWithFailingDatabaseClose = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
+TestFollower_SplitHashRangeFiltering = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::split::test_follower_split_hash_range_filtering" }
+TestFollower_SplitSnapshotFilterSurvivesCrash = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::split::test_follower_split_snapshot_filter_survives_crash" }
+TestFollower_SplitReplayAfterCrashKeepsFilter = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::split::test_follower_split_replay_after_crash_keeps_filter" }
+TestFollower_SplitHashRangeEndsAtNewTerm = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::split::test_follower_split_hash_range_ends_at_new_term" }
+TestFollower_SplitDeferredFilter = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::split::test_follower_split_deferred_filter" }
+TestFollower_SplitDeferredFilterNotifications = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::split::test_follower_split_deferred_filter_notifications" }
+TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_shard_wrong_term" }
+TestFollowerController_Closed = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_closed" }
+TestFollower_GetStatus = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_get_status" }
+TestFollower = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower" }
+TestReadingUpToCommitOffset = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_reading_up_to_commit_offset" }
+TestFollower_AdvanceCommitOffsetToHead = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_advance_commit_offset_to_head" }
+TestFollower_DuplicateNewTermInFollowerState = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_duplicate_new_term_in_follower_state" }
+TestFollower_CommitOffsetLastEntry = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_commit_offset_last_entry" }
+TestFollower_RejectedWrite = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_rejected_write" }
+TestFollower_CrashAfterWalTrim = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_crash_after_wal_trim" }
+TestFollower_InstallSnapshotWhileApplyingEntries = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::holds::test_follower_install_snapshot_while_applying_entries" }
+TestFollower_InstallSnapshotBelowAppliedEntries = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::holds::test_follower_install_snapshot_below_applied_entries" }
+TestFollower_AppliesReceivedEntriesWithoutReadingWal = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_applies_received_entries_without_reading_wal" }
+TestFollower_ReadsEachCommittedEntryOnce = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_reads_each_committed_entry_once" }
+TestFollower_ReadsEntriesPastAppendedBoundFromWal = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_reads_entries_past_appended_bound_from_wal" }
+TestFollower_AppliesEntriesOnceSynced = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_applies_entries_once_synced" }
+TestFollower_AppliesEntriesReplacedAfterTruncate = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_applies_entries_replaced_after_truncate" }
+TestFollower_NewTermWaitsForPendingSyncs = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_new_term_waits_for_pending_syncs" }
+TestFollowerControllerStateApplierRetriesWalReadFailures = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_controller_state_applier_retries_when_the_log_fails_to_read" }
+TestFollowerControllerProcessCommittedEntriesLoopStopsAfterMaxInclusive = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_controller_process_committed_entries_loop_stops_after_max_inclusive" }
+TestFollowerStateApplierRetriesFailedApply = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_controller_state_applier_retries_when_the_log_fails_to_read" }
+TestFollowerControllerNewTermWakesTheStateApplier = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_controller_new_term_wakes_the_state_applier" }
 TestFollowerControllerStateApplierIgnoresReaderCloseError = { not_applicable = "The close of a reader of the Rust log can't fail: Wal's Reader::close returns nothing." }
-TestFollowerControllerStateApplierRetriesEntriesFailingToApply = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_controller_state_applier_retries_entries_failing_to_apply" }
-TestFollowerControllerProcessCommittedEntriesLoopStopsAtWalEnd = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_controller_process_committed_entries_loop_stops_at_wal_end" }
-TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::apply::test_follower_controller_state_applier_logs_at_debug_level" }
-TestFollower_NewTermRejectsUnsupportedFeature = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_new_term_rejects_unsupported_feature" }
-TestFollower_InvalidNamespaceDoesNotEscapeDataDir = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_invalid_namespace_does_not_escape_data_dir" }
-TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_closes_database_on_wal_failure" }
-TestFollowerControllerCheckpointReadsTheDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_checkpoint_reads_the_database" }
-TestFollowerControllerCheckpointReturnsSnapshotError = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_checkpoint_returns_snapshot_error" }
-TestFollowerControllerNewFollowerControllerAppliesNewTermOptions = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_new_follower_controller_applies_new_term_options" }
-TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting" }
-TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_new_follower_controller_fails_when_database_open_fails" }
-TestFollowerControllerNewFollowerControllerFailsOnCorruptState = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_new_follower_controller_fails_on_corrupt_state" }
-TestFollowerControllerCloseReportsWalCloseError = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_close_reports_wal_close_error" }
-TestFollowerControllerFlushDatabaseFailsWhileBusy = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_flush_database_fails_while_busy" }
-TestFollowerControllerRejectsRequestsOnceClosed = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_rejects_requests_once_closed" }
-TestFollowerControllerRejectsRequestsClosedWhileWaitingForTheLock = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock" }
-TestFollowerControllerNewTermFailsWhenTermUpdateFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
-TestFollowerControllerNewTermFailsWhenWalSyncFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
-TestFollowerControllerNewTermFailsWhenHeadEntryReadFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
-TestFollowerControllerNewTermRejectsTermFencedWhileWaitingForTheLock = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_lock" }
-TestFollowerControllerNewTermConvertsDatabaseToTermKeySorting = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_converts_database_to_term_key_sorting" }
-TestFollowerControllerNewTermConvertsDatabaseWithRecords = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_converts_database_with_records" }
-TestFollowerControllerNewTermRecoversFromFailedConversion = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_recovers_from_failed_conversion" }
-TestFollowerControllerNewTermFailsToRecoverDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_fails_to_recover_database" }
-TestFollowerControllerTruncateFailsWhenWalTruncateFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_truncate_fails_when_wal_truncate_fails" }
-TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_truncate_refuses_below_the_commit_offset" }
-TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::replication::test_follower_controller_rejects_truncate_and_snapshot_while_replicating" }
-TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_reports_the_advertised_commit_offset_while_reads_fail" }
-TestFollowerControllerInstallSnapshotEndsOnEmptyStream = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_ends_on_empty_stream" }
-TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_fails_when_first_chunk_fails" }
-TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
-TestFollowerControllerInstallSnapshotFailsToRecoverDatabase = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_fails_to_recover_database" }
-TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::split::test_follower_controller_install_snapshot_fails_when_split_filter_fails" }
-TestFollowerControllerInstallSnapshotFailsWhenResponseFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::holds::test_follower_controller_install_snapshot_fails_when_the_leader_is_gone" }
-TestFollowerControllerDeleteFailsWhenCloseFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_fails_when_close_fails" }
-TestFollowerControllerDeleteFailsWhenWalDeleteFails = { ported = "oxia_dataserver::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_and_close_fail_when_the_files_fail" }
+TestFollowerControllerStateApplierRetriesEntriesFailingToApply = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_controller_state_applier_retries_entries_failing_to_apply" }
+TestFollowerControllerProcessCommittedEntriesLoopStopsAtWalEnd = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_controller_process_committed_entries_loop_stops_at_wal_end" }
+TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::apply::test_follower_controller_state_applier_logs_at_debug_level" }
+TestFollower_NewTermRejectsUnsupportedFeature = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_new_term_rejects_unsupported_feature" }
+TestFollower_InvalidNamespaceDoesNotEscapeDataDir = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_invalid_namespace_does_not_escape_data_dir" }
+TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_closes_database_on_wal_failure" }
+TestFollowerControllerCheckpointReadsTheDatabase = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_checkpoint_reads_the_database" }
+TestFollowerControllerCheckpointReturnsSnapshotError = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_checkpoint_returns_snapshot_error" }
+TestFollowerControllerNewFollowerControllerAppliesNewTermOptions = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_new_follower_controller_applies_new_term_options" }
+TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting" }
+TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_new_follower_controller_fails_when_database_open_fails" }
+TestFollowerControllerNewFollowerControllerFailsOnCorruptState = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_new_follower_controller_fails_on_corrupt_state" }
+TestFollowerControllerCloseReportsWalCloseError = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_close_reports_wal_close_error" }
+TestFollowerControllerFlushDatabaseFailsWhileBusy = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_flush_database_fails_while_busy" }
+TestFollowerControllerRejectsRequestsOnceClosed = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_rejects_requests_once_closed" }
+TestFollowerControllerRejectsRequestsClosedWhileWaitingForTheLock = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock" }
+TestFollowerControllerNewTermFailsWhenTermUpdateFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
+TestFollowerControllerNewTermFailsWhenWalSyncFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
+TestFollowerControllerNewTermFailsWhenHeadEntryReadFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
+TestFollowerControllerNewTermRejectsTermFencedWhileWaitingForTheLock = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_lock" }
+TestFollowerControllerNewTermConvertsDatabaseToTermKeySorting = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_converts_database_to_term_key_sorting" }
+TestFollowerControllerNewTermConvertsDatabaseWithRecords = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_converts_database_with_records" }
+TestFollowerControllerNewTermRecoversFromFailedConversion = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_recovers_from_failed_conversion" }
+TestFollowerControllerNewTermFailsToRecoverDatabase = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_fails_to_recover_database" }
+TestFollowerControllerTruncateFailsWhenWalTruncateFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_truncate_fails_when_wal_truncate_fails" }
+TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_truncate_refuses_below_the_commit_offset" }
+TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::replication::test_follower_controller_rejects_truncate_and_snapshot_while_replicating" }
+TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::term::test_follower_controller_new_term_reports_the_advertised_commit_offset_while_reads_fail" }
+TestFollowerControllerInstallSnapshotEndsOnEmptyStream = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_ends_on_empty_stream" }
+TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_fails_when_first_chunk_fails" }
+TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
+TestFollowerControllerInstallSnapshotFailsToRecoverDatabase = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::snapshot::test_follower_controller_install_snapshot_fails_to_recover_database" }
+TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::split::test_follower_controller_install_snapshot_fails_when_split_filter_fails" }
+TestFollowerControllerInstallSnapshotFailsWhenResponseFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::holds::test_follower_controller_install_snapshot_fails_when_the_leader_is_gone" }
+TestFollowerControllerDeleteFailsWhenCloseFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_fails_when_close_fails" }
+TestFollowerControllerDeleteFailsWhenWalDeleteFails = { ported = "oxia_dsdp::controller::follow::follower_controller::tests::lifecycle::test_follower_controller_delete_and_close_fail_when_the_files_fail" }
 
 ["oxiad/dataserver/controller/lead"]
-TestFollowerCursor = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_follower_cursor" }
-TestFollowerCursor_StreamToFollowerRightBeforeWalStart = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_stream_to_follower_right_before_wal_start" }
-TestFollowerCursor_StreamToEmptyFollowerWhenWalComplete = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_stream_to_empty_follower_when_wal_complete" }
-TestFollowerCursorAdvertisesCommitOffsetAtHeadWhenTheTermPinsIt = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it" }
-TestNewFollowerCursorFailsWithoutRoomInTheTracker = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_new_follower_cursor_fails_without_room_in_the_tracker" }
-TestFollowerCursorRestartsWhenTheFollowerIsNotAMember = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_restarts_when_the_follower_is_not_a_member" }
-TestFollowerCursorRetriesTheEntriesWhenTheyCantBeStreamed = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_retries_the_entries_when_they_cant_be_streamed" }
-TestFollowerCursorRetriesWhenTheCommitAdvertisementFails = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::commit_offset::test_follower_cursor_retries_when_the_commit_advertisement_fails" }
-TestFollowerCursorKeepsStreamingWhenTheAcksEnd = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_keeps_streaming_when_the_acks_end" }
-TestFollowerCursorLogsTheEntriesAtDebugLevel = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_logs_the_entries_at_debug_level" }
-TestFollowerCursor_SendSnapshot = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::snapshots::test_follower_cursor_send_snapshot" }
-TestFollowerCursor_CloseWaitsForInFlightSnapshot = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::snapshots::test_follower_cursor_close_waits_for_in_flight_snapshot" }
-TestFollowerCursorSendsSnapshotToAFollowerBehindTheWal = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::snapshots::test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal" }
-TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::snapshots::test_follower_cursor_retries_the_snapshot_when_it_cant_be_read" }
-TestFollowerCursor_SplitMetadata = { ported = "oxia_dataserver::controller::lead::follower_cursor::follower_cursor::tests::test_follower_cursor_split_metadata" }
-TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_observer_follower_cursor_advertises_commit_offset_at_head" }
-TestObserverFollowerCursor_SeedsChildWithAnEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::streaming::test_observer_follower_cursor_seeds_child_with_an_entry" }
-TestFollowerCursorHoldsBackTheCommitAdvertisement = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::hold_back::test_follower_cursor_holds_back_the_commit_advertisement" }
-TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry = { ported = "oxia_dataserver::controller::lead::follower_cursor::tests::hold_back::test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry" }
-TestBitSet = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set" }
-TestBitSetPanic = { ported = "oxia_dataserver::controller::lead::bitset::tests::test_bit_set_panic" }
-TestQuorumAckTrackerNoFollower = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_no_follower" }
-TestQuorumAckTrackerRF2 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf2" }
-TestQuorumAckTrackerAckBeyondHead = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_ack_beyond_head" }
-TestQuorumAckTrackerRF3 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf3" }
-TestQuorumAckTrackerRF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf5" }
-TestQuorumAckTrackerMaxCursors = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_max_cursors" }
-TestQuorumAckTracker_WaitForHeadOffset = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_head_offset" }
-TestQuorumAckTracker_WaitForCommitOffset = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_commit_offset" }
-TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_adding_cursors_rf3" }
-TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_adding_cursors_rf5" }
-TestNoOpCursorAcker_DoesNotAffectQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_no_op_cursor_acker_does_not_affect_quorum" }
-TestQuorumAckTracker_ClearPending = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_clear_pending" }
-TestQuorumAckTracker_CallbacksOffTheAckPath = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_callbacks_off_the_ack_path" }
-TestQuorumAckTracker_OutOfOrderWait = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_out_of_order_wait" }
-TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::holds::test_quorum_ack_tracker_close_waits_for_in_flight_callback" }
-TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_cumulative_ack" }
-TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_cumulative_ack_quorum" }
-TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_head_offset_or_commit_advance" }
-TestCursorAckerAckAfterTrackerClose = { ported = "oxia_dataserver::controller::lead::quorum_ack_tracker::tests::waits::test_cursor_acker_ack_after_tracker_close" }
+TestFollowerCursor = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_follower_cursor" }
+TestFollowerCursor_StreamToFollowerRightBeforeWalStart = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_stream_to_follower_right_before_wal_start" }
+TestFollowerCursor_StreamToEmptyFollowerWhenWalComplete = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_stream_to_empty_follower_when_wal_complete" }
+TestFollowerCursorAdvertisesCommitOffsetAtHeadWhenTheTermPinsIt = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it" }
+TestNewFollowerCursorFailsWithoutRoomInTheTracker = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_new_follower_cursor_fails_without_room_in_the_tracker" }
+TestFollowerCursorRestartsWhenTheFollowerIsNotAMember = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_restarts_when_the_follower_is_not_a_member" }
+TestFollowerCursorRetriesTheEntriesWhenTheyCantBeStreamed = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_retries_the_entries_when_they_cant_be_streamed" }
+TestFollowerCursorRetriesWhenTheCommitAdvertisementFails = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::commit_offset::test_follower_cursor_retries_when_the_commit_advertisement_fails" }
+TestFollowerCursorKeepsStreamingWhenTheAcksEnd = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_keeps_streaming_when_the_acks_end" }
+TestFollowerCursorLogsTheEntriesAtDebugLevel = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_follower_cursor_logs_the_entries_at_debug_level" }
+TestFollowerCursor_SendSnapshot = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::snapshots::test_follower_cursor_send_snapshot" }
+TestFollowerCursor_CloseWaitsForInFlightSnapshot = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::snapshots::test_follower_cursor_close_waits_for_in_flight_snapshot" }
+TestFollowerCursorSendsSnapshotToAFollowerBehindTheWal = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::snapshots::test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal" }
+TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::snapshots::test_follower_cursor_retries_the_snapshot_when_it_cant_be_read" }
+TestFollowerCursor_SplitMetadata = { ported = "oxia_dsdp::controller::lead::follower_cursor::follower_cursor::tests::test_follower_cursor_split_metadata" }
+TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_observer_follower_cursor_advertises_commit_offset_at_head" }
+TestObserverFollowerCursor_SeedsChildWithAnEntry = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::streaming::test_observer_follower_cursor_seeds_child_with_an_entry" }
+TestFollowerCursorHoldsBackTheCommitAdvertisement = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::hold_back::test_follower_cursor_holds_back_the_commit_advertisement" }
+TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry = { ported = "oxia_dsdp::controller::lead::follower_cursor::tests::hold_back::test_follower_cursor_sends_the_held_back_commit_offset_with_a_new_entry" }
+TestBitSet = { ported = "oxia_dsdp::controller::lead::bitset::tests::test_bit_set" }
+TestBitSetPanic = { ported = "oxia_dsdp::controller::lead::bitset::tests::test_bit_set_panic" }
+TestQuorumAckTrackerNoFollower = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_no_follower" }
+TestQuorumAckTrackerRF2 = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf2" }
+TestQuorumAckTrackerAckBeyondHead = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_ack_beyond_head" }
+TestQuorumAckTrackerRF3 = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf3" }
+TestQuorumAckTrackerRF5 = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_rf5" }
+TestQuorumAckTrackerMaxCursors = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_max_cursors" }
+TestQuorumAckTracker_WaitForHeadOffset = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_head_offset" }
+TestQuorumAckTracker_WaitForCommitOffset = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_commit_offset" }
+TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_adding_cursors_rf3" }
+TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_adding_cursors_rf5" }
+TestNoOpCursorAcker_DoesNotAffectQuorum = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_no_op_cursor_acker_does_not_affect_quorum" }
+TestQuorumAckTracker_ClearPending = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_clear_pending" }
+TestQuorumAckTracker_CallbacksOffTheAckPath = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_callbacks_off_the_ack_path" }
+TestQuorumAckTracker_OutOfOrderWait = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_out_of_order_wait" }
+TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::holds::test_quorum_ack_tracker_close_waits_for_in_flight_callback" }
+TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_cumulative_ack" }
+TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::acks::test_quorum_ack_tracker_cumulative_ack_quorum" }
+TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::waits::test_quorum_ack_tracker_wait_for_head_offset_or_commit_advance" }
+TestCursorAckerAckAfterTrackerClose = { ported = "oxia_dsdp::controller::lead::quorum_ack_tracker::tests::waits::test_cursor_acker_ack_after_tracker_close" }
 TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "Go's wait ends when its context is canceled. A wait of a ProgressWaiter has no context: its caller cancels it by dropping its future, which leaves the waiter as it was. test_progress_waiter_wait_dropped_while_pending checks that the next wait of the waiter ends once the entry is committed." }
-TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_delete_shadow_keys_read_failure" }
-TestSecondaryIndexGetReadFailure = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
-TestSecondaryIndexNameValidation = { ported = "oxia_dataserver::controller::lead::secondary_indexes::write::tests::test_secondary_index_name_validation" }
-TestSecondaryIndices_List = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_list" }
-TestSecondaryIndices_RangeScan = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_range_scan" }
-TestSecondaryIndexRangeScanWithoutValues = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_range_scan_without_values" }
-TestSecondaryIndexRangeScanReturnsRecordsAsOfStart = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_range_scan_returns_records_as_of_start" }
-TestSecondaryIndexRangeScanSkipsLeakedEntries = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_range_scan_skips_leaked_entries" }
-TestSecondaryIndices_MultipleKeysForSameIdx = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_multiple_keys_for_same_idx" }
-TestSecondaryIndices_GetBoundedToRequestedIndex = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_bounded_to_requested_index" }
-TestSecondaryIndices_GetFollowsKeySorting = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_follows_key_sorting" }
-TestSecondaryIndexGetReturnsRecordAsOfEntry = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_returns_record_as_of_entry" }
-TestSecondaryIndexGetSkipsEntriesOfLongerSecondaryKeys = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_index_get_skips_entries_of_longer_secondary_keys" }
-TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys" }
-TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends" }
-TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul" }
-TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension" }
-TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child" }
-TestSecondaryIndices_ListFollowsKeySorting = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_list_follows_key_sorting" }
-TestSecondaryIndexListAndRangeScanEndInclusive = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_list_and_range_scan_end_inclusive" }
-TestSecondaryIndexListEndInclusiveSeeksToEndKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::list::tests::test_secondary_index_list_end_inclusive_seeks_to_end_key" }
-TestSecondaryIndices_SecondaryKeyWithSeparator = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_secondary_key_with_separator" }
-TestSecondaryIndices_SessionEnd = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_session_end" }
-TestSecondaryIndices_OverwriteSkipsUnchangedEntries = { ported = "oxia_dataserver::controller::lead::secondary_indexes::write::tests::test_secondary_indices_overwrite_skips_unchanged_entries" }
-TestDoSecondaryGet_UnsupportedComparisonType = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_unsupported_comparison_type" }
+TestSessionDeleteShadowKeysReadFailure = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_session_delete_shadow_keys_read_failure" }
+TestSecondaryIndexGetReadFailure = { ported = "oxia_dsdp::controller::lead::secondary_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
+TestSecondaryIndexNameValidation = { ported = "oxia_dsdp::controller::lead::secondary_indexes::write::tests::test_secondary_index_name_validation" }
+TestSecondaryIndices_List = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_list" }
+TestSecondaryIndices_RangeScan = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_range_scan" }
+TestSecondaryIndexRangeScanWithoutValues = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_range_scan_without_values" }
+TestSecondaryIndexRangeScanReturnsRecordsAsOfStart = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_range_scan_returns_records_as_of_start" }
+TestSecondaryIndexRangeScanSkipsLeakedEntries = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_range_scan_skips_leaked_entries" }
+TestSecondaryIndices_MultipleKeysForSameIdx = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_multiple_keys_for_same_idx" }
+TestSecondaryIndices_GetBoundedToRequestedIndex = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_bounded_to_requested_index" }
+TestSecondaryIndices_GetFollowsKeySorting = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_follows_key_sorting" }
+TestSecondaryIndexGetReturnsRecordAsOfEntry = { ported = "oxia_dsdp::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_returns_record_as_of_entry" }
+TestSecondaryIndexGetSkipsEntriesOfLongerSecondaryKeys = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_index_get_skips_entries_of_longer_secondary_keys" }
+TestSecondaryIndexGetSeeksPastTheEntriesOfLongerSecondaryKeys = { ported = "oxia_dsdp::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys" }
+TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtends = { ported = "oxia_dsdp::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends" }
+TestSecondaryIndexGetFindsKeysThatTheRequestedKeyExtendsWithNul = { ported = "oxia_dsdp::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul" }
+TestSecondaryIndexCeilingPrefersTheExactKeyOverItsNulExtension = { ported = "oxia_dsdp::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension" }
+TestSecondaryIndexGetChecksTheKeysThatTheRequestedKeyExtendsOnSplitChild = { ported = "oxia_dsdp::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child" }
+TestSecondaryIndices_ListFollowsKeySorting = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_list_follows_key_sorting" }
+TestSecondaryIndexListAndRangeScanEndInclusive = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_index_list_and_range_scan_end_inclusive" }
+TestSecondaryIndexListEndInclusiveSeeksToEndKey = { ported = "oxia_dsdp::controller::lead::secondary_indexes::list::tests::test_secondary_index_list_end_inclusive_seeks_to_end_key" }
+TestSecondaryIndices_SecondaryKeyWithSeparator = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_secondary_key_with_separator" }
+TestSecondaryIndices_SessionEnd = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_indexes::test_secondary_indices_session_end" }
+TestSecondaryIndices_OverwriteSkipsUnchangedEntries = { ported = "oxia_dsdp::controller::lead::secondary_indexes::write::tests::test_secondary_indices_overwrite_skips_unchanged_entries" }
+TestDoSecondaryGet_UnsupportedComparisonType = { ported = "oxia_dsdp::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_unsupported_comparison_type" }
 TestSecondaryIndexesUpdateCallbackOnPutFailsWhenBatchFails = { not_applicable = "Go's mock batch fails the deletions and the writes of the entries of the indexes: roble's batch fails a write only past the 4 GiB of a memtable, as for TestPebbleBatchPutFailsWhenSetFails of the kvstore. The callback reads nothing from the store for the indexes." }
 TestWrapperUpdateCallbackValidatePutStopsAtSessionRejection = { not_applicable = "Go's session callback validates nothing: its ValidatePut returns OK, which the test replaces to reach the wrapper's check of the status. The Rust callback validates the names of the indexes only, as test_secondary_index_name_validation checks." }
-TestWrapperUpdateCallbackGolden = { ported = "oxia_dataserver::controller::lead::secondary_indexes::write::tests::test_wrapper_update_callback_golden" }
-TestWrapperUpdateCallbackGoldenChangesWithEachFeature = { ported = "oxia_dataserver::controller::lead::secondary_indexes::write::tests::test_wrapper_update_callback_golden_changes_with_each_feature" }
+TestWrapperUpdateCallbackGolden = { ported = "oxia_dsdp::controller::lead::secondary_indexes::write::tests::test_wrapper_update_callback_golden" }
+TestWrapperUpdateCallbackGoldenChangesWithEachFeature = { ported = "oxia_dsdp::controller::lead::secondary_indexes::write::tests::test_wrapper_update_callback_golden_changes_with_each_feature" }
 TestSecondaryIndexListIteratorPanicsOnUnsupportedCalls = { not_applicable = "Go's iterator of a list refuses the Prev, SeekGE and SeekLT of the interface of its iterators, which the Rust one doesn't have, and its Key panics on a key that is not one of an entry: the Rust list reads the keys of an entry as it moves onto it, and fails the move with InvalidIndexEntryKey, as test_secondary_index_list_fails_on_malformed_entry checks." }
-TestSecondaryIndexRangeScanIteratorKeyIsPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::range_scan::tests::test_secondary_index_range_scan_iterator_key_is_primary_key" }
+TestSecondaryIndexRangeScanIteratorKeyIsPrimaryKey = { ported = "oxia_dsdp::controller::lead::secondary_indexes::range_scan::tests::test_secondary_index_range_scan_iterator_key_is_primary_key" }
 TestSecondaryIndexQueriesFailWhenIteratorCreationFails = { not_applicable = "Go's hook fails the making of the iterator of the list, the range scan and the get through an index: making a prefix iterator reads nothing here, as for TestDBKeyPrefixIteratorFailsWhenScanFails. test_secondary_index_reads_fail_on_read_error checks that the three fail as their reads do." }
-TestSecondaryIndexRangeScanFailsWhenRecordReadFails = { ported = "oxia_dataserver::controller::lead::secondary_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
-TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_fails_on_malformed_primary_key" }
-TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_dataserver::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_skips_entries_without_primary_key" }
-TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_higher_skips_shared_secondary_key" }
-TestSecondaryIndexGetHigherReturnsLongerKeyWithSeparator = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_index_get_higher_returns_longer_key_with_separator" }
+TestSecondaryIndexRangeScanFailsWhenRecordReadFails = { ported = "oxia_dsdp::controller::lead::secondary_indexes::tests::reads::test_secondary_index_reads_fail_on_read_error" }
+TestSecondaryIndexGetFailsOnMalformedPrimaryKey = { ported = "oxia_dsdp::controller::lead::secondary_indexes::get::tests::test_secondary_index_get_fails_on_malformed_primary_key" }
+TestSecondaryIndexGetSkipsEntriesWithoutPrimaryKey = { ported = "oxia_dsdp::controller::lead::secondary_indexes::find_entry::tests::test_secondary_index_get_skips_entries_without_primary_key" }
+TestSecondaryIndices_GetHigherSkipsSharedSecondaryKey = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_indices_get_higher_skips_shared_secondary_key" }
+TestSecondaryIndexGetHigherReturnsLongerKeyWithSeparator = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::secondary_index_get::test_secondary_index_get_higher_returns_longer_key_with_separator" }
 TestSessionKey = { ported = "oxia_db::session_keys::tests::test_session_key" }
-TestSessionUpdateOperationCallback_OnPut = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_put" }
-TestSessionUpdateOperationCallbackOnPutShadowOfSameSession = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_put_shadow_of_same_session" }
-TestSessionUpdateOperationCallback_OnDeleteWithEntry = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry" }
+TestSessionUpdateOperationCallback_OnPut = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_put" }
+TestSessionUpdateOperationCallbackOnPutShadowOfSameSession = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_put_shadow_of_same_session" }
+TestSessionUpdateOperationCallback_OnDeleteWithEntry = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry" }
 TestSessionUpdateOperationCallbackOnPutFailsWhenBatchFails = { not_applicable = "Go's mock batch fails the release of the read of the session, and the deletions of the shadow keys: a get of roble's batch has nothing to release, and the batch fails a deletion only past the 4 GiB of a memtable. A read of the session that fails fails the put, as test_session_update_operation_callback_on_put_fails_when_read_fails checks." }
-TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
-TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
+TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsWhenBatchFails = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_when_batch_fails" }
+TestSessionUpdateOperationCallbackOnDeleteWithEntryFailsOnMalformedShadowKey = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_delete_with_entry_fails_on_malformed_shadow_key" }
 TestShadowKeysRange = { ported = "oxia_db::session_keys::tests::test_shadow_keys_range" }
-TestSessionManager = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_through_the_leader" }
+TestSessionManager = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_through_the_leader" }
 TestSessionManagerCreateSessionFailsWhenRegistrationIsRejected = { not_applicable = "Go replaces the callback of the writes to reject the put of the key of the session. The Rust callback can't be replaced, and rejects no put without a session: the check of the status is kept, as Go's." }
 TestSessionManagerCreateSessionFailsWhenMetadataFailsToMarshal = { not_applicable = "Go fails the encoding of the metadata through a hook of the manager. Encoding a message can't fail in Rust." }
-TestMultipleSessionsExpiry = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_multiple_sessions_expiry" }
-TestSessionManager_MassExpiry = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_mass_expiry" }
-TestSessionManager_CloseDuringExpiry = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_close_during_expiry" }
-TestSessionManager_StopDuringExpiryProposal = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_stop_during_expiry_proposal" }
-TestSessionManager_StoppedManagerDoesNotWrite = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_stopped_manager_does_not_write" }
-TestSessionManager_SessionCallsDuringNewTerms = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_session_calls_during_new_terms" }
-TestSessionManagerReopening = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_reopening" }
-TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_close_deletes_ephemeral_records" }
-TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_delete_ephemeral_record" }
-TestSession_PutWithExpiredSession = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_put" }
-TestSplitChild_SessionCreatedDuringCatchUp = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_split_child_session_created_during_catch_up" }
-TestSplitChild_RecordInternalKeysFollowPartitionKey = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_split_child_record_internal_keys_follow_partition_key" }
+TestMultipleSessionsExpiry = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_multiple_sessions_expiry" }
+TestSessionManager_MassExpiry = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_mass_expiry" }
+TestSessionManager_CloseDuringExpiry = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_close_during_expiry" }
+TestSessionManager_StopDuringExpiryProposal = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_stop_during_expiry_proposal" }
+TestSessionManager_StoppedManagerDoesNotWrite = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_stopped_manager_does_not_write" }
+TestSessionManager_SessionCallsDuringNewTerms = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_session_calls_during_new_terms" }
+TestSessionManagerReopening = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_reopening" }
+TestSessionManager_CloseDeletesEphemeralRecords = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_close_deletes_ephemeral_records" }
+TestSessionManager_DeleteEphemeralRecord = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_delete_ephemeral_record" }
+TestSession_PutWithExpiredSession = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_session_update_operation_callback_on_put" }
+TestSplitChild_SessionCreatedDuringCatchUp = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_split_child_session_created_during_catch_up" }
+TestSplitChild_RecordInternalKeysFollowPartitionKey = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_split_child_record_internal_keys_follow_partition_key" }
 TestSessionManager_CloseWithInFlightExpiry = { not_applicable = "Go's Close waits for the expiry scheduler, which takes the lock of the manager to end. The Rust manager has no lock, and the leader doesn't wait for the expiry task: the task ends on its own once it sees the manager stopped, as test_session_manager_stop_during_expiry_proposal checks." }
-TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_session_calls_on_node_not_leading" }
-TestSessionManagerReopening_KeySorting = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_reopening_key_sorting" }
-TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_initialize_skips_malformed_sessions" }
-TestSessionManagerInitializeFailsWhenReadsFail = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_initialize_fails_when_reads_fail" }
-TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_delete_orphaned_ephemeral_records" }
+TestSessionManager_SessionCallsOnNodeNotLeading = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_session_calls_on_node_not_leading" }
+TestSessionManagerReopening_KeySorting = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_reopening_key_sorting" }
+TestSessionManagerInitializeSkipsMalformedSessions = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_initialize_skips_malformed_sessions" }
+TestSessionManagerInitializeFailsWhenReadsFail = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_initialize_fails_when_reads_fail" }
+TestSessionManager_DeleteOrphanedEphemeralRecords = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_delete_orphaned_ephemeral_records" }
 TestIsSessionKey = { ported = "oxia_db::session_keys::tests::test_is_session_key" }
-TestSessionManager_ActiveSessionsMetric = { ported = "oxia_dataserver::controller::lead::session_manager::manager::tests::test_session_manager_active_sessions_metric" }
-TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_dataserver::controller::lead::session_manager::write::tests::test_session_shadow_skip_same_session_checksum" }
-TestSession_HeartbeatExtendsDeadline = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_heartbeat_extends_deadline" }
-TestSession_KeepAliveAfterRemove = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_keep_alive_after_remove" }
-TestSession_StartNudgesSchedulerOnEarlierDeadline = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_start_nudges_scheduler_on_earlier_deadline" }
-TestSessionManager_CollectDueSessions = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_manager_collect_due_sessions" }
-TestSessionManager_RequeueRefreshed = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_manager_requeue_refreshed" }
-TestSessionManagerExpireSessionsSkipsRefreshedBatch = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_session_manager_expire_sessions_skips_refreshed_batch" }
-TestSessionHeap_Ordering = { ported = "oxia_dataserver::controller::lead::session::tests::test_session_queue_ordering" }
+TestSessionManager_ActiveSessionsMetric = { ported = "oxia_dsdp::controller::lead::session_manager::manager::tests::test_session_manager_active_sessions_metric" }
+TestSessionShadowSkipSameSessionChecksum = { ported = "oxia_dsdp::controller::lead::session_manager::write::tests::test_session_shadow_skip_same_session_checksum" }
+TestSession_HeartbeatExtendsDeadline = { ported = "oxia_dsdp::controller::lead::session::tests::test_session_heartbeat_extends_deadline" }
+TestSession_KeepAliveAfterRemove = { ported = "oxia_dsdp::controller::lead::session::tests::test_session_keep_alive_after_remove" }
+TestSession_StartNudgesSchedulerOnEarlierDeadline = { ported = "oxia_dsdp::controller::lead::session::tests::test_session_start_nudges_scheduler_on_earlier_deadline" }
+TestSessionManager_CollectDueSessions = { ported = "oxia_dsdp::controller::lead::session::tests::test_session_manager_collect_due_sessions" }
+TestSessionManager_RequeueRefreshed = { ported = "oxia_dsdp::controller::lead::session::tests::test_session_manager_requeue_refreshed" }
+TestSessionManagerExpireSessionsSkipsRefreshedBatch = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_session_manager_expire_sessions_skips_refreshed_batch" }
+TestSessionHeap_Ordering = { ported = "oxia_dsdp::controller::lead::session::tests::test_session_queue_ordering" }
 TestSession_ConcurrentKeepAliveAndRemove = { not_applicable = "Go's keep-alives, removals and passes of the expiry race on the lock of the manager, for the race detector. The Rust manager is owned by the leader, on the core of the shard, whose tasks run one at a time: its calls can't race." }
-TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_dataserver::controller::lead::session_manager::sessions::tests::test_leader_controller_duplicate_new_term_with_session" }
-TestLeaderControllerBecomeLeaderKeepsTheOrphanedEphemeralsWhenTheirDeleteFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_keeps_the_orphaned_ephemerals_when_their_delete_fails" }
-TestLeaderController_NotInitialized = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_not_initialized" }
-TestLeaderController_BecomeLeader_NoFencing = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_no_fencing" }
-TestLeaderController_TermPersistent = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_term_persistent" }
-TestLeaderController_FenceTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_fence_term" }
-TestLeaderController_BecomeLeaderTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_term" }
-TestLeaderControllerNewTermRejectsTheTermItLeads = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_rejects_the_term_it_leads" }
-TestLeaderController_NewTermRejectsUnsupportedFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_rejects_unsupported_feature" }
-TestLeaderController_BecomeLeaderRejectsMissingEnabledFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_rejects_missing_enabled_feature" }
-TestLeaderController_FeatureEnableIsFirstEntryOfTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::write::test_leader_controller_feature_enable_is_first_entry_of_term" }
-TestLeaderController_ConcurrentWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::write::test_leader_controller_concurrent_write" }
-TestLeaderController_Notifications = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications" }
-TestLeaderController_NotificationsResumeEchoesRequestedOffset = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_resume_echoes_requested_offset" }
-TestLeaderController_NotificationsResumeAfterTrimmed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_resume_after_trimmed" }
-TestLeaderController_NotificationsCloseLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_close_leader" }
-TestLeaderController_NotificationsNewTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_new_term" }
-TestLeaderController_NotificationsWhenNotReady = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_when_not_ready" }
-TestLeaderController_NotificationsDisabled = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_disabled" }
-TestLeaderControllerGetNotificationsCompletes = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_close_leader" }
-TestLeaderControllerGetNotificationsFailsWhenTheConfirmationFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_get_notifications_fails_when_the_confirmation_fails" }
-TestLeaderController_List = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_list" }
-TestLeaderController_RangeScan = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_range_scan" }
-TestLeaderController_CloseWaitsForInflightRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_close_waits_for_inflight_read" }
-TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
-TestLeaderController_BecomeLeader_RF1 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_rf1" }
-TestLeaderController_Write = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::write::test_leader_controller_write" }
-TestLeaderController_RejectedWrite = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::write::test_leader_controller_rejected_write" }
-TestLeaderController_GetSequenceUpdates = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::notifications::test_leader_controller_get_sequence_updates" }
-TestLeaderController_WriteLargerThanWalSegment = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::write::test_leader_controller_write_larger_than_wal_segment" }
-TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
-TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
-TestLeaderController_GetStatus = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_get_status" }
-TestLeaderController_GetStatusReportsTermFeatures = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_get_status_reports_term_features" }
-TestLeaderController_FailedApplyUntilNewTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_failed_apply_until_new_term" }
-TestLeaderController_RetriesFailedApply = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply" }
-TestLeaderController_RetriesFailedApplyFromWal = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply_from_wal" }
-TestLeaderController_RetriesFailedApplyPastWalRetention = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::failpoints::test_leader_controller_retries_failed_apply_past_wal_retention" }
-TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::failpoints::test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read" }
+TestLeaderController_DuplicateNewTerm_WithSession = { ported = "oxia_dsdp::controller::lead::session_manager::sessions::tests::test_leader_controller_duplicate_new_term_with_session" }
+TestLeaderControllerBecomeLeaderKeepsTheOrphanedEphemeralsWhenTheirDeleteFails = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_keeps_the_orphaned_ephemerals_when_their_delete_fails" }
+TestLeaderController_NotInitialized = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_not_initialized" }
+TestLeaderController_BecomeLeader_NoFencing = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_no_fencing" }
+TestLeaderController_TermPersistent = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_term_persistent" }
+TestLeaderController_FenceTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_fence_term" }
+TestLeaderController_BecomeLeaderTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_term" }
+TestLeaderControllerNewTermRejectsTheTermItLeads = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_rejects_the_term_it_leads" }
+TestLeaderController_NewTermRejectsUnsupportedFeature = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_rejects_unsupported_feature" }
+TestLeaderController_BecomeLeaderRejectsMissingEnabledFeature = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_rejects_missing_enabled_feature" }
+TestLeaderController_FeatureEnableIsFirstEntryOfTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::write::test_leader_controller_feature_enable_is_first_entry_of_term" }
+TestLeaderController_ConcurrentWrite = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::write::test_leader_controller_concurrent_write" }
+TestLeaderController_Notifications = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications" }
+TestLeaderController_NotificationsResumeEchoesRequestedOffset = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_resume_echoes_requested_offset" }
+TestLeaderController_NotificationsResumeAfterTrimmed = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_resume_after_trimmed" }
+TestLeaderController_NotificationsCloseLeader = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_close_leader" }
+TestLeaderController_NotificationsNewTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_new_term" }
+TestLeaderController_NotificationsWhenNotReady = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_when_not_ready" }
+TestLeaderController_NotificationsDisabled = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_disabled" }
+TestLeaderControllerGetNotificationsCompletes = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_notifications_close_leader" }
+TestLeaderControllerGetNotificationsFailsWhenTheConfirmationFails = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_get_notifications_fails_when_the_confirmation_fails" }
+TestLeaderController_List = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_list" }
+TestLeaderController_RangeScan = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_range_scan" }
+TestLeaderController_CloseWaitsForInflightRead = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_close_waits_for_inflight_read" }
+TestLeaderController_NewTermReportsTheCommitOffset = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
+TestLeaderController_BecomeLeader_RF1 = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_rf1" }
+TestLeaderController_Write = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::write::test_leader_controller_write" }
+TestLeaderController_RejectedWrite = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::write::test_leader_controller_rejected_write" }
+TestLeaderController_GetSequenceUpdates = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::notifications::test_leader_controller_get_sequence_updates" }
+TestLeaderController_WriteLargerThanWalSegment = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::write::test_leader_controller_write_larger_than_wal_segment" }
+TestLeaderController_EntryVisibilityAfterBecomingLeader = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_commits_earlier_terms_without_followers" }
+TestLeaderController_BecomeLeaderWithEmptyWalAfterSnapshot = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_with_empty_wal_after_snapshot" }
+TestLeaderController_GetStatus = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_get_status" }
+TestLeaderController_GetStatusReportsTermFeatures = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_get_status_reports_term_features" }
+TestLeaderController_FailedApplyUntilNewTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::apply::test_leader_controller_failed_apply_until_new_term" }
+TestLeaderController_RetriesFailedApply = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply" }
+TestLeaderController_RetriesFailedApplyFromWal = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::apply::test_leader_controller_retries_failed_apply_from_wal" }
+TestLeaderController_RetriesFailedApplyPastWalRetention = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::failpoints::test_leader_controller_retries_failed_apply_past_wal_retention" }
+TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::failpoints::test_leader_controller_retries_failed_apply_when_the_wal_cant_be_read" }
 # TestLeaderControllerRetriesFailedApplyWhenTheWalCantBeRead: its "read" case fails the read at reader.readNext. Its "open" case doesn't apply: opening a Rust reader does no I/O, and fails only past the trimming, which keeps the entries not applied. Its "missing" and "invalid" cases end in an error of the same read, or of decoding its entry, which the retry handles as it does the failed read.
-TestLeaderController_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_deferred_split_filter" }
-TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_deferred_split_filter_waits_for_quorum" }
-TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter" }
-TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::sessions::test_session_delete_deferred_split_filter_notifications" }
-TestSecondaryIndexes_DeferredSplitFilterRacingLastStep = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step" }
+TestLeaderController_DeferredSplitFilter = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_deferred_split_filter" }
+TestLeaderController_DeferredSplitFilterWaitsForQuorum = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_deferred_split_filter_waits_for_quorum" }
+TestSecondaryIndexes_DeferredSplitFilter = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter" }
+TestSessionDelete_DeferredSplitFilterNotifications = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::sessions::test_session_delete_deferred_split_filter_notifications" }
+TestSecondaryIndexes_DeferredSplitFilterRacingLastStep = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step" }
 # TestSecondaryIndexes_DeferredSplitFilterRacingLastStep: its FLOOR get is checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_last_step_floor.
-TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_replaced_record" }
-TestSecondaryIndexesDeferredSplitFilterRacingWrites = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_writes" }
+TestSecondaryIndexes_DeferredSplitFilterReplacedRecord = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_replaced_record" }
+TestSecondaryIndexesDeferredSplitFilterRacingWrites = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_writes" }
 # TestSecondaryIndexesDeferredSplitFilterRacingWrites: its get is checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_racing_writes_get.
-TestSecondaryIndexes_DeferredSplitFilterQueryEnd = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_query_end" }
-TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_start_deferred_split_filter_without_feature" }
-TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
-TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_apply_deferred_split_filter" }
+TestSecondaryIndexes_DeferredSplitFilterQueryEnd = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_secondary_indexes_deferred_split_filter_query_end" }
+TestLeaderControllerStartDeferredSplitFilterWithoutFeature = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_start_deferred_split_filter_without_feature" }
+TestLeaderControllerStartDeferredSplitFilterStopsWhenTermChanges = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_start_deferred_split_filter_stops_when_term_changes" }
+TestLeaderControllerApplyDeferredSplitFilter = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_apply_deferred_split_filter" }
 # TestLeaderControllerApplyDeferredSplitFilter: the steps that a frozen shard rejects, retried until the term ends, are checked by oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_apply_deferred_split_filter_frozen.
-TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_kept_index_entries_iterator_fails_when_entry_check_fails" }
-TestLeaderController_BecomeLeader_RF2 = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_rf2" }
-TestLeaderController_AddFollower = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower" }
-TestLeaderController_AddFollowerRepeated = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_repeated" }
-TestLeaderController_AddFollower_Truncate = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_truncate" }
-TestLeaderController_AddFollowerCheckTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_check_term" }
-TestLeaderController_AddFollowerRejectsUnsupportedFeatures = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_rejects_unsupported_features" }
-TestLeaderController_BecomeLeaderWithFollowerSeededFromSnapshot = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_with_follower_seeded_from_snapshot" }
-TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries" }
-TestLeaderController_BecomeLeaderWithFollowerBehindTheWalOfTheLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader" }
-TestLeaderControllerCheckpointHoldsTheCommitOffsetAndTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_leader_controller_checkpoint_holds_the_commit_offset_and_term" }
-TestLeaderControllerCheckpointReturnsSnapshotError = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_leader_controller_checkpoint_returns_snapshot_error" }
-TestLeaderController_RefusesAFollowerWithCommittedEntriesItDoesntHave = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have" }
-TestLeaderControllerBecomeLeaderFailsWhenCanceledBeforeTheWalIsCommitted = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed" }
-TestLeaderControllerBecomeLeaderRejectsAFollowerOfAHigherTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term" }
-TestLeaderControllerBecomeLeaderCommitsEarlierTermsWithAnEntryOfItsTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers" }
-TestLeaderControllerBecomeLeaderRejectsMoreFollowersThanTheReplicationFactor = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor" }
-TestLeaderControllerAddFollowerRejectsWhenNotLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_rejects_when_not_leader" }
-TestLeaderControllerAddFollowerOfAnEarlierTermWithoutTruncation = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_of_an_earlier_term_without_truncation" }
-TestLeaderControllerAddFollowerFailsWhenTheTruncationFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_fails_when_the_truncation_fails" }
-TestLeaderController_AddObserverFollower = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::observers::test_leader_controller_add_observer_follower" }
-TestLeaderController_ObserverClosedOnNewTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::observers::test_leader_controller_observer_closed_on_new_term" }
-TestLeaderController_RemoveObserver = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::observers::test_leader_controller_remove_observer" }
-TestLeaderController_Freeze = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_freeze" }
-TestLeaderController_FreezeCoversAcceptedWrites = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_freeze_covers_accepted_writes" }
-TestLeaderControllerFreezeFailsWhenClosed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_freeze_fails_when_closed" }
-TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_freeze_fails_when_the_wal_sync_fails" }
-TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_add_follower_fails_when_the_wal_cant_be_read" }
-TestLeaderController_SplitChildCopiesParent = { ported = "oxia_dataserver::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_split_child_copies_parent" }
-TestLeaderControllerReportsOffsetGaugesWhileLeading = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::metrics::test_leader_controller_reports_offset_gauges_while_leading" }
-TestLeaderControllerReportsTheObserverAckOffsetGauge = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::metrics::test_leader_controller_reports_the_observer_ack_offset_gauge" }
-TestLeaderController_ReadDoesNotWaitForStalledAppend = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_read_does_not_wait_for_stalled_append" }
-TestLeaderController_DeleteShard = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_leader_controller_delete_shard" }
-TestLeaderController_DeleteShard_WrongTerm = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_leader_controller_delete_shard_of_an_earlier_term" }
-TestLeaderController_IsFeatureEnabled = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_is_feature_enabled" }
-TestLeaderController_IsFeatureEnabled_NoFeatures = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_is_feature_enabled_no_features" }
-TestLeaderControllerRejectsReadsWhenNotLeader = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_rejects_reads_when_not_leader" }
+TestKeptIndexEntriesIteratorFailsWhenEntryCheckFails = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::secondary_indexes::test_kept_index_entries_iterator_fails_when_entry_check_fails" }
+TestLeaderController_BecomeLeader_RF2 = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_rf2" }
+TestLeaderController_AddFollower = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower" }
+TestLeaderController_AddFollowerRepeated = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_repeated" }
+TestLeaderController_AddFollower_Truncate = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_truncate" }
+TestLeaderController_AddFollowerCheckTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_check_term" }
+TestLeaderController_AddFollowerRejectsUnsupportedFeatures = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_rejects_unsupported_features" }
+TestLeaderController_BecomeLeaderWithFollowerSeededFromSnapshot = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_with_follower_seeded_from_snapshot" }
+TestLeaderControllerBecomeLeaderWithEmptyWalAndFollowerWithEntries = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_with_empty_wal_and_follower_with_entries" }
+TestLeaderController_BecomeLeaderWithFollowerBehindTheWalOfTheLeader = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_with_follower_behind_the_wal_of_the_leader" }
+TestLeaderControllerCheckpointHoldsTheCommitOffsetAndTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_leader_controller_checkpoint_holds_the_commit_offset_and_term" }
+TestLeaderControllerCheckpointReturnsSnapshotError = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_leader_controller_checkpoint_returns_snapshot_error" }
+TestLeaderController_RefusesAFollowerWithCommittedEntriesItDoesntHave = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_refuses_a_follower_with_committed_entries_it_doesnt_have" }
+TestLeaderControllerBecomeLeaderFailsWhenCanceledBeforeTheWalIsCommitted = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed" }
+TestLeaderControllerBecomeLeaderRejectsAFollowerOfAHigherTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_rejects_a_follower_of_a_higher_term" }
+TestLeaderControllerBecomeLeaderCommitsEarlierTermsWithAnEntryOfItsTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_its_term_with_followers" }
+TestLeaderControllerBecomeLeaderRejectsMoreFollowersThanTheReplicationFactor = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_become_leader_rejects_more_followers_than_the_replication_factor" }
+TestLeaderControllerAddFollowerRejectsWhenNotLeader = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_rejects_when_not_leader" }
+TestLeaderControllerAddFollowerOfAnEarlierTermWithoutTruncation = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_of_an_earlier_term_without_truncation" }
+TestLeaderControllerAddFollowerFailsWhenTheTruncationFails = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::followers::test_leader_controller_add_follower_fails_when_the_truncation_fails" }
+TestLeaderController_AddObserverFollower = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::observers::test_leader_controller_add_observer_follower" }
+TestLeaderController_ObserverClosedOnNewTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::observers::test_leader_controller_observer_closed_on_new_term" }
+TestLeaderController_RemoveObserver = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::observers::test_leader_controller_remove_observer" }
+TestLeaderController_Freeze = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_freeze" }
+TestLeaderController_FreezeCoversAcceptedWrites = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_freeze_covers_accepted_writes" }
+TestLeaderControllerFreezeFailsWhenClosed = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_freeze_fails_when_closed" }
+TestLeaderControllerFreezeFailsWhenTheWalSyncFails = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_freeze_fails_when_the_wal_sync_fails" }
+TestLeaderControllerAddFollowerFailsWhenTheWalCantBeRead = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_add_follower_fails_when_the_wal_cant_be_read" }
+TestLeaderController_SplitChildCopiesParent = { ported = "oxia_dsdp::controller::lead::leader_controller::split_deferred_filter::tests::leader_controller::test_leader_controller_split_child_copies_parent" }
+TestLeaderControllerReportsOffsetGaugesWhileLeading = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::metrics::test_leader_controller_reports_offset_gauges_while_leading" }
+TestLeaderControllerReportsTheObserverAckOffsetGauge = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::metrics::test_leader_controller_reports_the_observer_ack_offset_gauge" }
+TestLeaderController_ReadDoesNotWaitForStalledAppend = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_read_does_not_wait_for_stalled_append" }
+TestLeaderController_DeleteShard = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_leader_controller_delete_shard" }
+TestLeaderController_DeleteShard_WrongTerm = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_leader_controller_delete_shard_of_an_earlier_term" }
+TestLeaderController_IsFeatureEnabled = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_is_feature_enabled" }
+TestLeaderController_IsFeatureEnabled_NoFeatures = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_is_feature_enabled_no_features" }
+TestLeaderControllerRejectsReadsWhenNotLeader = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_rejects_reads_when_not_leader" }
 # TestLeaderControllerReadStopsOnError, TestLeaderControllerListStopsOnError, TestLeaderControllerRangeScanStopsOnError: their "canceled" cases end a read through its context, which the Rust reads don't have: their caller cancels them by dropping their future.
-TestLeaderControllerReadStopsOnError = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_read_stops_on_error" }
-TestLeaderControllerListStopsOnError = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_list_stops_on_error" }
-TestLeaderControllerRangeScanStopsOnError = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_range_scan_stops_on_error" }
-TestLeaderControllerWriteFailsWhenTheWalAppendFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::write::test_leader_controller_write_fails_when_the_wal_append_fails" }
-TestLeaderControllerDeleteShardFailsWhenClosed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::status::test_leader_controller_get_status_and_delete_shard_once_closed" }
-TestLeaderControllerDeleteShardFailsWhenTheWalFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_leader_controller_delete_shard_fails_when_the_wal_fails" }
-TestLeaderControllerLogsRequestsAtDebugLevel = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::read::test_leader_controller_logs_requests_at_debug_level" }
-TestLeaderController_ConcurrentProposalsAndStateChanges = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::write::test_leader_controller_concurrent_proposals_and_state_changes" }
-TestLeaderController_Closed = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_leader_controller_closed" }
-TestLeaderController_NewTermWaitsForPendingSyncs = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_waits_for_pending_syncs" }
-TestLeaderController_CrashAfterWalTrim = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim" }
-TestLeaderController_ClosesDatabaseOnReadTermFailure = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_new_leader_controller_fails_when_the_database_or_the_log_fail" }
-TestLeaderController_WalRecoveryWithCorruptedEntry = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_wal_recovery_with_corrupted_entry" }
-TestNewLeaderControllerFailsWhenTheDatabaseFailsToOpen = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_new_leader_controller_fails_when_the_database_or_the_log_fail" }
-TestNewLeaderControllerFailsWhenTheCommitOffsetCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_new_leader_controller_fails_when_the_database_or_the_log_fail" }
-TestLeaderControllerIsFeatureEnabledAfterClose = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::close::test_leader_controller_is_feature_enabled_after_close" }
-TestLeaderControllerNewTermFailsWhenTheTermCantBeStored = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_fails_when_the_term_cant_be_stored" }
-TestLeaderControllerNewTermFailsWhenTheWalSyncFails = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_fails_when_the_wal_sync_fails" }
-TestLeaderControllerNewTermFailsWhenTheHeadEntryCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_fails_when_the_head_entry_cant_be_read" }
-TestGetLogStateFailsWhenTheCommitOffsetCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::log::tests::test_get_log_state_fails_when_the_commit_offset_cant_be_read" }
-TestLeaderControllerBecomeLeaderFailsWhenTheWalOrTheDatabaseCantBeRead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_fails_when_the_wal_or_the_database_cant_be_read" }
-TestLeaderControllerBecomeLeaderFailsWhenTheWalEntriesCantBeApplied = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_applied" }
+TestLeaderControllerReadStopsOnError = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_read_stops_on_error" }
+TestLeaderControllerListStopsOnError = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_list_stops_on_error" }
+TestLeaderControllerRangeScanStopsOnError = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_range_scan_stops_on_error" }
+TestLeaderControllerWriteFailsWhenTheWalAppendFails = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::write::test_leader_controller_write_fails_when_the_wal_append_fails" }
+TestLeaderControllerDeleteShardFailsWhenClosed = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::status::test_leader_controller_get_status_and_delete_shard_once_closed" }
+TestLeaderControllerDeleteShardFailsWhenTheWalFails = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_leader_controller_delete_shard_fails_when_the_wal_fails" }
+TestLeaderControllerLogsRequestsAtDebugLevel = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::read::test_leader_controller_logs_requests_at_debug_level" }
+TestLeaderController_ConcurrentProposalsAndStateChanges = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::write::test_leader_controller_concurrent_proposals_and_state_changes" }
+TestLeaderController_Closed = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_leader_controller_closed" }
+TestLeaderController_NewTermWaitsForPendingSyncs = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_waits_for_pending_syncs" }
+TestLeaderController_CrashAfterWalTrim = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_crash_after_wal_trim" }
+TestLeaderController_ClosesDatabaseOnReadTermFailure = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_new_leader_controller_fails_when_the_database_or_the_log_fail" }
+TestLeaderController_WalRecoveryWithCorruptedEntry = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_wal_recovery_with_corrupted_entry" }
+TestNewLeaderControllerFailsWhenTheDatabaseFailsToOpen = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_new_leader_controller_fails_when_the_database_or_the_log_fail" }
+TestNewLeaderControllerFailsWhenTheCommitOffsetCantBeRead = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_new_leader_controller_fails_when_the_database_or_the_log_fail" }
+TestLeaderControllerIsFeatureEnabledAfterClose = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::close::test_leader_controller_is_feature_enabled_after_close" }
+TestLeaderControllerNewTermFailsWhenTheTermCantBeStored = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_fails_when_the_term_cant_be_stored" }
+TestLeaderControllerNewTermFailsWhenTheWalSyncFails = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_fails_when_the_wal_sync_fails" }
+TestLeaderControllerNewTermFailsWhenTheHeadEntryCantBeRead = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_new_term_fails_when_the_head_entry_cant_be_read" }
+TestGetLogStateFailsWhenTheCommitOffsetCantBeRead = { ported = "oxia_dsdp::controller::lead::leader_controller::log::tests::test_get_log_state_fails_when_the_commit_offset_cant_be_read" }
+TestLeaderControllerBecomeLeaderFailsWhenTheWalOrTheDatabaseCantBeRead = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_fails_when_the_wal_or_the_database_cant_be_read" }
+TestLeaderControllerBecomeLeaderFailsWhenTheWalEntriesCantBeApplied = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::term::test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_applied" }
 # TestLeaderControllerBecomeLeaderFailsWhenTheWalEntriesCantBeApplied: its cases of the reads of the log that fail are checked by oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_read.
-TestLeaderControllerBecomeLeaderFailsWhenTheFeatureEnableFailsToMarshal = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_fails_when_the_feature_enable_fails_to_append" }
-TestLeaderControllerBecomeLeaderFailsWhenTheTermEntryCantBeAppended = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_fails_when_the_term_entry_cant_be_appended" }
-TestLeaderControllerBecomeLeaderReleasesTheTermItFailsToLead = { ported = "oxia_dataserver::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_releases_the_term_it_fails_to_lead" }
+TestLeaderControllerBecomeLeaderFailsWhenTheFeatureEnableFailsToMarshal = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_fails_when_the_feature_enable_fails_to_append" }
+TestLeaderControllerBecomeLeaderFailsWhenTheTermEntryCantBeAppended = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_fails_when_the_term_entry_cant_be_appended" }
+TestLeaderControllerBecomeLeaderReleasesTheTermItFailsToLead = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_releases_the_term_it_fails_to_lead" }
 
 ["oxiad/dataserver/controller/statemachine"]
-TestApplyLogEntry_WriteRequest = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_write_request" }
-TestApplyLogEntry_ControlRequest = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request" }
-TestApplyLogEntry_InvalidBytes = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_invalid_bytes" }
-TestApplyLogEntry_RejectedWrite = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_rejected_write" }
-TestApplyLogEntry_SplitFilter = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_split_filter" }
-TestApplyLogEntry_DeferredSplitFilter = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_deferred_split_filter" }
-TestApplyLogEntry_MultipleEntries = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_multiple_entries" }
-TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
-TestApplyLogEntryControlRequestError = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request_error" }
-TestApplyLogEntryWriteError = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_write_error" }
-TestApplyLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_unknown_type" }
-TestApplyLogEntryWithSplitFilterControlRequest = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_control_request" }
-TestApplyLogEntryWithSplitFilterControlRequestError = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_control_request_error" }
-TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_invalid_bytes" }
-TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_write_error" }
-TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
-TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_unknown_type" }
-TestApplyProposal_Write = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_proposal_write" }
-TestApplyProposal_Control_FeatureEnable = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_proposal_control_feature_enable" }
-TestApplyProposal_Write_MultipleKeys = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_proposal_write_multiple_keys" }
-TestApplyProposal_ThenApplyLogEntry = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_apply_proposal_then_apply_log_entry" }
-TestNotificationsTrimmer_GapFromControlRequests = { ported = "oxia_dataserver::controller::statemachine::statemachine::tests::test_notifications_trimmer_gap_from_control_requests" }
+TestApplyLogEntry_WriteRequest = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_write_request" }
+TestApplyLogEntry_ControlRequest = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request" }
+TestApplyLogEntry_InvalidBytes = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_invalid_bytes" }
+TestApplyLogEntry_RejectedWrite = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_rejected_write" }
+TestApplyLogEntry_SplitFilter = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_split_filter" }
+TestApplyLogEntry_DeferredSplitFilter = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_deferred_split_filter" }
+TestApplyLogEntry_MultipleEntries = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_multiple_entries" }
+TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
+TestApplyLogEntryControlRequestError = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request_error" }
+TestApplyLogEntryWriteError = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_write_error" }
+TestApplyLogEntryUnknownType = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_unknown_type" }
+TestApplyLogEntryWithSplitFilterControlRequest = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_control_request" }
+TestApplyLogEntryWithSplitFilterControlRequestError = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_control_request_error" }
+TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_invalid_bytes" }
+TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_write_error" }
+TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
+TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_unknown_type" }
+TestApplyProposal_Write = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_proposal_write" }
+TestApplyProposal_Control_FeatureEnable = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_proposal_control_feature_enable" }
+TestApplyProposal_Write_MultipleKeys = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_proposal_write_multiple_keys" }
+TestApplyProposal_ThenApplyLogEntry = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_proposal_then_apply_log_entry" }
+TestNotificationsTrimmer_GapFromControlRequests = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_notifications_trimmer_gap_from_control_requests" }
 TestNewWriteProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a write proposal." }
 TestNewControlProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a control proposal." }
 TestWriteProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a write entry." }
 TestControlProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a control entry." }
-TestControlProposalApplyReturnsDBError = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_control_proposal_apply_returns_db_error" }
-TestNewProposalFromLogEntry = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry" }
-TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_invalid_bytes" }
-TestNewProposalFromLogEntryUnknownType = { ported = "oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
+TestControlProposalApplyReturnsDBError = { ported = "oxia_dsdp::controller::statemachine::proposal::tests::test_control_proposal_apply_returns_db_error" }
+TestNewProposalFromLogEntry = { ported = "oxia_dsdp::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry" }
+TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_dsdp::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_invalid_bytes" }
+TestNewProposalFromLogEntryUnknownType = { ported = "oxia_dsdp::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
 
 ["oxiad/dataserver/database"]
 TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_db::checkpoint::tests::test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files" }
@@ -1399,18 +1399,18 @@ TestPebbleReadWriteOpsMetrics = { ported = "oxia_db::kvstore::kvstore::tests::kv
 TestPebbleWriteStallMetrics = { not_applicable = "Pebble's write stalls, its stall time and its L0 sublevels, oxia_server_kv_pebble_*, which the Rust store doesn't export: its metrics are roble's own (D21), whose write stalls roble's list of metrics still owes (docs/rust/2-architecture.md §5)." }
 
 ["oxiad/dataserver/manifest"]
-TestNewManifestCreatesDirectoryAndFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_creates_directory_and_file" }
-TestNewManifestCorruptedFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_corrupted_file" }
-TestNewManifestUnreadableFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_unreadable_file" }
-TestNewManifestFailsToCreateFile = { ported = "oxia_dataserver::manifest::tests::test_manifest_open_fails_to_create_file" }
-TestManifestSetInstanceID = { ported = "oxia_dataserver::manifest::tests::test_manifest_set_instance_id" }
-TestManifestSetInstanceIDEmpty = { ported = "oxia_dataserver::manifest::tests::test_manifest_set_instance_id_empty" }
-TestManifestSetInstanceIDMismatch = { ported = "oxia_dataserver::manifest::tests::test_manifest_set_instance_id_mismatch" }
-TestManifestSetInstanceIDWriteError = { ported = "oxia_dataserver::manifest::tests::test_manifest_set_instance_id_write_error" }
-TestReadInstanceID = { ported = "oxia_dataserver::manifest::tests::test_read_instance_id" }
-TestReadInstanceIDMissingManifest = { ported = "oxia_dataserver::manifest::tests::test_read_instance_id_missing_manifest" }
-TestReadInstanceIDCorruptedFile = { ported = "oxia_dataserver::manifest::tests::test_read_instance_id_corrupted_file" }
-TestManifestGolden = { ported = "oxia_dataserver::manifest::tests::test_manifest_golden" }
+TestNewManifestCreatesDirectoryAndFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_creates_directory_and_file" }
+TestNewManifestCorruptedFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_corrupted_file" }
+TestNewManifestUnreadableFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_unreadable_file" }
+TestNewManifestFailsToCreateFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_fails_to_create_file" }
+TestManifestSetInstanceID = { ported = "oxia_dscp::manifest::tests::test_manifest_set_instance_id" }
+TestManifestSetInstanceIDEmpty = { ported = "oxia_dscp::manifest::tests::test_manifest_set_instance_id_empty" }
+TestManifestSetInstanceIDMismatch = { ported = "oxia_dscp::manifest::tests::test_manifest_set_instance_id_mismatch" }
+TestManifestSetInstanceIDWriteError = { ported = "oxia_dscp::manifest::tests::test_manifest_set_instance_id_write_error" }
+TestReadInstanceID = { ported = "oxia_dscp::manifest::tests::test_read_instance_id" }
+TestReadInstanceIDMissingManifest = { ported = "oxia_dscp::manifest::tests::test_read_instance_id_missing_manifest" }
+TestReadInstanceIDCorruptedFile = { ported = "oxia_dscp::manifest::tests::test_read_instance_id_corrupted_file" }
+TestManifestGolden = { ported = "oxia_dscp::manifest::tests::test_manifest_golden" }
 
 ["oxiad/dataserver/option"]
 TestWALOptionsIsSyncEnabled = { ported = "oxia_dataserver::option::tests::test_wal_options_is_sync_enabled" }
@@ -1420,11 +1420,11 @@ TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_dataserver::option:
 
 ["oxiad/dataserver/rpc"]
 TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_dataserver::server::tests::security::test_server_new_rejects_invalid_replication_tls" }
-TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
-TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_send_snapshot_invalid_target" }
-TestReplicationRpcProviderTruncate = { ported = "oxia_dataserver::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate" }
-TestReplicationRpcProviderTruncateError = { ported = "oxia_dataserver::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_error" }
-TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_dataserver::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_invalid_target" }
+TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
+TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_send_snapshot_invalid_target" }
+TestReplicationRpcProviderTruncate = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate" }
+TestReplicationRpcProviderTruncateError = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_error" }
+TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_invalid_target" }
 
 ["oxiad/dataserver/wal"]
 TestReadWriteSegmentOpenTimestampIsCurrentTime = { not_applicable = "The time a segment was opened, which the Go group reads off the segment to close it after five minutes. The Rust group keeps that time itself, from the runtime's clock: oxia_wal::readonly_segments::tests::test_read_only_segments_get_evicts_expired_segments covers it." }

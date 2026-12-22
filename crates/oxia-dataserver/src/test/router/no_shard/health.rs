@@ -19,11 +19,19 @@
 use std::collections::BTreeMap;
 use std::iter;
 
+use buffa::Message;
+use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse, HealthListResponse};
 use roble::sim::SimFs;
 
-use super::ServingStatus::{NOT_SERVING, SERVICE_UNKNOWN, SERVING};
-use super::*;
-use crate::router::no_shard::tests::{ID, Push, leading, ok, serve, settle};
+use oxia_error::{Code, Status};
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus::{
+    NOT_SERVING, SERVICE_UNKNOWN, SERVING,
+};
+
+use super::fixtures::{ID, Push, leading, ok, serve, settle};
+use crate::router::health::READINESS;
+use crate::router::method::decode_status;
 use crate::router::service::tests::{
     Answer, Client, Response, answer, connect, expected, simulate, start,
 };
@@ -255,7 +263,10 @@ fn request(service: &str) -> Vec<u8> {
 
 /// The answer that sends each of `statuses`.
 fn statuses(statuses: &[ServingStatus]) -> Answer {
-    let messages = statuses.iter().map(|&status| response(status));
+    let messages = statuses.iter().map(|&status| HealthCheckResponse {
+        status: status.into(),
+        ..Default::default()
+    });
     let messages: Vec<_> = messages.map(|message| message.encode_to_vec()).collect();
     let messages: Vec<_> = messages.iter().map(Vec::as_slice).collect();
     expected(&messages, &ok())

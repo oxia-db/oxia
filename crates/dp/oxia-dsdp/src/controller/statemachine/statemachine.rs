@@ -140,6 +140,19 @@ pub enum StateMachineError {
     Db(#[from] db::DbError),
 }
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
 #[path = "../../test/controller/statemachine/statemachine.rs"]
-pub(crate) mod tests;
+pub mod tests;

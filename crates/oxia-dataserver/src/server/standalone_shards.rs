@@ -16,9 +16,9 @@ use oxia_proto::replication::{KeySortingType, NewTermOptions};
 use oxia_rt::Runtime;
 use roble::FileFs;
 
-use crate::controller::shards_director::ShardDirector;
 use crate::option::Options;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_dsdp::controller::shards_director::ShardDirector;
 
 use super::core_parts::{
     Assignments, CloseShared, CoreParts, Factory, InstanceId, Lead, new_director,
@@ -66,7 +66,9 @@ impl Server {
                     let close: CloseShared =
                         Box::new(move || Box::pin(async move { rpc.close().await }));
                     CoreParts {
-                        new_shard: Box::new(move |shard, entry| director.new_shard(shard, entry)),
+                        new_shard: Box::new(move |shard, entry| {
+                            director.new_shard(shard, Box::new(entry))
+                        }),
                         close: Some(close),
                         lead: Some(lead),
                     }

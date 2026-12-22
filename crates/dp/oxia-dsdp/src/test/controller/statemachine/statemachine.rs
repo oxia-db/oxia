@@ -732,7 +732,7 @@ fn lower_half() -> HashRange {
 }
 
 /// The log entry at `offset` of the write `request`, as the leader writes it.
-pub(crate) fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
+pub fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
     let requests = WriteRequests {
         writes: vec![request],
         ..Default::default()
@@ -747,7 +747,7 @@ pub(crate) fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
 }
 
 /// The log entry at `offset` of the control request `request`.
-pub(crate) fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
+pub fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
     log_entry(
         offset,
         LogEntryValue {

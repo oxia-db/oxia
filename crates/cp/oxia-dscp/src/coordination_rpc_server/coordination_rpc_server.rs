@@ -12,51 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The entry of the calls of the internal port to a shard, and their handlers.
+//! The handlers of the calls of the coordinator to a shard, from
+//! `internal_rpc_server.go`.
 
 use buffa::{Message, MessageView};
-use oxia_error::ProtocolError;
-use oxia_error::{Code, Status};
+use oxia_dsdp::controller::shards_director::{DirectorError, ShardDirector};
+use oxia_dsdp::public_rpc_server::{decode_error, request, respond};
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_error::{ProtocolError, Status};
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
     DeleteShardRequestView, FreezeShardRequestView, GetStatusRequestView, NewTermRequestView,
-    RemoveObserverRequestView, TruncateRequestView,
+    RemoveObserverRequestView,
 };
-use oxia_rpc::grpc::METADATA_NAMESPACE;
+use oxia_stream::stream::{ShardEnd, ToShard};
 use roble::Fs;
 
-use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
-use crate::controller::shards_director::{DirectorError, ShardDirector};
-use crate::public_rpc_server::{decode_error, ok, request, respond};
-use crate::router::metadata::{read_split_hash_range, read_split_parent_hash_range};
-use crate::router::stream::{ShardEnd, ToShard};
-use crate::rpc::rpc_provider::ReplicationRpc;
-
-/// Serves `stream`, a call of the internal port to the shard of `director`.
-pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    stream: ShardEnd,
-) {
-    let status = match stream.head().method.name {
-        "Replicate" => return replicate(director, stream).await,
-        "SendSnapshot" => return send_snapshot(director, stream).await,
-        "NewTerm" => new_term(director, &stream).await,
-        "Truncate" => truncate(director, &stream).await,
-        "DeleteShard" => delete_shard(director, &stream).await,
-        "BecomeLeader" => become_leader(director, &stream).await,
-        "AddFollower" => add_follower(director, &stream).await,
-        "GetStatus" => get_status(director, &stream).await,
-        "RemoveObserver" => remove_observer(director, &stream).await,
-        "FreezeShard" => freeze_shard(director, &stream).await,
-        name => Err(Status::new(
-            Code::Unimplemented,
-            format!("method {name} not implemented"),
-        )),
-    };
-    stream.close(status.err().unwrap_or_else(ok));
-}
-
-async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
+/// Serves `NewTerm`: the follower of the shard takes the term, or else its
+/// leader, which it opens if it has none.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
@@ -86,7 +64,13 @@ async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
+/// Serves `BecomeLeader`: the leader of the shard, which it opens if it has
+/// none, leads its term, until the coordinator cancels the call.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
@@ -112,92 +96,12 @@ async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, BecomeLeaderResponse::default().encode_to_vec()).await
 }
 
-async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = TruncateRequestView::decode_view(&message).map_err(decode_error)?;
-    let namespace = String::from_utf8_lossy(request.namespace);
-    tracing::info!(%namespace, shard = request.shard, term = request.term, "Received Truncate request");
-    let follower = director
-        .get_or_create_follower(&namespace, request.term, None)
-        .await
-        .inspect_err(|error| {
-            tracing::warn!(shard = request.shard, %error, "Truncate failed: could not get follower controller");
-        })?;
-    let response = follower.truncate(&request).await.inspect_err(|error| {
-        tracing::warn!(shard = request.shard, term = request.term, %error, "Truncate failed");
-    })?;
-    respond(stream, response.encode_to_vec()).await
-}
-
-/// Serves `Replicate`: the follower answers the stream and closes it. The
-/// split headers of an observer make the follower a member of a split child.
-async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    stream: ShardEnd,
-) {
-    let shard = director.shard();
-    let term = stream.head().term.unwrap_or(-1);
-    let namespace = match header(&stream, METADATA_NAMESPACE) {
-        Ok(namespace) => namespace,
-        Err(status) => return stream.close(status),
-    };
-    tracing::info!(%namespace, shard, "Received Replicate request");
-    let follower = match director
-        .get_or_create_follower(&namespace, term, None)
-        .await
-    {
-        Ok(follower) => follower,
-        Err(error) => {
-            tracing::warn!(%namespace, shard, %error, "Replicate failed: could not get follower controller");
-            return stream.close(error.into());
-        }
-    };
-    if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
-        return stream.close(status);
-    }
-    if let Err(error) = follower.append_entries(stream, term).await
-        && !matches!(error, FollowerError::Canceled)
-    {
-        tracing::warn!(%namespace, shard, %error, "Replicate failed");
-    }
-}
-
-/// Serves `SendSnapshot`: the follower answers the stream and closes it.
-async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    stream: ShardEnd,
-) {
-    let shard = director.shard();
-    let term = stream.head().term.unwrap_or(-1);
-    let namespace = match header(&stream, METADATA_NAMESPACE) {
-        Ok(namespace) => namespace,
-        Err(status) => return stream.close(status),
-    };
-    tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
-    let follower = match director
-        .get_or_create_follower(&namespace, term, None)
-        .await
-    {
-        Ok(follower) => follower,
-        Err(error) => {
-            tracing::warn!(%namespace, shard, term, %error, "SendSnapshot failed: could not get follower controller");
-            return stream.close(error.into());
-        }
-    };
-    if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
-        return stream.close(status);
-    }
-    if let Err(error) = follower.install_snapshot(stream).await {
-        tracing::warn!(%namespace, shard, %error, "SendSnapshot failed");
-    }
-}
-
-async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
+/// Serves `DeleteShard`: deletes the shard, which then leaves the table.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
@@ -209,37 +113,13 @@ async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-pub(super) async fn set_split_hash_range<F: Fs + 'static>(
-    follower: &FollowerController<F>,
-    stream: &ShardEnd,
-    term: i64,
-) -> Result<(), Status> {
-    let metadata = &stream.head().metadata;
-    let Some(hash_range) = read_split_hash_range(metadata)? else {
-        return Ok(());
-    };
-    let parent_hash_range = read_split_parent_hash_range(metadata)?;
-    follower
-        .set_split_hash_range(hash_range, parent_hash_range, term)
-        .await;
-    Ok(())
-}
-
-/// The only value of the header `name` of the call, as Go's `readHeader`.
-fn header(stream: &ShardEnd, name: &str) -> Result<String, Status> {
-    let mut values = stream.head().metadata.get_all(name).iter();
-    let (Some(value), None) = (values.next(), values.next()) else {
-        let message = if stream.head().metadata.contains_key(name) {
-            format!("Request must include '{name}' metadata field only once")
-        } else {
-            format!("Request must include '{name}' metadata field")
-        };
-        return Err(Status::new(Code::Unknown, message));
-    };
-    Ok(String::from_utf8_lossy(value.as_bytes()).into_owned())
-}
-
-async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
+/// Serves `AddFollower`: the leader of the shard replicates to one more
+/// follower.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
@@ -258,7 +138,13 @@ async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, AddFollowerResponse::default().encode_to_vec()).await
 }
 
-async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
+/// Serves `RemoveObserver`: the leader of the shard stops replicating to an
+/// observer, the follower of a split child.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
@@ -283,7 +169,13 @@ async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
+/// Serves `FreezeShard`: the leader of the shard stops taking writes, or
+/// takes them again.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
@@ -306,7 +198,13 @@ async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, response.encode_to_vec()).await
 }
 
-async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
+/// Serves `GetStatus`: the status of the follower of the shard, or else of
+/// its leader.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {

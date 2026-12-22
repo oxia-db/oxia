@@ -24,9 +24,8 @@ use roble::Fs;
 use tokio::sync::Mutex;
 
 use super::shard_director::{Controller, ShardDirector};
-use crate::assignment::ShardAssignmentsDispatcher;
+use super::{LeaderLookup, TableEntry};
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::router::shards::Entry;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::kvstore;
 use oxia_wal as wal;
@@ -40,7 +39,7 @@ pub struct ShardsDirector<F: Fs, R> {
     pub(super) kv_factory: Rc<kvstore::Factory<F>>,
     pub(super) wal_factory: wal::Factory<F>,
     pub(super) rpc: Rc<R>,
-    pub(super) assignments: Rc<ShardAssignmentsDispatcher>,
+    pub(super) assignments: Rc<dyn LeaderLookup>,
     /// The leaders of the core's shards, by shard, as Go's director's
     /// `leaders`: each shard's slot keeps its own entry.
     pub(super) leaders: RefCell<BTreeMap<i64, Weak<LeaderController<F, R>>>>,
@@ -54,13 +53,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
     /// The director of the shards of a core, whose databases and logs the
     /// factories open, on `runtime`, and whose leaders call their followers
     /// through `rpc`. The public calls that reach a shard it doesn't lead get
-    /// the leader that the core's `assignments` name, as Go's `resolveLeader`.
+    /// the leader that `assignments` name, as Go's `resolveLeader`.
     pub fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
         wal_factory: wal::Factory<F>,
         rpc: Rc<R>,
-        assignments: Rc<ShardAssignmentsDispatcher>,
+        assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {
         Rc::new(ShardsDirector {
             runtime,
@@ -94,12 +93,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
             .collect()
     }
 
-    /// The shard `shard`, which the router places on the core, and which
+    /// The shard `shard`, which the data server places on the core, and which
     /// leaves the table by `entry`.
     pub fn new_shard(
         self: &Rc<Self>,
         shard: i64,
-        entry: Entry<ShardDirector<F, R>>,
+        entry: Box<dyn TableEntry>,
     ) -> ShardDirector<F, R> {
         ShardDirector {
             director: Rc::clone(self),

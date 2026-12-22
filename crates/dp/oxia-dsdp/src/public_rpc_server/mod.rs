@@ -26,4 +26,4 @@ mod writes;
 #[path = "../test/public_rpc_server/mod.rs"]
 mod tests;
 
-pub(crate) use public_rpc_server::{decode_error, ok, request, respond, serve};
+pub use self::public_rpc_server::{decode_error, not_leader, ok, request, respond, serve};

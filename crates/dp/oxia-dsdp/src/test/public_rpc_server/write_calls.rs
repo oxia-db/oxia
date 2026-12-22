@@ -26,9 +26,8 @@ use super::fixtures::{Calls, SHARD, finish, lead, lead_with, message, settle, wi
 use crate::controller::shards_director::tests::{simulate, simulate_once};
 use crate::public_rpc_server::serve;
 use crate::public_rpc_server::writes::MAX_WRITE_STREAM_PENDING_WRITES;
-use crate::router::shards::Shard;
-use crate::router::stream::{ToCaller, credit_of};
 use oxia_db::tests::{poll_now, put, puts};
+use oxia_stream::stream::{ToCaller, credit_of};
 
 #[test]
 fn test_public_rpc_server_write() {
@@ -61,7 +60,7 @@ fn test_public_rpc_server_write() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -93,7 +92,7 @@ fn test_write_rejects_key_that_is_not_valid_utf8() {
             let (_, status) = calls.call(&led, "Write", &request).await;
             assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
         }
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -117,7 +116,7 @@ fn test_write_client_close() {
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -136,7 +135,7 @@ fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
         let (_, status) = finish(&caller).await;
         assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -159,7 +158,7 @@ fn test_write_stream_leader_controller_closed() {
         let error = ProtocolError::from_status(&status);
         assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status:?}");
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -173,7 +172,7 @@ fn test_write_stream_ends_when_the_client_cancels() {
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         drop(caller);
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -193,7 +192,7 @@ fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
             drop(caller);
             served.await;
         }
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -241,7 +240,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -274,7 +273,7 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
             if led.leader().unwrap().commit_offset() == 2 {
                 both_written += 1;
             }
-            Shard::close(led).await;
+            led.close_controller().await;
         });
     }
     assert!(both_written > 0);
@@ -310,7 +309,7 @@ fn test_write_stream_ends_at_once_when_a_write_fails() {
         served.await;
         let pending = leader.get_status().await;
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -327,7 +326,7 @@ fn test_write_stream_ends_while_waiting_for_a_response() {
 
         drop(caller);
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -346,7 +345,7 @@ fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
 
         drop(caller);
         assert!(within(&led, served).await);
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -364,7 +363,7 @@ fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
 
         drop(caller);
         assert!(within(&led, served).await);
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }
 
@@ -387,6 +386,6 @@ fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
         assert_eq!(responses.len(), sent);
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await;
-        Shard::close(led).await;
+        led.close_controller().await;
     });
 }

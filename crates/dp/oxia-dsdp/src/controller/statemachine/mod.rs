@@ -29,5 +29,5 @@ pub use self::statemachine::{
 };
 
 // The tests of `statemachine`, whose helpers the tests of other modules use
-#[cfg(test)]
-pub(crate) use self::statemachine::tests;
+#[cfg(any(test, feature = "test-util"))]
+pub use self::statemachine::tests;

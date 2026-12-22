@@ -21,18 +21,19 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use bytes::Bytes;
+use oxia_dsdp::public_rpc_server::not_leader;
+use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
-use oxia_error::{LeaderHint, ProtocolError};
 use oxia_rpc::grpc_server::{Call, Requests, Responses, Service};
 use oxia_rpc::grpcmetrics::{self, RpcType};
 
-use crate::assignment::ShardAssignmentsDispatcher;
 use crate::router::inbox::{Inbox, Sender, ToCore};
 use crate::router::method::{self, Kind, Lookup, Method, Port};
 use crate::router::no_shard::{self, CoordinatorRequest};
 use crate::router::shards::{Place, Shard, Shards};
 use crate::router::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
 use crate::router::{Route, refusal, route_internal, route_public};
+use oxia_dscp::assignment::ShardAssignmentsDispatcher;
 
 /// What a core has of the server, for the calls that it accepts.
 ///
@@ -337,21 +338,6 @@ async fn ask<S>(
         Lookup::Member => ProtocolError::NodeIsNotMember.into(),
         _ => not_leader(head.shard, assignments),
     })
-}
-
-/// `ErrNodeIsNotLeader`, for `shard`, with the leader that the `assignments`
-/// name, if any, as Go's `resolveLeader` gives it on the public port.
-pub(crate) fn not_leader(shard: i64, assignments: Option<&ShardAssignmentsDispatcher>) -> Status {
-    let Some(assignments) = assignments else {
-        return ProtocolError::NodeIsNotLeader.into();
-    };
-    let leader = assignments.leader(shard).unwrap_or_default();
-    let leader = String::from_utf8_lossy(&leader);
-    let hint = LeaderHint {
-        shard,
-        leader: &leader,
-    };
-    ProtocolError::NodeIsNotLeader.status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint))
 }
 
 /// How a stream ends for its router: the call ends too, with a status, or it
