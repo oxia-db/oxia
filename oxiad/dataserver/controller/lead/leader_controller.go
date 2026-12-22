@@ -966,9 +966,10 @@ func (lc *leaderController) truncateFollowerIfNeeded(follower string, shardId in
 		return followerHeadEntryId, nil
 	}
 
-	// Coordinator should never send us a follower with an invalid term.
-	// Checking for sanity here.
-	if followerHeadEntryId.Term > lc.leaderElectionHeadEntryId.Term {
+	// A follower that led a term after the leader's head, without a quorum for
+	// its entries, gets them truncated below: only a term past the leader's own
+	// is invalid, or any term when the leader's wal has none to compare.
+	if followerHeadEntryId.Term > term || lc.leaderElectionHeadEntryId.Term == wal.InvalidTerm {
 		return nil, constant.ErrInvalidTerm
 	}
 

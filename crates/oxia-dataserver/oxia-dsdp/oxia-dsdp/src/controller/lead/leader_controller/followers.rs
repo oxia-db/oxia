@@ -239,10 +239,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         if head.term == leader_head.term && head.offset <= leader_head.offset {
             return Ok(head.clone());
         }
-        if head.term > leader_head.term {
+        if head.term > term || leader_head.term == INVALID_TERM {
             return Err(LeaderError::InvalidTerm {
                 term: head.term,
-                current: leader_head.term,
+                current: term,
             });
         }
         let mut last_entry_in_follower_term =
