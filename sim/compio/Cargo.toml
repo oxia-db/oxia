@@ -29,7 +29,7 @@ publish = false
 [dependencies]
 # The same compio-dst as the root Cargo.toml's `compio-dst`, so that roble and
 # Oxia share one compio, the one that compio-sim simulates
-dst = { package = "compio-dst", version = "=0.19.2-dst.4", default-features = false }
+dst = { package = "compio-dst", version = "=0.19.2-dst.5", default-features = false }
 
 # Every feature of compio, passed on to compio-dst: cargo resolves the
 # features that any crate asks of compio, whatever the cfg of its dependency
