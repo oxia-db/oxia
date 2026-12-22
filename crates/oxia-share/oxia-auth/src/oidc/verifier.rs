@@ -134,7 +134,12 @@ impl IdTokenVerifier {
             match jsonwebtoken::decode::<Map<String, Value>>(raw, key, &validation) {
                 Ok(token) => {
                     let exp = token.claims.get("exp").and_then(Value::as_f64);
-                    let expiry = UNIX_EPOCH + Duration::from_secs(exp.unwrap_or_default() as u64);
+                    let exp = Duration::from_secs(exp.unwrap_or_default() as u64);
+                    // A time past what the clock holds has expired, as Go's
+                    // `time.Unix` wraps it to the past
+                    let Some(expiry) = UNIX_EPOCH.checked_add(exp) else {
+                        return Err(verify_error(ErrorKind::ExpiredSignature.into()));
+                    };
                     return Ok(IdToken {
                         expiry,
                         claims: token.claims,

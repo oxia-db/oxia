@@ -166,6 +166,9 @@ fn test_id_token_verifier_verify_errors() {
         (without("aud"), "oidc: Missing required claim: aud"),
         (without("exp"), "oidc: Missing required claim: exp"),
         (with("exp", json!(unix(-HOUR))), "oidc: ExpiredSignature"),
+        // Past the time that a clock holds, which Go's wraps to the past
+        (with("exp", json!(i64::MAX)), "oidc: ExpiredSignature"),
+        (with("exp", json!(u64::MAX)), "oidc: ExpiredSignature"),
         (with("nbf", json!(unix(HOUR))), "oidc: ImmatureSignature"),
     ];
     for (raw, expected) in cases {
