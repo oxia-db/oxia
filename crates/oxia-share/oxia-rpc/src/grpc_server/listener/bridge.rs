@@ -85,3 +85,7 @@ impl Placement for NoKeys {
         Lookup::Here
     }
 }
+
+#[cfg(test)]
+#[path = "../../test/grpc_server/listener/bridge.rs"]
+mod tests;
