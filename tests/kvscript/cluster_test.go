@@ -24,6 +24,7 @@ import (
 	"github.com/zeebo/xxh3"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
+	grpcmetadata "google.golang.org/grpc/metadata"
 
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/proto"
@@ -465,8 +466,14 @@ func (cluster *scriptCluster) appendBarrier(c command, id int64, target replicat
 		grpc.WithTransportCredentials(insecure.NewCredentials()))
 	require.NoError(c.t, err)
 	defer func() { require.NoError(c.t, connection.Close()) }()
-	response, err := proto.NewOxiaClientClient(connection).Write(c.ctx, &proto.WriteRequest{Shard: &id})
+	ctx := grpcmetadata.AppendToOutgoingContext(c.ctx, constant.MetadataShardId, fmt.Sprintf("%d", id),
+		constant.MetadataNamespace, constant.DefaultNamespace)
+	stream, err := proto.NewOxiaClientClient(connection).WriteStream(ctx)
 	require.NoError(c.t, err)
+	require.NoError(c.t, stream.Send(&proto.WriteRequest{Shard: &id}))
+	response, err := stream.Recv()
+	require.NoError(c.t, err)
+	require.NoError(c.t, stream.CloseSend())
 	if response == nil || len(response.Puts)+len(response.Deletes)+len(response.DeleteRanges) != 0 {
 		c.t.Fatalf("shard %d returned invalid empty-write barrier response: %v", id, response)
 	}

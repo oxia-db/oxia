@@ -14,6 +14,7 @@
 
 use serde_json::{Value, json};
 
+use crate::maelstrom::grpc_provider::grpc_provider::WRITE_STREAM;
 use crate::maelstrom::grpc_provider::tests::*;
 use crate::maelstrom::messages::tests::{Closed, capture_logs};
 use crate::proto::io::oxia::proto::v1::Status as PbStatus;
@@ -75,6 +76,11 @@ fn test_maelstrom_grpc_provider_handle_client_request_applies_writes() {
 
         let records = env.fake.records.borrow();
         assert_eq!(records.get("4"), Some(&(b"41".to_vec(), 1)));
+        let calls = env.fake.calls.borrow();
+        let (method, metadata) = &calls[0];
+        assert_eq!(method, WRITE_STREAM);
+        assert_eq!(metadata.get("shard-id").unwrap(), "0");
+        assert_eq!(metadata.get("namespace").unwrap(), "default");
     });
 }
 
@@ -99,9 +105,10 @@ fn test_maelstrom_grpc_provider_handle_client_request_fails_on_server_errors() {
             .set(Some(PbStatus::SESSION_DOES_NOT_EXIST));
         env.provider.serve_read(&read_message(1)).await;
         env.fake.read_status.set(None);
-        env.fake.no_read_response.set(true);
+        env.fake.no_response.set(true);
         env.provider.serve_read(&read_message(1)).await;
-        env.fake.no_read_response.set(false);
+        env.provider.serve_write(&write_message(1, 2)).await;
+        env.fake.no_response.set(false);
         env.fake.fail.set(true);
         env.provider.serve_write(&write_message(1, 2)).await;
         env.provider.serve_cas(&cas_message(1, 2, 3)).await;
@@ -123,8 +130,9 @@ fn test_maelstrom_grpc_provider_handle_client_request_fails_on_server_errors() {
             "Failed to perform read op: SESSION_DOES_NOT_EXIST"
         );
         assert_eq!(texts[4], "rpc error: code = Internal desc = no response");
-        assert_eq!(texts[5], "rpc error: code = Unavailable desc = down");
+        assert_eq!(texts[5], "rpc error: code = Internal desc = no response");
         assert_eq!(texts[6], "rpc error: code = Unavailable desc = down");
+        assert_eq!(texts[7], "rpc error: code = Unavailable desc = down");
     });
 }
 

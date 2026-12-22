@@ -47,7 +47,7 @@ const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
 const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
-pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 
 /// The calls that the node of a data server serves, as Go's

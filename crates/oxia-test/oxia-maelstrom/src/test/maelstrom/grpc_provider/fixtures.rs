@@ -30,7 +30,7 @@ use oxia_error::Status;
 use oxia_rt::Runtime;
 
 use crate::maelstrom::grpc_provider::GrpcProvider;
-use crate::maelstrom::grpc_provider::grpc_provider::{NEW_TERM, READ, REPLICATE, WRITE};
+use crate::maelstrom::grpc_provider::grpc_provider::{NEW_TERM, READ, REPLICATE, WRITE_STREAM};
 use crate::maelstrom::messages::tests::Buffer;
 use crate::maelstrom::messages::{
     BaseMessageBody, Cas, Message, MsgType, Output, OxiaMessage, OxiaStreamMessage, Read, Write,
@@ -257,7 +257,7 @@ pub(crate) struct FakeDataServer {
     pub(in crate::maelstrom::grpc_provider) garbage: Cell<bool>,
     pub(in crate::maelstrom::grpc_provider) end_replicate: Cell<bool>,
     pub(in crate::maelstrom::grpc_provider) conflict: Cell<bool>,
-    pub(in crate::maelstrom::grpc_provider) no_read_response: Cell<bool>,
+    pub(in crate::maelstrom::grpc_provider) no_response: Cell<bool>,
     pub(in crate::maelstrom::grpc_provider) read_status: Cell<Option<PbStatus>>,
 }
 
@@ -287,7 +287,20 @@ impl FakeDataServer {
             }
             return Ok(());
         }
+        if method == WRITE_STREAM {
+            while let Some(message) = call.requests.next().await? {
+                if self.no_response.get() {
+                    return Ok(());
+                }
+                let response = self.write(&WriteRequest::decode_from_slice(&message).unwrap());
+                call.responses
+                    .send(Bytes::from(response.encode_to_vec()))
+                    .await?;
+            }
+            return Ok(());
+        }
         let request = call.requests.single().await?;
+
         let response = match method.as_str() {
             _ if self.garbage.get() => vec![0xff],
             NEW_TERM => {
@@ -305,10 +318,7 @@ impl FakeDataServer {
                 }
                 .encode_to_vec()
             }
-            WRITE => self
-                .write(&WriteRequest::decode_from_slice(&request).unwrap())
-                .encode_to_vec(),
-            READ if self.no_read_response.get() => return Ok(()),
+            READ if self.no_response.get() => return Ok(()),
             READ => self
                 .read(&ReadRequest::decode_from_slice(&request).unwrap())
                 .encode_to_vec(),

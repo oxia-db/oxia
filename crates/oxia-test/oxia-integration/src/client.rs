@@ -15,13 +15,15 @@
 use std::time::Duration;
 
 use buffa::Message;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
+use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, PutRequest, PutResponse, ReadRequest, ReadResponse,
     Status as KvStatus, WriteRequest, WriteResponse,
 };
 use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID};
 use oxia_rpc::grpcmetrics::RpcType;
 
 use super::cluster::Cluster;
@@ -74,9 +76,32 @@ impl<'c> Client<'c> {
             }],
             ..WriteRequest::default()
         };
-        let response = self.call(i, "Write", RpcType::Unary, &request).await?;
+        let response = self.write_call(i, &request).await?;
         let response = decode::<WriteResponse>(&response)?;
         Ok(response.puts.into_iter().next().unwrap_or_default())
+    }
+
+    /// Applies `request` on a write stream of its own, as a client writes,
+    /// which ends, dropped, once the response arrives.
+    async fn write_call(&self, i: usize, request: &WriteRequest) -> Result<bytes::Bytes, Status> {
+        let connection = self.pool.replication_rpc(&self.cluster.public_address(i))?;
+        let mut headers = HeaderMap::new();
+        headers.insert(METADATA_SHARD_ID, HeaderValue::from(SHARD));
+        headers.insert(
+            METADATA_NAMESPACE,
+            HeaderValue::from_static(DEFAULT_NAMESPACE),
+        );
+        let stream = connection
+            .new_stream(
+                "/io.oxia.proto.v1.OxiaClient/WriteStream",
+                RpcType::BidiStream,
+                headers,
+                Some(REQUEST_TIMEOUT),
+            )
+            .await?;
+        stream.send_msg(request.encode_to_bytes()).await?;
+        let response = stream.recv_msg().await?;
+        response.ok_or_else(|| Status::new(Code::Internal, "no response"))
     }
 
     /// The value of `key` that server `i` reads, if any.

@@ -29,6 +29,7 @@ import (
 	pb "google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 
+	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/failpoint"
 	"github.com/oxia-db/oxia/common/proto"
 )
@@ -209,6 +210,10 @@ func TestMaelstromGrpcProviderHandleClientRequestServesLinKvOperations(t *testin
 			},
 		}
 	}
+	// The write stream ends without answering the write
+	noResponse := func() *fakeClientServer {
+		return &fakeClientServer{write: func(*proto.WriteRequest) (*proto.WriteResponse, error) { return nil, nil }}
+	}
 	kv := func() *fakeClientServer { return newKVClientServer(map[string]string{"1": "5"}) }
 	invalidValue := func() *fakeClientServer { return newKVClientServer(map[string]string{"1": "x"}) }
 	// The read of a compare-and-set succeeds, and its write fails
@@ -232,6 +237,7 @@ func TestMaelstromGrpcProviderHandleClientRequestServesLinKvOperations(t *testin
 		{"write", kv, MsgTypeWrite, writeMessage(1, 6), MsgTypeWriteOk, 0, 0},
 		{"write error", failing, MsgTypeWrite, writeMessage(1, 6), MsgTypeError, 1000, 0},
 		{"write failed status", failingStatus, MsgTypeWrite, writeMessage(1, 6), MsgTypeError, 1000, 0},
+		{"write without response", noResponse, MsgTypeWrite, writeMessage(1, 6), MsgTypeError, 1000, 0},
 		{"read", kv, MsgTypeRead, readMessage(1), MsgTypeReadOk, 0, 5},
 		{"read missing key", kv, MsgTypeRead, readMessage(2), MsgTypeError, 20, 0},
 		{"read error", failing, MsgTypeRead, readMessage(1), MsgTypeError, 1000, 0},
@@ -345,6 +351,26 @@ func TestMaelstromReadServerStreamHeadersAreNotImplemented(t *testing.T) {
 	require.Panics(t, func() { _ = stream.SetHeader(metadata.MD{}) })
 	require.Panics(t, func() { _ = stream.SendHeader(metadata.MD{}) })
 	require.Panics(t, func() { stream.SetTrailer(metadata.MD{}) })
+}
+
+func TestMaelstromWriteServerStreamHeadersAreNotImplemented(t *testing.T) {
+	stream := newMaelstromWriteServerStream(context.Background(), &proto.WriteRequest{})
+	require.Panics(t, func() { _ = stream.SetHeader(metadata.MD{}) })
+	require.Panics(t, func() { _ = stream.SendHeader(metadata.MD{}) })
+	require.Panics(t, func() { stream.SetTrailer(metadata.MD{}) })
+}
+
+func TestMaelstromWriteServerStreamSendFailsOnceClosed(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	stream := newMaelstromWriteServerStream(ctx, &proto.WriteRequest{})
+	require.NoError(t, stream.Send(&proto.WriteResponse{}))
+
+	cancel()
+	require.ErrorIs(t, stream.Send(&proto.WriteResponse{}), context.Canceled)
+	_, err := stream.Recv()
+	require.NoError(t, err)
+	_, err = stream.Recv()
+	require.ErrorIs(t, err, io.EOF)
 }
 
 func TestMaelstromReplicateServerStreamSendAcksToLeader(t *testing.T) {
@@ -573,8 +599,28 @@ type fakeClientServer struct {
 	read  func(*proto.ReadRequest) (*proto.ReadResponse, error)
 }
 
-func (f *fakeClientServer) Write(_ context.Context, req *proto.WriteRequest) (*proto.WriteResponse, error) {
-	return f.write(req)
+// WriteStream serves one write, from the shard in the stream's metadata as
+// the data server reads it, and ends when the client closes the stream.
+func (f *fakeClientServer) WriteStream(stream grpc.BidiStreamingServer[proto.WriteRequest, proto.WriteResponse]) error {
+	md, _ := metadata.FromIncomingContext(stream.Context())
+	if shard := md.Get(constant.MetadataShardId); len(shard) != 1 || shard[0] != "0" {
+		return errors.Errorf("unexpected shard %v", shard)
+	}
+	req, err := stream.Recv()
+	if err != nil {
+		return err
+	}
+	res, err := f.write(req)
+	if err != nil || res == nil {
+		return err
+	}
+	if err := stream.Send(res); err != nil {
+		return err
+	}
+	if _, err := stream.Recv(); !errors.Is(err, io.EOF) {
+		return err
+	}
+	return nil
 }
 
 func (f *fakeClientServer) Read(req *proto.ReadRequest, stream grpc.ServerStreamingServer[proto.ReadResponse]) error {

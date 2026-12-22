@@ -32,6 +32,7 @@ import (
 
 	"github.com/oxia-db/oxia/oxiad/common/rpc"
 
+	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/failpoint"
 	"github.com/oxia-db/oxia/common/proto"
 	"github.com/oxia-db/oxia/oxiad/common/rpc/auth"
@@ -231,7 +232,7 @@ func (m *maelstromGrpcProvider) serveClientRequest(msgType MsgType, msg any) {
 	switch msgType {
 	case MsgTypeWrite:
 		w := msg.(*Message[Write])
-		if res, err := m.getService(oxiaClient).(proto.OxiaClientServer).Write(context.Background(), &proto.WriteRequest{
+		if res, err := m.write(&proto.WriteRequest{
 			Shard: pb.Int64(0),
 			Puts: []*proto.PutRequest{{
 				Key:               fmt.Sprintf("%d", w.Body.Key),
@@ -334,7 +335,7 @@ func (m *maelstromGrpcProvider) serveClientRequest(msgType MsgType, msg any) {
 		}
 
 		// Write it back with conditional write
-		if writeRes, err := m.getService(oxiaClient).(proto.OxiaClientServer).Write(context.Background(), &proto.WriteRequest{
+		if writeRes, err := m.write(&proto.WriteRequest{
 			Shard: pb.Int64(0),
 			Puts: []*proto.PutRequest{{
 				Key:               fmt.Sprintf("%d", c.Body.Key),
@@ -393,6 +394,84 @@ func (m *maelstromGrpcProvider) getService(name string) any {
 	}
 
 	return r
+}
+
+// write applies one write through the WriteStream handler, on a stream of its
+// own that ends once the response arrives, as the unary call did.
+func (m *maelstromGrpcProvider) write(request *proto.WriteRequest) (*proto.WriteResponse, error) {
+	ctx, cancel := context.WithCancel(metadata.NewIncomingContext(context.Background(), metadata.Pairs(
+		constant.MetadataShardId, fmt.Sprintf("%d", request.GetShard()),
+		constant.MetadataNamespace, constant.DefaultNamespace,
+	)))
+	defer cancel()
+
+	stream := newMaelstromWriteServerStream(ctx, request)
+	finished := make(chan error, 1)
+	go func() {
+		finished <- m.getService(oxiaClient).(proto.OxiaClientServer).WriteStream(stream)
+	}()
+
+	select {
+	case response := <-stream.responses:
+		return response, nil
+	case err := <-finished:
+		if err == nil {
+			err = errors.New("write stream closed without a response")
+		}
+		return nil, err
+	}
+}
+
+// maelstromWriteServerStream is the server side of a write stream that
+// carries a single request: after it, Recv blocks until the stream's context
+// is done, so the handler keeps the stream open until the response is read.
+type maelstromWriteServerStream struct {
+	BaseStream
+	ctx       context.Context
+	request   *proto.WriteRequest
+	responses chan *proto.WriteResponse
+}
+
+func newMaelstromWriteServerStream(ctx context.Context, request *proto.WriteRequest) *maelstromWriteServerStream {
+	return &maelstromWriteServerStream{
+		ctx:       ctx,
+		request:   request,
+		responses: make(chan *proto.WriteResponse, 1),
+	}
+}
+
+func (m *maelstromWriteServerStream) Context() context.Context {
+	return m.ctx
+}
+
+func (m *maelstromWriteServerStream) Recv() (*proto.WriteRequest, error) {
+	if request := m.request; request != nil {
+		m.request = nil
+		return request, nil
+	}
+	<-m.ctx.Done()
+	return nil, io.EOF
+}
+
+func (m *maelstromWriteServerStream) Send(response *proto.WriteResponse) error {
+	select {
+	case m.responses <- response:
+		return nil
+	case <-m.ctx.Done():
+		return m.ctx.Err()
+	}
+}
+
+func (m *maelstromWriteServerStream) SetHeader(metadata.MD) error {
+	panic("not implemented")
+}
+
+func (m *maelstromWriteServerStream) SendHeader(metadata.MD) error {
+	panic("not implemented")
+}
+
+func (m *maelstromWriteServerStream) SetTrailer(metadata.MD) {
+	panic("not implemented")
 }
 
 func newMaelstromReadServerStream() *maelstromReadServerStream {

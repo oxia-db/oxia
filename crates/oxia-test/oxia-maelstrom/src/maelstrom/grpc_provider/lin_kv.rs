@@ -15,12 +15,14 @@
 use std::io;
 
 use bytes::Bytes;
-use http::HeaderMap;
+use http::{HeaderMap, HeaderValue};
+use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::Status;
 use oxia_rpc::connection::GenericClientStream;
+use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID};
 use oxia_rpc::grpcmetrics::RpcType;
 
-use super::grpc_provider::{GrpcProvider, READ, WRITE, status_text};
+use super::grpc_provider::{GrpcProvider, READ, WRITE_STREAM, status_text};
 use crate::maelstrom::messages::{
     BaseMessageBody, Cas, Message, MsgType, Read, ReadResponse, Write,
 };
@@ -94,11 +96,30 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
     }
 
     async fn write(&self, request: WriteRequest) -> Result<(), String> {
-        let response: WriteResponse = self.call(&self.public, WRITE, &request).await?;
+        let response = self.write_call(&request).await.map_err(status_text)?;
         match response.puts.first().map(|put| put.status) {
             Some(status) if status == PbStatus::OK => Ok(()),
             status => Err(format!("Failed to perform write op: {status:?}")),
         }
+    }
+
+    /// Applies `request` on a write stream of its own, which ends, dropped,
+    /// once the response arrives.
+    async fn write_call(&self, request: &WriteRequest) -> Result<WriteResponse, Status> {
+        let connection = self.pool.replication_rpc(&self.public)?;
+        let mut headers = HeaderMap::new();
+        headers.insert(METADATA_SHARD_ID, HeaderValue::from_static("0"));
+        headers.insert(
+            METADATA_NAMESPACE,
+            HeaderValue::from_static(DEFAULT_NAMESPACE),
+        );
+        let stream = connection
+            .new_stream(WRITE_STREAM, RpcType::BidiStream, headers, None)
+            .await?;
+        let stream = GenericClientStream::<WriteRequest, WriteResponse>::new(stream);
+        stream.send(request).await?;
+        let response = stream.recv().await?;
+        response.ok_or_else(|| Status::new(oxia_error::Code::Internal, "no response"))
     }
 
     /// The value of `key`, and its version, or None if it doesn't exist.
