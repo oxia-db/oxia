@@ -28,13 +28,13 @@ use crate::kvstore::formats::{
 /// store of a shard, as Go's `pebbleSnapshotLoader`: the files of a checkpoint
 /// of the leader's store, which roble and Pebble both open.
 ///
-/// Unlike Go's, which removes the store first, it writes the files under
-/// `snapshots`, and [`complete`](Self::complete) replaces the store with them:
-/// a crash at any point leaves one of the two whole, which the next open of
-/// the shard finds (D22, `docs/rust/4-compatibility.md` §2.3). Once it
-/// completes, the snapshot is durable: the leader doesn't send it again once
-/// the follower acknowledged it. [`close`](Self::close) removes what a loader
-/// that didn't complete wrote.
+/// It writes the files under `snapshots`, and [`complete`](Self::complete)
+/// replaces the store with them: a crash at any point leaves one of the two
+/// whole, which the next open of the shard finds (D22,
+/// `docs/rust/4-compatibility.md` §2.3). Once it completes, the snapshot is
+/// durable: the leader doesn't send it again once the follower acknowledged
+/// it. [`close`](Self::close) removes what a loader that didn't complete
+/// wrote.
 pub struct SnapshotLoader<F: Fs> {
     fs: F,
     /// The directory of the store.

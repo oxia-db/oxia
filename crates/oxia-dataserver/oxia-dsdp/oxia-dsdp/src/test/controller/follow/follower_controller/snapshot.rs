@@ -102,9 +102,9 @@ fn test_follower_new_term_after_snapshot() {
     });
 }
 
-/// As Go's `TestFollower_FailedSnapshotInstall`, but for what a failed install
-/// leaves: Go's follower has no entry, and this one keeps its database, whose
-/// next entries it takes from a leader that has them.
+/// As Go's `TestFollower_FailedSnapshotInstall`: a failed install leaves the
+/// follower its database, whose next entries it takes from a leader that has
+/// them.
 #[test]
 fn test_follower_failed_snapshot_install() {
     simulate(async |env| {
