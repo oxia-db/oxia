@@ -22,8 +22,7 @@ use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, KeyComparisonType, WriteResponse,
 };
 use oxia_proto::replication::{
-    Ack, Append, DeleteShardRequest, GetStatusRequest, LogEntry, LogEntryView, NewTermOptions,
-    NewTermRequest, SnapshotChunk, TruncateRequest,
+    Ack, Append, LogEntry, LogEntryView, SnapshotChunk, TruncateRequest,
 };
 use oxia_rt::JoinHandle;
 use roble::sim::SimFs;
@@ -34,11 +33,7 @@ use std::rc::Rc;
 use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::replication::{
-    DeleteShardRequestView, DeleteShardResponse, EntryId, GetStatusRequestView, GetStatusResponse,
-    KeySortingType, NewTermRequestView, NewTermResponse, SnapshotResponse, TruncateRequestView,
-    TruncateResponse,
-};
+use oxia_proto::replication::{EntryId, SnapshotResponse, TruncateRequestView, TruncateResponse};
 use oxia_rt::Runtime;
 use roble::Fs;
 
@@ -46,6 +41,7 @@ use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
+use crate::controller::term::{FencedHead, ShardStatus, TermConfig};
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
@@ -481,22 +477,16 @@ pub(super) async fn apply<F: Fs>(db: &Db<F>, entry: &LogEntry) {
 pub(super) async fn new_term<F: Fs + 'static>(
     fc: &FollowerController<F>,
     term: i64,
-) -> Result<NewTermResponse, FollowerError> {
-    let request = NewTermRequest {
-        shard: SHARD,
-        term,
-        ..NewTermRequest::default()
-    };
-    new_term_with(fc, &request).await
+) -> Result<FencedHead, FollowerError> {
+    fc.new_term(term, None).await
 }
 
 pub(super) async fn new_term_with<F: Fs + 'static>(
     fc: &FollowerController<F>,
-    request: &NewTermRequest,
-) -> Result<NewTermResponse, FollowerError> {
-    let bytes = request.encode_to_vec();
-    fc.new_term(&NewTermRequestView::decode_view(&bytes).unwrap())
-        .await
+    term: i64,
+    config: &TermConfig,
+) -> Result<FencedHead, FollowerError> {
+    fc.new_term(term, Some(config)).await
 }
 
 pub(super) async fn truncate<F: Fs + 'static>(
@@ -523,31 +513,18 @@ pub(super) async fn truncate<F: Fs + 'static>(
 
 pub(super) fn get_status<F: Fs + 'static>(
     fc: &FollowerController<F>,
-) -> Result<GetStatusResponse, FollowerError> {
-    let bytes = GetStatusRequest {
-        shard: SHARD,
-        ..GetStatusRequest::default()
-    }
-    .encode_to_vec();
-    fc.get_status(&GetStatusRequestView::decode_view(&bytes).unwrap())
+) -> Result<ShardStatus, FollowerError> {
+    fc.get_status()
 }
 
 pub(super) async fn delete<F: Fs + 'static>(
     fc: &FollowerController<F>,
     term: i64,
-) -> Result<DeleteShardResponse, FollowerError> {
-    let bytes = DeleteShardRequest {
-        namespace: NAMESPACE.into(),
-        shard: SHARD,
-        term,
-        ..DeleteShardRequest::default()
-    }
-    .encode_to_vec();
-    fc.delete(&DeleteShardRequestView::decode_view(&bytes).unwrap())
-        .await
+) -> Result<(), FollowerError> {
+    fc.delete(term).await
 }
 
-pub(super) fn head(response: &NewTermResponse) -> (i64, i64) {
+pub(super) fn head(response: &FencedHead) -> (i64, i64) {
     (response.head_entry_id.term, response.head_entry_id.offset)
 }
 
@@ -573,16 +550,10 @@ pub(super) async fn read_value<F: Fs + 'static>(
         .map(|value| String::from_utf8(value).unwrap())
 }
 
-pub(super) fn natural_term(term: i64) -> NewTermRequest {
-    NewTermRequest {
-        shard: SHARD,
-        term,
-        options: NewTermOptions {
-            key_sorting: KeySortingType::NATURAL.into(),
-            ..NewTermOptions::default()
-        }
-        .into(),
-        ..NewTermRequest::default()
+pub(super) fn natural() -> TermConfig {
+    TermConfig {
+        key_sorting: Some(Encoder::Natural),
+        ..TermConfig::default()
     }
 }
 

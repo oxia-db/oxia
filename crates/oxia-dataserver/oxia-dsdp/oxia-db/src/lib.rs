@@ -50,14 +50,14 @@ mod term;
 pub use self::checkpoint::{Checkpoint, read_checkpoint};
 pub use self::db::{
     DELETE_RANGE_THRESHOLD, Db, DbError, INVALID_OFFSET, ListIter, ListPrefixIter, NoOpCallback,
-    PrefixIter, RangeScanIter, Rejection, UpdateCallback,
+    PrefixIter, RangeScanIter, Rejection, Stats, UpdateCallback,
 };
 pub use self::db::{decode_entry, decode_record, push_hex16, set_not_found};
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
 pub use self::split_deferred_filter::{DeferredSplitFilter, KeptRecordsIter};
 pub use self::split_filter::{SplitFilter, filter_db_for_split, filter_write_request_for_split};
-pub use self::term::{INVALID_TERM, TermOptions};
+pub use self::term::{INVALID_TERM, TermConfig, TermOptions};
 
 // What the submodules use of the code of `db`, which was in this file
 use self::db::{

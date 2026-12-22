@@ -23,9 +23,10 @@ use oxia_db::read_checkpoint;
 use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{become_leader, delete_shard, get, new_term, write};
 use crate::controller::lead::leader_controller::error::LeaderError;
+use crate::controller::term::Role;
 use oxia_db::{DbError, INVALID_TERM};
 use oxia_key::compare::Encoder;
-use oxia_proto::replication::{Feature, ServingStatus};
+use oxia_proto::replication::Feature;
 use oxia_wal::INVALID_OFFSET;
 use roble::Fs;
 use std::rc::Rc;
@@ -50,7 +51,7 @@ fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(lc.role(), Role::NotMember);
         let err = new_term(&lc, 2).await.unwrap_err();
         assert!(matches!(err, LeaderError::Closed), "{err}");
         assert_eq!(err.to_string(), "oxia: resource unavailable");
@@ -69,7 +70,7 @@ fn test_leader_controller_delete_shard() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         delete_shard(&lc, 1).await.unwrap();
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(lc.role(), Role::NotMember);
         let err = delete_shard(&lc, 1).await.unwrap_err();
         assert!(matches!(err, LeaderError::Closed), "{err}");
 
@@ -101,7 +102,7 @@ fn test_leader_controller_delete_shard_of_an_earlier_term() {
             ),
             "{err}"
         );
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(lc.role(), Role::NotMember);
         let err = new_term(&lc, 3).await.unwrap_err();
         assert!(matches!(err, LeaderError::Closed), "{err}");
 
@@ -141,7 +142,7 @@ fn test_leader_controller_delete_shard_fails_when_the_wal_fails() {
             env.fs.fail_at(n);
             let result = delete_shard(&lc, 1).await;
             env.fs.stop_failing();
-            assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+            assert_eq!(lc.role(), Role::NotMember);
             if let Err(LeaderError::Wal(_)) = result {
                 failed += 1;
             }
@@ -214,7 +215,7 @@ fn test_leader_controller_closed() {
     simulate(async |env| {
         let lc = env.open().await;
         assert_eq!(lc.term(), INVALID_TERM);
-        assert_eq!(lc.status(), ServingStatus::NOT_MEMBER);
+        assert_eq!(lc.role(), Role::NotMember);
         lc.close().await.unwrap();
 
         let err = new_term(&lc, 2).await.unwrap_err();

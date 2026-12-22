@@ -16,7 +16,8 @@
 //! `UpdateTerm` and `ReadTerm` do in Go's `db.go`.
 
 use buffa::EnumValue;
-use oxia_proto::replication::{Feature, KeySortingType, NewTermOptionsView};
+use oxia_key::compare::Encoder;
+use oxia_proto::replication::Feature;
 use roble::Fs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -33,15 +34,30 @@ pub(super) const TERM_KEY: &[u8] = b"__oxia/term";
 /// The key of the options of the term, in JSON.
 pub(super) const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
 
+/// What the coordinator sets for a new term of the shard, beyond its number:
+/// the options of a `NewTerm` call.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TermConfig {
+    /// Whether the writes of the term record notifications.
+    pub notifications_enabled: bool,
+    /// The key sorting of the shard's namespace, which its database takes, or
+    /// none to keep the database's own.
+    pub key_sorting: Option<Encoder>,
+    /// The features negotiated for the term, in the order of the call. Those
+    /// that this binary doesn't know are kept.
+    pub features: Vec<EnumValue<Feature>>,
+}
+
 /// The options of a term, as Go's `TermOptions`, which the database keeps with
 /// the term.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TermOptions {
     /// Whether the writes of the term record notifications.
     pub notifications_enabled: bool,
-    /// The key sorting of the shard's namespace. [`TermOptions::of_new_term`]
-    /// leaves it out, as Go's `ToDbOption` does: the database records UNKNOWN.
-    pub key_sorting: EnumValue<KeySortingType>,
+    /// The number of the key sorting of the shard's namespace, as the
+    /// coordinator's enum numbers it. [`TermOptions::of_new_term`] leaves it
+    /// out, as Go's `ToDbOption` does: the database records 0, unknown.
+    pub key_sorting: i32,
     /// The features negotiated for the term, which its entries are applied
     /// with, in the order of their numbers. Those that this binary doesn't
     /// know are kept, as Go keeps them.
@@ -49,20 +65,21 @@ pub struct TermOptions {
 }
 
 impl TermOptions {
-    /// The options of a new term, from those of its request, if any, as Go's
-    /// `ToDbOption`: without them, the notifications are enabled. The features
-    /// are sorted by number, and the key sorting is left out.
-    pub fn of_new_term(options: Option<&NewTermOptionsView<'_>>) -> Self {
+    /// The options of a new term, from the configuration of its call, if it
+    /// has one, as Go's `ToDbOption`: without it, the notifications are
+    /// enabled. The features are sorted by number, and the key sorting is left
+    /// out.
+    pub fn of_new_term(options: Option<&TermConfig>) -> Self {
         let Some(options) = options else {
             return TermOptions {
                 notifications_enabled: true,
                 ..TermOptions::default()
             };
         };
-        let mut features: Vec<_> = options.features.iter().copied().collect();
+        let mut features = options.features.clone();
         features.sort_by_key(EnumValue::to_i32);
         TermOptions {
-            notifications_enabled: options.enable_notifications,
+            notifications_enabled: options.notifications_enabled,
             features,
             ..TermOptions::default()
         }
@@ -72,7 +89,7 @@ impl TermOptions {
     fn to_json(&self) -> Vec<u8> {
         let json = Json {
             notifications_enabled: self.notifications_enabled,
-            key_sorting: self.key_sorting.to_i32(),
+            key_sorting: self.key_sorting,
             features: (!self.features.is_empty())
                 .then(|| self.features.iter().map(EnumValue::to_i32).collect()),
         };
@@ -91,7 +108,7 @@ impl TermOptions {
         };
         Ok(TermOptions {
             notifications_enabled: json.notifications_enabled,
-            key_sorting: EnumValue::from(json.key_sorting),
+            key_sorting: json.key_sorting,
             features: json
                 .features
                 .unwrap_or_default()

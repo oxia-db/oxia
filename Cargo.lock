@@ -2042,6 +2042,7 @@ dependencies = [
  "oxia-db",
  "oxia-dsdp",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",

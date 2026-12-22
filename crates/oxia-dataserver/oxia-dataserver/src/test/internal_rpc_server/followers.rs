@@ -14,11 +14,10 @@
 
 use std::rc::Rc;
 
-use buffa::{Message, MessageView};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{
-    AddFollowerRequest, AddFollowerRequestView, BecomeLeaderRequest, EntryId, RemoveObserverRequest,
+    AddFollowerRequest, BecomeLeaderRequest, EntryId, RemoveObserverRequest,
 };
 
 use super::fixtures::{
@@ -26,31 +25,31 @@ use super::fixtures::{
     simulate, simulate_with,
 };
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_dsdp::controller::term::{FollowerHead, NewFollower, Observer};
 
 #[test]
 fn test_internal_remove_observer() {
     simulate(async |env| {
         let director = env.leader(1, 1).await;
         let leader = director.leader().unwrap();
-        let add = AddFollowerRequest {
-            shard: 1,
+        let add = NewFollower {
             term: 1,
-            follower_name: b"observer:6649".to_vec(),
-            follower_head_entry_id: EntryId {
-                term: -1,
-                offset: -1,
-                ..EntryId::default()
-            }
-            .into(),
-            observer: true,
-            target_shard: Some(2),
-            ..AddFollowerRequest::default()
+            head: FollowerHead {
+                name: "observer:6649".to_owned(),
+                head_entry_id: EntryId {
+                    term: -1,
+                    offset: -1,
+                    ..EntryId::default()
+                },
+                commit_offset: None,
+            },
+            observer: Some(Observer {
+                target_shard: Some(2),
+                ..Observer::default()
+            }),
+            ..NewFollower::default()
         };
-        let bytes = add.encode_to_vec();
-        leader
-            .add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
-            .await
-            .unwrap();
+        leader.add_follower(&add).await.unwrap();
 
         let request = RemoveObserverRequest {
             shard: 1,

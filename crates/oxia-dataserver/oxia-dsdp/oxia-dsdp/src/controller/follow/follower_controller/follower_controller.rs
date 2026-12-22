@@ -24,10 +24,7 @@ use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
 };
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::replication::{
-    DeleteShardRequestView, DeleteShardResponse, Feature, GetStatusRequestView, GetStatusResponse,
-    NewTermOptionsView, ServingStatus,
-};
+use oxia_proto::replication::Feature;
 use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::{Notify, RwLock, watch};
@@ -36,6 +33,7 @@ use super::apply::state_applier;
 use super::database::{DbProvider, close_db, init_database};
 use super::error::{FollowerError, unavailable};
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
+use crate::controller::term::{Role, ShardStatus, TermConfig};
 use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
 use oxia_wal::{self as wal, INVALID_OFFSET, Wal};
 
@@ -58,7 +56,7 @@ pub struct FollowerController<F: Fs> {
     pub(super) rw_mutex: RwLock<()>,
     pub(super) closed: Cell<bool>,
     pub(super) cancel: watch::Sender<bool>,
-    pub(super) status: Rc<Cell<ServingStatus>>,
+    pub(super) role: Rc<Cell<Role>>,
     pub(super) term: Cell<i64>,
     /// The commit offset already applied in the database.
     pub(super) commit_offset: Rc<Cell<i64>>,
@@ -92,7 +90,7 @@ impl<F: Fs> fmt::Debug for FollowerController<F> {
         f.debug_struct("FollowerController")
             .field("namespace", &self.namespace)
             .field("shard", &self.shard)
-            .field("status", &self.status.get())
+            .field("role", &self.role.get())
             .field("term", &self.term.get())
             .field("commit_offset", &self.commit_offset.get())
             .field("closed", &self.closed.get())
@@ -136,7 +134,7 @@ impl Metrics {
 impl<F: Fs + 'static> FollowerController<F> {
     /// Opens the follower of `shard` of `namespace`, as Go's
     /// `NewFollowerController`: its database, with the key sorting of
-    /// `new_term_options`, or its own without one, then its log, and starts
+    /// `config`, or its own without one, then its log, and starts
     /// the task that applies the committed entries. It is fenced if its
     /// database recorded a term, and else no member of the shard.
     ///
@@ -151,10 +149,10 @@ impl<F: Fs + 'static> FollowerController<F> {
         runtime: Runtime,
         namespace: &str,
         shard: i64,
-        new_term_options: Option<&NewTermOptionsView<'_>>,
+        config: Option<&TermConfig>,
     ) -> Result<Rc<Self>, FollowerError> {
         let (raw_term, raw_commit_offset, db) =
-            init_database(&kv_factory, namespace, shard, new_term_options).await?;
+            init_database(&kv_factory, namespace, shard, config).await?;
         let commit_offset = Rc::new(Cell::new(raw_commit_offset));
         let controller = Rc::new(OnceCell::new());
         let provider = DbProvider {
@@ -172,10 +170,10 @@ impl<F: Fs + 'static> FollowerController<F> {
         if last_appended_offset == INVALID_OFFSET {
             last_appended_offset = raw_commit_offset;
         }
-        let status = if raw_term != INVALID_TERM {
-            ServingStatus::FENCED
+        let role = if raw_term != INVALID_TERM {
+            Role::Fenced
         } else {
-            ServingStatus::NOT_MEMBER
+            Role::NotMember
         };
         let fc = Rc::new_cyclic(|fc| FollowerController {
             namespace: namespace.to_owned(),
@@ -185,7 +183,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             rw_mutex: RwLock::new(()),
             closed: Cell::new(false),
             cancel: watch::Sender::new(false),
-            status: Rc::new(Cell::new(status)),
+            role: Rc::new(Cell::new(role)),
             term: Cell::new(raw_term),
             commit_offset,
             advertised_commit_offset: Rc::new(Cell::new(raw_commit_offset)),
@@ -271,9 +269,9 @@ impl<F: Fs + 'static> FollowerController<F> {
         Ok(())
     }
 
-    /// The status of the shard.
-    pub fn status(&self) -> ServingStatus {
-        self.status.get()
+    /// The role of the shard in its term.
+    pub fn role(&self) -> Role {
+        self.role.get()
     }
 
     /// The term of the shard, or [`INVALID_TERM`] before the first one.
@@ -345,40 +343,35 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// # Errors
     ///
     /// [`FollowerError::Closed`]: the follower is closed.
-    pub fn get_status(
-        &self,
-        _request: &GetStatusRequestView<'_>,
-    ) -> Result<GetStatusResponse, FollowerError> {
+    pub fn get_status(&self) -> Result<ShardStatus, FollowerError> {
         if self.closed.get() {
             return Err(FollowerError::Closed);
         }
-        Ok(GetStatusResponse {
+        Ok(ShardStatus {
             term: self.term.get(),
-            status: self.status.get().into(),
+            role: self.role.get(),
             head_offset: self.last_appended_offset.get(),
             commit_offset: self.commit_offset.get(),
-            ..GetStatusResponse::default()
+            stats: None,
+            term_features: None,
         })
     }
 
     /// Closes the follower, and removes its log and its database, as Go's
-    /// `Delete`.
+    /// `Delete` does in `term`.
     ///
     /// # Errors
     ///
     /// - [`FollowerError::Closed`]: the follower is closed.
     /// - [`FollowerError::InvalidTerm`]: the term is before the follower's.
     /// - [`FollowerError::Unavailable`]: the log or the database failed.
-    pub async fn delete(
-        &self,
-        request: &DeleteShardRequestView<'_>,
-    ) -> Result<DeleteShardResponse, FollowerError> {
+    pub async fn delete(&self, term: i64) -> Result<(), FollowerError> {
         if self.closed.get() {
             return Err(FollowerError::Closed);
         }
-        if request.term < self.term.get() {
+        if term < self.term.get() {
             return Err(FollowerError::InvalidTerm {
-                term: request.term,
+                term,
                 current: self.term.get(),
             });
         }
@@ -396,7 +389,7 @@ impl<F: Fs + 'static> FollowerController<F> {
                     shard = self.shard,
                     "Follower controller deleted"
                 );
-                Ok(DeleteShardResponse::default())
+                Ok(())
             }
             Err(error) => {
                 tracing::error!(

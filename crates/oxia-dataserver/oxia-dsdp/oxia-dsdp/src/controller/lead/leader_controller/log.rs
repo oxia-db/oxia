@@ -20,7 +20,6 @@ use std::rc::{Rc, Weak};
 use buffa::{Message, MessageView};
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
-use oxia_proto::replication::__buffa::view::EntryIdView;
 use oxia_proto::replication::{EntryId, LogEntryView};
 use roble::Fs;
 
@@ -140,18 +139,6 @@ pub(super) fn invalid_entry_id() -> EntryId {
         offset: INVALID_OFFSET,
         ..EntryId::default()
     }
-}
-
-pub(super) fn entry_id(view: &EntryIdView<'_>) -> EntryId {
-    EntryId {
-        term: view.term,
-        offset: view.offset,
-        ..EntryId::default()
-    }
-}
-
-pub(super) fn entry_id_of(view: Option<&EntryIdView<'_>>) -> EntryId {
-    view.map(entry_id).unwrap_or_default()
 }
 
 pub(super) fn write_entry_value(request: WriteRequest) -> Vec<u8> {

@@ -25,6 +25,12 @@ The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-d
 assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither, and only
 `oxia-dataserver` knows the ports, the cores and the threads. The three are in
 `crates/oxia-dataserver/`, with the data plane's crates in `crates/oxia-dataserver/oxia-dsdp/`.
+The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
+`OxiaCoordination` and moves a shard between terms and roles with plain arguments and the data
+plane's types (`oxia_dsdp::controller::term`), whose results it encodes in the responses. The
+shard keeps the checks of Go's controllers, such as the fencing of the terms, in their order.
+`just rust-dsdp-boundary` (in `just rust-lint` and CI) fails on the name of a coordinator's
+message in the data plane's crates.
 
 ## 2. Threads
 

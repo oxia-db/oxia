@@ -14,8 +14,8 @@
 
 use std::rc::Rc;
 
+use crate::controller::term::Role;
 use oxia_error::{Code, Status};
-use oxia_proto::replication::ServingStatus;
 use roble::Fs;
 
 use super::error::FollowerError;
@@ -73,7 +73,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         if self.closed.get() {
             return Err(Box::new((FollowerError::Closed, stream)));
         }
-        if self.status.get() == ServingStatus::NOT_MEMBER {
+        if self.role.get() == Role::NotMember {
             return Err(Box::new((FollowerError::NotMember, stream)));
         }
         if term != INVALID_TERM && term != self.term.get() {
@@ -96,7 +96,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             );
             old.close().await;
         }
-        let status = Rc::clone(&self.status);
+        let role = Rc::clone(&self.role);
         let synchronizer = LogSynchronizer::new(LogSynchronizerParams {
             namespace: self.namespace.clone(),
             shard: self.shard,
@@ -107,7 +107,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             last_appended_offset: Rc::clone(&self.last_appended_offset),
             state_applier_cond: Rc::clone(&self.state_applier_cond),
             stream,
-            on_append: Box::new(move || status.set(ServingStatus::FOLLOWER)),
+            on_append: Box::new(move || role.set(Role::Follower)),
             write_latency: Rc::clone(&self.metrics.write_latency),
         });
         *self.log_synchronizer.borrow_mut() = Some(Rc::clone(&synchronizer));

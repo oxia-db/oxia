@@ -18,15 +18,15 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
-use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderRequestView, Feature, NewTermRequest, NewTermRequestView,
-};
+use oxia_proto::replication::Feature;
+
+use crate::controller::term::Leadership;
 
 use crate::controller::shards_director::tests::{Env, Sd};
 use crate::public_rpc_server::serve;
@@ -51,31 +51,14 @@ pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_facto
         .get_or_create_leader(DEFAULT_NAMESPACE, None)
         .await
         .unwrap();
-    let new_term = NewTermRequest {
-        shard: SHARD,
-        term: 1,
-        ..NewTermRequest::default()
-    };
-    let bytes = new_term.encode_to_vec();
-    leader
-        .new_term(&NewTermRequestView::decode_view(&bytes).unwrap())
-        .await
-        .unwrap();
-    let become_leader = BecomeLeaderRequest {
-        shard: SHARD,
+    leader.new_term(1, None).await.unwrap();
+    let leadership = Leadership {
         term: 1,
         replication_factor,
         features_supported: features.iter().map(|f| (*f).into()).collect(),
-        ..BecomeLeaderRequest::default()
+        ..Leadership::default()
     };
-    let bytes = become_leader.encode_to_vec();
-    leader
-        .become_leader(
-            &BecomeLeaderRequestView::decode_view(&bytes).unwrap(),
-            pending(),
-        )
-        .await
-        .unwrap();
+    leader.become_leader(&leadership, pending()).await.unwrap();
     director
 }
 

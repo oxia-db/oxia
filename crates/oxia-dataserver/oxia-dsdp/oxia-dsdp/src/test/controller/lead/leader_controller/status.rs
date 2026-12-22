@@ -14,22 +14,23 @@
 
 //! The tests of the status of the shard, its features, its logs and its freeze.
 
+use crate::controller::term::TermConfig;
 use oxia_proto::io::oxia::proto::v1::Status;
-use oxia_proto::replication::{NewTermOptions, NewTermRequest};
 
 use crate::controller::statemachine::tests::control_entry;
+use crate::controller::term::Role;
 use oxia_db::tests::{feature_enable, put, puts};
 
-use super::fixtures::{NAMESPACE, SHARD, simulate};
+use super::fixtures::simulate;
 use super::requests::{
-    become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with,
-    new_term_with_features, read_value, write,
+    become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features,
+    read_value, write,
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
 use buffa::EnumValue;
 use oxia_db::DbError;
-use oxia_proto::replication::{DeleteShardRequestView, Feature, ServingStatus};
+use oxia_proto::replication::Feature;
 use oxia_wal::INVALID_OFFSET;
 
 #[test]
@@ -74,10 +75,10 @@ fn test_leader_controller_get_status() {
 
         let status = lc.get_status().await;
         assert_eq!(status.term, 2);
-        assert_eq!(status.status, ServingStatus::LEADER);
+        assert_eq!(status.role, Role::Leader);
         assert_eq!(status.head_offset, 1);
         assert_eq!(status.commit_offset, 1);
-        let stats = status.shard_stats.as_option().unwrap();
+        let stats = status.stats.unwrap();
         assert!(stats.db_size_bytes > 0);
         assert_eq!(stats.write_ops_total, 2);
         lc.close().await.unwrap();
@@ -92,14 +93,8 @@ fn test_leader_controller_get_status_and_delete_shard_once_closed() {
         let lc = env.leader(1).await;
         lc.close().await.unwrap();
         let status = lc.get_status().await;
-        assert!(status.shard_stats.as_option().is_none());
-        let request = DeleteShardRequestView {
-            namespace: NAMESPACE.as_bytes(),
-            shard: SHARD,
-            term: 1,
-            ..DeleteShardRequestView::default()
-        };
-        let err = lc.delete_shard(&request).await.unwrap_err();
+        assert!(status.stats.is_none());
+        let err = lc.delete_shard(1).await.unwrap_err();
         assert!(matches!(err, LeaderError::Closed), "{err}");
     });
 }
@@ -111,8 +106,7 @@ fn test_leader_controller_get_status_reports_term_features() {
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let status = lc.get_status().await;
-        assert!(status.term_features.as_option().is_some());
-        assert!(status.term_features.features.is_empty());
+        assert_eq!(status.term_features, Some(Vec::new()));
 
         let checksum = [Feature::FEATURE_DB_CHECKSUM];
         new_term_with_features(&lc, 2, &checksum).await;
@@ -120,8 +114,8 @@ fn test_leader_controller_get_status_reports_term_features() {
         let status = lc.get_status().await;
         assert_eq!(status.term, 2);
         assert_eq!(
-            status.term_features.features,
-            vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
+            status.term_features,
+            Some(vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)])
         );
         lc.close().await.unwrap();
     });
@@ -155,17 +149,11 @@ fn test_leader_controller_logs() {
             ))
             .await;
             let lc = env.open().await;
-            let request = NewTermRequest {
-                shard: SHARD,
-                term: 1,
-                options: NewTermOptions {
-                    features: vec![EnumValue::from(999)],
-                    ..NewTermOptions::default()
-                }
-                .into(),
-                ..NewTermRequest::default()
+            let config = TermConfig {
+                features: vec![EnumValue::from(999)],
+                ..TermConfig::default()
             };
-            new_term_with(&lc, &request).await.unwrap_err();
+            lc.new_term(1, Some(&config)).await.unwrap_err();
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap_err();
             become_leader(&lc, 1, 1, &[Feature::FEATURE_DB_CHECKSUM])
@@ -221,9 +209,9 @@ fn test_leader_controller_freeze() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
 
-        let response = freeze(&lc, 1, true).await.unwrap();
-        assert_eq!(response.head_offset, 0);
-        assert_eq!(lc.status(), ServingStatus::LEADER);
+        let head_offset = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(head_offset, 0);
+        assert_eq!(lc.role(), Role::Leader);
         assert_eq!(lc.term(), 1);
 
         // The writes are refused while frozen, and the head doesn't advance
@@ -262,8 +250,8 @@ fn test_leader_controller_freeze_covers_accepted_writes() {
         let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
         assert_eq!(lc.get_status().await.head_offset, INVALID_OFFSET);
 
-        let response = freeze(&lc, 1, true).await.unwrap();
-        assert_eq!(response.head_offset, 0);
+        let head_offset = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(head_offset, 0);
         written.await.unwrap();
 
         lc.close().await.unwrap();

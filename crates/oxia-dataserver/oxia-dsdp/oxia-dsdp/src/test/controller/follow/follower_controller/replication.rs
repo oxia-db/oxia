@@ -13,10 +13,10 @@
 // limitations under the License.
 
 use oxia_error::Code;
-use oxia_proto::replication::ServingStatus;
 
 use super::super::error::FollowerError;
 use super::fixtures::*;
+use crate::controller::term::Role;
 use oxia_db::{INVALID_TERM, TermOptions};
 use oxia_wal::INVALID_OFFSET;
 
@@ -105,7 +105,7 @@ fn test_follower_controller_reject_entries_with_different_term() {
         db.close().await.unwrap();
 
         let fc = env.open().await;
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 5);
 
         let stream = env.append_entries(&fc, INVALID_TERM);
@@ -123,7 +123,7 @@ fn test_follower_controller_reject_entries_with_different_term() {
             ),
             "{err}"
         );
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 5);
 
         let stream = env.append_entries(&fc, INVALID_TERM);
@@ -131,7 +131,7 @@ fn test_follower_controller_reject_entries_with_different_term() {
             .add_request(add_request(5, 0, &[("a", "2"), ("b", "2")], INVALID_OFFSET))
             .await;
         assert_eq!(stream.get_response().await, 0);
-        assert_eq!(fc.status(), ServingStatus::FOLLOWER);
+        assert_eq!(fc.role(), Role::Follower);
         fc.close().await.unwrap();
         assert!(matches!(stream.join().await, Err(FollowerError::Canceled)));
 
@@ -151,7 +151,7 @@ fn test_follower_controller_reject_entries_with_different_term() {
             ),
             "{err}"
         );
-        assert_eq!(fc.status(), ServingStatus::FENCED);
+        assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 5);
         fc.close().await.unwrap();
     });

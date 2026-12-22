@@ -46,9 +46,7 @@ fn test_follower_controller_error_statuses() {
             Code::FailedPrecondition,
         ),
         (
-            FollowerError::InvalidStatus {
-                status: ServingStatus::FENCED,
-            },
+            FollowerError::InvalidStatus { role: Role::Fenced },
             Code::FailedPrecondition,
         ),
         (

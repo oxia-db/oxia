@@ -166,8 +166,8 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         served.await;
 
         assert_eq!(
-            director.leader().unwrap().status(),
-            oxia_proto::replication::ServingStatus::FENCED
+            director.leader().unwrap().role(),
+            oxia_dsdp::controller::term::Role::Fenced
         );
         assert_eq!(fake.open.get(), 0);
         director.leader().unwrap().close().await.unwrap();

@@ -14,22 +14,20 @@
 
 //! The tests of the observers.
 
-use buffa::Message;
-use oxia_proto::replication::AddFollowerRequest;
+use crate::controller::term::{NewFollower, Observer};
 use oxia_rpc::grpc::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
 
-use super::fixtures::{SHARD, simulate};
+use super::fixtures::simulate;
 use super::requests::{
-    add_follower, add_observer, become_leader_request, become_leader_with, new_term,
+    add_follower, add_observer, become_leader_request, become_leader_with, follower_head, new_term,
     remove_observer, write,
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
-use buffa::MessageView;
+use crate::controller::term::Role;
 use oxia_db::INVALID_TERM;
-use oxia_proto::replication::{AddFollowerRequestView, EntryId, ServingStatus};
 use oxia_wal::INVALID_OFFSET;
 
 #[test]
@@ -68,33 +66,23 @@ fn test_leader_controller_add_observer_follower_of_a_split_child() {
         let lc = env.leader(5).await;
         write(&lc, "a").await.unwrap();
         let range = |min, max| {
-            oxia_proto::io::oxia::proto::v1::Int32HashRange {
+            Some(oxia_proto::io::oxia::proto::v1::Int32HashRange {
                 min_hash_inclusive: min,
                 max_hash_inclusive: max,
                 ..Default::default()
-            }
-            .into()
+            })
         };
-        let request = AddFollowerRequest {
-            shard: SHARD,
+        let new_follower = NewFollower {
             term: 5,
-            follower_name: b"child-1".to_vec(),
-            follower_head_entry_id: EntryId {
-                term: INVALID_TERM,
-                offset: INVALID_OFFSET,
-                ..EntryId::default()
-            }
-            .into(),
-            observer: true,
-            target_shard: Some(10),
-            split_hash_range: range(0, 100),
-            split_parent_hash_range: range(0, 200),
-            ..AddFollowerRequest::default()
+            head: follower_head("child-1", (INVALID_TERM, INVALID_OFFSET), None),
+            observer: Some(Observer {
+                target_shard: Some(10),
+                split_hash_range: range(0, 100),
+                split_parent_hash_range: range(0, 200),
+            }),
+            ..NewFollower::default()
         };
-        let bytes = request.encode_to_vec();
-        lc.add_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap())
-            .await
-            .unwrap();
+        lc.add_follower(&new_follower).await.unwrap();
         assert!(lc.state.borrow().observers.contains_key("child-1:10"));
 
         env.eventually(|| !env.rpc.snapshots.borrow().is_empty())
@@ -126,7 +114,7 @@ fn test_leader_controller_observer_closed_on_new_term() {
 
         new_term(&lc, 6).await.unwrap();
         assert_eq!(lc.term(), 6);
-        assert_eq!(lc.status(), ServingStatus::FENCED);
+        assert_eq!(lc.role(), Role::Fenced);
         assert!(lc.state.borrow().observers.is_empty());
 
         lc.close().await.unwrap();

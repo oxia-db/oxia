@@ -82,8 +82,8 @@ fn test_internal_call_cancelled_after_its_request() {
         drop(caller);
         served.await;
         assert_eq!(
-            director.leader().unwrap().status(),
-            oxia_proto::replication::ServingStatus::FENCED
+            director.leader().unwrap().role(),
+            oxia_dsdp::controller::term::Role::Fenced
         );
         director.leader().unwrap().close().await.unwrap();
     });

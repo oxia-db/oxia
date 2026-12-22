@@ -52,9 +52,7 @@ use oxia_proto::proto::{
     ControlRequest, ControlRequestView, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest,
     StorageEntry, StorageEntryView,
 };
-use oxia_proto::replication::{
-    Feature, KeySortingType, LogEntry, NewTermOptions, NewTermOptionsView,
-};
+use oxia_proto::replication::{Feature, LogEntry};
 use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
@@ -73,7 +71,7 @@ use crate::notifications::{NOTIFICATIONS_PREFIX, notification_key};
 use crate::sequences::waiters::tests::{receive_now, received, sequences};
 use crate::split_deferred_filter::tests::set_left_child_filter;
 use crate::{
-    NotificationBatches, Notifications, NotificationsReader, SplitFilter, TermOptions,
+    NotificationBatches, Notifications, NotificationsReader, SplitFilter, TermConfig, TermOptions,
     notifications,
 };
 

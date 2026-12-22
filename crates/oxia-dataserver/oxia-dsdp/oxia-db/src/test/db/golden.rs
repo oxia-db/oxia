@@ -268,22 +268,15 @@ fn golden_entries() -> Vec<(GoldenEntry, bool)> {
 /// those that `ToDbOption` takes from a new term of the shard's key sorting
 /// with every feature.
 fn golden_term_options(encoder: Encoder) -> TermOptions {
-    let key_sorting = match encoder {
-        Encoder::Hierarchical => KeySortingType::HIERARCHICAL,
-        Encoder::Natural => KeySortingType::NATURAL,
-    };
-    let request = NewTermOptions {
-        enable_notifications: true,
-        key_sorting: key_sorting.into(),
+    let config = TermConfig {
+        notifications_enabled: true,
+        key_sorting: Some(encoder),
         features: feature::SUPPORTED
             .iter()
             .map(|&feature| feature.into())
             .collect(),
-        ..Default::default()
     };
-    let bytes = request.encode_to_vec();
-    let view = NewTermOptionsView::decode_view(&bytes).unwrap();
-    TermOptions::of_new_term(Some(&view))
+    TermOptions::of_new_term(Some(&config))
 }
 
 /// The levels of the database in `dir` that hold tables, with how many each

@@ -26,12 +26,13 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
 use roble::sim::SimFs;
 
-use crate::controller::lead::leader_controller::tests::{Env, Lc, NAMESPACE, SHARD};
+use crate::controller::lead::leader_controller::tests::{Env, Lc, NAMESPACE, follower_head};
 use crate::controller::lead::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };
 use crate::controller::statemachine::apply_log_entry;
+use crate::controller::term::{NewFollower, Observer};
 use crate::rpc::rpc_provider::tests::SnapshotEvent;
 use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use oxia_db::split_deferred_filter::tests::control;
@@ -258,35 +259,24 @@ pub(crate) async fn index_get(
     response
 }
 
-pub(super) fn observer_request() -> oxia_proto::replication::AddFollowerRequest {
-    oxia_proto::replication::AddFollowerRequest {
-        shard: SHARD,
+pub(super) fn observer_request() -> NewFollower {
+    NewFollower {
         term: 2,
-        follower_name: b"child".to_vec(),
-        follower_head_entry_id: oxia_proto::replication::EntryId {
-            term: -1,
-            offset: -1,
-            ..Default::default()
-        }
-        .into(),
-        observer: true,
-        target_shard: Some(3),
-        split_hash_range: oxia_proto::io::oxia::proto::v1::Int32HashRange {
-            max_hash_inclusive: 10,
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
+        head: follower_head("child", (-1, -1), None),
+        observer: Some(Observer {
+            target_shard: Some(3),
+            split_hash_range: Some(oxia_proto::io::oxia::proto::v1::Int32HashRange {
+                max_hash_inclusive: 10,
+                ..Default::default()
+            }),
+            ..Observer::default()
+        }),
+        ..NewFollower::default()
     }
 }
 
-pub(super) async fn add_split_observer(
-    lc: &Lc,
-    request: &oxia_proto::replication::AddFollowerRequest,
-) -> Result<(), LeaderError> {
-    let bytes = request.encode_to_vec();
-    let view = oxia_proto::replication::AddFollowerRequestView::decode_view(&bytes).unwrap();
-    lc.add_follower(&view).await
+pub(super) async fn add_split_observer(lc: &Lc, request: &NewFollower) -> Result<(), LeaderError> {
+    lc.add_follower(request).await
 }
 
 pub(super) async fn cold(env: &Env, db: Db<SimFs>) -> Db<SimFs> {
@@ -334,27 +324,21 @@ pub(super) fn with_separators(mut write: WriteRequest) -> WriteRequest {
 
 pub(super) const CHILD_SHARD: i64 = 2;
 
-pub(super) fn child_observer_request() -> oxia_proto::replication::AddFollowerRequest {
+pub(super) fn child_observer_request() -> NewFollower {
     let range = child_range();
-    oxia_proto::replication::AddFollowerRequest {
-        shard: SHARD,
+    NewFollower {
         term: 1,
-        follower_name: b"child-leader".to_vec(),
-        follower_head_entry_id: oxia_proto::replication::EntryId {
-            term: -1,
-            offset: -1,
-            ..Default::default()
-        }
-        .into(),
-        observer: true,
-        target_shard: Some(CHILD_SHARD),
-        split_hash_range: oxia_proto::io::oxia::proto::v1::Int32HashRange {
-            min_hash_inclusive: range.min,
-            max_hash_inclusive: range.max,
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
+        head: follower_head("child-leader", (-1, -1), None),
+        observer: Some(Observer {
+            target_shard: Some(CHILD_SHARD),
+            split_hash_range: Some(oxia_proto::io::oxia::proto::v1::Int32HashRange {
+                min_hash_inclusive: range.min,
+                max_hash_inclusive: range.max,
+                ..Default::default()
+            }),
+            ..Observer::default()
+        }),
+        ..NewFollower::default()
     }
 }
 

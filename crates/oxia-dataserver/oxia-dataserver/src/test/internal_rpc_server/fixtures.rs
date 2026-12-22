@@ -18,13 +18,11 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_error::Status;
-use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderRequestView, NewTermRequest, NewTermRequestView,
-};
+use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rpc::grpc::METADATA_NAMESPACE;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
@@ -41,6 +39,7 @@ use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dscp::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::controller::shards_director::{ShardDirector, ShardsDirector};
+use oxia_dsdp::controller::term::Leadership;
 use oxia_wal as wal;
 use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
@@ -130,30 +129,13 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             .get_or_create_leader(NAMESPACE, None)
             .await
             .unwrap();
-        let new_term = NewTermRequest {
-            shard,
-            term,
-            ..NewTermRequest::default()
-        };
-        let bytes = new_term.encode_to_vec();
-        leader
-            .new_term(&NewTermRequestView::decode_view(&bytes).unwrap())
-            .await
-            .unwrap();
-        let become_leader = BecomeLeaderRequest {
-            shard,
+        leader.new_term(term, None).await.unwrap();
+        let leadership = Leadership {
             term,
             replication_factor: 1,
-            ..BecomeLeaderRequest::default()
+            ..Leadership::default()
         };
-        let bytes = become_leader.encode_to_vec();
-        leader
-            .become_leader(
-                &BecomeLeaderRequestView::decode_view(&bytes).unwrap(),
-                pending(),
-            )
-            .await
-            .unwrap();
+        leader.become_leader(&leadership, pending()).await.unwrap();
         director
     }
 

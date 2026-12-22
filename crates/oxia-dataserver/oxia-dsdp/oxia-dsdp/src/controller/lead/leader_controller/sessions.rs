@@ -16,10 +16,10 @@
 
 use std::rc::Rc;
 
+use crate::controller::term::Role;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
 };
-use oxia_proto::replication::ServingStatus;
 use roble::Fs;
 
 use super::error::LeaderError;
@@ -86,7 +86,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         state
             .leading
             .as_ref()
-            .filter(|_| state.status == ServingStatus::LEADER)
+            .filter(|_| state.role == Role::Leader)
             .map(|leading| Rc::clone(&leading.sessions))
             .ok_or(LeaderError::NotLeader)
     }

@@ -14,12 +14,12 @@
 
 //! The tests of the recovery of the shard from its log.
 
-use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use std::future::ready;
 use std::time::Duration;
 
 use crate::controller::lead::session_manager::tests::{close_session, create_session};
+use crate::controller::term::Role;
 use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, Lc, for_each_failing_op, simulate};
@@ -27,10 +27,9 @@ use super::requests::{
     add_follower, become_leader, become_leader_request, head, new_term, read_value, write,
 };
 use crate::controller::lead::leader_controller::error::LeaderError;
-use buffa::MessageView;
 use oxia_db::INVALID_TERM;
 use oxia_key::compare::Encoder;
-use oxia_proto::replication::{BecomeLeaderRequestView, Feature, LogEntry, ServingStatus};
+use oxia_proto::replication::{Feature, LogEntry};
 use oxia_wal::{self as wal, INVALID_OFFSET, WalError};
 
 #[test]
@@ -126,12 +125,12 @@ fn test_leader_controller_become_leader_fails_when_the_wal_or_the_database_cant_
                 .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
                 .await;
             match led {
-                Ok(()) => assert_eq!(lc.status(), ServingStatus::LEADER),
+                Ok(()) => assert_eq!(lc.role(), Role::Leader),
                 Err(LeaderError::Wal(_)) => wal_errors += 1,
                 Err(LeaderError::Db(_)) => db_errors += 1,
                 Err(err) => panic!("{err}"),
             }
-            if lc.status() != ServingStatus::LEADER {
+            if lc.role() != Role::Leader {
                 assert_released(&lc);
             }
             let _ = lc.close().await;
@@ -208,7 +207,7 @@ fn test_leader_controller_become_leader_fails_when_the_term_entry_cant_be_append
                 .await;
             if let Err(err) = led {
                 assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-                assert_eq!(lc.status(), ServingStatus::FENCED);
+                assert_eq!(lc.role(), Role::Fenced);
                 if lc.wal.last_offset() == entries_before {
                     errors += 1;
                 }
@@ -227,15 +226,8 @@ fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
         env.rpc.manual_acks.set(true);
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
-        let request =
-            become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]).encode_to_vec();
-        let err = lc
-            .become_leader(
-                &BecomeLeaderRequestView::decode_view(&request).unwrap(),
-                ready(()),
-            )
-            .await
-            .unwrap_err();
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        let err = lc.become_leader(&leadership, ready(())).await.unwrap_err();
         assert!(matches!(err, LeaderError::Cancelled), "{err}");
         assert_released(&lc);
         lc.close().await.unwrap();
@@ -273,7 +265,7 @@ fn test_leader_controller_become_leader_keeps_the_orphaned_ephemerals_when_their
                 if lc.value_of(b"a").await.is_some() {
                     kept += 1;
                     assert_eq!((tried_again, lc.wal.last_offset()), (1, synced));
-                    assert_eq!(lc.status(), ServingStatus::LEADER);
+                    assert_eq!(lc.role(), Role::Leader);
                     new_term(&lc, 3).await.unwrap();
                     become_leader(&lc, 3, 1, &[]).await.unwrap();
                     env.runtime.sleep(Duration::from_secs(1)).await;
@@ -329,7 +321,7 @@ fn trimmed_wal_options() -> wal::FactoryOptions {
 }
 
 fn assert_released(lc: &Lc) {
-    assert_eq!(lc.status(), ServingStatus::FENCED);
+    assert_eq!(lc.role(), Role::Fenced);
     let state = lc.state.borrow();
     assert!(state.leading.is_none());
     assert!(state.followers.is_empty());

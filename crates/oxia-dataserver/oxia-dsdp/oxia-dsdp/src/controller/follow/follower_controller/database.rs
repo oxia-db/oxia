@@ -15,13 +15,11 @@
 use std::cell::{Cell, OnceCell};
 use std::rc::{Rc, Weak};
 
-use buffa::EnumValue;
-use oxia_key::compare::Encoder;
-use oxia_proto::replication::{KeySortingType, NewTermOptionsView};
 use roble::Fs;
 
 use super::error::FollowerError;
 use super::follower_controller::FollowerController;
+use crate::controller::term::TermConfig;
 use oxia_db::{Db, DbError, TermOptions, kvstore};
 use oxia_wal::CommitOffsetProvider;
 
@@ -29,14 +27,14 @@ pub(super) async fn init_database<F: Fs>(
     kv_factory: &kvstore::Factory<F>,
     namespace: &str,
     shard: i64,
-    new_term_options: Option<&NewTermOptionsView<'_>>,
+    config: Option<&TermConfig>,
 ) -> Result<(i64, i64, Db<F>), FollowerError> {
-    let key_sorting = new_term_options.and_then(|options| encoder_of(options.key_sorting));
+    let key_sorting = config.and_then(|config| config.key_sorting);
     let db = Db::open(kv_factory, namespace, shard, key_sorting).await?;
     let read = async {
         let (term, db_term_options) = db.read_term().await?;
-        let options = match new_term_options {
-            Some(options) => TermOptions::of_new_term(Some(options)),
+        let options = match config {
+            Some(config) => TermOptions::of_new_term(Some(config)),
             None => db_term_options,
         };
         db.enable_notifications(options.notifications_enabled);
@@ -58,14 +56,6 @@ pub(super) async fn close_db<F: Fs>(db: Option<Rc<Db<F>>>) -> Result<(), DbError
     match db.and_then(Rc::into_inner) {
         Some(db) => db.close().await,
         None => Ok(()),
-    }
-}
-
-pub(super) fn encoder_of(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
-    match key_sorting.as_known() {
-        Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
-        Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
-        _ => None,
     }
 }
 

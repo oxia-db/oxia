@@ -20,8 +20,6 @@ use std::rc::Rc;
 
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
-use oxia_proto::replication::__buffa::view::DeleteShardRequestView;
-use oxia_proto::replication::{DeleteShardResponse, KeySortingType, NewTermOptionsView};
 use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
@@ -31,6 +29,7 @@ use super::shards_director::ShardsDirector;
 use super::{LeaderLookup, TableEntry};
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::LeaderController;
+use crate::controller::term::TermConfig;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::Checkpoint;
 
@@ -187,8 +186,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         })
     }
     /// The leader of the shard, which it opens if it has none, as Go's
-    /// `GetOrCreateLeader`, with the database's key sorting of `options`. A
-    /// follower of the shard closes first.
+    /// `GetOrCreateLeader`, with its database in `key_sorting`, or in the
+    /// database's own without one. A follower of the shard closes first.
     ///
     /// # Errors
     ///
@@ -197,7 +196,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     pub async fn get_or_create_leader(
         &self,
         namespace: &str,
-        options: Option<&NewTermOptionsView<'_>>,
+        key_sorting: Option<Encoder>,
     ) -> Result<Rc<LeaderController<F, R>>, DirectorError> {
         let _lock = self.lock.lock().await;
         if self.closed.get() {
@@ -212,7 +211,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             follower.close().await?;
             self.set_controller(Controller::None);
         }
-        let key_sorting = options.and_then(|options| key_sorting(options));
         let leader = LeaderController::open(
             &self.director.kv_factory,
             &self.director.wal_factory,
@@ -228,7 +226,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     }
 
     /// The follower of the shard, which it opens if it has none, as Go's
-    /// `GetOrCreateFollower`, with the database's key sorting of `options`.
+    /// `GetOrCreateFollower`, with the term's configuration `config`, if any.
     /// A leader of the shard closes first, if it is in `term`, or if `term`
     /// is -1, that of a leader that predates the term of the streams.
     ///
@@ -242,7 +240,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         &self,
         namespace: &str,
         term: i64,
-        options: Option<&NewTermOptionsView<'_>>,
+        config: Option<&TermConfig>,
     ) -> Result<Rc<FollowerController<F>>, DirectorError> {
         let _lock = self.lock.lock().await;
         if self.closed.get() {
@@ -263,43 +261,33 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             leader.close().await?;
             self.set_controller(Controller::None);
         }
-        let follower = self.new_follower(namespace, options).await?;
+        let follower = self.new_follower(namespace, config).await?;
         self.set_controller(Controller::Follower(Rc::clone(&follower)));
         Ok(follower)
     }
 
-    /// Deletes the shard, as Go's `DeleteShard`: its leader's, its follower's,
-    /// or, if it has neither, those of a follower opened to delete them. The
+    /// Deletes the shard of `namespace` in `term`, as Go's `DeleteShard`: its
+    /// leader's, its follower's, or, if it has neither, those of a follower
+    /// opened to delete them. The
     /// shard then leaves the table of the shards.
     ///
     /// # Errors
     ///
     /// Those of [`LeaderController::delete_shard`], of
     /// [`FollowerController::new`] and of [`FollowerController::delete`].
-    pub async fn delete_shard(
-        &self,
-        request: &DeleteShardRequestView<'_>,
-    ) -> Result<DeleteShardResponse, DirectorError> {
+    pub async fn delete_shard(&self, namespace: &str, term: i64) -> Result<(), DirectorError> {
         let _lock = self.lock.lock().await;
         let controller = self.set_controller(Controller::None);
         let deleted = match &controller {
-            Controller::Leader(leader) => leader
-                .delete_shard(request)
-                .await
-                .map_err(DirectorError::from),
-            Controller::Follower(follower) => follower
-                .delete(request)
-                .await
-                .map(drop)
-                .map_err(DirectorError::from),
+            Controller::Leader(leader) => {
+                leader.delete_shard(term).await.map_err(DirectorError::from)
+            }
+            Controller::Follower(follower) => {
+                follower.delete(term).await.map_err(DirectorError::from)
+            }
             Controller::None => {
-                let namespace = String::from_utf8_lossy(request.namespace);
-                let follower = self.new_follower(&namespace, None).await?;
-                follower
-                    .delete(request)
-                    .await
-                    .map(drop)
-                    .map_err(DirectorError::from)
+                let follower = self.new_follower(namespace, None).await?;
+                follower.delete(term).await.map_err(DirectorError::from)
             }
         };
         if let Err(error) = deleted {
@@ -312,7 +300,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         if let Some(entry) = self.entry.take() {
             entry.leave();
         }
-        Ok(DeleteShardResponse::default())
+        Ok(())
     }
 
     fn set_controller(&self, controller: Controller<F, R>) -> Controller<F, R> {
@@ -343,7 +331,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     async fn new_follower(
         &self,
         namespace: &str,
-        options: Option<&NewTermOptionsView<'_>>,
+        config: Option<&TermConfig>,
     ) -> Result<Rc<FollowerController<F>>, DirectorError> {
         Ok(FollowerController::new(
             Rc::clone(&self.director.kv_factory),
@@ -351,7 +339,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             self.director.runtime.clone(),
             namespace,
             self.shard,
-            options,
+            config,
         )
         .await?)
     }
@@ -378,15 +366,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             Controller::None => {}
         }
         drop(self.entry.take());
-    }
-}
-
-/// The encoder of the key sorting of a new term, or none for the store's own.
-fn key_sorting(options: &NewTermOptionsView<'_>) -> Option<Encoder> {
-    match options.key_sorting.as_known() {
-        Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
-        Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
-        _ => None,
     }
 }
 

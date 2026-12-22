@@ -248,6 +248,14 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
+# The data plane, the crates of crates/oxia-dataserver/oxia-dsdp/, sees no message
+# of the coordinator (docs/rust/2-architecture.md §1): oxia-dscp decodes them. No
+# build needed.
+
+# Check that the data plane names no message of the coordinator
+rust-dsdp-boundary:
+    .github/scripts/rust/dsdp-boundary.sh
+
 # Each Go test of a package that has a table in the tests' ledger,
 # crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
 # that it is owed (docs/rust/5-testing.md §2): no build needed. It reads the Go
@@ -262,7 +270,7 @@ rust-ledger:
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint: rust-module-files rust-source-files
+rust-lint: rust-module-files rust-source-files rust-dsdp-boundary
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Build the docs of the Rust workspace, failing on any rustdoc warning, such

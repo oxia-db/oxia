@@ -16,11 +16,11 @@
 
 use std::rc::Rc;
 
-use oxia_proto::replication::{DeleteShardRequestView, ServingStatus};
 use roble::Fs;
 
 use super::error::LeaderError;
 use super::leader_controller::LeaderController;
+use crate::controller::term::Role;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -40,7 +40,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     }
 
     /// Closes the shard, and removes its log and its database, as Go's
-    /// `DeleteShard`.
+    /// `DeleteShard` does in `term`.
     ///
     /// # Errors
     ///
@@ -51,40 +51,34 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///
     /// [`Wal::delete`]: oxia_wal::Wal::delete
     /// [`Db::delete`]: oxia_db::Db::delete
-    pub async fn delete_shard(
-        &self,
-        request: &DeleteShardRequestView<'_>,
-    ) -> Result<(), LeaderError> {
+    pub async fn delete_shard(&self, term: i64) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
         if self.db.borrow().is_none() {
             return Err(LeaderError::Closed);
         }
-        let term = self.term();
-        if request.term < term {
+        let current = self.term();
+        if term < current {
             tracing::warn!(
                 namespace = self.namespace,
                 shard = self.shard,
-                term,
-                new_term = request.term,
+                term = current,
+                new_term = term,
                 "Invalid term when deleting shard"
             );
             let _ = self.shut_down(false).await;
-            return Err(LeaderError::InvalidTerm {
-                term: request.term,
-                current: term,
-            });
+            return Err(LeaderError::InvalidTerm { term, current });
         }
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
-            term,
+            term = current,
             "Deleting shard"
         );
         self.shut_down(true).await
     }
 
     async fn shut_down(&self, delete: bool) -> Result<(), LeaderError> {
-        self.state.borrow_mut().status = ServingStatus::NOT_MEMBER;
+        self.state.borrow_mut().role = Role::NotMember;
         self.stop_leading().await;
         self.reads.close();
         self.reads.wait_idle().await;

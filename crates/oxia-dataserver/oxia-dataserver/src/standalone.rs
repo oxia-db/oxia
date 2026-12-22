@@ -26,12 +26,10 @@
 use std::future::pending;
 use std::rc::Rc;
 
-use buffa::{Message, MessageView};
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderRequestView, Feature, KeySortingType, NewTermOptions,
-    NewTermOptionsView, NewTermRequest, NewTermRequestView,
-};
+use oxia_dscp::coordination_rpc_server::key_sorting;
+use oxia_dsdp::controller::term::{Leadership, TermConfig};
+use oxia_proto::replication::{Feature, KeySortingType};
 
 use crate::option::Options;
 use crate::server::{Server, StandaloneShard, StandaloneShards, StartError, ThreadError};
@@ -115,12 +113,12 @@ impl Standalone {
             key_sorting: config.key_sorting,
         };
         tracing::info!(?config, "Starting Oxia standalone");
-        let term_options = NewTermOptions {
-            enable_notifications: config.notifications_enabled,
-            key_sorting: config.key_sorting.into(),
-            ..NewTermOptions::default()
+        let term_config = TermConfig {
+            notifications_enabled: config.notifications_enabled,
+            key_sorting: key_sorting(config.key_sorting.into()),
+            features: Vec::new(),
         };
-        let server = Server::try_new_standalone(config.data_server_options, shards, term_options)?;
+        let server = Server::try_new_standalone(config.data_server_options, shards, term_config)?;
         Ok(Standalone { server })
     }
 
@@ -147,43 +145,27 @@ impl Standalone {
     }
 }
 
-/// Leads `shard` in a new term with `options`, as Go's `initializeShards`
+/// Leads `shard` in a new term with `config`, as Go's `initializeShards`
 /// does for each shard: the term after the shard's, with a replication
 /// factor of one and the features of [`FEATURES`].
 pub(crate) async fn lead_shard(
     shard: Rc<StandaloneShard>,
-    options: NewTermOptions,
+    config: TermConfig,
 ) -> Result<(), StartError> {
     let id = shard.shard();
     let led = async {
-        let encoded = options.encode_to_vec();
-        let view = NewTermOptionsView::decode_view(&encoded)
-            .expect("checked: the options were just encoded");
         let leader = shard
-            .get_or_create_leader(DEFAULT_NAMESPACE, Some(&view))
+            .get_or_create_leader(DEFAULT_NAMESPACE, config.key_sorting)
             .await?;
         let term = leader.term().wrapping_add(1);
-        let new_term = NewTermRequest {
-            shard: id,
-            term,
-            options: options.into(),
-            ..NewTermRequest::default()
-        }
-        .encode_to_vec();
-        let new_term = NewTermRequestView::decode_view(&new_term)
-            .expect("checked: the request was just encoded");
-        leader.new_term(&new_term).await?;
-        let become_leader = BecomeLeaderRequest {
-            shard: id,
+        leader.new_term(term, Some(&config)).await?;
+        let leadership = Leadership {
             term,
             replication_factor: 1,
+            followers: Vec::new(),
             features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
-            ..BecomeLeaderRequest::default()
-        }
-        .encode_to_vec();
-        let become_leader = BecomeLeaderRequestView::decode_view(&become_leader)
-            .expect("checked: the request was just encoded");
-        leader.become_leader(&become_leader, pending()).await?;
+        };
+        leader.become_leader(&leadership, pending()).await?;
         Ok::<_, DirectorError>(())
     };
     led.await.map_err(|error| StartError::Lead {

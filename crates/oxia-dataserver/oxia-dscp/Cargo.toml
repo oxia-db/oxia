@@ -28,6 +28,7 @@ bytes.workspace = true
 oxia-config.workspace = true
 oxia-dsdp.workspace = true
 oxia-error.workspace = true
+oxia-key.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true

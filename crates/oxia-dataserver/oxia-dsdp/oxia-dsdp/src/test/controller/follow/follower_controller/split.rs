@@ -18,7 +18,7 @@ use oxia_proto::replication::Append;
 use std::rc::Rc;
 
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::replication::{Feature, ServingStatus};
+use oxia_proto::replication::Feature;
 
 use super::super::error::FollowerError;
 use super::fixtures::*;
@@ -27,6 +27,7 @@ use crate::controller::lead::leader_controller::tests::{
     become_leader, new_term as leader_new_term,
 };
 use crate::controller::statemachine::tests::write_entry;
+use crate::controller::term::Role;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use oxia_db::tests::{put, puts};
@@ -214,7 +215,7 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
                 env.fs.fail_at(n);
                 let result = env.install_snapshot(&fc, &chunks).await;
                 env.fs.stop_failing();
-                let status = fc.status();
+                let status = fc.role();
                 let _ = fc.close().await;
                 (result, status)
             };
@@ -222,7 +223,7 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
                 (Err(FollowerError::Unavailable { context, .. }), status)
                     if context == "failed to filter snapshot for split" =>
                 {
-                    assert_ne!(status, ServingStatus::FOLLOWER);
+                    assert_ne!(status, Role::Follower);
                     failed = true;
                 }
                 (Err(_) | Ok(()), _) => {}

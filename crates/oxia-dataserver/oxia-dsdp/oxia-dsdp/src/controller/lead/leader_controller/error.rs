@@ -17,7 +17,9 @@
 use buffa::EnumValue;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
-use oxia_proto::replication::{Feature, ServingStatus};
+use oxia_proto::replication::Feature;
+
+use crate::controller::term::Role;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
 use crate::controller::lead::session_manager::SessionError;
@@ -40,8 +42,8 @@ pub enum LeaderError {
     /// `ErrInvalidStatus`.
     #[error("{}", ProtocolError::InvalidStatus)]
     InvalidStatus {
-        /// The status of the shard.
-        status: ServingStatus,
+        /// The role of the shard.
+        role: Role,
     },
     /// A new term pins features that this binary doesn't support, as Go's
     /// wrapped `ErrUnsupportedFeatures`.
