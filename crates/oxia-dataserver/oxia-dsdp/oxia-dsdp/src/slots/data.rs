@@ -19,7 +19,6 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
@@ -241,7 +240,7 @@ where
 
     async fn on_message(&self, _: &SlotContext<Self>, message: ToData) {
         match message {
-            ToData::Assignments(assignments) => self.assignments.update(Arc::from(assignments)),
+            ToData::Assignments(assignments) => self.assignments.update(Rc::from(assignments)),
             ToData::Left { shard } => {
                 self.left.set(self.left.get() + 1);
                 self.others.borrow_mut().remove(&shard);

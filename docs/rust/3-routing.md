@@ -324,7 +324,7 @@ core, or is handed over before its first HTTP/2 byte is read. There are three wa
 | | How | What it costs |
 |---|---|---|
 | A port per core | Each core also listens on a port of its own, and the assignments give the port of the shard's core. The kernel delivers the connection to that core. Nothing is handed over. | A range of ports to open on every server. For a client it is only another port, so every gRPC library can do it. |
-| One port, and a handoff | The accepting core reads only what names the target, without consuming it, and passes the socket to the target core through its inbox. That core starts TLS and HTTP/2 on it. | One handoff per connection. With TLS the name can travel in the first message of the handshake. Without TLS, HTTP/2 has no place for it before the first request, whose headers would have to be decoded by hand. |
+| One port, and a handoff | The accepting core reads only what names the target, without consuming it, and passes the socket to the target core through its mailbox. That core starts TLS and HTTP/2 on it. | One handoff per connection. With TLS the name can travel in the first message of the handshake. Without TLS, HTTP/2 has no place for it before the first request, whose headers would have to be decoded by hand. |
 | One port, steered by the kernel | The listeners share the port, and a filter on it picks the listener from the connection's source port, which the client chooses to match the core. Nothing is handed over, and nothing changes on the wire. | Linux only, and the client has to choose its source port. Through address translation the port no longer matches, and the connection lands on any core, which the hop covers. |
 
 In each of them, a client opens a connection for each core it needs on a server, not one
@@ -397,10 +397,10 @@ the connection, which changes nothing on the wire at all.
    for how §8 holds a stream back: the transport reads its frames and keeps their window,
    where it was to stop reading them.
 2. **What a hop costs: measured on two cores**
-   ([implementation plan](implementation-plan.md) §5). One inbox per core, and no spin
-   before a core parks (§5). Connections aware of the shard's core stay in phase 4
+   ([implementation plan](implementation-plan.md) §5). One mailbox per core, and no
+   spin before a core parks (§5). Connections aware of the shard's core stay in phase 4
    (D45). Still open, for phase 4: the hop through gRPC with more than two cores and on
-   the benchmark's hardware, and whether a core should drain its inbox more often.
+   the benchmark's hardware, and whether a core should drain its mailbox more often.
 3. **Should every core accept connections? Measured with an even load**
    ([implementation plan](implementation-plan.md) §5). The alternative is a few cores
    for connections and the rest for shards, which makes every request hop. Against two

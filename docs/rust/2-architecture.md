@@ -371,9 +371,10 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 The data server is a library, `oxia-dataserver`, and the `oxia-rs` binary (D14) is one
 user of it (D3).
 
-- **Oxia owns its threads** (D9). Starting a server starts its cores and its control
-  thread, and returns a handle that is `Send`. Dropping or closing the handle stops
-  them.
+- **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
+  starts its data slots and its ctl slot, and returns a handle, which is `!Send`: it stays
+  on the thread of that runtime. Closing the handle stops the slots in order and waits for
+  them. Dropped, it closes too, but nothing waits.
 - **The host talks through the handle.** It opens streams to shards through the
   services, with the messages of the calls ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.

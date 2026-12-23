@@ -26,7 +26,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::future::poll_fn;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::{Poll, Waker};
 
 use crate::authority;
@@ -193,7 +192,7 @@ impl Default for ActiveClients {
 struct Current {
     /// The number of the versions so far: 0 until the first arrives.
     version: u64,
-    assignments: Arc<Assignments>,
+    assignments: Rc<Assignments>,
 }
 
 impl Shared {
@@ -227,13 +226,13 @@ impl ShardAssignmentsDispatcher {
     pub fn standalone(num_shards: u32, key_sorting: KeySortingType) -> Self {
         let dispatcher = Self::new();
         let assignments = Assignments::standalone(num_shards, key_sorting);
-        dispatcher.update(Arc::new(assignments));
+        dispatcher.update(Rc::new(assignments));
         dispatcher
     }
 
     /// Applies a new version of the assignments, and wakes the streams of the
     /// clients to send it, as Go's `updateShardAssignment`.
-    pub fn update(&self, assignments: Arc<Assignments>) {
+    pub fn update(&self, assignments: Rc<Assignments>) {
         let mut current = self.shared.current.borrow_mut();
         current.version += 1;
         current.assignments = assignments;
