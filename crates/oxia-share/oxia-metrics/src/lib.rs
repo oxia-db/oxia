@@ -24,7 +24,7 @@
 //!
 //! The metrics are those of the process, as Go's global meter provider has
 //! them: [`meter_provider`] is one per process, [`gather`] gives all of it,
-//! roble's metrics included, and [`PrometheusMetrics`] serves it.
+//! roble's metrics included, and [`serve`] serves it.
 
 mod collector;
 mod counter;
@@ -40,7 +40,7 @@ pub use histogram::{
     Histogram, LatencyHistogram, new_bytes_histogram, new_count_histogram, new_latency_histogram,
 };
 pub use meters::{METER_NAME, labels_for_shard, meter};
-pub use metrics::{PrometheusMetrics, StartError, gather, meter_provider};
+pub use metrics::{StartError, gather, meter_provider, serve};
 pub use opentelemetry::KeyValue;
 pub use unit::Unit;
 

@@ -31,7 +31,7 @@ use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::slot::{DataSlot, InstanceId};
-use oxia_metrics::{self as metric, PrometheusMetrics};
+use oxia_metrics as metric;
 use oxia_rpc::grpc_server::{into_router, server};
 use oxia_rt::Runtime;
 use oxia_stream::method;
@@ -152,12 +152,11 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         let port = |server: usize| ports.get(server).map_or(0, SocketAddr::port);
         (server.public_port, server.internal_port) = (port(0), port(1));
         if metric_options.is_enabled() {
-            let tls = metric_options.tls.try_into_server_tls_conf();
-            let started = tls.map_err(StartError::from).and_then(|tls| {
-                let address = &metric_options.bind_address;
-                PrometheusMetrics::start(address, tls).map_err(StartError::from)
-            });
-            match started {
+            let started = async {
+                let tls = metric_options.tls.try_into_server_tls_conf()?;
+                Ok(metric::serve(&metric_options.bind_address, tls).await?)
+            };
+            match started.await {
                 Ok(metrics) => server.metrics = Some(metrics),
                 Err(error) => {
                     // What stops a slot matters less than why the start failed

@@ -58,9 +58,9 @@ talk only through the messages of [routing](3-routing.md) §5.
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
 
   The server is a handle: it starts the two sets of slots, waits for them and closes them,
-  on the runtime of its caller, which is the main thread of the binary. The endpoint of the metrics, grpc-compio's `HttpServer`, runs on another,
-  `oxia-metrics`, so a scrape runs on no slot ([compatibility](4-compatibility.md) §4), and
-  the watch of the configuration file on `oxia-options`.
+  on the runtime of its caller, which is the main thread of the binary. The endpoint of
+  the metrics, grpc-compio's `HttpServer`, has a slot of its own, so a scrape holds up no
+  data slot ([compatibility](4-compatibility.md) §4).
 - **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
   Then each data slot binds a socket of its own for each: a slot that can't fails the
   start, which stops the others. The close goes in the Go server's order on

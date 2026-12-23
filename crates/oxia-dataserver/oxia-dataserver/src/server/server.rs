@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 use std::future::poll_fn;
+use std::net::SocketAddr;
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::{Context, Poll};
@@ -21,7 +22,6 @@ use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
 use oxia_dscp::control_slot::{ControlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_logging::reconfigure_logger;
-use oxia_metrics::PrometheusMetrics;
 use oxia_rt::{JoinHandle, Runtime};
 use roble::{FileFs, Fs};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -47,7 +47,7 @@ pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = Replic
     pub(super) stopped: Option<SlotError>,
     pub(super) public_port: u16,
     pub(super) internal_port: u16,
-    pub(super) metrics: Option<PrometheusMetrics>,
+    pub(super) metrics: Option<SlotHandle>,
     /// Applies the changes of the options.
     pub(super) options: Option<JoinHandle<()>>,
 }
@@ -171,7 +171,8 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// The port that the metrics are served on, if they are.
     #[must_use]
     pub fn metrics_port(&self) -> Option<u16> {
-        self.metrics.as_ref().map(PrometheusMetrics::port)
+        let addresses = self.metrics.as_ref()?.local_addrs();
+        addresses.first().map(SocketAddr::port)
     }
 
     /// Applies the changes of the options that `options` holds, as Go's
@@ -254,6 +255,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         self.data.shutdown();
         self.control.shutdown();
         let ended = self.ended().await.map_err(SlotError::from);
+        self.stop_metrics().await;
         match (self.stopped.take(), self.failures.try_recv()) {
             (Some(error), _) | (None, Ok(Failure::Panicked(error))) => Err(error),
             _ => ended,
@@ -265,6 +267,16 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         self.data.shutdown_with_grace(Duration::ZERO);
         self.control.shutdown_with_grace(Duration::ZERO);
         let _ = self.ended().await;
+        self.stop_metrics().await;
+    }
+
+    /// Last, as they tell of the close too. They hold nothing: how they end
+    /// doesn't matter.
+    async fn stop_metrics(&mut self) {
+        if let Some(metrics) = self.metrics.take() {
+            metrics.shutdown();
+            let _ = metrics.await;
+        }
     }
 }
 

@@ -14,6 +14,8 @@
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::pin::Pin;
+use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
 use compio_tls::rustls::pki_types::ServerName;
@@ -23,6 +25,7 @@ use opentelemetry::metrics::MeterProvider;
 
 use super::*;
 use crate::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
+use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
 
@@ -237,7 +240,7 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
 
 #[test]
 fn test_prometheus_metrics() {
-    let metrics = PrometheusMetrics::start("localhost:0", None).unwrap();
+    let metrics = Served::start("localhost:0", None).unwrap();
     let port = metrics.port();
 
     let response = get(port, "/metrics");
@@ -265,7 +268,7 @@ fn test_start_serves_metrics_over_tls() {
     let dir = TempDir::new("metrics-tls");
     let authority = Authority::new("ca");
     let tls = server_tls(&dir, &authority);
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    let metrics = Served::start("127.0.0.1:0", tls).unwrap();
 
     let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"h2", b"http/1.1"]);
     let response = exchange(&mut stream, "/metrics");
@@ -279,7 +282,7 @@ fn test_start_returns_listen_error() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap().to_string();
 
-    let error = PrometheusMetrics::start(&address, None).unwrap_err();
+    let error = Served::start(&address, None).unwrap_err();
 
     assert_eq!(error.bind_address, address);
     assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
@@ -295,7 +298,7 @@ fn test_start_returns_listen_error() {
 /// and the port serves the next ones.
 #[test]
 fn test_start_closes_connections_in_error() {
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let metrics = Served::start("127.0.0.1:0", None).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     stream.write_all(b"garbage\r\n\r\n").unwrap();
     let mut answer = Vec::new();
@@ -307,7 +310,7 @@ fn test_start_closes_connections_in_error() {
     let dir = TempDir::new("metrics-tls-errors");
     let authority = Authority::new("ca");
     let tls = server_tls(&dir, &authority);
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    let metrics = Served::start("127.0.0.1:0", tls).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     let response = exchange(&mut stream, "/metrics");
     assert!(!response.starts_with("HTTP/1.1 200 OK"), "{response}");
@@ -343,8 +346,8 @@ fn test_start_and_accept_when_the_files_run_out() {
         maximum: limit.maximum,
     };
     setrlimit(Resource::Nofile, lowered).unwrap();
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
-    let stopped = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let metrics = Served::start("127.0.0.1:0", None).unwrap();
+    let stopped = Served::start("127.0.0.1:0", None).unwrap();
     let client = || Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
     let (stream, waiting) = (client(), client());
     let mut files = Vec::new();
@@ -352,8 +355,8 @@ fn test_start_and_accept_when_the_files_run_out() {
         files.push(file);
     }
 
-    let error = PrometheusMetrics::start("127.0.0.1:0", None).unwrap_err();
-    assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
+    let error = Served::start("127.0.0.1:0", None).unwrap_err();
+    assert!(error.to_string().contains("os error 24"), "{error}");
 
     let address = |port| SocketAddr::from(([127, 0, 0, 1], port)).into();
     stream.connect(&address(metrics.port())).unwrap();
@@ -366,6 +369,37 @@ fn test_start_and_accept_when_the_files_run_out() {
     let logs = logs.text();
     assert!(logs.contains("accept failed, retrying"), "{logs}");
     metrics.close();
+}
+
+/// The metrics that a test serves, which closes them.
+#[derive(Debug)]
+struct Served(SlotHandle);
+
+impl Served {
+    fn start(address: &str, tls: Option<Arc<ServerConfig>>) -> Result<Served, StartError> {
+        Runtime::block_on_compio(|_| async { serve(address, tls).await.map(Served) }).map_err(
+            |source| StartError {
+                bind_address: address.to_owned(),
+                source,
+            },
+        )?
+    }
+
+    fn port(&self) -> u16 {
+        self.0.local_addrs()[0].port()
+    }
+
+    /// On no runtime, whose start takes files.
+    fn close(mut self) {
+        self.0.shutdown();
+        let mut cx = Context::from_waker(Waker::noop());
+        loop {
+            if let Poll::Ready(ended) = Pin::new(&mut self.0).poll(&mut cx) {
+                return ended.unwrap();
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
 }
 
 /// The lines of `text` as Prometheus keeps them: a sample as its name, its

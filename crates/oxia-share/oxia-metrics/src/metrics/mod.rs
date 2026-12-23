@@ -15,4 +15,4 @@
 mod metrics;
 mod process;
 
-pub use self::metrics::{PrometheusMetrics, StartError, gather, meter_provider};
+pub use self::metrics::{StartError, gather, meter_provider, serve};
