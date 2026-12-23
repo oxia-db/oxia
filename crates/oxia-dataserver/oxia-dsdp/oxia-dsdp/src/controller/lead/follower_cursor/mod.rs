@@ -27,7 +27,7 @@
 mod cursor;
 mod follower_cursor;
 
-pub use self::follower_cursor::{CursorError, FollowerCursor};
+pub use self::follower_cursor::FollowerCursor;
 
 #[cfg(test)]
 #[path = "../../../test/controller/lead/follower_cursor/mod.rs"]

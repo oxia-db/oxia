@@ -35,8 +35,8 @@ pub mod session;
 pub mod session_manager;
 
 pub use self::secondary_indexes::{
-    IndexGetBuf, IndexListIter, IndexRangeScanIter, WrapperUpdateCallback, secondary_index_get,
-    secondary_index_list, secondary_index_range_scan,
+    IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
+    secondary_index_range_scan,
 };
 
 #[cfg(test)]

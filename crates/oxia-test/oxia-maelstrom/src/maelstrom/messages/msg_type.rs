@@ -143,19 +143,4 @@ impl MsgType {
                 | MsgType::ShardAssignmentsAck
         )
     }
-
-    /// Whether it is the answer to a call of Oxia.
-    #[must_use]
-    pub fn is_oxia_response(&self) -> bool {
-        matches!(
-            self,
-            MsgType::NewTermResponse
-                | MsgType::TruncateResponse
-                | MsgType::BecomeLeaderResponse
-                | MsgType::AddFollowerResponse
-                | MsgType::HealthCheckOk
-                | MsgType::GetStatusResponse
-                | MsgType::DeleteShardResponse
-        )
-    }
 }

@@ -28,7 +28,6 @@ pub use self::auth::{
     SendProvider, new_authentication_provider,
 };
 pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
-pub use token_cache::TokenCache;
 
 // The tests of `auth`, whose helpers the tests of other modules use
 #[cfg(test)]

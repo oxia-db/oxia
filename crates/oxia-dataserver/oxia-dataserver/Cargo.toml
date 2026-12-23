@@ -58,12 +58,10 @@ oxia-db = { workspace = true, features = ["test-util"] }
 jsonwebtoken.workspace = true
 # The counter of the bytes that the tests of the data path allocate (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }
-protox.workspace = true
 rcgen.workspace = true
 roble = { workspace = true, features = ["sim"] }
 rustix.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
-tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
@@ -75,4 +73,3 @@ compio = { workspace = true, features = ["net"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
 compio-dst = { workspace = true, features = ["net"] }
-compio-sim.workspace = true

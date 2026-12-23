@@ -34,8 +34,8 @@ mod range_scan;
 mod write;
 
 pub use self::get::{IndexGetBuf, secondary_index_get};
-pub use self::list::{IndexListIter, secondary_index_list};
-pub use self::range_scan::{IndexRangeScanIter, secondary_index_range_scan};
+pub use self::list::secondary_index_list;
+pub use self::range_scan::secondary_index_range_scan;
 pub use self::write::WrapperUpdateCallback;
 
 #[cfg(test)]

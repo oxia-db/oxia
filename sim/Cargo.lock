@@ -2320,7 +2320,6 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
- "compio-sim",
  "grpc-compio",
  "http",
  "jsonwebtoken",
@@ -2341,7 +2340,6 @@ dependencies = [
  "oxia-tls",
  "oxia-wal",
  "oxia-yaml",
- "protox",
  "rcgen",
  "roble",
  "rustix",
@@ -2350,7 +2348,6 @@ dependencies = [
  "thiserror",
  "tokio",
  "tracing",
- "tracing-subscriber",
 ]
 
 [[package]]
@@ -2359,7 +2356,6 @@ version = "0.0.0-dev"
 dependencies = [
  "base64 0.22.1",
  "buffa",
- "bytes",
  "compio",
  "compio-dst",
  "nanometer",
@@ -2444,9 +2440,6 @@ dependencies = [
  "backon",
  "buffa",
  "bytes",
- "compio",
- "compio-dst",
- "compio-sim",
  "grpc-compio",
  "http",
  "oxia-backoff",
@@ -2650,7 +2643,6 @@ dependencies = [
  "buffa",
  "compio",
  "compio-dst",
- "compio-sim",
  "oxia-checksum",
  "oxia-db",
  "oxia-key",

@@ -51,11 +51,9 @@ compio = { workspace = true, features = ["net"] }
 
 [target.'cfg(compio_sim)'.dev-dependencies]
 compio-dst = { workspace = true, features = ["net"] }
-compio-sim.workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]
 compio-dst = { optional = true, workspace = true, features = ["net"] }
-compio-sim = { workspace = true, optional = true }
 
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { optional = true, workspace = true, features = ["net"] }
@@ -63,4 +61,4 @@ compio = { optional = true, workspace = true, features = ["net"] }
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["dep:compio", "dep:compio-dst", "dep:compio-sim", "dep:oxia-db", "dep:tracing-subscriber", "oxia-rt/test-util", "roble/sim", "tokio/io-util"]
+test-util = ["dep:compio", "dep:compio-dst", "dep:oxia-db", "dep:tracing-subscriber", "oxia-rt/test-util", "roble/sim", "tokio/io-util"]
