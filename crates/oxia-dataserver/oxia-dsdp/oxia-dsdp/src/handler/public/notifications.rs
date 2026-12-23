@@ -22,7 +22,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::public_rpc_server::{complain, decode_error, request, respond, send, until_cancelled};
+use super::public::{complain, decode_error, request, respond, send, until_cancelled};
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_stream::stream::ShardEnd;

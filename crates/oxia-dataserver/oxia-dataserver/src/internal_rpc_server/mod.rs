@@ -16,7 +16,7 @@
 //! `internal_rpc_server.go`: those of the coordinator, which the control plane
 //! serves ([`oxia_dscp::coordination_rpc_server`]), and those of the leaders of
 //! other servers, which the data plane serves
-//! ([`oxia_dsdp::replication_rpc_server`]). The router has answered the others.
+//! ([`oxia_dsdp::handler::replication`]). The router has answered the others.
 
 mod internal_rpc_server;
 

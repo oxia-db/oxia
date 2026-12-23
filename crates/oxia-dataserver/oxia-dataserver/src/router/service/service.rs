@@ -21,7 +21,7 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use bytes::Bytes;
-use oxia_dsdp::public_rpc_server::not_leader;
+use oxia_dsdp::handler::public::not_leader;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_rpc::grpc_server::{Call, Requests, Responses, Service};

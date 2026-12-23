@@ -21,7 +21,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::public_rpc_server::{complain, decode_error, request, respond};
+use super::public::{complain, decode_error, request, respond};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::controller::lead::session_manager::SessionError;
 use crate::rpc::rpc_provider::ReplicationRpc;

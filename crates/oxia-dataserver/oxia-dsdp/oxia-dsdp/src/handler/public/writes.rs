@@ -26,7 +26,7 @@ use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::public_rpc_server::{cancelled, complain, decode_error, request, respond};
+use super::public::{cancelled, complain, decode_error, request, respond};
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_stream::stream::{ShardEnd, ToShard};
@@ -173,5 +173,5 @@ fn validate_keys(request: &WriteRequest) -> Result<(), Status> {
 }
 
 #[cfg(test)]
-#[path = "../test/public_rpc_server/writes.rs"]
+#[path = "../../test/handler/public/writes.rs"]
 mod tests;
