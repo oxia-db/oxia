@@ -27,6 +27,7 @@ use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rt::JoinHandle;
 use oxia_tls::tests::TempDir;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
+use socket2::{Domain, Socket, Type};
 use tokio::sync::oneshot;
 
 use super::*;
@@ -282,6 +283,20 @@ impl AuthenticationProvider for TokenProvider {
             }
         })
     }
+}
+
+/// A server whose socket fails for good says why, and its slot stops: here on a
+/// socket that doesn't listen.
+#[test]
+fn test_build_server_fails_when_its_socket_fails() {
+    run(|runtime| async move {
+        let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        socket.bind(&address.into()).unwrap();
+        let listener = Listener::from_std(socket.into()).unwrap();
+        let mut server = build_server(&runtime, None, None).listener(listener);
+        assert!(server.fallback(Echo).serve().await.is_err());
+    });
 }
 
 /// A server of [`Echo`] on a port of 127.0.0.1.

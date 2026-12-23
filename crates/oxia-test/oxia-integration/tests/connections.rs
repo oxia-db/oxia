@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The connections of Oxia's gRPC (`oxia_rpc`) where they need virtual time
+//! The connections of Oxia's gRPC (`oxia_rpc`, `oxia_dsapi::server`) where they need virtual time
 //! and machines of their own (docs/rust/5-testing.md §5, E-KEEPALIVE,
 //! E-READDRESS and E-DIAL): a server that runs as a process on a simulated
 //! machine, the test's code outside it, and a network between them that fails
@@ -22,7 +22,6 @@
 
 use std::future::{Future, pending};
 use std::io;
-use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -30,11 +29,12 @@ use compio_sim::machine::{self, Machine};
 use compio_sim::net::{self, Group};
 use compio_sim::process::{self, Process};
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
+use grpc_compio::server::{Call, Service};
 use http::HeaderMap;
+use oxia_dsapi::server::build_server;
 use oxia_error::{Code, Status};
 use oxia_rpc::client::{Client, ClientPool};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
 use oxia_rt::Runtime;
 
 /// The port that the servers of the machines listen on.
@@ -184,15 +184,14 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
 /// when idle, keep their connections; a client that pings more often loses
 /// its connection, which the server ends with GOAWAY `too_many_pings`.
 #[test]
-fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
+fn test_build_server_takes_the_pings_of_oxias_clients() {
     simulated(
-        "test_grpc_server_start_takes_the_pings_of_oxias_clients",
+        "test_build_server_takes_the_pings_of_oxias_clients",
         |runtime| async move {
-            let server =
-                GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::new(Fake), None, None);
-            let server = server.await.unwrap();
+            let machine = machine::add("server", machine::add_datacenter());
+            let _process = serve_on(machine);
             let pinging = |interval| {
-                Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
+                Endpoint::from_shared(format!("http://{}", target_of(machine)))
                     .unwrap()
                     .http2_keep_alive_interval(interval)
                     .keep_alive_while_idle(true)
@@ -219,7 +218,6 @@ fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
                 .expect("the server keeps the connection")
                 .unwrap_err();
             assert_eq!(status.code(), Code::Unavailable, "{status}");
-            server.close().await;
         },
     );
 }
@@ -229,10 +227,10 @@ struct Fake;
 
 impl Fake {
     async fn serve(mut call: Call) -> Result<(), Status> {
-        match call.method() {
+        match call.path() {
             UNARY => {
                 let message = call.requests.single().await?;
-                call.responses.send(message).await
+                call.responses.send_message(message).await
             }
             HANG => pending().await,
             method => Err(Status::new(
@@ -277,11 +275,9 @@ fn target_of(machine: Machine) -> String {
 /// is killed.
 fn serve_on(machine: Machine) -> Process {
     process::spawn_on(machine, "server", || async {
-        let runtime = Runtime::compio();
-        let address = format!("0.0.0.0:{PORT}");
-        let started = GrpcServer::start(&runtime, "test", &address, Rc::new(Fake), None, None);
-        let _server = started.await.expect("the server starts");
-        pending::<()>().await;
+        let server = build_server(&Runtime::compio(), None, None);
+        let server = server.listen(([0, 0, 0, 0], PORT).into()).fallback(Fake);
+        server.serve().await.expect("the server serves");
     })
 }
 

@@ -17,6 +17,7 @@ use std::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use buffa::Message;
+use grpc_compio::server::{Call, Service};
 use grpc_compio::service::CallType;
 use oxia_metrics::gather;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
@@ -25,7 +26,7 @@ use oxia_proto::services::find_call_type;
 use oxia_rt::Runtime;
 
 use super::*;
-use crate::grpc_server::{Call, GrpcServer, Service};
+use crate::tests::TestServer;
 
 /// Echoes each message.
 const ECHO: &str = "/test.Fake/Echo";
@@ -52,11 +53,11 @@ impl Fake {
     }
 
     async fn serve(&self, mut call: Call) -> Result<(), Status> {
-        let method = call.method().to_owned();
+        let method = call.path().to_owned();
         if method == "/grpc.health.v1.Health/Watch" {
             return self.watch(call).await;
         }
-        let header = call.metadata().get("x-test");
+        let header = call.headers().get("x-test");
         let header = header.map(|value| value.to_str().unwrap().to_owned());
         self.seen.borrow_mut().extend(header);
         match name_of(&method) {
@@ -72,12 +73,12 @@ impl Fake {
             }
             "Twice" | "RangeScan" => {
                 let message = call.requests.single().await?;
-                call.responses.send(message.clone()).await?;
-                call.responses.send(message).await
+                call.responses.send_message(message.clone()).await?;
+                call.responses.send_message(message).await
             }
             _ => {
-                while let Some(message) = call.requests.next().await? {
-                    call.responses.send(message).await?;
+                while let Some(message) = call.requests.message().await? {
+                    call.responses.send_message(message).await?;
                 }
                 Ok(())
             }
@@ -95,7 +96,9 @@ impl Fake {
                     status: status.into(),
                     ..Default::default()
                 };
-                call.responses.send(response.encode_to_bytes()).await?;
+                call.responses
+                    .send_message(response.encode_to_bytes())
+                    .await?;
                 sent = health;
             }
             self.runtime.sleep(Duration::from_millis(1)).await;
@@ -131,12 +134,11 @@ fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
     Runtime::block_on_compio(test).unwrap();
 }
 
-async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> GrpcServer {
-    let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(fake), None, None);
-    started.await.unwrap()
+async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> TestServer {
+    TestServer::start(runtime, Rc::clone(fake)).await
 }
 
-fn target_of(server: &GrpcServer) -> String {
+fn target_of(server: &TestServer) -> String {
     format!("127.0.0.1:{}", server.port())
 }
 
@@ -283,11 +285,11 @@ fn test_client_reconnects_to_a_restarted_server() {
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target).unwrap();
         call(&client, ECHO).await.unwrap();
+        let port = server.port();
         server.close().await;
         assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
 
-        let server = GrpcServer::start(&runtime, "test", &target, fake, None, None);
-        let server = server.await.unwrap();
+        let server = TestServer::start_on(&runtime, port, fake, None).await;
         until(&runtime, &client, Ok(Bytes::from("a"))).await;
         server.close().await;
     });

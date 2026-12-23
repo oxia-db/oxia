@@ -21,4 +21,4 @@ mod headers;
 mod message;
 
 pub use self::headers::MAX_HEADER_LIST_SIZE;
-pub use self::message::{MAX_GRPC_FRAME_SIZE, MAX_SEND_MESSAGE_LEN, PREFIX_LEN};
+pub use self::message::MAX_GRPC_FRAME_SIZE;

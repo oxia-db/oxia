@@ -18,8 +18,9 @@ use std::sync::mpsc;
 use std::thread;
 
 use clap::Parser;
+use grpc_compio::server::{Call, Service};
 use oxia_error::{Code, Status};
-use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_rpc::tests::TestServer;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -235,7 +236,7 @@ impl Service for FakeHealth {
             ..HealthCheckResponse::default()
         };
         call.responses
-            .send(response.encode_to_vec().into())
+            .send_message(response.encode_to_vec().into())
             .await
             .unwrap();
         Status::new(Code::Ok, "")
@@ -256,10 +257,7 @@ impl HealthServer {
             oxia_rt::Runtime::block_on_compio(|runtime| async move {
                 let tls = tls.try_into_server_tls_conf().unwrap();
                 let service = Rc::new(FakeHealth);
-                let server =
-                    GrpcServer::start(&runtime, "health", "127.0.0.1:0", service, tls, None)
-                        .await
-                        .unwrap();
+                let server = TestServer::start_on(&runtime, 0, service, tls).await;
                 started.send(server.port()).unwrap();
                 let _ = stopped.await;
                 server.close().await;
