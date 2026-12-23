@@ -38,9 +38,9 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::controller::follow::follower_controller::FollowerController;
+use crate::controller::shard_director::LeaderLookup;
 use crate::controller::shard_director::shard_controller::ShardController;
 use crate::controller::shard_director::shard_director::ShardDirector;
-use crate::controller::shard_director::{LeaderLookup, TableEntry};
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
@@ -129,9 +129,11 @@ pub struct Env {
 }
 
 impl Env {
-    /// The director of `shard`, which the core runs.
+    /// The director of `shard`, which the core runs: a new one each time, as
+    /// after the last one was deleted.
     pub fn shard(&self, shard: i64) -> Rc<Sd> {
-        Rc::new(self.director.new_shard(shard, Box::new(NoTable)))
+        self.director.remove(shard);
+        self.director.get_or_create(shard).unwrap()
     }
 }
 
@@ -208,12 +210,4 @@ impl LeaderLookup for Leaders {
     fn leader(&self, shard: i64) -> Option<Vec<u8>> {
         self.0.borrow().get(&shard).cloned()
     }
-}
-
-/// The entry of a shard that no table keeps.
-#[derive(Debug)]
-pub struct NoTable;
-
-impl TableEntry for NoTable {
-    fn leave(self: Box<Self>) {}
 }

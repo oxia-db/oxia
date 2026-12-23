@@ -22,7 +22,7 @@ use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
 use oxia_rt::Runtime;
 
-use super::fixtures::{NAMESPACE, NoTable, new_director};
+use super::fixtures::{NAMESPACE, new_director};
 use crate::controller::shard_director::director_error::DirectorError;
 use crate::controller::shard_director::shard_controller::ShardController;
 use crate::controller::shard_director::shard_director::ShardDirector;
@@ -37,7 +37,7 @@ fn test_shards_director_removes_its_old_snapshots_once() {
         on_disk("old-snapshots", async |director, _, dir| {
             let own = old_snapshot(dir, 1);
             let other = old_snapshot(dir, 2);
-            let sd = director.new_shard(1, Box::new(NoTable));
+            let sd = director.get_or_create(1).unwrap();
             assert_eq!(files(&own), ["a"]);
             open(&sd, leading).await.unwrap();
             assert!(files(&own).is_empty());
@@ -63,7 +63,7 @@ fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
     for leading in [true, false] {
         on_disk("snapshots-kept", async |director, fs, dir| {
             let own = old_snapshot(dir, 1);
-            let sd = director.new_shard(1, Box::new(NoTable));
+            let sd = director.get_or_create(1).unwrap();
             fs.fail_when(|op, _| op == Op::Remove);
             let err = open(&sd, leading).await.unwrap_err();
             fs.heal();

@@ -114,3 +114,27 @@ fn test_internal_get_status_of_a_closed_follower() {
         director.close_controller().await;
     });
 }
+
+/// A core without the shard says that it is no member of it, and one that
+/// closes refuses the call, as those of the shards that it runs.
+#[test]
+fn test_internal_get_status_of_a_shard_that_is_not_here() {
+    simulate(async |env| {
+        let request = GetStatusRequest {
+            shard: 2,
+            ..GetStatusRequest::default()
+        };
+        let request = request.encode_to_vec();
+        let status = env.answer(GET_STATUS, &request).await.unwrap_err();
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NodeIsNotMember)
+        );
+        env.director.close().await;
+        let status = env.answer(GET_STATUS, &request).await.unwrap_err();
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}

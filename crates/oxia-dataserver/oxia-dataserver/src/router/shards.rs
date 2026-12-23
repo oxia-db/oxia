@@ -247,8 +247,8 @@ impl<S> Entry<S> {
     ///
     /// So the shard must have closed its log and its database before, and
     /// ends the call that had it leave only after. The calls that it has got
-    /// are still its own to answer.
-    pub fn leave(self) {
+    /// are still its own to answer. It leaves once.
+    pub fn leave(&self) {
         // None once the core has stopped, with all its shards
         if let Some(shards) = self.shards.upgrade() {
             shards.places.borrow_mut().remove(&self.shard);

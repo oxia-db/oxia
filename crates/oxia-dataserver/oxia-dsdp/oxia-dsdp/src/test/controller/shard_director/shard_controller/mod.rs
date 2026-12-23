@@ -21,4 +21,4 @@ mod delete_shard;
 mod fixtures;
 mod snapshots;
 
-pub use self::fixtures::{Env, Leaders, NAMESPACE, NoTable, Sd, simulate, simulate_once};
+pub use self::fixtures::{Env, Leaders, NAMESPACE, Sd, simulate, simulate_once};
