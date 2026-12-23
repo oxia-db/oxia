@@ -7,3 +7,10 @@ compio = { path = "sim/compio" }
 
 [resolver]
 lockfile-path = "sim/Cargo.lock"
+
+# The dependencies are optimized, as the scenarios spend most of their time in
+# them: they run five times faster. Level 1 beats 2 and 3 here: at those, rustc
+# doesn't share the generic functions that a dependency compiled, and each crate
+# of the workspace compiles its own copies, unoptimized.
+[profile.dev.package."*"]
+opt-level = 1
