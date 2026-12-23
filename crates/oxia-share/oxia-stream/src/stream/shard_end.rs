@@ -61,6 +61,19 @@ impl ShardEnd {
         .await
     }
 
+    /// Waits until the call is cancelled, and leaves the frames before that to
+    /// [`next`](Self::next). The same task can wait for both.
+    pub async fn cancelled(&self) {
+        poll_fn(|cx| {
+            let Some(mut half) = self.half() else {
+                return Poll::Ready(());
+            };
+            register(&mut half.reader, cx);
+            Poll::Pending
+        })
+        .await;
+    }
+
     /// Grants the router `credit` more request messages.
     pub fn grant(&self, credit: u32) {
         self.pass(Passed::RequestCredit(credit));

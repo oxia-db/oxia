@@ -72,6 +72,47 @@ impl Replies {
     }
 }
 
+/// Where a handler sends its replies: to [`Replies`], or, until the router goes,
+/// straight to the stream of the router, with no channel between.
+pub trait ReplySink {
+    /// Sends `message`, once there is room for it.
+    ///
+    /// # Errors
+    ///
+    /// [`Cancelled`] once the client is gone.
+    fn send(&self, message: impl Into<Bytes>) -> impl Future<Output = Result<(), Cancelled>>;
+
+    /// Waits until the client is gone.
+    fn client_gone(&self) -> impl Future<Output = ()>;
+}
+
+impl ReplySink for Replies {
+    async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
+        Replies::send(self, message).await
+    }
+
+    async fn client_gone(&self) {
+        Replies::client_gone(self).await;
+    }
+}
+
+/// Where a handler takes the messages of its client from: [`Requests`], or the
+/// stream of the router, as [`ReplySink`].
+pub trait RequestSource {
+    /// The next message, or None once the client has sent them all.
+    ///
+    /// # Errors
+    ///
+    /// [`Cancelled`] once the client is gone.
+    fn next(&mut self) -> impl Future<Output = Result<Option<Bytes>, Cancelled>>;
+}
+
+impl RequestSource for Requests {
+    async fn next(&mut self) -> Result<Option<Bytes>, Cancelled> {
+        Requests::next(self).await
+    }
+}
+
 /// The messages that a client streams to a handler on a task of its own.
 #[derive(Debug)]
 pub struct Requests(mpsc::Receiver<Option<Bytes>>);

@@ -22,49 +22,56 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::public::{complain, decode_error, request, respond, send, until_cancelled};
-use crate::controller::lead::leader_controller::LeaderController;
+use super::public::{complain, decode_error, resolve_leader};
+use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_stream::stream::ShardEnd;
+use oxia_dsapi::stream::ReplySink;
 
-pub(super) async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
+/// Serves `GetNotifications`: the changes of the shard from the offset that
+/// `message` names.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+    replies: &impl ReplySink,
 ) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = NotificationsRequestView::decode_view(&message).map_err(decode_error)?;
+    let request = NotificationsRequestView::decode_view(message).map_err(decode_error)?;
+    let leader = resolve_leader(director, Some(request.shard))?;
     tracing::debug!(shard = request.shard, "Get notifications");
     // The codec sends the encoded batch as it is
-    let notifications = leader.get_notifications(&request, async |_, batch: &[u8]| {
-        send(stream, batch.to_vec()).await
-    });
-    until_cancelled(stream, notifications)
-        .await?
+    leader
+        .get_notifications(&request, async |_, batch: &[u8]| {
+            Ok(replies.send(batch.to_vec()).await?)
+        })
+        .await
         .map_err(|error| complain("Failed to handle notifications request", error))
 }
 
-pub(super) async fn get_sequence_updates<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
+/// Serves `GetSequenceUpdates`: the last key of the sequence that `message`
+/// names, each time that it changes.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn get_sequence_updates<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+    replies: &impl ReplySink,
 ) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = GetSequenceUpdatesRequestView::decode_view(&message).map_err(decode_error)?;
+    let request = GetSequenceUpdatesRequestView::decode_view(message).map_err(decode_error)?;
+    let leader = resolve_leader(director, Some(request.shard))?;
     tracing::debug!(shard = request.shard, "Get sequence update request");
     let mut waiter = leader.get_sequence_updates(&request).await?;
-    let updates = async {
-        let mut key = Vec::new();
-        while waiter.receive(&mut key).await {
-            let response = GetSequenceUpdatesResponse {
-                highest_sequence_key: key.clone(),
-                ..GetSequenceUpdatesResponse::default()
-            };
-            respond(stream, response.encode_to_vec()).await?;
-        }
-        Ok(())
-    };
-    until_cancelled(stream, updates).await?
+    let mut key = Vec::new();
+    while waiter.receive(&mut key).await {
+        let response = GetSequenceUpdatesResponse {
+            highest_sequence_key: key.clone(),
+            ..GetSequenceUpdatesResponse::default()
+        };
+        replies.send(response.encode_to_vec()).await?;
+    }
+    Ok(())
 }

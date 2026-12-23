@@ -39,7 +39,6 @@ oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
-oxia-stream.workspace = true
 oxia-tls.workspace = true
 oxia-wal.workspace = true
 roble.workspace = true

@@ -23,7 +23,7 @@ use oxia_rt::Instant;
 use crate::stream::tests::fixtures::{
     READ, REPLICATE, counting_waker, head, message, on_one_core_and_two, poll, poll_now, taking,
 };
-use crate::stream::{RESPONSE_CREDIT, ToCaller};
+use crate::stream::{RESPONSE_CREDIT, ToCaller, ToShard};
 
 #[test]
 fn test_shard_end_head() {
@@ -37,6 +37,31 @@ fn test_shard_end_head() {
         assert_eq!((head.shard, head.term), (7, Some(3)));
         assert_eq!(head.metadata["shard-id"], "7");
         assert_eq!(head.deadline, Some(Instant::default()));
+    });
+}
+
+/// A shard that waits for the cancel of a call still reads the frames that come
+/// before it, and the cancel wakes it.
+#[test]
+fn test_shard_end_cancelled_leaves_the_frames() {
+    on_one_core_and_two(|cores| {
+        let (caller, end) = cores.open(head(REPLICATE), None);
+        let (count, waker) = counting_waker();
+        let mut cancelled = pin!(end.cancelled());
+        assert!(poll(cancelled.as_mut(), &waker).is_pending());
+        end.grant(1);
+        cores.deliver();
+        assert!(poll_now(caller.credit()).is_ready());
+        caller.send(message("a"));
+        cores.deliver();
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+        assert!(poll(cancelled.as_mut(), &waker).is_pending());
+        let next = poll_now(end.next());
+        assert_eq!(next, Poll::Ready(ToShard::Message(message("a"))));
+        drop(caller);
+        cores.deliver();
+        assert_eq!(count.load(Ordering::Relaxed), 2);
+        assert!(poll(cancelled.as_mut(), &waker).is_ready());
     });
 }
 

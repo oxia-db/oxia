@@ -29,7 +29,7 @@ fn test_public_rpc_server_sessions_not_leader() {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
             led.leader().unwrap().close().await.unwrap();
-            let calls = Calls::new();
+            let calls = Calls::new(&env);
             let create = CreateSessionRequest {
                 shard: SHARD,
                 ..CreateSessionRequest::default()
@@ -72,7 +72,7 @@ fn test_public_rpc_server_sessions() {
     let logs = capture_logs(|| {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
-            let calls = Calls::new();
+            let calls = Calls::new(&env);
             let request = CreateSessionRequest {
                 shard: SHARD,
                 // The longest timeout: the session must not expire on the real
@@ -125,7 +125,7 @@ fn test_public_rpc_server_close_session_error() {
     let logs = capture_logs(|| {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
-            let calls = Calls::new();
+            let calls = Calls::new(&env);
             let close = CloseSessionRequest {
                 shard: SHARD,
                 session_id: 5,

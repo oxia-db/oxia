@@ -14,7 +14,6 @@
 
 //! Write and WriteStream.
 
-use std::convert::Infallible;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::task::Poll;
@@ -26,71 +25,76 @@ use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::public::{cancelled, complain, decode_error, request, respond};
-use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use super::public::{complain, decode_error, resolve_leader};
+use crate::controller::lead::leader_controller::LeaderError;
+use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_stream::stream::{ShardEnd, ToShard};
+use oxia_dsapi::stream::{Cancelled, ReplySink, RequestSource};
 
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
-pub(super) async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
+/// Serves `Write`: the changes that `message` holds.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = decode_write(message)?;
+    let leader = resolve_leader(director, request.shard)?;
     validate_keys(&request)?;
     let response = leader
         .write(request)
         .await
         .map_err(|error| complain("Failed to perform write operation", error))?;
-    respond(stream, response.encode_to_vec()).await
+    Ok(response.encode_to_bytes())
 }
 
-pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
+/// Serves `WriteStream`: the changes of `shard` that `requests` hold, which are
+/// answered in their order. A client whose responses are not read stops
+/// sending, as Go's write stream takes a slot for a response before it writes.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    shard: i64,
+    mut requests: impl RequestSource,
+    replies: impl ReplySink,
 ) -> Result<(), Status> {
-    let (pending, mut responses) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
+    let leader = &resolve_leader(director, Some(shard))?;
+    let (pending, mut written) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
     let receiving = async move {
         loop {
-            let (slot, frame) = reserve(&pending, stream).await?;
-            let frame = match frame {
-                Some(frame) => frame,
-                None => {
-                    stream.grant(1);
-                    stream.next().await
-                }
+            let slot = pending.reserve().await;
+            let slot = slot.expect("the responses are sent while the requests are received");
+            let Some(message) = requests.next().await? else {
+                break;
             };
-            let message = match frame {
-                ToShard::Message(message) => message,
-                ToShard::HalfClose => break,
-                ToShard::Cancel => return Err(cancelled()),
-            };
-            let request = WriteRequest::decode(&mut &message[..]).map_err(decode_error)?;
+            let request = decode_write(&message)?;
             validate_keys(&request)?;
             slot.send(leader.propose_write(request).await?);
         }
-        // The stream ends with the last response, unless its client cancels it
-        // first
+        // The stream ends with the last response
         drop(pending);
-        while stream.next().await != ToShard::Cancel {}
-        Err::<Infallible, Status>(cancelled())
+        std::future::pending::<Result<(), Status>>().await
     };
     let sending = async {
-        while let Some(written) = responses.recv().await {
-            let response = written.await?;
-            stream
-                .send(Bytes::from(response.encode_to_vec()))
-                .await
-                .map_err(|_| cancelled())?;
+        while let Some(response) = written.recv().await {
+            replies.send(response.await?.encode_to_vec()).await?;
         }
         Ok::<(), Status>(())
     };
     let (mut receiving, mut sending) = (pin!(receiving), pin!(sending));
+    // Both may wait for a write that no follower takes
+    let mut client_gone = pin!(replies.client_gone());
     let streaming = poll_fn(|cx| {
+        if client_gone.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(Cancelled.into()));
+        }
         if let Poll::Ready(Err(status)) = receiving.as_mut().poll(cx) {
             return Poll::Ready(Err(status));
         }
@@ -105,33 +109,8 @@ pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .map_err(|error| complain("Failed to perform write operation", error))
 }
 
-/// A slot of `pending` for the next write of `stream`, taken before the
-/// client gets the credit of its request, as Go's write stream takes one
-/// before it writes: a client whose responses are not read stops sending.
-/// Meanwhile the client can still close its side, which is the frame
-/// returned, or cancel the call, which fails the wait as Go's stream context.
-async fn reserve<'a, T>(
-    pending: &'a mpsc::Sender<T>,
-    stream: &ShardEnd,
-) -> Result<(mpsc::Permit<'a, T>, Option<ToShard>), Status> {
-    let mut reserved = pin!(pending.reserve());
-    let mut frame = None;
-    poll_fn(|cx| {
-        if let Poll::Ready(slot) = reserved.as_mut().poll(cx) {
-            let slot = slot.expect("the responses are sent while the requests are received");
-            return Poll::Ready(Ok((slot, frame.take())));
-        }
-        if frame.is_none()
-            && let Poll::Ready(next) = pin!(stream.next()).poll(cx)
-        {
-            if next == ToShard::Cancel {
-                return Poll::Ready(Err(cancelled()));
-            }
-            frame = Some(next);
-        }
-        Poll::Pending
-    })
-    .await
+fn decode_write(mut message: &[u8]) -> Result<WriteRequest, Status> {
+    WriteRequest::decode(&mut message).map_err(decode_error)
 }
 
 /// Checks that the keys of `request` are UTF-8, as Go's `ValidateKeys`.
