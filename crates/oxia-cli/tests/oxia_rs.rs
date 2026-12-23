@@ -122,9 +122,6 @@ fn test_server_stops_on_sigterm() {
 #[cfg(target_os = "linux")]
 #[test]
 fn test_server_names_the_client_of_a_call() {
-    use http::{HeaderMap, HeaderValue};
-    use oxia_rpc::client::{Client, build_endpoint};
-
     let dir = TempDir::new("server-clients");
     let server = RunningServer::start(&[
         "server",
@@ -142,51 +139,26 @@ fn test_server_names_the_client_of_a_call() {
         "1",
     ]);
     server.wait_for("Started the data server");
-    let (public, internal) = (server.public_port(), server.internal_port());
-    let instance = HeaderMap::from_iter([(
-        http::HeaderName::from_static("instance-id"),
-        HeaderValue::from_static("a"),
-    )]);
-    // The server has no assignments yet, and takes none that don't decode
-    let calls = [
-        (
-            public,
-            "/io.oxia.proto.v1.OxiaClient/GetShardAssignments",
-            &b""[..],
-        ),
-        (
-            internal,
-            "/replication.OxiaCoordination/Handshake",
-            b"\x0a\x01a",
-        ),
-        (internal, "/replication.OxiaCoordination/GetInfo", b""),
-        (
-            internal,
-            "/replication.OxiaCoordination/PushShardAssignments",
-            b"\xff",
-        ),
-    ];
-    oxia_rt::Runtime::block_on_compio(|_| async {
-        for (port, path, message) in calls {
-            let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
-            let client = Client::new(endpoint.connect_lazy());
-            let answered = client.invoke(path, message.into(), instance.clone(), None);
-            let _ = answered.await;
-        }
-    })
-    .unwrap();
-    let logs = server.stop("TERM");
-    for line in [
-        "Failed to add client for shards assignments notifications",
+    let port = server.internal_port();
+    call(
+        port,
+        "/replication.OxiaCoordination/Handshake",
+        b"\x0a\x01a",
+    );
+    call(port, "/replication.OxiaCoordination/GetInfo", b"");
+    // Assignments that don't decode
+    call(
+        port,
+        "/replication.OxiaCoordination/PushShardAssignments",
+        b"\xff",
+    );
+    let lines = [
         "Received Handshake request",
         "Received GetInfo request",
         "Received shard assignment request from coordinator",
         "Failed to provide shards assignments updates",
-    ] {
-        let line = format!("{line} peer=127.0.0.1:");
-        assert!(logs.contains(&line), "no {line:?} in {logs}");
-    }
-    assert!(!logs.contains("grpc.server"), "{logs}");
+    ];
+    assert_names_the_client(&server.stop("TERM"), &lines);
 }
 
 /// The data server of --sconfig takes the changes of the file, and leaves
@@ -323,6 +295,35 @@ fn test_standalone_stops_on_sigterm() {
         ("Data Dir", &data),
     ];
     assert_banner(&logs, &fields);
+}
+
+/// As [`test_server_names_the_client_of_a_call`], for the public port.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_standalone_names_the_client_of_a_call() {
+    let dir = TempDir::new("standalone-clients");
+    let server = RunningServer::start(&[
+        "standalone",
+        "-p",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &dir.path("wal"),
+        "--data-dir",
+        &dir.path("db"),
+        "--db-cache-size-mb",
+        "1",
+    ]);
+    server.wait_for("Started the standalone server");
+    // Of the namespace `a`, which there isn't
+    call(
+        server.public_port(),
+        "/io.oxia.proto.v1.OxiaClient/GetShardAssignments",
+        b"\x0a\x01a",
+    );
+    let lines = ["Failed to add client for shards assignments notifications"];
+    assert_names_the_client(&server.stop("TERM"), &lines);
 }
 
 #[cfg(target_os = "linux")]
@@ -486,6 +487,37 @@ fn assert_no_banner(output: &str) {
         !output.contains("Component") && !output.contains('⣿'),
         "{output}"
     );
+}
+
+/// Calls `method` of the server on `port` with `message`, as the coordinator of
+/// the instance `a` does, whatever the server answers.
+#[cfg(target_os = "linux")]
+fn call(port: u16, method: &str, message: &'static [u8]) {
+    use http::{HeaderMap, HeaderName, HeaderValue};
+    use oxia_rpc::client::{Client, build_endpoint};
+
+    let instance = (
+        HeaderName::from_static("instance-id"),
+        HeaderValue::from_static("a"),
+    );
+    oxia_rt::Runtime::block_on_compio(|_| async {
+        let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+        let client = Client::new(endpoint.connect_lazy());
+        let headers = HeaderMap::from_iter([instance]);
+        let _ = client.invoke(method, message.into(), headers, None).await;
+    })
+    .unwrap();
+}
+
+/// Checks that each of the `lines` of `logs` has the address of the client, and
+/// that none is in the span of a call.
+#[cfg(target_os = "linux")]
+fn assert_names_the_client(logs: &str, lines: &[&str]) {
+    for line in lines {
+        let line = format!("{line} peer=127.0.0.1:");
+        assert!(logs.contains(&line), "no {line:?} in {logs}");
+    }
+    assert!(!logs.contains("grpc.server"), "{logs}");
 }
 
 /// A process of `oxia-rs`, whose output is collected as it comes.
