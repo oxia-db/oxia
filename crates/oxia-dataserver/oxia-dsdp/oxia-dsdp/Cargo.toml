@@ -62,15 +62,6 @@ tracing-subscriber.workspace = true
 [lints]
 workspace = true
 
-# compio, or under `--cfg compio_sim` the same releases with compio-sim's hooks
-# (compio-dst, whose library is still `compio`).
-[target.'cfg(not(compio_sim))'.dev-dependencies]
-compio = { workspace = true, features = ["net"] }
-
-[target.'cfg(compio_sim)'.dev-dependencies]
-compio-dst = { workspace = true, features = ["net"] }
-compio-sim.workspace = true
-
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
