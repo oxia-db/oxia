@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Component scenarios of the data server's router (docs/rust/5-testing.md
+//! Component scenarios of the routing of a data server (docs/rust/5-testing.md
 //! §5, C-HANDSHAKE, C-ASSIGN and C-ROUTER): one real server of three cores,
 //! called through its gRPC ports from many connections at once. Each core
 //! accepts the connections of its own socket of the port, so the calls of a
 //! test reach every core, and compio-sim runs the cores' threads, and so the
-//! reads of their inboxes, in an order that follows from the seed.
+//! reads of their mailboxes, in an order that follows from the seed.
 
 #![cfg(compio_sim)]
 
@@ -80,7 +80,7 @@ const ALREADY_BOUND: HandshakeStatus = HandshakeStatus::HANDSHAKE_STATUS_ALREADY
 const MISMATCH: HandshakeStatus = HandshakeStatus::HANDSHAKE_STATUS_MISMATCH;
 
 /// The calls that follow a handshake carry the id, and may come to any core:
-/// none refuses them, though each reads its inbox at times of its own.
+/// none refuses them, though each reads its mailbox at times of its own.
 #[test]
 fn test_internal_handshake_binds_every_core_before_it_answers() {
     oxia_integration::test(
@@ -152,7 +152,7 @@ fn test_internal_handshake_from_two_coordinators() {
 /// Two coordinators that push at once, each on a connection of its own, as
 /// one does that doesn't know yet that another was elected: every core ends
 /// up with the same assignments, which the clients read on the public port,
-/// though each core reads its inbox at times of its own.
+/// though each core reads its mailbox at times of its own.
 #[test]
 fn test_push_shard_assignments_in_one_order() {
     oxia_integration::test(
@@ -203,7 +203,7 @@ fn test_push_shard_assignments_in_one_order() {
 /// Calls from many connections to a few shards, which open them (`NewTerm`),
 /// make them leaders (`BecomeLeader`), ask for them (`GetStatus`, `Read`) and
 /// delete them (`DeleteShard`), whatever the order that the tasks run in, and
-/// however late each core reads its inbox: every call ends, with an answer of
+/// however late each core reads its mailbox: every call ends, with an answer of
 /// Oxia's protocol, never with the error of a shard that runs twice or that a
 /// core lost; every core ends up knowing where each shard runs; and once a
 /// shard is deleted, no core has it, and a new term opens it again.
@@ -212,9 +212,9 @@ fn test_push_shard_assignments_in_one_order() {
     compio_sim,
     ignore = "roble releases the directory lock only when compio's deferred close of the lock file runs, so an immediate reopen gets Locked; un-skip once roble releases the lock in close()"
 )]
-fn test_router_call_finds_the_shards_that_come_and_go() {
+fn test_calls_find_the_shards_that_come_and_go() {
     oxia_integration::test(
-        "test_router_call_finds_the_shards_that_come_and_go",
+        "test_calls_find_the_shards_that_come_and_go",
         |runtime| async move {
             let cluster = started().await;
             let internal = cluster.internal_address(0);
@@ -307,7 +307,7 @@ async fn call_any(runtime: Runtime, (internal, public): (String, String), terms:
 /// for a shard in a state that the call doesn't expect (`ResourceUnavailable`
 /// for one that a concurrent `DeleteShard` closes under the call), or a
 /// status of `GetStatus` (which [`status`] gives as its code alone): none of
-/// an error that the router shouldn't make, as that of a shard that two cores
+/// an error that the routing shouldn't make, as that of a shard that two cores
 /// open, or a core that isn't bound.
 fn is_protocol(status: &Status) -> bool {
     if status.message().is_empty() {

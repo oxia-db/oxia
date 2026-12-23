@@ -35,7 +35,7 @@ use super::fixtures::{
     start_panicking,
 };
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::slots::Server;
+use crate::server::Server;
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server

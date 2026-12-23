@@ -35,5 +35,5 @@ pub use self::server::Server;
 pub use oxia_dscp::slots::StandaloneShards;
 
 #[cfg(test)]
-#[path = "../test/slots/mod.rs"]
+#[path = "../test/server/mod.rs"]
 mod tests;

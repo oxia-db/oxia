@@ -42,7 +42,7 @@ use super::fixtures::{
 };
 use crate::option::Options;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::slots::{Server, StandaloneShards, StartError};
+use crate::server::{Server, StandaloneShards, StartError};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
