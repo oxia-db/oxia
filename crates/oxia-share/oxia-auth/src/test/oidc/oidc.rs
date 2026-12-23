@@ -20,7 +20,7 @@ use ring::signature::{ECDSA_P256_SHA256_FIXED_SIGNING, EcdsaKeyPair};
 use serde_json::{Value, json};
 
 use super::*;
-use crate::tests::{HOUR, HttpServer, RSA_1, Route, SigningKey, b64, run, token, unix};
+use crate::tests::{HOUR, HttpServer, RSA_1, SigningKey, b64, run, token, unix};
 use oxia_tls::tests::TempDir;
 
 #[test]
@@ -68,8 +68,8 @@ fn test_oidc_options_validate() {
 fn test_new_oidc_provider_legacy_configuration() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let first = HttpServer::start(&runtime, None).await;
-        let second = HttpServer::start(&runtime, None).await;
+        let first = HttpServer::start(&runtime).await;
+        let second = HttpServer::start(&runtime).await;
         first.issue(&[key.jwk("first")]);
         second.issue(&[key.jwk("second")]);
         let params = json!({
@@ -92,8 +92,8 @@ fn test_new_oidc_provider_legacy_configuration() {
 fn test_new_oidc_provider_new_configuration() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let first = HttpServer::start(&runtime, None).await;
-        let second = HttpServer::start(&runtime, None).await;
+        let first = HttpServer::start(&runtime).await;
+        let second = HttpServer::start(&runtime).await;
         first.issue(&[key.jwk("key")]);
         second.issue(&[key.jwk("key")]);
         let params = json!({
@@ -188,7 +188,7 @@ fn test_new_oidc_provider_rejects_missing_static_key_file() {
 #[test]
 fn test_new_oidc_provider_rejects_unreachable_issuer() {
     run(|runtime| async move {
-        let server = HttpServer::start(&runtime, None).await;
+        let server = HttpServer::start(&runtime).await;
         let cases = [
             json!({"allowedIssueURLs": server.url, "allowedAudiences": "audience"}),
             json!({"issuers": {server.url.clone(): {"allowedAudiences": "audience"}}}),
@@ -269,7 +269,7 @@ fn test_oidc_provider_authenticate_errors() {
 fn test_oidc_provider_authenticate_ignores_unsupported_issuer_key() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime, None).await;
+        let server = HttpServer::start(&runtime).await;
         let mut oversized = vec![0x80];
         oversized.extend([0; 512]);
         oversized[512] = 1;
@@ -291,7 +291,7 @@ fn test_oidc_provider_authenticate_ignores_unsupported_issuer_key() {
 fn test_oidc_provider_authenticate_cache() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime, None).await;
+        let server = HttpServer::start(&runtime).await;
         server.issue(&[key.jwk("key")]);
         let params = json!({"issuers": {server.url.clone(): {"allowedAudiences": "audience"}}});
         let provider = new_provider(&runtime, &params).await.unwrap();
@@ -300,10 +300,7 @@ fn test_oidc_provider_authenticate_cache() {
         let rejected = rs256(&key, "key", &claims("other"));
 
         let user_name = authenticate(&runtime, &provider, &verified).await.unwrap();
-        server.route(
-            "/keys",
-            Route::Respond(200, json!({"keys": []}).to_string()),
-        );
+        server.route("/keys", (200, json!({"keys": []}).to_string()));
         let cached = authenticate(&runtime, &provider, &verified).await.unwrap();
         let error = authenticate(&runtime, &provider, &rejected)
             .await

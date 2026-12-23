@@ -124,8 +124,7 @@ shares one cache between its goroutines. An OIDC ID token is verified with
   a key id that they don't have, at most once every 30 s; go-oidc fetches them again
   whenever a signature fails, without a limit. A key that can't be parsed is skipped.
 - A user name claim must be a string: go-oidc's `null` as an empty name is refused.
-- The documents are fetched over HTTP/1.1, one connection each, without following
-  redirects, and at most 1 MiB of each is read.
+- The documents are fetched over HTTP/1.1, one connection each.
 - The texts of the errors are `jsonwebtoken`'s, after `oidc:`; a forbidden audience
   keeps Go's text.
 

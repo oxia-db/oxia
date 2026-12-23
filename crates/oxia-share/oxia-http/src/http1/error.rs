@@ -14,8 +14,6 @@
 
 use std::io;
 
-use http::StatusCode;
-
 /// Why an exchange of HTTP/1.1 failed.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
@@ -34,10 +32,4 @@ pub enum Error {
     /// The peer closed the connection in the middle of a message.
     #[error("connection closed before message completed")]
     ConnectionClosed,
-    /// The body is larger than the limit.
-    #[error("length limit exceeded")]
-    LengthLimitExceeded,
-    /// The server answered with a status other than 200.
-    #[error("unexpected status {0}")]
-    UnexpectedStatus(StatusCode),
 }

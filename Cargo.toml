@@ -75,6 +75,8 @@ compio = "0.19.2"
 compio-io = "0.10.1"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# The HTTP client that fetches the documents of an OIDC issuer.
+cyper = { version = "0.9.0", default-features = false, features = ["rustls"] }
 # TLS on compio, with rustls on ring: compio-tls at compio's version. Not
 # through compio's `rustls` or `ring`, which put QUIC's crates in Cargo.lock.
 compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
@@ -104,8 +106,7 @@ grpc-compio = { version = "0.12.0", default-features = false, features = ["clien
 # are those of prost-build, which it is made on.
 grpc-compio-build = "0.12.0"
 # The parser of the heads of HTTP/1.1 messages, for the endpoint that serves the
-# metrics to Prometheus, as Go's net/http does, and the client that fetches
-# the discovery document and the keys of an OIDC issuer. No dependencies.
+# metrics to Prometheus, as Go's net/http does. No dependencies.
 httparse = "1.10"
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
