@@ -188,6 +188,47 @@ fn test_server_start_releases_what_it_started_on_error() {
     });
 }
 
+/// Two servers never share a port, though the slots of each do, with
+/// `SO_REUSEPORT`: each would get a part of the clients of the other.
+#[test]
+fn test_server_start_fails_on_the_port_of_another_server() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-first");
+    let other = DataDir::new("slots-second");
+    run(async |_| {
+        let first = Server::start(options(2, &dir)).await.unwrap();
+        for port in [first.public_port(), first.internal_port()] {
+            let address = format!("127.0.0.1:{port}");
+            let mut public = options(2, &other);
+            public.server.public.bind_address.clone_from(&address);
+            let mut internal = options(2, &other);
+            internal.server.internal.bind_address = address;
+            for options in [public, internal] {
+                let error = Server::start(options).await.unwrap_err();
+                assert!(matches!(error, StartError::Bind(_)), "{error}");
+            }
+        }
+        first.close().await.unwrap();
+    });
+}
+
+/// Nor do the two ports of one server.
+#[test]
+fn test_server_start_fails_with_one_address_for_both_ports() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-one-port");
+    let picked = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let address = picked.local_addr().unwrap().to_string();
+    drop(picked);
+    run(async |_| {
+        let mut options = options(2, &dir);
+        options.server.public.bind_address.clone_from(&address);
+        options.server.internal.bind_address = address;
+        let error = Server::start(options).await.unwrap_err().to_string();
+        assert!(error.contains("two servers listen on port"), "{error}");
+    });
+}
+
 /// It writes nothing, the `MANIFEST` included, and starts no slot.
 #[test]
 fn test_server_start_rejects_same_wal_and_data_dir() {
@@ -234,7 +275,8 @@ fn test_server_start_fills_the_defaults() {
 }
 
 /// The public port checks the authority of a call as the options say, and by
-/// default: before any assignments, the check refuses every call.
+/// default: before any assignments, the check refuses every call, even one whose
+/// message doesn't decode, which Go refuses for that first.
 #[test]
 fn test_server_start_checks_the_authority_as_its_options_say() {
     let _ports = ports();
@@ -251,6 +293,13 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
             let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
             let error = ProtocolError::from_status(&read.end().await.unwrap_err());
             assert_eq!(error, Some(refused), "{validation:?}");
+            let undecoded = start(&client, READ, &[], &[b"\xff"]).await;
+            let status = undecoded.end().await.unwrap_err();
+            let expected = match validation {
+                None => Code::Unavailable,
+                Some(_) => Code::Internal,
+            };
+            assert_eq!(status.code(), expected, "{status}");
             server.close().await.unwrap();
         }
     });
