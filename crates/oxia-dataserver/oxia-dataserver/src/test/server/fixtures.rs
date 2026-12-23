@@ -14,14 +14,14 @@
 
 use super::*;
 
-pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
+pub(crate) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
-pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
-pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
+pub(crate) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+pub(crate) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
-pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
+pub(crate) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
-pub(super) const WATCH: &str = "/grpc.health.v1.Health/Watch";
+pub(crate) const WATCH: &str = "/grpc.health.v1.Health/Watch";
 pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
 pub(super) const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
@@ -35,15 +35,15 @@ pub(super) const SPLIT_FEATURES: [Feature; 2] = [
     Feature::FEATURE_DB_CHECKSUM,
     Feature::FEATURE_SPLIT_DEFERRED_FILTER,
 ];
-pub(super) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+pub(crate) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 /// The id of the instance that the tests bind the servers to, as a call of the
 /// cluster carries it.
-pub(super) const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
+pub(crate) const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
 
 /// The options of a server of `cores` on ports that the system picks, with its
 /// database in `dir`, and its WAL in a directory of it.
-pub(super) fn options(cores: usize, dir: &DataDir) -> Options {
+pub(crate) fn options(cores: usize, dir: &DataDir) -> Options {
     let mut options = Options::default();
     options.server.cores = cores;
     options.server.public.bind_address = "127.0.0.1:0".to_owned();
@@ -116,7 +116,7 @@ pub(super) fn closed_calls() -> Status {
 /// its log holds the writes of `entries`, of term 1, and its database applied
 /// those up to `applied`, as a trimming of the log leaves them. Each write
 /// puts `key-<offset>`. The server is bound to [`INSTANCE`].
-pub(super) fn seed_shard(
+pub(crate) fn seed_shard(
     dir: &DataDir,
     namespace: &str,
     entries: RangeInclusive<i64>,
@@ -194,7 +194,7 @@ impl CommitOffsetProvider for NoTrimming {
 
 /// Binds the server of `dir` to the instance of [`INSTANCE`], before it
 /// starts, without any shard.
-pub(super) fn bind_instance(dir: &DataDir) {
+pub(crate) fn bind_instance(dir: &DataDir) {
     Runtime::block_on_compio(|_| async {
         let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
@@ -228,7 +228,7 @@ pub(super) fn hash_range(min: u32, max: u32) -> Int32HashRange {
 }
 
 /// The `NewTerm` of the shard 0 of the default namespace for `term`.
-pub(super) fn new_term_request(term: i64) -> NewTermRequest {
+pub(crate) fn new_term_request(term: i64) -> NewTermRequest {
     NewTermRequest {
         namespace: DEFAULT_NAMESPACE.into(),
         shard: 0,
@@ -240,7 +240,7 @@ pub(super) fn new_term_request(term: i64) -> NewTermRequest {
 /// Calls `path` of the coordination service through `client` with `request`,
 /// as the coordinator of [`INSTANCE`], and returns its answer, which must be
 /// `Ok`.
-pub(super) async fn coordinate<Res: Message + Default>(
+pub(crate) async fn coordinate<Res: Message + Default>(
     client: &Client,
     path: &str,
     request: &impl Message,
@@ -256,7 +256,7 @@ pub(super) fn new_term(shard: u8) -> [u8; 2] {
 }
 
 /// The message of the health service that says `status`.
-pub(super) fn health(status: ServingStatus) -> Bytes {
+pub(crate) fn health(status: ServingStatus) -> Bytes {
     let response = HealthCheckResponse {
         status: status.into(),
         ..Default::default()
@@ -265,7 +265,7 @@ pub(super) fn health(status: ServingStatus) -> Bytes {
 }
 
 /// Binds the server of `client` to the instance of [`INSTANCE`].
-pub(super) async fn bind(client: &Client) {
+pub(crate) async fn bind(client: &Client) {
     let (call, _send) = start(client, HANDSHAKE, &[], &[b"\x0a\x09cluster-a"]).await;
     let (_, (code, ..)) = answer(call).await;
     assert_eq!(code, "0");
@@ -273,26 +273,26 @@ pub(super) async fn bind(client: &Client) {
 
 /// A client, on the runtime of the test, of the server on `port` of
 /// 127.0.0.1.
-pub(super) async fn connect(runtime: &Runtime, port: u16) -> Client {
+pub(crate) async fn connect(runtime: &Runtime, port: u16) -> Client {
     client_of(runtime, port)
 }
 
 /// The messages of a call, as they come.
-pub(super) struct Messages(Response);
+pub(crate) struct Messages(Response);
 
 impl Messages {
     /// The messages of the answer to `call`.
-    pub(super) async fn of(call: Response) -> Self {
+    pub(crate) async fn of(call: Response) -> Self {
         Messages(call)
     }
 
     /// The next message, or None once the call has no more.
-    pub(super) async fn next(&mut self) -> Option<Bytes> {
+    pub(crate) async fn next(&mut self) -> Option<Bytes> {
         self.0.next().await
     }
 
     /// The code of the status that the call ends with, after its messages.
-    pub(super) async fn end(self) -> String {
+    pub(crate) async fn end(self) -> String {
         self.0.end().await
     }
 }
@@ -310,17 +310,17 @@ pub(super) fn get_metrics(port: u16) -> String {
 /// Held by each test that binds ports, while it runs, as Go runs the tests of
 /// a package one at a time: a port that a test frees stays free until it
 /// binds it again.
-pub(super) fn ports() -> MutexGuard<'static, ()> {
+pub(crate) fn ports() -> MutexGuard<'static, ()> {
     static PORTS: Mutex<()> = Mutex::new(());
     PORTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A directory of a test, which it doesn't have yet, and which goes once
 /// dropped.
-pub(super) struct DataDir(pub(super) PathBuf, Option<OnDisk>);
+pub(crate) struct DataDir(pub(crate) PathBuf, Option<OnDisk>);
 
 impl DataDir {
-    pub(super) fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let mut dir = Self::for_child(name);
         dir.1 = Some(OnDisk::new());
         dir
