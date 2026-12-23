@@ -14,7 +14,10 @@
 
 //! The tests of the deletion of a shard.
 
+use std::future::{Future, poll_fn};
+use std::pin::pin;
 use std::rc::Rc;
+use std::task::Poll;
 
 use oxia_db::tests::{put, puts};
 use oxia_error::ProtocolError;
@@ -57,7 +60,7 @@ fn test_shards_director_delete_shard_leader_error() {
 
 /// A shard without a controller deletes through a follower opened for it,
 /// which refuses an older term, and the shard stays without one. A delete
-/// after the shard left the table deletes again.
+/// after the shard left the table, on a new slot, deletes again.
 #[test]
 fn test_shards_director_delete_shard_without_controller() {
     simulate(async |env| {
@@ -73,7 +76,44 @@ fn test_shards_director_delete_shard_without_controller() {
         ));
 
         sd.delete_shard(NAMESPACE, 2).await.unwrap();
+        let sd = env.shard(1);
         sd.delete_shard(NAMESPACE, 2).await.unwrap();
+    });
+}
+
+/// A second deletion, which waited for the first, is refused, and leaves
+/// alone the files of the shard, opened again in between.
+#[test]
+fn test_shards_director_delete_shard_twice_at_once() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let mut first = pin!(sd.delete_shard(NAMESPACE, 1));
+        let mut second = pin!(sd.delete_shard(NAMESPACE, 1));
+        // The first takes the lock, and the second waits for it
+        poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(second.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        first.await.unwrap();
+
+        let reopened = lead(&env, 1, 1, None).await;
+        let leader = reopened.leader().unwrap();
+        leader.write(puts(vec![put("k1", "hello")])).await.unwrap();
+        reopened.close_controller().await;
+
+        let err = second.await.unwrap_err();
+        assert!(matches!(err, DirectorError::Closed), "{err}");
+
+        let reopened = env.shard(1);
+        let leader = reopened
+            .get_or_create_leader(NAMESPACE, None)
+            .await
+            .unwrap();
+        let response = leader.new_term(2, None).await.unwrap();
+        assert_eq!(response.head_entry_id.offset, 0);
+        reopened.close_controller().await;
     });
 }
 
