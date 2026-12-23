@@ -17,7 +17,6 @@
 
 use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::Poll;
 
 use buffa::Message;
@@ -99,7 +98,7 @@ impl Asking {
 }
 
 fn update(dispatcher: &ShardAssignmentsDispatcher, version: &ShardAssignments) {
-    dispatcher.update(Arc::new(version.clone().into()));
+    dispatcher.update(Rc::new(version.clone().into()));
 }
 
 #[test]
