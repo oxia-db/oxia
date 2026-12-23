@@ -58,7 +58,7 @@ impl Field {
 
 /// Where the metrics server serves the Prometheus metrics, or that it is
 /// disabled.
-pub(crate) fn metrics_field(options: &MetricOptions) -> Field {
+pub(crate) fn get_metrics_field(options: &MetricOptions) -> Field {
     if !options.is_enabled() {
         return Field::new("Metrics Endpoint", "disabled");
     }
@@ -73,13 +73,13 @@ pub(crate) fn metrics_field(options: &MetricOptions) -> Field {
 
 /// That pprof is disabled: the Rust binary has no pprof server, and takes
 /// `--profile` only for compatibility.
-pub(crate) fn pprof_field() -> Field {
+pub(crate) fn get_pprof_field() -> Field {
     Field::new("Pprof Endpoint", "disabled")
 }
 
 /// The instance id of the cluster that the data server in `data_dir` is bound
 /// to.
-pub(crate) async fn instance_id_field(data_dir: &Path) -> Field {
+pub(crate) async fn get_instance_id_field(data_dir: &Path) -> Field {
     let instance_id = match read_instance_id(&FileFs, data_dir).await {
         Ok(Some(instance_id)) => instance_id,
         Ok(None) => "unassigned".to_owned(),

@@ -16,35 +16,37 @@
 //! from `internal_rpc_server.go`.
 
 use buffa::{Message, MessageView};
-use oxia_error::{Code, Status};
+use bytes::Bytes;
+use http::HeaderMap;
+use oxia_dsapi::headers::{
+    METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
+    read_split_parent_hash_range, read_term,
+};
+use oxia_dsapi::stream::{Replies, Requests};
+use oxia_error::Status;
 use oxia_proto::replication::TruncateRequestView;
-use oxia_rpc::grpc::METADATA_NAMESPACE;
-use oxia_stream::metadata::{read_split_hash_range, read_split_parent_hash_range};
-use oxia_stream::stream::ShardEnd;
 use roble::Fs;
 
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
-use crate::controller::shard_director::ShardController;
-use crate::handler::public::{decode_error, request, respond};
+use crate::controller::shard_director::ShardDirector;
+use crate::handler::public::decode_error;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// Serves `Truncate`: the follower of the shard, which it opens if it has
-/// none, truncates its log to the head of the leader.
+/// none, truncates its log to the head of the leader, as `message` asks.
 ///
 /// # Errors
 ///
 /// The status that the call ends with.
 pub async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = TruncateRequestView::decode_view(&message).map_err(decode_error)?;
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = TruncateRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard = request.shard, term = request.term, "Received Truncate request");
-    let follower = controller
+    let follower = director
+        .opened(request.shard)?
         .get_or_create_follower(&namespace, request.term, None)
         .await
         .inspect_err(|error| {
@@ -53,100 +55,114 @@ pub async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let response = follower.truncate(&request).await.inspect_err(|error| {
         tracing::warn!(shard = request.shard, term = request.term, %error, "Truncate failed");
     })?;
-    respond(stream, response.encode_to_vec()).await
+    Ok(response.encode_to_bytes())
 }
 
-/// Serves `Replicate`: the follower answers the stream and closes it. The
-/// split headers of an observer make the follower a member of a split child.
+/// The shard, the namespace and the term of a stream, from its headers.
+struct Head {
+    shard: i64,
+    namespace: String,
+    term: i64,
+}
+
+impl Head {
+    fn read(headers: &HeaderMap) -> Result<Self, Status> {
+        let shard = read_header_int64(headers, METADATA_SHARD_ID)?;
+        let namespace = read_header(headers, METADATA_NAMESPACE)?;
+        Ok(Head {
+            shard,
+            namespace: String::from_utf8_lossy(namespace).into_owned(),
+            term: read_term(headers)?,
+        })
+    }
+}
+
+/// Serves `Replicate`: the follower appends the entries of `requests`, and
+/// replies with its acknowledgements. The split headers of an observer make
+/// the follower a member of a split child.
+///
+/// # Errors
+///
+/// The status that the call ends with.
 pub async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: ShardEnd,
-) {
-    let shard = controller.shard();
-    let term = stream.head().term.unwrap_or(-1);
-    let namespace = match header(&stream, METADATA_NAMESPACE) {
-        Ok(namespace) => namespace,
-        Err(status) => return stream.close(status),
-    };
+    director: &ShardDirector<F, R>,
+    headers: &HeaderMap,
+    requests: Requests,
+    replies: Replies,
+) -> Result<(), Status> {
+    let Head {
+        shard,
+        namespace,
+        term,
+    } = Head::read(headers)?;
     tracing::info!(%namespace, shard, "Received Replicate request");
-    let follower = match controller
+    let follower = director
+        .opened(shard)?
         .get_or_create_follower(&namespace, term, None)
         .await
-    {
-        Ok(follower) => follower,
-        Err(error) => {
+        .inspect_err(|error| {
             tracing::warn!(%namespace, shard, %error, "Replicate failed: could not get follower controller");
-            return stream.close(error.into());
-        }
-    };
-    if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
-        return stream.close(status);
-    }
-    if let Err(error) = follower.append_entries(stream, term).await
-        && !matches!(error, FollowerError::Canceled)
-    {
-        tracing::warn!(%namespace, shard, %error, "Replicate failed");
-    }
+        })?;
+    set_split_hash_range(&follower, headers, term).await?;
+    follower
+        .append_entries(requests, replies, term)
+        .await
+        .map_err(|error| {
+            if !matches!(error, FollowerError::Canceled) {
+                tracing::warn!(%namespace, shard, %error, "Replicate failed");
+            }
+            error.status()
+        })
 }
 
-/// Serves `SendSnapshot`: the follower answers the stream and closes it.
+/// Serves `SendSnapshot`: the follower installs the snapshot whose chunks
+/// `requests` hold, and replies once it has.
+///
+/// # Errors
+///
+/// The status that the call ends with.
 pub async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: ShardEnd,
-) {
-    let shard = controller.shard();
-    let term = stream.head().term.unwrap_or(-1);
-    let namespace = match header(&stream, METADATA_NAMESPACE) {
-        Ok(namespace) => namespace,
-        Err(status) => return stream.close(status),
-    };
+    director: &ShardDirector<F, R>,
+    headers: &HeaderMap,
+    requests: Requests,
+    replies: Replies,
+) -> Result<(), Status> {
+    let Head {
+        shard,
+        namespace,
+        term,
+    } = Head::read(headers)?;
     tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
-    let follower = match controller
+    let follower = director
+        .opened(shard)?
         .get_or_create_follower(&namespace, term, None)
         .await
-    {
-        Ok(follower) => follower,
-        Err(error) => {
+        .inspect_err(|error| {
             tracing::warn!(%namespace, shard, term, %error, "SendSnapshot failed: could not get follower controller");
-            return stream.close(error.into());
-        }
-    };
-    if let Err(status) = set_split_hash_range(&follower, &stream, term).await {
-        return stream.close(status);
-    }
-    if let Err(error) = follower.install_snapshot(stream).await {
-        tracing::warn!(%namespace, shard, %error, "SendSnapshot failed");
-    }
+        })?;
+    set_split_hash_range(&follower, headers, term).await?;
+    follower
+        .install_snapshot(requests, replies)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%namespace, shard, %error, "SendSnapshot failed");
+            error.status()
+        })
 }
 
 async fn set_split_hash_range<F: Fs + 'static>(
     follower: &FollowerController<F>,
-    stream: &ShardEnd,
+    headers: &HeaderMap,
     term: i64,
 ) -> Result<(), Status> {
-    let metadata = &stream.head().metadata;
-    let Some(hash_range) = read_split_hash_range(metadata)? else {
+    let Some(hash_range) = read_split_hash_range(headers)? else {
         return Ok(());
     };
-    let parent_hash_range = read_split_parent_hash_range(metadata)?;
+    let parent_hash_range = read_split_parent_hash_range(headers)?;
     follower
         .set_split_hash_range(hash_range, parent_hash_range, term)
         .await;
     Ok(())
-}
-
-/// The only value of the header `name` of the call, as Go's `readHeader`.
-fn header(stream: &ShardEnd, name: &str) -> Result<String, Status> {
-    let mut values = stream.head().metadata.get_all(name).iter();
-    let (Some(value), None) = (values.next(), values.next()) else {
-        let message = if stream.head().metadata.contains_key(name) {
-            format!("Request must include '{name}' metadata field only once")
-        } else {
-            format!("Request must include '{name}' metadata field")
-        };
-        return Err(Status::new(Code::Unknown, message));
-    };
-    Ok(String::from_utf8_lossy(value.as_bytes()).into_owned())
 }
 
 #[cfg(test)]

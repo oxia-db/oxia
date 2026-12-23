@@ -35,13 +35,11 @@ oxia-db.workspace = true
 oxia-dscp.workspace = true
 oxia-dsdp.workspace = true
 oxia-error.workspace = true
-oxia-http.workspace = true
 oxia-logging.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
-oxia-rpc.workspace = true
+oxia-dsapi.workspace = true
 oxia-rt.workspace = true
-oxia-stream.workspace = true
 oxia-tls.workspace = true
 oxia-wal.workspace = true
 oxia-yaml.workspace = true
@@ -52,7 +50,7 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-dsapi = { workspace = true, features = ["test-util"] }
 oxia-dsdp = { workspace = true, features = ["test-util"] }
 oxia-key.workspace = true
 serde_json.workspace = true

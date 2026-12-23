@@ -18,8 +18,9 @@ use std::sync::mpsc;
 use std::thread;
 
 use clap::Parser;
+use grpc_compio::server::{Call, Service};
 use oxia_error::{Code, Status};
-use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_rpc::test_server::TestServer;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -223,7 +224,7 @@ async fn test_health_cmd_rejects_invalid_target() {
 struct FakeHealth;
 
 impl Service for FakeHealth {
-    async fn call(&self, mut call: Call) -> Status {
+    async fn call(&self, mut call: Call) -> grpc_compio::Status {
         let request = call.requests.single().await.unwrap();
         let request = HealthCheckRequest::decode_from_slice(&request).unwrap();
         let status = match request.service.as_str() {
@@ -237,7 +238,7 @@ impl Service for FakeHealth {
             ..HealthCheckResponse::default()
         };
         call.responses
-            .send(response.encode_to_vec().into())
+            .send_message(response.encode_to_vec().into())
             .await
             .unwrap();
         Status::new(Code::Ok, "")
@@ -259,9 +260,7 @@ impl HealthServer {
                 let tls = tls.try_into_server_tls_conf().unwrap();
                 let service = Rc::new(FakeHealth);
                 let server =
-                    GrpcServer::start(&runtime, "health", "127.0.0.1:0", service, tls, None)
-                        .await
-                        .unwrap();
+                    TestServer::start_with(&runtime, "127.0.0.1:0", service, tls, None).await;
                 started.send(server.port()).unwrap();
                 let _ = stopped.await;
                 server.close().await;

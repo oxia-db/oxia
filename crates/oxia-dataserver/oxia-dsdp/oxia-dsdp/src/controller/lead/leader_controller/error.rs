@@ -187,7 +187,7 @@ impl From<LeaderError> for Status {
             LeaderError::Session(error) => return error.into(),
             LeaderError::FollowerAhead { .. } => ProtocolError::ResourceConflict,
             LeaderError::Rpc(status) => return status,
-            LeaderError::Cancelled => return Status::new(Code::Canceled, message),
+            LeaderError::Cancelled => return Status::new(Code::Cancelled, message),
             LeaderError::EntryTooLarge { .. }
             | LeaderError::AllFollowersAttached
             | LeaderError::Wal(_)

@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //! How a data slot of a standalone server leads its shards. It is temporary,
-//! with [`ToData::Lead`](super::ToData::Lead): once the coordinator is written
+//! with [`ToData::Lead`](oxia_dsapi::messages::ToData::Lead): once the coordinator is written
 //! in Rust, a standalone server embeds it, and it leads them.
 
 use std::future::pending;
 use std::rc::Rc;
 
-use oxia_error::Status;
+use oxia_dsapi::messages::LeadError;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
@@ -44,16 +44,6 @@ const FEATURES: [Feature; 10] = [
     Feature::FEATURE_RANGE_END_INCLUSIVE,
     Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
 ];
-
-/// A standalone server failed to lead one of its shards.
-#[derive(Debug, thiserror::Error)]
-#[error("failed to lead shard {shard}: {source}")]
-pub struct LeadError {
-    /// The shard.
-    pub shard: i64,
-    /// Why: the status that the error of the shard is to the clients.
-    pub source: Status,
-}
 
 /// Leads `shards` on the slot of `director`, in their order, each in a new
 /// term with `config`, as Go's `initializeShards`, until one fails.

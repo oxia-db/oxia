@@ -12,14 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the coordinator to a shard, from `internal_rpc_server.go`:
-//! each moves the shard of the data plane between terms and roles, or asks
-//! its status. The data server passes each call to its handler, on the core
-//! that runs the shard.
+//! The calls of the coordinator, from `internal_rpc_server.go`: those to a
+//! shard, on the slot that runs it, each of which moves it between terms and
+//! roles, or asks its status; and those for the whole server
+//! (`cluster`).
 
+mod cluster;
 mod handler;
 mod messages;
 
+pub use self::cluster::{
+    get_info, get_shard_assignments, handshake, push_shard_assignments,
+};
 pub use self::handler::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };

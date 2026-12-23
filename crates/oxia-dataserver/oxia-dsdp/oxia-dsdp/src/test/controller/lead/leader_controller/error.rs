@@ -62,5 +62,5 @@ fn test_leader_error_status() {
     let status = GrpcStatus::from(LeaderError::AllFollowersAttached);
     assert_eq!(status.code(), Code::Unknown);
     let status = GrpcStatus::from(LeaderError::Cancelled);
-    assert_eq!(status.code(), Code::Canceled);
+    assert_eq!(status.code(), Code::Cancelled);
 }

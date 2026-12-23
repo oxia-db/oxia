@@ -13,8 +13,9 @@
 // limitations under the License.
 
 use buffa::Message as _;
+use grpc_compio::server::{Call, Service};
 use oxia_error::Code;
-use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_rpc::test_server::TestServer;
 use serde_json::{Value, json};
 
 use std::cell::{Cell, RefCell};
@@ -78,16 +79,7 @@ pub(in crate::maelstrom::grpc_provider) fn run_env<
 ) {
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
         let fake = Rc::new(FakeDataServer::default());
-        let server = GrpcServer::start(
-            &runtime,
-            "test",
-            "127.0.0.1:0",
-            Rc::clone(&fake),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+        let server = TestServer::start(&runtime, Rc::clone(&fake)).await;
         let address = format!("127.0.0.1:{}", server.port());
         let output = Arc::new(Output::new("n2", writer));
         let provider = GrpcProvider::new(
@@ -263,10 +255,10 @@ pub(crate) struct FakeDataServer {
 
 impl FakeDataServer {
     async fn serve(&self, call: &mut Call) -> Result<(), Status> {
-        let method = call.method().to_owned();
+        let method = call.path().to_owned();
         self.calls
             .borrow_mut()
-            .push((method.clone(), call.metadata().clone()));
+            .push((method.clone(), call.headers().clone()));
         if self.fail.get() {
             return Err(Status::new(Code::Unavailable, "down"));
         }
@@ -274,7 +266,7 @@ impl FakeDataServer {
             if self.end_replicate.get() {
                 return Ok(());
             }
-            while let Some(message) = call.requests.next().await? {
+            while let Some(message) = call.requests.message().await? {
                 let append = Append::decode_from_slice(&message).unwrap();
                 let ack = Ack {
                     offset: append.entry.offset,
@@ -282,7 +274,7 @@ impl FakeDataServer {
                 };
                 self.appends.borrow_mut().push(append);
                 call.responses
-                    .send(Bytes::from(ack.encode_to_vec()))
+                    .send_message(Bytes::from(ack.encode_to_vec()))
                     .await?;
             }
             return Ok(());
@@ -314,7 +306,7 @@ impl FakeDataServer {
                 .encode_to_vec(),
             _ => Vec::new(),
         };
-        call.responses.send(Bytes::from(response)).await
+        Ok(call.responses.send_message(Bytes::from(response)).await?)
     }
 
     fn write(&self, request: &WriteRequest) -> WriteResponse {
@@ -371,10 +363,10 @@ impl FakeDataServer {
 }
 
 impl Service for FakeDataServer {
-    async fn call(&self, mut call: Call) -> Status {
+    async fn call(&self, mut call: Call) -> grpc_compio::Status {
         match self.serve(&mut call).await {
-            Ok(()) => Status::new(Code::Ok, ""),
-            Err(status) => status,
+            Ok(()) => grpc_compio::Status::ok(""),
+            Err(status) => status.into(),
         }
     }
 }

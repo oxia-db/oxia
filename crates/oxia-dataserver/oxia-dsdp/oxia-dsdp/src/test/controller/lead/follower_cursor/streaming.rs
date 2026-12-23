@@ -323,7 +323,7 @@ fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
     for error in [
         None,
         Some(Status::new(Code::Unknown, "injected")),
-        Some(Status::new(Code::Canceled, "canceled")),
+        Some(Status::new(Code::Cancelled, "canceled")),
     ] {
         simulate(async |mut env| {
             env.append_entries(1).await;

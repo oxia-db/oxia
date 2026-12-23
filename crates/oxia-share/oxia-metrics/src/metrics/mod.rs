@@ -15,4 +15,4 @@
 mod metrics;
 mod process;
 
-pub use self::metrics::{StartError, gather, meter_provider, serve};
+pub use self::metrics::{gather, meter_provider, serve};

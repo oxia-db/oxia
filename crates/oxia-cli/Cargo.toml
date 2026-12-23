@@ -29,7 +29,7 @@ path = "src/main.rs"
 [dependencies]
 oxia-yaml.workspace = true
 oxia-tls.workspace = true
-oxia-rpc.workspace = true
+oxia-dsapi.workspace = true
 oxia-metrics.workspace = true
 oxia-logging.workspace = true
 oxia-config.workspace = true

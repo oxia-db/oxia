@@ -19,6 +19,7 @@ use std::pin::pin;
 use std::rc::Rc;
 
 use buffa::Message;
+use grpc_compio::server::{Call, Service};
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
@@ -26,7 +27,7 @@ use oxia_proto::replication::{
     TruncateResponse,
 };
 use oxia_rpc::grpc::{METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
-use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_rpc::test_server::TestServer;
 use oxia_rt::Runtime;
 use tokio::sync::Notify;
 
@@ -56,7 +57,7 @@ impl FakeReplicationServer {
 
     async fn serve(&self, mut call: Call) -> Result<(), Status> {
         let value = |name| {
-            let value = call.metadata().get(name);
+            let value = call.headers().get(name);
             value.map(|value| value.to_str().unwrap().to_owned())
         };
         let headers = format!(
@@ -67,7 +68,7 @@ impl FakeReplicationServer {
         );
         let split = value("split-hash-range-min");
         let instance_id = value(METADATA_INSTANCE_ID);
-        match call.method() {
+        match call.path() {
             TRUNCATE => {
                 self.push(format!("truncate {instance_id:?}"));
                 let request = TruncateRequest::decode_from_slice(&call.requests.single().await?);
@@ -85,13 +86,16 @@ impl FakeReplicationServer {
                     .into(),
                     ..Default::default()
                 };
-                call.responses.send(response.encode_to_bytes()).await
+                Ok(call
+                    .responses
+                    .send_message(response.encode_to_bytes())
+                    .await?)
             }
             REPLICATE => {
                 self.push(format!("replicate {headers} {split:?} {instance_id:?}"));
                 let _ends = Ends(self);
                 for _ in 0..2 {
-                    let Some(message) = call.requests.next().await? else {
+                    let Some(message) = call.requests.message().await? else {
                         return Ok(());
                     };
                     let append = Append::decode_from_slice(&message).unwrap();
@@ -99,14 +103,14 @@ impl FakeReplicationServer {
                         offset: append.commit_offset,
                         ..Default::default()
                     };
-                    call.responses.send(ack.encode_to_bytes()).await?;
+                    call.responses.send_message(ack.encode_to_bytes()).await?;
                 }
                 Ok(())
             }
             SEND_SNAPSHOT => {
                 self.push(format!("snapshot {headers} {split:?} {instance_id:?}"));
                 let mut count = 0;
-                while let Some(message) = call.requests.next().await? {
+                while let Some(message) = call.requests.message().await? {
                     SnapshotChunk::decode_from_slice(&message).unwrap();
                     count += 1;
                 }
@@ -114,7 +118,10 @@ impl FakeReplicationServer {
                     ack_offset: count,
                     ..Default::default()
                 };
-                call.responses.send(response.encode_to_bytes()).await
+                Ok(call
+                    .responses
+                    .send_message(response.encode_to_bytes())
+                    .await?)
             }
             method => Err(Status::new(Code::Unimplemented, method.to_owned())),
         }
@@ -122,10 +129,10 @@ impl FakeReplicationServer {
 }
 
 impl Service for FakeReplicationServer {
-    async fn call(&self, call: Call) -> Status {
+    async fn call(&self, call: Call) -> grpc_compio::Status {
         match self.serve(call).await {
-            Ok(()) => Status::new(Code::Ok, ""),
-            Err(status) => status,
+            Ok(()) => grpc_compio::Status::ok(""),
+            Err(status) => status.into(),
         }
     }
 }
@@ -141,14 +148,13 @@ impl Drop for Ends<'_> {
 }
 
 /// Starts a follower's replication service on a port of 127.0.0.1.
-pub(super) async fn start(runtime: &Runtime) -> (GrpcServer, Rc<FakeReplicationServer>) {
+pub(super) async fn start(runtime: &Runtime) -> (TestServer, Rc<FakeReplicationServer>) {
     let fake = Rc::new(FakeReplicationServer::default());
-    let server =
-        GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(&fake), None, None).await;
-    (server.unwrap(), fake)
+    let server = TestServer::start(runtime, Rc::clone(&fake)).await;
+    (server, fake)
 }
 
-pub(super) fn target(server: &GrpcServer) -> String {
+pub(super) fn target(server: &TestServer) -> String {
     format!("127.0.0.1:{}", server.port())
 }
 

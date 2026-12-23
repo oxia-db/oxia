@@ -16,13 +16,12 @@ use std::time::Duration;
 
 use buffa::Message;
 use http::HeaderMap;
+use oxia_dsapi::client::ClientPool;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, PutRequest, PutResponse, ReadRequest, ReadResponse,
     Status as KvStatus, WriteRequest, WriteResponse,
 };
-use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::grpcmetrics::RpcType;
 
 use super::cluster::Cluster;
 use super::coordinator::SHARD;
@@ -41,7 +40,7 @@ impl<'c> Client<'c> {
     /// A client of `cluster`, outside its machines.
     #[must_use]
     pub fn new(cluster: &'c Cluster) -> Self {
-        let pool = ClientPool::new(cluster.runtime(), None, None);
+        let pool = ClientPool::new(None, None);
         Client { cluster, pool }
     }
 
@@ -74,7 +73,7 @@ impl<'c> Client<'c> {
             }],
             ..WriteRequest::default()
         };
-        let response = self.call(i, "Write", RpcType::Unary, &request).await?;
+        let response = self.call(i, "Write", &request).await?;
         let response = decode::<WriteResponse>(&response)?;
         Ok(response.puts.into_iter().next().unwrap_or_default())
     }
@@ -112,9 +111,7 @@ impl<'c> Client<'c> {
             }],
             ..ReadRequest::default()
         };
-        let response = self
-            .call(i, "Read", RpcType::ServerStream, &request)
-            .await?;
+        let response = self.call(i, "Read", &request).await?;
         let response = decode::<ReadResponse>(&response)?;
         Ok(response.gets.into_iter().next())
     }
@@ -123,17 +120,14 @@ impl<'c> Client<'c> {
         &self,
         i: usize,
         method: &str,
-        rpc_type: RpcType,
         request: &impl Message,
     ) -> Result<bytes::Bytes, Status> {
-        let connection = self.pool.replication_rpc(&self.cluster.public_address(i))?;
+        let client = self.pool.connect(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
-        let stream = connection
-            .new_stream(&method, rpc_type, HeaderMap::new(), Some(REQUEST_TIMEOUT))
-            .await?;
-        stream.send_msg(request.encode_to_bytes()).await?;
-        stream.close_send();
-        let response = stream.recv_msg().await?;
+        let stream = client.open(&method, HeaderMap::new(), Some(REQUEST_TIMEOUT));
+        let stream = stream.await?;
+        stream.send_last_message(request.encode_to_bytes()).await?;
+        let response = stream.message().await?;
         response.ok_or_else(|| Status::new(Code::Internal, "no response"))
     }
 }

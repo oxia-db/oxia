@@ -29,12 +29,20 @@ pub use self::director_error::DirectorError;
 pub use self::shard_controller::ShardController;
 pub use self::shard_director::ShardDirector;
 
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+
 /// Where the clients find the leader of a shard that the core doesn't lead, as
 /// Go's `resolveLeader` finds it: the assignments that the coordinator
 /// pushes to the data server.
 pub trait LeaderLookup: std::fmt::Debug {
     /// The address of the leader of `shard`, if the assignments name one.
     fn leader(&self, shard: i64) -> Option<Vec<u8>>;
+}
+
+impl LeaderLookup for ShardAssignmentsDispatcher {
+    fn leader(&self, shard: i64) -> Option<Vec<u8>> {
+        ShardAssignmentsDispatcher::leader(self, shard)
+    }
 }
 
 // The tests of `shard_controller`, whose helpers the tests of other modules use

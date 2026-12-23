@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use oxia_error::ProtocolError;
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
@@ -128,6 +129,36 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             .entry(shard)
             .or_insert_with(|| Rc::new(ShardController::new(Rc::clone(&self.shared), shard)));
         Some(Rc::clone(controller))
+    }
+
+    /// The leader of `shard`, as Go's `GetLeader`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtocolError::ResourceUnavailable`] once the server closes, and
+    /// [`ProtocolError::NodeIsNotLeader`] if the slot doesn't lead the shard.
+    pub fn leader(&self, shard: i64) -> Result<Rc<LeaderController<F, R>>, ProtocolError> {
+        match self.get(shard) {
+            Some(controller) => controller.leader(),
+            None if self.closed.get() => Err(ProtocolError::ResourceUnavailable),
+            None => Err(ProtocolError::NodeIsNotLeader),
+        }
+    }
+
+    /// The shard `shard`, which a call opens: the slot of the call has it, unless
+    /// another call has deleted it since.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtocolError::ResourceUnavailable`] without it, which the caller
+    /// tries again.
+    pub fn opened(&self, shard: i64) -> Result<Rc<ShardController<F, R>>, ProtocolError> {
+        self.get(shard).ok_or(ProtocolError::ResourceUnavailable)
+    }
+
+    /// Where the clients find the leader of a shard that the slot doesn't lead.
+    pub fn assignments(&self) -> &dyn LeaderLookup {
+        &*self.shared.assignments
     }
 
     /// Forgets `shard`, which was deleted.

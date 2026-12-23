@@ -23,34 +23,41 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use grpc_compio::BoxError;
-use grpc_compio::routing::RouteRequest;
 use grpc_compio::server::{
-    Router, ServerBridge, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+    Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
 };
 use grpc_compio::transport;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider};
 use oxia_db::kvstore::{self, StoreEnv};
-use oxia_dscp::slots::{CtlSlot, Data, StandaloneShards};
+use oxia_dscp::health::HealthService;
+use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
-use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::headers::MAX_GRPC_FRAME_SIZE;
+use oxia_dsapi::server::{Guarded, build_server, resolve};
 use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
 use oxia_metrics as metric;
-use oxia_rpc::grpc_server::{into_router, server};
+use oxia_proto::services::health::health_server::HealthServer;
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
+use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
+use oxia_proto::services::{compat, health, replication, v1};
 use oxia_rt::Runtime;
-use oxia_stream::method;
 use oxia_tls::rustls::ServerConfig;
 use oxia_wal::{self as wal, TrimmerOptions};
 use roble::Fs;
 use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::oneshot;
 
 use super::error::{SlotError, StartError};
 use super::server::{Failure, Server};
 use crate::manifest::Manifest;
 use crate::option::{Options, PortOptions};
-use crate::router::service::{CtlService, InternalService, PublicService};
-use crate::router::{Placed, route_internal_call, route_public_call};
+use crate::service::{
+    AuthorityGuard, ClientService, CoordinationService, InstanceGuard, Placed, ReplicationService,
+    route_call,
+};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// A port of the server.
@@ -77,26 +84,20 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         } else {
             let dir: &Path = &options.storage.database.dir;
             let manifest = Manifest::open(fs.clone(), dir).await?;
-            let internal = Port::new("internal", &options.server.internal).await?;
+            let internal = Port::new("internal gRPC", &options.server.internal).await?;
             (Some(manifest), Some(internal))
         };
-        let public = Port::new("public", &options.server.public).await?;
+        let public = Port::new("public gRPC", &options.server.public).await?;
         let metric_options = options.observability.metric.clone();
         let validate_authority = options.feature_flags.is_authority_validation_enabled();
         let data_slots = options.server.cores().get();
 
         let (failed, failures) = unbounded_channel();
         let mail = SlotBridge::<CtlSlot<F, R>, Data<F, R>>::new();
-        // The calls of the coordinator for the whole server come to the
-        // internal port, and cross to the ctl slot, whose server has no
-        // address
-        let calls = ServerBridge::new().label("data-to-ctl");
-
-        let panicked = failed.clone();
-        let link = standalone.map(|_| calls.clone());
+        let is_standalone = standalone.is_some();
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |slot_ctx: SlotContext| {
-                let (name, panicked) = (format!("data-{}", slot_ctx.id()), panicked.clone());
+                let (name, panicked) = (format!("data-{}", slot_ctx.id()), failed.clone());
                 let runtime = Runtime::compio_reporting(move |message| {
                     let error = SlotError::Panicked {
                         slot: name,
@@ -108,33 +109,28 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             })
             .bridge(&mail)
             .add_server(move |slot| {
-                build_public_server(slot, public.clone(), validate_authority, link.clone())
+                build_public_server(slot, public.clone(), validate_authority, is_standalone)
             });
         if let Some(internal) = internal {
-            let calls = calls.clone();
             data = data.add_server(move |slot| {
-                build_internal_server(slot, internal.clone(), calls.clone())
+                build_internal_server(slot, internal.clone())
             });
         }
         let data = data.serve();
         let ctl = Slot::new("ctl")
             .mailbox(move |_: SlotContext| CtlSlot::<F, R>::new(data_slots, manifest))
             .bridge(&mail)
-            .add_server(move |slot_ctx: SlotContext<CtlSlot<F, R>>| async move {
-                if let Some(shards) = standalone {
-                    let led = CtlSlot::init_standalone(&slot_ctx, shards).await;
-                    if let Err(error) = led {
-                        let message = error.to_string();
-                        let _ = failed.send(Failure::Standalone(error));
-                        return Err(BoxError::from(message));
-                    }
-                }
-                let server = server(&Runtime::compio(), None, None).bridge(&calls);
-                Ok(into_router(server, Rc::new(CtlService::new(slot_ctx))))
-            })
             .serve();
 
-        let ready = wait_ready(&data, &ctl).await;
+        let ready = match standalone {
+            // The public port waits for them
+            Some(shards) => lead_standalone(&ctl, shards).await,
+            None => Ok(()),
+        };
+        let ready = match ready {
+            Ok(()) => wait_ready(&data, &ctl).await.map_err(StartError::from),
+            Err(error) => Err(error.into()),
+        };
         let ports = data.local_addrs();
         let port = |server: usize| ports.get(server).map_or(0, SocketAddr::port);
         let mut server = Server {
@@ -151,15 +147,16 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             server.stop().await;
             // The slot that failed may have said why
             return Err(match server.failures.try_recv() {
-                Ok(Failure::Standalone(error)) => error.into(),
                 Ok(Failure::Panicked(error)) => error.into(),
-                Err(_) => SlotError::from(error).into(),
+                Err(_) => error,
             });
         }
         if metric_options.is_enabled() {
             let started = async {
                 let tls = metric_options.tls.try_into_server_tls_conf()?;
-                Ok(metric::serve(&metric_options.bind_address, tls).await?)
+                let address = resolve("metrics", &metric_options.bind_address).await?;
+                let served = metric::serve(address, tls).await;
+                Ok(served.map_err(SlotError::from)?)
             };
             match started.await {
                 Ok(metrics) => server.metrics = Some(metrics),
@@ -205,7 +202,7 @@ impl Port {
         Ok(Port {
             tls: options.tls.try_into_server_tls_conf()?,
             authentication: options.auth.clone(),
-            address: oxia_http::resolve(name, &options.bind_address).await?,
+            address: resolve(name, &options.bind_address).await?,
         })
     }
 
@@ -220,7 +217,7 @@ impl Port {
             })?;
             provider = Some(Rc::from(made as Box<dyn AuthenticationProvider>));
         }
-        Ok(server(runtime, self.tls, provider).listen(self.address))
+        Ok(build_server(runtime, self.tls, provider).listen(self.address))
     }
 }
 
@@ -280,52 +277,69 @@ fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     DataSlot::new(director, assignments, instance_id)
 }
 
-/// The server of the public port on a data slot. In a standalone server, it waits
-/// for the assignments, which come once the shards lead, and has the `link` of
-/// the ctl slot, which no call crosses.
+/// Has the data slots of a standalone server lead `shards`.
+async fn lead_standalone<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    ctl: &SlotHandle<CtlSlot<F, R>>,
+    shards: StandaloneShards,
+) -> Result<(), StandaloneError> {
+    let (reply, led) = oneshot::channel();
+    // Fails, as the answer then does, if the ctl slot has stopped
+    let _ = ctl.mailbox().mail(CtlMessage::Lead { shards, reply }).await;
+    led.await.unwrap_or(Err(StandaloneError::Stopped))
+}
+
+/// The server of the public port on a data slot. In a standalone server, it
+/// waits for the assignments, which come once the shards lead.
 async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     port: Port,
-    validate_authority: bool,
-    link: Option<ServerBridge>,
+    validate: bool,
+    is_standalone: bool,
 ) -> Result<Router, BoxError> {
-    let mut server = port
-        .build_server(slot_ctx.local().director().runtime())
-        .await?;
-    if let Some(link) = &link {
-        let assignments = slot_ctx.local().assignments();
-        while !assignments.initialized() {
-            assignments.changed().await;
-        }
-        server = server.bridge(link);
+    let assignments = Rc::clone(slot_ctx.local().assignments());
+    while is_standalone && !assignments.initialized() {
+        assignments.changed().await;
     }
-    let routed = slot_ctx.clone();
-    let server = server.route_by(
-        Placed::new(slot_ctx.clone(), method::Port::Public),
-        move |request: &RouteRequest<'_>| {
-            route_public_call(routed.local(), validate_authority, request)
-        },
-    );
-    let service = PublicService::new(slot_ctx, validate_authority);
-    Ok(into_router(server, Rc::new(service)))
+    let server = port.build_server(slot_ctx.local().director().runtime()).await?;
+    let service = v1::oxia_client_server::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let guard = || AuthorityGuard {
+        assignments: Rc::clone(&assignments),
+        validate,
+    };
+    // The clients that know `OxiaClient` by its former name
+    let former = compat::oxia_client_server::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    metric::grpc::register(v1::oxia_client_server::SERVICE_NAME);
+    metric::grpc::register(compat::oxia_client_server::SERVICE_NAME);
+    metric::grpc::register(health::health_server::SERVICE_NAME);
+    Ok(server
+        .route_by(Placed::new(slot_ctx.clone()), route_call)
+        .add_service(Guarded::new(service, guard()))
+        .add_service(Guarded::new(former, guard()))
+        .add_service(HealthServer::new(HealthService::new(assignments))))
 }
 
-/// The server of the internal port on a data slot, whose calls for the whole server
-/// cross `link`.
+/// The server of the internal port on a data slot.
 async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     port: Port,
-    link: ServerBridge,
 ) -> Result<Router, BoxError> {
-    let routed = slot_ctx.clone();
-    let server = port
-        .build_server(slot_ctx.local().director().runtime())
-        .await?;
-    let server = server
-        .route_by(
-            Placed::new(slot_ctx.clone(), method::Port::Internal),
-            move |request: &RouteRequest<'_>| route_internal_call(routed.local(), request),
-        )
-        .bridge(&link);
-    Ok(into_router(server, Rc::new(InternalService::new(slot_ctx))))
+    let server = port.build_server(slot_ctx.local().director().runtime()).await?;
+    let coordination = OxiaCoordinationServer::new(CoordinationService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+    let guard = || InstanceGuard {
+        slot_ctx: slot_ctx.clone(),
+    };
+    metric::grpc::register(replication::oxia_coordination_server::SERVICE_NAME);
+    metric::grpc::register(replication::oxia_log_replication_server::SERVICE_NAME);
+    metric::grpc::register(health::health_server::SERVICE_NAME);
+    Ok(server
+        .route_by(Placed::new(slot_ctx.clone()), route_call)
+        .add_service(Guarded::new(coordination, guard()))
+        .add_service(Guarded::new(replication, guard()))
+        .add_service(Guarded::new(HealthServer::new(health), guard())))
 }

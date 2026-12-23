@@ -12,13 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io;
+use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
 use grpc_compio::server::{HttpBody, HttpServer, Slot, SlotContext, SlotHandle};
-use grpc_compio::transport::ServerTlsConfig;
+use grpc_compio::transport::{self, ServerTlsConfig};
 use http::header::CONTENT_TYPE;
 use http::{HeaderValue, Request, Response, StatusCode};
 use opentelemetry::Key;
@@ -128,18 +128,7 @@ fn build_resource() -> Resource {
     }
 }
 
-/// Why the server of the metrics couldn't start: its address couldn't be
-/// bound.
-#[derive(Debug, thiserror::Error)]
-#[error("failed to start the metrics server on {bind_address}: {source}")]
-pub struct StartError {
-    /// The address that it was to bind.
-    pub bind_address: String,
-    /// Why: the address isn't one, or the system refused it.
-    pub source: io::Error,
-}
-
-/// Serves the metrics on `bind_address`, `host:port`, as Go's
+/// Serves the metrics on `address`, as Go's
 /// `PrometheusMetrics`: [`gather`] on `/metrics`, over HTTP/1.1, with `tls` if
 /// it is given. They have a slot of their own, so that a scrape holds no
 /// other up, and it serves once this returns.
@@ -148,15 +137,9 @@ pub struct StartError {
 ///
 /// If the address can't be bound, or if the slot can't start.
 pub async fn serve(
-    bind_address: &str,
+    address: SocketAddr,
     tls: Option<Arc<ServerConfig>>,
-) -> Result<SlotHandle, StartError> {
-    let start_error = |source| StartError {
-        bind_address: bind_address.to_owned(),
-        source,
-    };
-    let address = oxia_http::resolve("metrics", bind_address).await;
-    let address = address.map_err(|error| start_error(error.source))?;
+) -> Result<SlotHandle, transport::Error> {
     let scheme = if tls.is_some() { "https" } else { "http" };
     let slot = Slot::new("metrics")
         .add_server(move |_: SlotContext| {
@@ -176,7 +159,7 @@ pub async fn serve(
     if let Err(error) = slot.ready().await {
         // Its files are free once it has ended
         let _ = slot.await;
-        return Err(start_error(io::Error::other(error)));
+        return Err(error);
     }
     tracing::info!(
         target: LOG_TARGET,

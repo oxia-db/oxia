@@ -18,10 +18,9 @@
 
 use grpc_compio::server::SlotContext;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_dsdp::assignment::Assignments;
-use oxia_dsdp::controller::term::TermConfig;
+use oxia_dsapi::assignment::Assignments;
+use oxia_dsapi::messages::{LeadError, ToData};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::slots::{LeadError, ToData};
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };
@@ -114,28 +113,25 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
     /// # Errors
     ///
     /// The first failure of a slot to lead one of its shards.
-    pub async fn init_standalone(
+    pub(super) async fn lead_standalone(
+        &self,
         slot_ctx: &SlotContext<Self>,
         shards: StandaloneShards,
     ) -> Result<(), StandaloneError> {
-        let ctl = slot_ctx.local();
-        let config = TermConfig {
-            notifications_enabled: shards.notifications_enabled,
-            key_sorting: to_key_sorting(shards.key_sorting.into()),
-            features: Vec::new(),
-        };
-        let data_slots = ctl.routes.borrow().slots();
+        let key_sorting = to_key_sorting(shards.key_sorting.into());
+        let data_slots = self.routes.borrow().slots();
         let mut assigned: Vec<_> = data_slots.map(|slot| (slot, Vec::new())).collect();
         for shard in 0..i64::from(shards.count) {
-            let owner = ctl.routes.borrow_mut().assign(shard);
+            let owner = self.routes.borrow_mut().assign(shard);
             assigned[owner.index()].1.push(shard);
         }
         let mut answers = Vec::with_capacity(assigned.len());
-        for (data_slot, shards) in assigned {
+        for (data_slot, led) in assigned {
             let (reply, answer) = oneshot::channel();
             let lead = ToData::Lead {
-                shards,
-                config: config.clone(),
+                shards: led,
+                key_sorting,
+                notifications_enabled: shards.notifications_enabled,
                 reply,
             };
             let mailbox = slot_ctx.bridge().mailbox(data_slot);
@@ -146,7 +142,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
         for answer in answers {
             answer.await.map_err(|_| StandaloneError::Stopped)??;
         }
-        ctl.publish(slot_ctx, &shards.build_assignments()).await;
+        self.publish(slot_ctx, &shards.build_assignments()).await;
         Ok(())
     }
 }

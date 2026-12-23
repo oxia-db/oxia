@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
-use oxia_dscp::slots::{CtlSlot, Data, StandaloneError, StandaloneShards};
+use oxia_dscp::slots::{CtlSlot, Data, StandaloneShards};
 use oxia_logging::reconfigure_logger;
 use oxia_rt::{JoinHandle, Runtime};
 use roble::{FileFs, Fs};
@@ -56,8 +56,6 @@ pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = Replic
 pub(super) enum Failure {
     /// A task of a slot panicked.
     Panicked(SlotError),
-    /// The shards of a standalone server don't lead.
-    Standalone(StandaloneError),
 }
 
 impl Server {
@@ -93,8 +91,8 @@ impl Server {
         shards: StandaloneShards,
     ) -> Result<Server, StartError> {
         tracing::info!(?options, ?shards, "Starting Oxia standalone");
-        let rpc = |runtime: &Runtime, _: Box<dyn Fn() -> String>| {
-            ReplicationRpcProvider::new(runtime.clone(), None, String::new)
+        let rpc = |_: &Runtime, _: Box<dyn Fn() -> String>| {
+            ReplicationRpcProvider::new(None, String::new)
         };
         let shards = StandaloneShards {
             count: shards.count.max(1),
@@ -113,8 +111,8 @@ impl<F: Fs + Clone + Send + Sync + 'static> Server<F> {
     /// Those of [`start`](Server::start).
     pub async fn start_on(options: Options, fs: F) -> Result<Self, StartError> {
         let tls = options.replication.tls.try_into_client_tls_conf()?;
-        let rpc = move |runtime: &Runtime, instance_id: Box<dyn Fn() -> String>| {
-            ReplicationRpcProvider::new(runtime.clone(), tls.clone(), instance_id)
+        let rpc = move |_: &Runtime, instance_id: Box<dyn Fn() -> String>| {
+            ReplicationRpcProvider::new(tls.clone(), instance_id)
         };
         Server::bootstrap(options, fs, None, rpc).await
     }

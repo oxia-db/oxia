@@ -23,9 +23,8 @@
 //! shards ([`slots`]). It knows nothing of the coordinator: the control plane
 //! (`oxia-dscp`) assigns the shards to the slots and moves them between terms
 //! and roles, and the data server (`oxia-dataserver`) opens the ports and
-//! passes each call to its shard, through an [`oxia_stream::stream::ShardEnd`].
+//! passes it the calls.
 
-pub mod assignment;
 mod checksum_scheduler;
 pub mod controller;
 pub mod handler;

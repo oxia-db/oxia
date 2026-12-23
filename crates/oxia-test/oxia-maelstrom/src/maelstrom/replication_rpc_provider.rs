@@ -23,12 +23,12 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
+use oxia_dataserver::rpc::rpc_provider::TypedStream;
 use oxia_dataserver::rpc::rpc_provider::{
     ReplicateClient, ReplicateStreamProvider, ReplicationRpc,
 };
 use oxia_error::{Code, Status};
 use oxia_proto::replication as pb;
-use oxia_rpc::connection::GenericClientStream;
 use oxia_rt::Runtime;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
@@ -184,7 +184,7 @@ impl<W: io::Write + Send + 'static> ReplicateStreamProvider for CoreReplicationR
     type Replicate = MaelstromReplicateClient<W>;
     /// Never opened: Maelstrom's runs keep every entry in the log, so a
     /// follower never needs a snapshot, and Go's provider panics.
-    type Snapshot = GenericClientStream<pb::SnapshotChunk, pb::SnapshotResponse>;
+    type Snapshot = TypedStream<pb::SnapshotChunk, pb::SnapshotResponse>;
 
     async fn get_replicate_stream(
         &self,
@@ -287,7 +287,7 @@ impl<W: io::Write + Send + 'static> ReplicateClient for MaelstromReplicateClient
     async fn recv(&self) -> Result<Option<pb::Ack>, Status> {
         let ack = self.acks.lock().await.recv().await;
         let ack =
-            ack.unwrap_or_else(|| Err(Status::new(Code::Canceled, "replicate stream closed")));
+            ack.unwrap_or_else(|| Err(Status::new(Code::Cancelled, "replicate stream closed")));
         ack.map(|ack| Some(convert(&ack)))
     }
 }

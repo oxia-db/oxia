@@ -20,7 +20,8 @@ use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardAssignmentsRequest,
 };
-use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
+use grpc_compio::server::{Call, Service};
+use oxia_rpc::test_server::TestServer;
 use oxia_rpc::test_client::{Answer, Client, Response, client_of, expected, start};
 use oxia_rt::Runtime;
 use oxia_stream::method::{Port, decode_status, find};
@@ -33,14 +34,14 @@ pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/Get
 pub(super) struct Served {
     pub(super) runtime: Runtime,
     pub(super) assignments: Rc<ShardAssignmentsDispatcher>,
-    server: GrpcServer,
+    server: TestServer,
 }
 
 struct NoShard(Rc<ShardAssignmentsDispatcher>);
 
 impl Service for NoShard {
-    async fn call(&self, mut call: Call) -> Status {
-        let method = find(Port::Public, call.method()).unwrap();
+    async fn call(&self, mut call: Call) -> grpc_compio::Status {
+        let method = find(Port::Public, call.path()).unwrap();
         let message = call.requests.single().await.unwrap();
         let served = serve_public(method, &message, &self.0, call).await;
         served.err().unwrap_or_else(ok)
@@ -51,11 +52,11 @@ impl Served {
     pub(super) async fn start(runtime: &Runtime) -> Self {
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let service = Rc::new(NoShard(Rc::clone(&assignments)));
-        let server = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, None, None);
+        let server = TestServer::start(runtime, service);
         Served {
             runtime: runtime.clone(),
             assignments,
-            server: server.await.unwrap(),
+            server: server.await,
         }
     }
 

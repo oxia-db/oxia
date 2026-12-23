@@ -20,10 +20,9 @@ use clap::{ArgAction, Args};
 use http::HeaderMap;
 use oxia_config::DEFAULT_INTERNAL_PORT;
 use oxia_config::Duration;
+use oxia_dsapi::client::{Client, build_endpoint};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse};
-use oxia_rpc::client_pool::ClientPool;
-use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 
 use crate::common::tls_version::parse_tls_version;
@@ -90,16 +89,13 @@ impl Cmd {
         };
         let request = Bytes::from(request.encode_to_vec());
         let timeout = Some(self.timeout.to_duration());
-        let pool = ClientPool::new(&Runtime::compio(), tls, None);
         let checked = async {
-            let connection = pool.health_rpc(&target)?;
-            connection
+            let client = Client::new(build_endpoint(&target, tls)?.connect_lazy());
+            client
                 .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
                 .await
         };
-        let checked = checked.await;
-        pool.close();
-        let response = checked.map_err(io::Error::other)?;
+        let response = checked.await.map_err(io::Error::other)?;
         let response =
             HealthCheckResponse::decode_from_slice(&response).map_err(io::Error::other)?;
         if response.status != EnumValue::from(ServingStatus::SERVING) {

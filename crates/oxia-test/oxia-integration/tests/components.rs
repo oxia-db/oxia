@@ -44,7 +44,7 @@ use oxia_proto::replication::{
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::connection::Connection;
 use oxia_rpc::grpc::METADATA_INSTANCE_ID;
-use oxia_rpc::grpcmetrics::RpcType;
+use oxia_rpc::grpcmetrics::CallType;
 use oxia_rt::Runtime;
 
 /// The cores of the server.
@@ -170,7 +170,7 @@ fn test_push_shard_assignments_in_one_order() {
                     runtime.clone().spawn(async move {
                         let connection = connect(&runtime, &target);
                         let stream = connection
-                            .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
+                            .new_stream(PUSH, CallType::ClientStreaming, instance(INSTANCE), None)
                             .await
                             .expect("the push opens");
                         for i in 0..5 {
@@ -221,7 +221,7 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
             let coordinator = connect(&runtime, &internal);
             assert_eq!(handshake(&coordinator, INSTANCE).await, Ok(BOUND));
             let push = coordinator
-                .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
+                .new_stream(PUSH, CallType::ClientStreaming, instance(INSTANCE), None)
                 .await
                 .expect("the push opens");
             let pushed = push.send_msg(assignments(&public, &public)).await;
@@ -447,7 +447,7 @@ async fn read(connection: &Connection, shard: i64) -> Result<(), Status> {
         ..ReadRequest::default()
     };
     let stream = connection
-        .new_stream(READ, RpcType::ServerStream, HeaderMap::new(), None)
+        .new_stream(READ, CallType::ServerStreaming, HeaderMap::new(), None)
         .await?;
     stream.send_msg(request.encode_to_bytes()).await?;
     stream.close_send();
@@ -488,7 +488,7 @@ async fn leader_of(connection: &Connection) -> String {
     let stream = connection
         .new_stream(
             GET_SHARD_ASSIGNMENTS,
-            RpcType::ServerStream,
+            CallType::ServerStreaming,
             HeaderMap::new(),
             None,
         )

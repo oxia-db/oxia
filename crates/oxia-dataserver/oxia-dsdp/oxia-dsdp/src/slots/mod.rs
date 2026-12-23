@@ -18,9 +18,6 @@
 //! nothing.
 
 mod data;
-mod messages;
 mod standalone;
 
 pub use self::data::{CtlPeer, DataSlot, InstanceId};
-pub use self::messages::{Found, SlotStatus, ToCtl, ToData};
-pub use self::standalone::LeadError;

@@ -160,7 +160,7 @@ impl Cmd {
         // Checked before the banner, as Go does
         let options = self.options().map_err(io::Error::other)?;
         if let Some(out) = banner {
-            let instance_id = banner::instance_id_field(&options.storage.database.dir).await;
+            let instance_id = banner::get_instance_id_field(&options.storage.database.dir).await;
             print_banner(&mut out(), &options, instance_id);
         }
         let (publish, options_watch) = watch::channel(options.clone());
@@ -322,8 +322,8 @@ fn print_banner(out: &mut impl Write, options: &Options, instance_id: Field) {
         instance_id,
         Field::new("Public Endpoint", &options.server.public.bind_address),
         Field::new("Internal Endpoint", &options.server.internal.bind_address),
-        banner::metrics_field(&options.observability.metric),
-        banner::pprof_field(),
+        banner::get_metrics_field(&options.observability.metric),
+        banner::get_pprof_field(),
         Field::new("WAL Dir", options.storage.wal.dir.display().to_string()),
         Field::new(
             "Data Dir",

@@ -14,24 +14,18 @@
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::marker::PhantomData;
-use std::rc::Rc;
 
-use buffa::Message;
-use bytes::Bytes;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
-use oxia_dsdp::assignment::{Assignments, ShardAssignmentsDispatcher};
+use oxia_dsapi::assignment::Assignments;
+use oxia_dsapi::messages::{Found, SlotStatus, ToCtl, ToData};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::slots::{DataSlot, Found, SlotStatus, ToCtl, ToData};
-use oxia_error::{ProtocolError, Status};
-use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_stream::method::decode_status;
+use oxia_dsdp::slots::DataSlot;
+use oxia_error::ProtocolError;
 use roble::Fs;
-use tokio::sync::oneshot;
 
 use super::messages::{Bound, CtlMessage};
 use super::route_table::RouteTable;
 use crate::manifest::Manifest;
-use crate::no_shard::Coordinated;
 
 #[cfg(test)]
 #[path = "../test/slots/ctl.rs"]
@@ -48,9 +42,6 @@ pub struct CtlSlot<F: Fs, R> {
     /// The instance that the server is bound to, which a standalone server has
     /// none of.
     manifest: Option<Manifest<F>>,
-    /// The slot's own copy of the assignments, whose close ends the streams
-    /// of the coordinator.
-    assignments: ShardAssignmentsDispatcher,
     /// The type of the calls of the data slots' leaders, which the bridge
     /// names.
     rpc: PhantomData<fn() -> R>,
@@ -69,14 +60,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
             status: Cell::new(status),
             routes: RefCell::new(RouteTable::new(data_slots)),
             manifest,
-            assignments: ShardAssignmentsDispatcher::new(),
             rpc: PhantomData,
         }
-    }
-
-    /// The slot's own copy of the assignments.
-    pub fn assignments(&self) -> &ShardAssignmentsDispatcher {
-        &self.assignments
     }
 
     /// The instance that the server is bound to, if it is.
@@ -135,7 +120,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
             tracing::info!("Update shard assignments.");
         }
         self.publish(slot_ctx, &assignments).await;
-        self.assignments.update(Rc::new(assignments));
         Ok(())
     }
 
@@ -157,42 +141,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
             SlotStatus::Closing => Err(ProtocolError::ResourceUnavailable),
             SlotStatus::Pending | SlotStatus::Serving => Ok(()),
         }
-    }
-}
-
-/// What the coordinator asks of the server, which mails it to the ctl slot,
-/// where its calls run.
-#[derive(Debug)]
-pub struct Coordinator<'a, F: Fs + 'static, R: ReplicationRpc + 'static>(
-    pub &'a SlotContext<CtlSlot<F, R>>,
-);
-
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Coordinator<'_, F, R> {
-    async fn ask<T>(
-        &self,
-        message: impl FnOnce(oneshot::Sender<Result<T, ProtocolError>>) -> CtlMessage,
-    ) -> Result<T, ProtocolError> {
-        let (reply, answer) = oneshot::channel();
-        // Fails, as the answer then does, if the slot has stopped
-        let _ = self.0.mailbox(self.0.id()).mail(message(reply)).await;
-        answer
-            .await
-            .unwrap_or(Err(ProtocolError::ResourceUnavailable))
-    }
-}
-
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Coordinated for Coordinator<'_, F, R> {
-    async fn assign(&self, message: Bytes) -> Result<(), Status> {
-        let message = ShardAssignments::decode_from_slice(&message).map_err(decode_status)?;
-        let assignments = Box::new(Assignments::from(message));
-        let asked = self.ask(|reply| CtlMessage::Assign { assignments, reply });
-        Ok(asked.await?)
-    }
-
-    async fn bind(&self, instance_id: &str) -> Result<Bound, ProtocolError> {
-        let instance_id = instance_id.to_owned();
-        self.ask(|reply| CtlMessage::Bind { instance_id, reply })
-            .await
     }
 }
 
@@ -219,17 +167,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for CtlSlot<F, R> {
             CtlMessage::Assign { assignments, reply } => {
                 let _ = reply.send(self.assign(slot_ctx, *assignments).await);
             }
+            CtlMessage::Lead { shards, reply } => {
+                let _ = reply.send(self.lead_standalone(slot_ctx, shards).await);
+            }
             CtlMessage::Bind { instance_id, reply } => {
                 let _ = reply.send(self.bind(&instance_id).await);
             }
         }
     }
 
-    /// Changes nothing from now on, and ends the streams of the coordinator,
-    /// which came in through a port of the data slots: that port then closes.
+    /// Changes nothing from now on.
     async fn on_shutdown(&self, _: &SlotContext<Self>) {
         self.status.set(SlotStatus::Closing);
-        self.assignments.close();
     }
 }
 

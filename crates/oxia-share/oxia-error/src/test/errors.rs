@@ -349,6 +349,6 @@ fn decode_details(details: &str) -> (i32, String, Vec<(String, ErrorInfo)>) {
 /// the `google.rpc.Status` that grpc-compio sends, in base64 without padding,
 /// as grpc-go writes it. None when the status has no details.
 fn encode_details(status: &Status) -> Option<String> {
-    let details = status.clone().into_compio().details().to_vec();
+    let details = status.clone().details().to_vec();
     (!details.is_empty()).then(|| STANDARD_NO_PAD.encode(details))
 }

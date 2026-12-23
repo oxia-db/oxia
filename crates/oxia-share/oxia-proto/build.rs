@@ -129,7 +129,8 @@ fn main() {
 /// bytes that came, or that go, on the wire. The handlers decode them as views,
 /// which borrow from them, and encode some of the responses as they read them.
 fn generate_services(files: &[FileDescriptorProto]) -> String {
-    let mut code = String::new();
+    let mut code = String::from("use ::grpc_compio::service::CallType;");
+    let mut methods = String::new();
     let modules: BTreeSet<_> = SERVICES.iter().map(|(_, module)| module).collect();
     for module in modules {
         write!(code, "pub mod {module} {{").expect("a String takes it");
@@ -143,9 +144,28 @@ fn generate_services(files: &[FileDescriptorProto]) -> String {
             let service = service.unwrap_or_else(|| panic!("no service {name}"));
             let generated = CodeGenBuilder::new().generate_server(&service, "super");
             write!(code, "{generated}").expect("a String takes it");
+            for method in &service.methods {
+                let kind = match (method.client_streaming, method.server_streaming) {
+                    (false, false) => "Unary",
+                    (true, false) => "ClientStreaming",
+                    (false, true) => "ServerStreaming",
+                    (true, true) => "BidiStreaming",
+                };
+                write!(
+                    methods,
+                    "(\"/{name}/{}\", CallType::{kind}),",
+                    method.identifier
+                )
+                .expect("a String takes it");
+            }
         }
         code.push('}');
     }
+    write!(
+        code,
+        "pub const METHODS: &[(&str, CallType)] = &[{methods}];"
+    )
+    .expect("a String takes it");
     code
 }
 

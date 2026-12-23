@@ -27,7 +27,7 @@ fn test_metrics_field_shows_endpoint() {
         ..MetricOptions::default()
     };
     assert_eq!(
-        metrics_field(&options),
+        get_metrics_field(&options),
         Field::new("Metrics Endpoint", "http://0.0.0.0:8080/metrics")
     );
 }
@@ -44,7 +44,7 @@ fn test_metrics_field_shows_tls_endpoint() {
         ..MetricOptions::default()
     };
     assert_eq!(
-        metrics_field(&options),
+        get_metrics_field(&options),
         Field::new("Metrics Endpoint", "https://0.0.0.0:8080/metrics")
     );
 }
@@ -57,18 +57,18 @@ fn test_metrics_field_shows_disabled() {
         ..MetricOptions::default()
     };
     assert_eq!(
-        metrics_field(&options),
+        get_metrics_field(&options),
         Field::new("Metrics Endpoint", "disabled")
     );
 }
 
 #[test]
 fn test_pprof_field_shows_disabled() {
-    assert_eq!(pprof_field(), Field::new("Pprof Endpoint", "disabled"));
+    assert_eq!(get_pprof_field(), Field::new("Pprof Endpoint", "disabled"));
 }
 
 fn read_field(dir: &std::path::Path) -> Field {
-    oxia_rt::Runtime::block_on_compio(|_| instance_id_field(dir)).unwrap()
+    oxia_rt::Runtime::block_on_compio(|_| get_instance_id_field(dir)).unwrap()
 }
 
 #[test]

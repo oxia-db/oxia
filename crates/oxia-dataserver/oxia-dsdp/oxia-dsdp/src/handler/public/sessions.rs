@@ -15,41 +15,48 @@
 //! CreateSession, KeepAlive and CloseSession.
 
 use buffa::{Message, MessageView};
+use bytes::Bytes;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CreateSessionRequestView, KeepAliveResponse, SessionHeartbeatView,
 };
 use roble::Fs;
 
-use super::public::{complain, decode_error, request, respond};
-use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use super::public::{complain, decode_error, resolve_leader};
+use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::lead::session_manager::SessionError;
+use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_stream::stream::ShardEnd;
 
-pub(super) async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = CreateSessionRequestView::decode_view(&message).map_err(decode_error)?;
+/// Serves `CreateSession`: starts a session of a client.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = CreateSessionRequestView::decode_view(message).map_err(decode_error)?;
+    let leader = resolve_leader(director, Some(request.shard))?;
     let response = leader
         .create_session(&request)
         .await
         .map_err(|error| complain("Failed to create session", error))?;
-    respond(stream, response.encode_to_vec()).await
+    Ok(response.encode_to_bytes())
 }
 
-pub(super) async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = SessionHeartbeatView::decode_view(&message).map_err(decode_error)?;
+/// Serves `KeepAlive`: the heartbeat of a session.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = SessionHeartbeatView::decode_view(message).map_err(decode_error)?;
+    let leader = resolve_leader(director, Some(request.shard))?;
     tracing::debug!(
         shard = request.shard,
         session = request.session_id,
@@ -59,17 +66,20 @@ pub(super) async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .keep_alive(request.session_id)
         .await
         .map_err(|error| complain("Failed to listen to heartbeats", error))?;
-    respond(stream, KeepAliveResponse::default().encode_to_vec()).await
+    Ok(KeepAliveResponse::default().encode_to_bytes())
 }
 
-pub(super) async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = CloseSessionRequestView::decode_view(&message).map_err(decode_error)?;
+/// Serves `CloseSession`: ends a session, which deletes its ephemeral records.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = CloseSessionRequestView::decode_view(message).map_err(decode_error)?;
+    let leader = resolve_leader(director, Some(request.shard))?;
     let response = leader
         .close_session(&request)
         .await
@@ -77,5 +87,5 @@ pub(super) async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
             LeaderError::Session(SessionError::SessionNotFound) => Status::from(error),
             error => complain("Failed to close session", error),
         })?;
-    respond(stream, response.encode_to_vec()).await
+    Ok(response.encode_to_bytes())
 }

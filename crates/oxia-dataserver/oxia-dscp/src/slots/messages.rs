@@ -13,11 +13,12 @@
 // limitations under the License.
 //! What the ctl slot is told, one message at a time.
 
-use oxia_dsdp::assignment::Assignments;
-use oxia_dsdp::slots::ToCtl;
+use oxia_dsapi::assignment::Assignments;
+use oxia_dsapi::messages::ToCtl;
 use oxia_error::ProtocolError;
 use tokio::sync::oneshot;
 
+use super::standalone::{StandaloneError, StandaloneShards};
 use crate::manifest::ManifestError;
 
 /// A message to the ctl slot. Its mailbox gives the changes of the server
@@ -33,6 +34,14 @@ pub enum CtlMessage {
         assignments: Box<Assignments>,
         /// Told once every data slot has them in its mailbox.
         reply: oneshot::Sender<Result<(), ProtocolError>>,
+    },
+    /// Have the data slots lead `shards`. Only in a standalone server, until
+    /// its coordinator is embedded in it.
+    Lead {
+        /// All the shards of the server.
+        shards: StandaloneShards,
+        /// Told once they lead, and every data slot has their assignments.
+        reply: oneshot::Sender<Result<(), StandaloneError>>,
     },
     /// Bind the server to `instance_id`, from `Handshake`.
     Bind {

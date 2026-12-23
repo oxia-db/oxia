@@ -23,6 +23,7 @@ use bytes::{Buf, BufMut, Bytes};
 use grpc_compio::codec::{
     BufferSettings, Codec, DecodeBuf, Decoder, EncodeBuf, Encoder, Streaming,
 };
+use grpc_compio::service::CallType;
 use grpc_compio::{Request, Response, Status};
 
 #[allow(missing_docs, clippy::all, clippy::pedantic)]
@@ -30,7 +31,18 @@ mod generated {
     include!(concat!(env!("OUT_DIR"), "/services.rs"));
 }
 
+/// The methods of the services, by their path, and how each streams.
+pub use self::generated::METHODS;
 pub use self::generated::{compat, health, replication, v1};
+
+/// How the method at `path` streams, if a service has it.
+#[must_use]
+pub fn find_call_type(path: &str) -> Option<CallType> {
+    let mut methods = METHODS.iter();
+    methods
+        .find(|(method, _)| *method == path)
+        .map(|&(_, call_type)| call_type)
+}
 
 /// The codec of the messages as they are on the wire.
 #[derive(Debug, Clone, Copy, Default)]

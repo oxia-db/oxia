@@ -30,13 +30,14 @@ use compio_sim::machine::{self, Machine};
 use compio_sim::net::{self, Group};
 use compio_sim::process::{self, Process};
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
+use grpc_compio::server::{Call, Service};
 use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::connection::Connection;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
-use oxia_rpc::grpcmetrics::RpcType;
+use oxia_rpc::grpcmetrics::CallType;
+use oxia_rpc::test_server::TestServer;
 use oxia_rt::Runtime;
 
 /// The port that the servers of the machines listen on.
@@ -88,7 +89,7 @@ fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
             let connection = connect(&runtime, &target_of(server));
             until_answered(&runtime, &connection).await;
             let stream = connection
-                .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
+                .new_stream(HANG, CallType::BidiStreaming, HeaderMap::new(), None)
                 .await
                 .unwrap();
             let started = runtime.now();
@@ -117,7 +118,7 @@ fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
             let connection = connect(&runtime, &target_of(server));
             until_answered(&runtime, &connection).await;
             let stream = connection
-                .new_stream(HANG, RpcType::BidiStream, HeaderMap::new(), None)
+                .new_stream(HANG, CallType::BidiStreaming, HeaderMap::new(), None)
                 .await
                 .unwrap();
             let received = runtime.timeout(Duration::from_secs(120), stream.recv_msg());
@@ -162,9 +163,8 @@ fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
     simulated(
         "test_grpc_server_start_takes_the_pings_of_oxias_clients",
         |runtime| async move {
-            let server =
-                GrpcServer::start(&runtime, "test", "127.0.0.1:0", Rc::new(Fake), None, None);
-            let server = server.await.unwrap();
+            let server = TestServer::start(&runtime, Rc::new(Fake));
+            let server = server.await;
             let pinging = |interval| {
                 Endpoint::from_shared(format!("http://127.0.0.1:{}", server.port()))
                     .unwrap()
@@ -203,10 +203,10 @@ struct Fake;
 
 impl Fake {
     async fn serve(mut call: Call) -> Result<(), Status> {
-        match call.method() {
+        match call.path() {
             UNARY => {
                 let message = call.requests.single().await?;
-                call.responses.send(message).await
+                Ok(call.responses.send_message(message).await?)
             }
             HANG => pending().await,
             method => Err(Status::new(
@@ -218,10 +218,10 @@ impl Fake {
 }
 
 impl Service for Fake {
-    async fn call(&self, call: Call) -> Status {
+    async fn call(&self, call: Call) -> grpc_compio::Status {
         match Fake::serve(call).await {
-            Ok(()) => Status::new(Code::Ok, ""),
-            Err(status) => status,
+            Ok(()) => grpc_compio::Status::ok(""),
+            Err(status) => status.into(),
         }
     }
 }
@@ -253,8 +253,8 @@ fn serve_on(machine: Machine) -> Process {
     process::spawn_on(machine, "server", || async {
         let runtime = Runtime::compio();
         let address = format!("0.0.0.0:{PORT}");
-        let started = GrpcServer::start(&runtime, "test", &address, Rc::new(Fake), None, None);
-        let _server = started.await.expect("the server starts");
+        let started = TestServer::start_with(&runtime, &address, Rc::new(Fake), None, None);
+        let _server = started.await;
         pending::<()>().await;
     })
 }
@@ -290,12 +290,12 @@ async fn until_answered(runtime: &Runtime, connection: &Connection) {
 async fn call(channel: &Channel, method: &str, message: &[u8]) -> Result<Vec<Bytes>, Status> {
     let request = grpc_compio::Request::new(());
     let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await;
-    let stream = stream.map_err(Status::from_compio)?;
+    let stream = stream?;
     let sent = stream.send_message(Bytes::copy_from_slice(message)).await;
-    sent.map_err(Status::from_compio)?;
+    sent?;
     stream.close_send();
     let mut messages = Vec::new();
-    while let Some(message) = stream.message().await.map_err(Status::from_compio)? {
+    while let Some(message) = stream.message().await? {
         messages.push(message);
     }
     Ok(messages)

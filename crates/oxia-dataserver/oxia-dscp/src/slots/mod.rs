@@ -21,6 +21,6 @@ mod messages;
 mod route_table;
 mod standalone;
 
-pub use self::ctl::{Coordinator, CtlSlot, Data};
+pub use self::ctl::{CtlSlot, Data};
 pub use self::messages::{Bound, CtlMessage};
 pub use self::standalone::{StandaloneError, StandaloneShards};

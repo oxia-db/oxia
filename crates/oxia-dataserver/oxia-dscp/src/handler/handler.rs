@@ -16,9 +16,11 @@
 //! `internal_rpc_server.go`.
 
 use buffa::{Message, MessageView};
+use bytes::Bytes;
 use grpc_compio::server::SlotContext;
-use oxia_dsdp::controller::shard_director::{DirectorError, ShardController};
-use oxia_dsdp::handler::public::{decode_error, request, respond};
+use oxia_dsapi::stream::ClientGone;
+use oxia_dsdp::controller::shard_director::{DirectorError, ShardDirector};
+use oxia_dsdp::handler::public::decode_error;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
 use oxia_error::{ProtocolError, Status};
@@ -27,7 +29,6 @@ use oxia_proto::replication::{
     DeleteShardRequestView, DeleteShardResponse, FreezeShardRequestView, FreezeShardResponse,
     GetStatusRequestView, NewTermRequestView, RemoveObserverRequestView, RemoveObserverResponse,
 };
-use oxia_stream::stream::{ShardEnd, ToShard};
 use roble::Fs;
 
 use super::messages::{
@@ -42,16 +43,14 @@ use crate::slots::Data;
 ///
 /// The status that the call ends with.
 pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = NewTermRequestView::decode_view(&message).map_err(decode_error)?;
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = NewTermRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard = request.shard, term = request.term, "Received NewTerm request");
     let config = request.options.as_option().map(to_term_config);
+    let controller = director.opened(request.shard)?;
     controller.settle().await;
     match controller.follower() {
         Ok(follower) => {
@@ -61,7 +60,7 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
                 .inspect_err(|error| {
                     tracing::warn!(shard = request.shard, term = request.term, %error, "NewTerm of follower failed");
                 })?;
-            return respond(stream, to_new_term_response(head).encode_to_vec()).await;
+            return Ok(to_new_term_response(head).encode_to_bytes());
         }
         Err(DirectorError::ShardNotMember { .. }) => {}
         Err(error) => return Err(error.into()),
@@ -75,7 +74,7 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .inspect_err(|error| {
             tracing::warn!(shard = request.shard, term = request.term, %error, "New term processing of leader failed");
         })?;
-    respond(stream, to_new_term_response(head).encode_to_vec()).await
+    Ok(to_new_term_response(head).encode_to_bytes())
 }
 
 /// Serves `BecomeLeader`: the leader of the shard, which it opens if it has
@@ -85,29 +84,27 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = BecomeLeaderRequestView::decode_view(&message).map_err(decode_error)?;
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+    client_gone: ClientGone,
+) -> Result<Bytes, Status> {
+    let request = BecomeLeaderRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(
         shard = request.shard,
         term = request.term,
         "Received BecomeLeader request"
     );
+    let controller = director.opened(request.shard)?;
     let leader = controller.get_or_create_leader(&namespace, None).await?;
     // Go's leader waits for its followers with the context of the call
-    let cancel = async { while !matches!(stream.next().await, ToShard::Cancel) {} };
     leader
-        .become_leader(&to_leadership(&request), cancel)
+        .become_leader(&to_leadership(&request), client_gone)
         .await
         .inspect_err(|error| {
             tracing::warn!(shard = request.shard, term = request.term, %error, "BecomeLeader failed");
         })?;
-    respond(stream, BecomeLeaderResponse::default().encode_to_vec()).await
+    Ok(BecomeLeaderResponse::default().encode_to_bytes())
 }
 
 /// Serves `DeleteShard`: deletes the shard, which then leaves its slot.
@@ -117,17 +114,14 @@ pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The status that the call ends with.
 pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: &SlotContext<Data<F, R>>,
-    controller: &ShardController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = DeleteShardRequestView::decode_view(&message).map_err(decode_error)?;
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = DeleteShardRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
+    let controller = slot_ctx.local().director().opened(request.shard)?;
     controller.delete_shard(&namespace, request.term).await?;
-    DataSlot::release_shard(slot_ctx, controller.shard()).await;
-    respond(stream, DeleteShardResponse::default().encode_to_vec()).await
+    DataSlot::release_shard(slot_ctx, request.shard).await;
+    Ok(DeleteShardResponse::default().encode_to_bytes())
 }
 
 /// Serves `AddFollower`: the leader of the shard replicates to one more
@@ -137,22 +131,19 @@ pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = AddFollowerRequestView::decode_view(&message).map_err(decode_error)?;
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = AddFollowerRequestView::decode_view(message).map_err(decode_error)?;
     let follower = String::from_utf8_lossy(request.follower_name);
     tracing::info!(shard = request.shard, term = request.term, %follower, "Received AddFollower request");
-    let leader = controller.leader().inspect_err(|error| {
+    let leader = director.leader(request.shard).inspect_err(|error| {
         tracing::warn!(shard = request.shard, %follower, %error, "AddFollower failed: could not get leader controller");
     })?;
     leader.add_follower(&to_new_follower(&request)).await.inspect_err(|error| {
         tracing::warn!(shard = request.shard, term = request.term, %follower, %error, "AddFollower failed");
     })?;
-    respond(stream, AddFollowerResponse::default().encode_to_vec()).await
+    Ok(AddFollowerResponse::default().encode_to_bytes())
 }
 
 /// Serves `RemoveObserver`: the leader of the shard stops replicating to an
@@ -162,13 +153,10 @@ pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = RemoveObserverRequestView::decode_view(&message).map_err(decode_error)?;
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = RemoveObserverRequestView::decode_view(message).map_err(decode_error)?;
     let follower = String::from_utf8_lossy(request.follower_name);
     tracing::info!(
         shard = request.shard,
@@ -177,7 +165,7 @@ pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
         target_shard = request.target_shard,
         "Received RemoveObserver request"
     );
-    let leader = controller.leader().inspect_err(|error| {
+    let leader = director.leader(request.shard).inspect_err(|error| {
         tracing::warn!(shard = request.shard, %follower, %error, "RemoveObserver failed: could not get leader controller");
     })?;
     leader
@@ -186,7 +174,7 @@ pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .inspect_err(|error| {
             tracing::warn!(shard = request.shard, term = request.term, %follower, %error, "RemoveObserver failed");
         })?;
-    respond(stream, RemoveObserverResponse::default().encode_to_vec()).await
+    Ok(RemoveObserverResponse::default().encode_to_bytes())
 }
 
 /// Serves `FreezeShard`: the leader of the shard stops taking writes, or
@@ -196,20 +184,17 @@ pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = FreezeShardRequestView::decode_view(&message).map_err(decode_error)?;
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = FreezeShardRequestView::decode_view(message).map_err(decode_error)?;
     tracing::info!(
         shard = request.shard,
         term = request.term,
         frozen = request.frozen,
         "Received FreezeShard request"
     );
-    let leader = controller.leader().inspect_err(|error| {
+    let leader = director.leader(request.shard).inspect_err(|error| {
         tracing::warn!(shard = request.shard, %error, "FreezeShard failed: could not get leader controller");
     })?;
     let head_offset = leader
@@ -222,7 +207,7 @@ pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
         head_offset,
         ..FreezeShardResponse::default()
     };
-    respond(stream, response.encode_to_vec()).await
+    Ok(response.encode_to_bytes())
 }
 
 /// Serves `GetStatus`: the status of the follower of the shard, or else of
@@ -232,18 +217,27 @@ pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    controller: &ShardController<F, R>,
-    stream: &ShardEnd,
-) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+) -> Result<Bytes, Status> {
+    let request = GetStatusRequestView::decode_view(message).map_err(decode_error)?;
+    let controller = match director.get(request.shard) {
+        Some(controller) => controller,
+        // Closed, or not here
+        None => {
+            let error = match director.leader(request.shard) {
+                Err(ProtocolError::NodeIsNotLeader) => ProtocolError::NodeIsNotMember,
+                Err(error) => error,
+                Ok(_) => unreachable!("checked: the slot doesn't run the shard"),
+            };
+            return Err(error.into());
+        }
     };
-    GetStatusRequestView::decode_view(&message).map_err(decode_error)?;
     controller.settle().await;
     match controller.follower() {
         Ok(follower) => {
             let status = to_get_status_response(follower.get_status()?);
-            return respond(stream, status.encode_to_vec()).await;
+            return Ok(status.encode_to_bytes());
         }
         Err(DirectorError::ShardNotMember { .. }) => {}
         Err(error) => return Err(error.into()),
@@ -252,7 +246,7 @@ pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .leader()
         .map_err(|_| ProtocolError::NodeIsNotMember)?;
     let status = to_get_status_response(leader.get_status().await);
-    respond(stream, status.encode_to_vec()).await
+    Ok(status.encode_to_bytes())
 }
 
 #[cfg(test)]

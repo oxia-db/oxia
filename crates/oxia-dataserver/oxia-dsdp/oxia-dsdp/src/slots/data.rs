@@ -21,11 +21,12 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::messages::{Found, SlotStatus, ToCtl, ToData};
 use super::standalone;
-use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::shard_director::ShardDirector;
+use crate::controller::term::TermConfig;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::messages::{Found, SlotStatus, ToCtl, ToData};
 
 #[cfg(test)]
 #[path = "../test/slots/data.rs"]
@@ -36,6 +37,9 @@ mod tests;
 pub trait CtlPeer: Mailbox<Message: From<ToCtl>> {}
 
 impl<C: Mailbox<Message: From<ToCtl>>> CtlPeer for C {}
+
+/// A shard that no server has.
+const NO_SHARD: i64 = i64::MIN;
 
 /// The id of the instance that the server is bound to, as a data slot knows
 /// it, once it does.
@@ -132,6 +136,17 @@ where
         }
     }
 
+    /// The instance that the server is bound to, if it is: asked of the ctl slot
+    /// by the first call that needs it.
+    pub async fn fetch_instance_id(slot_ctx: &SlotContext<Self>) -> Option<&str> {
+        let state = slot_ctx.local();
+        if state.status() == SlotStatus::Pending {
+            // The answer comes with it, whatever the shard
+            Self::ask_ctl(slot_ctx, NO_SHARD, false, None).await;
+        }
+        state.instance_id()
+    }
+
     async fn ask_ctl(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
@@ -209,9 +224,15 @@ where
             ToData::Assignments(assignments) => self.assignments.update(Rc::new(*assignments)),
             ToData::Lead {
                 shards,
-                config,
+                key_sorting,
+                notifications_enabled,
                 reply,
             } => {
+                let config = TermConfig {
+                    notifications_enabled,
+                    key_sorting,
+                    features: Vec::new(),
+                };
                 let led = standalone::lead_shards(&self.director, shards, &config).await;
                 // The ctl slot may have stopped
                 let _ = reply.send(led);

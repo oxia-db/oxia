@@ -24,6 +24,8 @@ use bytes::Bytes;
 use http::HeaderMap;
 use oxia_backoff::backoff::{new_back_off, new_back_off_with_initial_interval};
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_dsapi::client::ClientPool;
+use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
@@ -33,9 +35,6 @@ use oxia_proto::replication::{
     GetStatusResponse, HandshakeRequest, HandshakeResponse, NewTermOptions, NewTermRequest,
     NewTermResponse, ServingStatus,
 };
-use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::grpc::METADATA_INSTANCE_ID;
-use oxia_rpc::grpcmetrics::RpcType;
 
 use super::cluster::Cluster;
 
@@ -76,9 +75,8 @@ impl<'c> Coordinator<'c> {
     /// The coordinator of `cluster`, outside its machines.
     #[must_use]
     pub fn new(cluster: &'c Cluster) -> Self {
-        let instance =
-            Rc::new(|| HashMap::from([(METADATA_INSTANCE_ID.to_owned(), INSTANCE.to_owned())]));
-        let pool = ClientPool::new(cluster.runtime(), None, Some(instance));
+        let instance = Rc::new(|| vec![(METADATA_INSTANCE_ID, INSTANCE.to_owned())]);
+        let pool = ClientPool::new(None, Some(instance));
         Coordinator {
             cluster,
             pool,
@@ -424,32 +422,23 @@ impl<'c> Coordinator<'c> {
                 .collect(),
             ..ShardAssignments::default()
         };
-        let connection = self
-            .pool
-            .replication_rpc(&self.cluster.internal_address(i))?;
+        let client = self.pool.connect(&self.cluster.internal_address(i))?;
         let method = "/replication.OxiaCoordination/PushShardAssignments";
-        let stream = connection
-            .new_stream(
-                method,
-                RpcType::ClientStream,
-                HeaderMap::new(),
-                Some(RPC_TIMEOUT),
-            )
+        let stream = client.open(method, HeaderMap::new(), Some(RPC_TIMEOUT));
+        let stream = stream.await?;
+        stream
+            .send_last_message(assignments.encode_to_bytes())
             .await?;
-        stream.send_msg(assignments.encode_to_bytes()).await?;
-        stream.close_send();
-        while stream.recv_msg().await?.is_some() {}
+        while stream.message().await?.is_some() {}
         Ok(())
     }
 
     async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
-        let connection = self
-            .pool
-            .replication_rpc(&self.cluster.internal_address(i))?;
+        let client = self.pool.connect(&self.cluster.internal_address(i))?;
         let method = format!("/replication.OxiaCoordination/{method}");
         let request = request.encode_to_bytes();
         let timeout = Some(RPC_TIMEOUT);
-        connection
+        client
             .invoke(&method, request, HeaderMap::new(), timeout)
             .await
     }

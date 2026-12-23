@@ -19,7 +19,7 @@
 //!   instance ([`manifest`]), and the assignments of the shards that
 //!   `PushShardAssignments` gives it, which the clients get
 //!   with `GetShardAssignments`, and the health service tells from
-//!   ([`no_shard`], [`health`]).
+//!   ([`handler`], [`health`]).
 //! - A shard: `NewTerm`, `BecomeLeader`, `AddFollower`, `RemoveObserver`,
 //!   `FreezeShard`, `DeleteShard` and `GetStatus`, which move a shard of the
 //!   data plane (`oxia-dsdp`) between terms and roles
@@ -31,7 +31,6 @@
 pub mod handler;
 pub mod health;
 pub mod manifest;
-pub mod no_shard;
 pub mod sharding;
 pub mod slots;
 

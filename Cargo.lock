@@ -1988,11 +1988,11 @@ dependencies = [
  "http",
  "oxia-config",
  "oxia-dataserver",
+ "oxia-dsapi",
  "oxia-error",
  "oxia-logging",
  "oxia-metrics",
  "oxia-proto",
- "oxia-rpc",
  "oxia-rt",
  "oxia-tls",
  "oxia-yaml",
@@ -2043,17 +2043,15 @@ dependencies = [
  "oxia-auth",
  "oxia-config",
  "oxia-db",
+ "oxia-dsapi",
  "oxia-dscp",
  "oxia-dsdp",
  "oxia-error",
- "oxia-http",
  "oxia-key",
  "oxia-logging",
  "oxia-metrics",
  "oxia-proto",
- "oxia-rpc",
  "oxia-rt",
- "oxia-stream",
  "oxia-tls",
  "oxia-wal",
  "oxia-yaml",
@@ -2097,6 +2095,34 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-dsapi"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-dst-tls",
+ "compio-tls",
+ "futures-core",
+ "grpc-compio",
+ "http",
+ "oxia-auth",
+ "oxia-config",
+ "oxia-error",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "oxia-tls",
+ "protox",
+ "rcgen",
+ "thiserror",
+ "tokio",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "oxia-dscp"
 version = "0.0.0-dev"
 dependencies = [
@@ -2108,14 +2134,13 @@ dependencies = [
  "http",
  "oxia-config",
  "oxia-db",
+ "oxia-dsapi",
  "oxia-dsdp",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
- "oxia-rpc",
  "oxia-rt",
- "oxia-stream",
  "oxia-wal",
  "roble",
  "serde",
@@ -2142,13 +2167,12 @@ dependencies = [
  "oxia-checksum",
  "oxia-config",
  "oxia-db",
+ "oxia-dsapi",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
- "oxia-rpc",
  "oxia-rt",
- "oxia-stream",
  "oxia-tls",
  "oxia-wal",
  "roble",
@@ -2206,10 +2230,10 @@ dependencies = [
  "oxia-backoff",
  "oxia-config",
  "oxia-dataserver",
+ "oxia-dsapi",
  "oxia-error",
  "oxia-metrics",
  "oxia-proto",
- "oxia-rpc",
  "oxia-rt",
  "quanta",
  "roble",
@@ -2247,9 +2271,9 @@ dependencies = [
  "http",
  "oxia-config",
  "oxia-dataserver",
+ "oxia-dsapi",
  "oxia-error",
  "oxia-proto",
- "oxia-rpc",
  "oxia-rt",
  "protox",
  "roble",
@@ -2276,13 +2300,13 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
- "oxia-http",
+ "oxia-error",
+ "oxia-proto",
  "oxia-rt",
  "oxia-tls",
  "prometheus",
  "rustix",
  "socket2",
- "thiserror",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -2304,35 +2328,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-rpc"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "compio-dst-tls",
- "compio-tls",
- "grpc-compio",
- "http",
- "libc",
- "oxia-auth",
- "oxia-error",
- "oxia-http",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rt",
- "oxia-tls",
- "rcgen",
- "rustix",
- "socket2",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "oxia-rt"
 version = "0.0.0-dev"
 dependencies = [
@@ -2344,23 +2339,6 @@ dependencies = [
  "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
-]
-
-[[package]]
-name = "oxia-stream"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "http",
- "oxia-error",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "protox",
- "thiserror",
 ]
 
 [[package]]

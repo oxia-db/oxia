@@ -13,8 +13,10 @@
 // limitations under the License.
 use std::io;
 
+use grpc_compio::transport;
+
+use oxia_dsapi::server::BindError;
 use oxia_dscp::slots::StandaloneError;
-use oxia_metrics as metric;
 use oxia_tls::TlsError;
 
 use crate::manifest::ManifestError;
@@ -34,10 +36,7 @@ pub enum StartError {
     Manifest(#[from] ManifestError),
     /// A port can't be bound.
     #[error(transparent)]
-    Bind(#[from] oxia_http::StartError),
-    /// The port of the metrics couldn't be bound.
-    #[error(transparent)]
-    Metrics(#[from] metric::StartError),
+    Bind(#[from] BindError),
     /// The shards of a standalone server don't lead, as Go's `NewStandalone`
     /// fails when a shard refuses its term or its leadership.
     #[error(transparent)]
@@ -65,4 +64,10 @@ pub enum SlotError {
     /// A slot failed.
     #[error(transparent)]
     Failed(#[from] grpc_compio::transport::Error),
+}
+
+impl From<transport::Error> for StartError {
+    fn from(error: transport::Error) -> Self {
+        SlotError::from(error).into()
+    }
 }
