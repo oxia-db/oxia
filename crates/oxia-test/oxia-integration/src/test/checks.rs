@@ -70,7 +70,7 @@ fn test_wait_caught_up_reports_a_leader_that_does_not_answer() {
             let failures = wait_caught_up(&cluster, &coordinator, CATCH_UP).await;
             assert_one_starts_with(
                 &failures.unwrap_err(),
-                &format!("leader {leader} answers rpc error: code = Unavailable "),
+                &format!("leader {leader} answers status Unavailable "),
             );
         },
     );
@@ -133,7 +133,7 @@ fn test_wait_caught_up_reports_a_follower_that_does_not_answer() {
             let failures = wait_caught_up(&cluster, &coordinator, catch_up).await;
             assert_one_starts_with(
                 &failures.unwrap_err(),
-                &format!("follower {follower} answers rpc error: code = "),
+                &format!("follower {follower} answers status "),
             );
         },
     );
@@ -150,7 +150,8 @@ fn test_wait_caught_up_reports_a_follower_that_stays_behind() {
             let leader = coordinator.elect().await.unwrap();
             let follower = (leader + 1) % cluster.len();
             net::partition(cluster.machine(leader), cluster.machine(follower));
-            assert_eq!(client.put(leader, "a", b"1").await, Ok(KvStatus::OK));
+            let put = client.put(leader, "a", b"1").await;
+            assert_eq!(put.unwrap(), KvStatus::OK);
 
             let failures = wait_caught_up(&cluster, &coordinator, CATCH_UP).await;
             let head = coordinator.status(leader).await.unwrap().head_offset;
