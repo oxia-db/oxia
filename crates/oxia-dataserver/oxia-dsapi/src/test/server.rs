@@ -16,9 +16,12 @@ use std::net::TcpListener;
 
 use bytes::Bytes;
 use grpc_compio::server::{Call, Service};
+use grpc_compio::service::CallType;
 use grpc_compio::{Code, Status};
 use http::{HeaderMap, HeaderValue};
 use oxia_auth::{AuthError, Authenticated, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
+use oxia_metrics::gather;
+use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rt::JoinHandle;
@@ -102,6 +105,72 @@ fn test_build_server_serves_calls_over_tls() {
     });
 }
 
+/// Both sides count the calls of Oxia's methods, under Go's names.
+#[test]
+fn test_calls_are_counted() {
+    const CLIENT: &str = "/io.oxia.proto.v1.OxiaClient";
+    run(|runtime| async move {
+        let server = TestServer::start(&runtime, None, None).await;
+        let client = server.client(None);
+        // The last is none of Oxia's
+        for (path, messages, code) in [
+            (format!("{CLIENT}/CloseSession"), 1, Code::Ok),
+            (format!("{CLIENT}/RangeScan"), 1, Code::Ok),
+            (format!("{CLIENT}/WriteStream"), 2, Code::Ok),
+            (format!("{CLIENT}/Write"), 1, Code::InvalidArgument),
+            ("/test/Other".to_owned(), 1, Code::Ok),
+        ] {
+            let stream = client.open(&path, HeaderMap::new(), None).await.unwrap();
+            for _ in 0..messages {
+                stream.send_message(Bytes::from("a")).await.unwrap();
+            }
+            stream.close_send();
+            let ended = loop {
+                match stream.message().await {
+                    Ok(Some(_)) => {}
+                    Ok(None) => break Code::Ok,
+                    Err(status) => break status.code(),
+                }
+            };
+            assert_eq!(ended, code, "{path}");
+        }
+
+        let replicate = "/replication.OxiaLogReplication/Replicate";
+        let stream = client.open(replicate, HeaderMap::new(), None).await;
+        let stream = stream.unwrap();
+        stream.send_message(Bytes::from("a")).await.unwrap();
+        stream.message().await.unwrap().unwrap();
+        drop(stream);
+        while count("server_handled", "Replicate", "bidi_stream", "Canceled") == 0 {
+            runtime.sleep(Duration::from_millis(1)).await;
+        }
+        server.close().await;
+    });
+    // The client doesn't count the end of a call that it drops
+    for (method, call_type, code, [requests, responses], client_handled) in [
+        ("CloseSession", "unary", "OK", [1, 1], 1),
+        ("RangeScan", "server_stream", "OK", [1, 3], 1),
+        ("WriteStream", "bidi_stream", "OK", [2, 2], 1),
+        ("Write", "unary", "InvalidArgument", [1, 0], 1),
+        ("Replicate", "bidi_stream", "Canceled", [1, 1], 0),
+    ] {
+        for (counter, code, expected) in [
+            ("server_started", "", 1),
+            ("server_msg_received", "", requests),
+            ("server_msg_sent", "", responses),
+            ("server_handled", code, 1),
+            ("client_started", "", 1),
+            ("client_msg_sent", "", requests),
+            ("client_msg_received", "", responses),
+            ("client_handled", code, client_handled),
+        ] {
+            let counted = count(counter, method, call_type, code);
+            assert_eq!(counted, expected, "{method} {counter}");
+        }
+    }
+    assert!(!gather().contains("grpc_method=\"Other\""));
+}
+
 /// The address of a bind, as Go's `net.Listen` takes it.
 #[test]
 fn test_resolve() {
@@ -153,7 +222,27 @@ fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
     Runtime::block_on_compio(test).unwrap();
 }
 
-/// Answers a call with its message.
+/// The value of a counter of the calls to `method`, 0 without one.
+fn count(counter: &str, method: &str, call_type: &str, code: &str) -> u64 {
+    let name = format!("grpc_{counter}_total{{");
+    let method = format!("grpc_method=\"{method}\"");
+    let call_type = format!("grpc_type=\"{call_type}\"");
+    let code = match code {
+        "" => String::new(),
+        code => format!("grpc_code=\"{code}\""),
+    };
+    let text = gather();
+    let line = text.lines().find(|line| {
+        line.starts_with(&name)
+            && [&method, &call_type, &code]
+                .iter()
+                .all(|label| line.contains(*label))
+    });
+    line.map_or(0, |line| line.rsplit_once(' ').unwrap().1.parse().unwrap())
+}
+
+/// Answers each message of a call with itself, three times for `RangeScan`,
+/// and refuses those of `Write`.
 struct Echo;
 
 impl Service for Echo {
@@ -161,10 +250,23 @@ impl Service for Echo {
         call.requests
             .set_max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
         let echoed = async {
-            let message = call.requests.single().await?;
-            call.responses.send_message(message).await
+            while let Some(message) = call.requests.message().await? {
+                let answers = match call.path().rsplit('/').next() {
+                    Some("Write") => return Err(Status::invalid_argument("refused")),
+                    Some("RangeScan") => 3,
+                    _ => 1,
+                };
+                for _ in 0..answers {
+                    call.responses.send_message(message.clone()).await?;
+                }
+            }
+            Ok(())
         };
         echoed.await.err().unwrap_or_else(|| Status::ok(""))
+    }
+
+    fn call_type(&self, method: &str) -> Option<CallType> {
+        find_call_type(method)
     }
 }
 

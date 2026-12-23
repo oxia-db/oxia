@@ -18,7 +18,6 @@ use buffa::Message as _;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
-use oxia_metrics::grpc::RpcType;
 
 use super::grpc_provider::{GrpcProvider, READ, WRITE, status_text};
 use crate::maelstrom::messages::{
@@ -129,7 +128,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
 
     async fn read_call(&self, request: &ReadRequest) -> Result<PbReadResponse, Status> {
         let client = self.pool.connect(&self.public)?;
-        let stream = client.open(READ, RpcType::ServerStream, HeaderMap::new(), None);
+        let stream = client.open(READ, HeaderMap::new(), None);
         let stream = stream.await?;
         stream.send_last_message(request.encode_to_bytes()).await?;
         let response = stream.message().await?;
