@@ -75,10 +75,10 @@ fn test_fake_replicate_client_recv_returns_the_manual_replies_in_order() {
             .unwrap();
         stream.send(&append(2)).await.unwrap();
         rpc.reply(FOLLOWER, Ok(None));
-        rpc.reply(FOLLOWER, Err(Status::new(Code::Canceled, "gone")));
+        rpc.reply(FOLLOWER, Err(Status::new(Code::Cancelled, "gone")));
         assert_eq!(stream.recv().await.unwrap().unwrap().offset, 1);
-        assert_eq!(stream.recv().await, Ok(None));
-        assert_eq!(stream.recv().await.unwrap_err().code(), Code::Canceled);
+        assert_eq!(stream.recv().await.unwrap(), None);
+        assert_eq!(stream.recv().await.unwrap_err().code(), Code::Cancelled);
         assert_eq!(rpc.entries(FOLLOWER)[0].offset, 2);
     });
 }

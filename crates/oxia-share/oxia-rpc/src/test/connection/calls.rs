@@ -24,8 +24,8 @@ use oxia_proto::io::oxia::proto::v1::GetRequest;
 use super::fixtures::*;
 use crate::connection::{Connection, GenericClientStream};
 use crate::metadata::MetadataValueSupplier;
+use oxia_error::Code;
 use oxia_error::ProtocolError;
-use oxia_error::{Code, Status};
 use oxia_metrics::grpc::RpcType;
 use oxia_tls::ClientTlsConfig;
 
@@ -37,7 +37,7 @@ fn test_connection_invoke_returns_the_response() {
         let response = connection
             .invoke(UNARY, message.clone(), HeaderMap::new(), None)
             .await;
-        assert_eq!(response, Ok(message));
+        assert_eq!(response.unwrap(), message);
         server.close().await;
     });
 }
@@ -54,7 +54,8 @@ fn test_connection_invoke_returns_the_status_of_the_server() {
             Some(ProtocolError::InvalidTerm)
         );
         let status = invoke(&connection, "/test.Fake/Percent").await.unwrap_err();
-        assert_eq!(status, Status::new(Code::Aborted, "100% \u{2713}"));
+        assert_eq!(status.code(), Code::Aborted);
+        assert_eq!(status.message(), "100% \u{2713}");
         let status = invoke(&connection, "/test.Fake/Unknown").await.unwrap_err();
         assert_eq!(status.code(), Code::Unimplemented);
         server.close().await;
@@ -164,9 +165,9 @@ fn test_connection_new_stream_streams_both_ways_with_backpressure() {
             })
         };
         for i in 0..COUNT {
-            assert_eq!(stream.recv_msg().await, Ok(Some(message(i))), "{i}");
+            assert_eq!(stream.recv_msg().await.unwrap(), Some(message(i)), "{i}");
         }
-        assert_eq!(stream.recv_msg().await, Ok(None));
+        assert_eq!(stream.recv_msg().await.unwrap(), None);
         sending.await;
         server.close().await;
     });
@@ -229,13 +230,13 @@ fn test_connection_new_stream_takes_a_burst_of_small_messages() {
         }
         stream.close_send();
         let counted = Bytes::from(MESSAGES.to_string());
-        assert_eq!(stream.recv_msg().await, Ok(Some(counted)));
-        assert_eq!(stream.recv_msg().await, Ok(None));
+        assert_eq!(stream.recv_msg().await.unwrap(), Some(counted));
+        assert_eq!(stream.recv_msg().await.unwrap(), None);
         let message = Bytes::from_static(b"after");
         let answered = connection
             .invoke(UNARY, message.clone(), HeaderMap::new(), None)
             .await;
-        assert_eq!(answered, Ok(message));
+        assert_eq!(answered.unwrap(), message);
         server.close().await;
     });
 }
@@ -253,7 +254,7 @@ fn test_connection_invoke_sends_metadata_as_large_as_grpc_go_takes() {
         let response = connection
             .invoke(UNARY, message.clone(), metadata, None)
             .await;
-        assert_eq!(response, Ok(message));
+        assert_eq!(response.unwrap(), message);
         server.close().await;
     });
 }
@@ -371,8 +372,14 @@ fn test_generic_client_stream_recv_fails_on_a_message_that_doesnt_decode() {
             status.message().starts_with("grpc: failed to unmarshal"),
             "{status}"
         );
-        assert_eq!(stream.recv().await, Err(status.clone()));
-        assert_eq!(stream.send(&request).await, Err(status));
+        assert_eq!(
+            format!("{:?}", stream.recv().await.unwrap_err()),
+            format!("{status:?}")
+        );
+        assert_eq!(
+            format!("{:?}", stream.send(&request).await.unwrap_err()),
+            format!("{status:?}")
+        );
         stream.close_send();
         assert!(format!("{stream:?}").starts_with("ClientStream"));
         server.close().await;
@@ -395,7 +402,7 @@ fn test_generic_client_stream_recv_takes_the_messages() {
         stream.send(&request).await.unwrap();
         assert_eq!(stream.recv().await.unwrap().unwrap().key, b"k");
         stream.close_send();
-        assert_eq!(stream.recv().await, Ok(None));
+        assert_eq!(stream.recv().await.unwrap(), None);
         server.close().await;
     });
 }

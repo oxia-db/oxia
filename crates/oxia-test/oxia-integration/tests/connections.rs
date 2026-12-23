@@ -180,8 +180,8 @@ fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
             assert!(call(&at_the_limit, UNARY, b"before").await.is_ok());
             runtime.sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
             assert_eq!(
-                call(&at_the_limit, UNARY, b"after").await,
-                Ok(vec![Bytes::from("after")])
+                call(&at_the_limit, UNARY, b"after").await.unwrap(),
+                vec![Bytes::from("after")]
             );
 
             // More often: the server ends the connection after a few strikes,
@@ -289,13 +289,11 @@ async fn until_answered(runtime: &Runtime, connection: &Connection) {
 /// its response, or its status.
 async fn call(channel: &Channel, method: &str, message: &[u8]) -> Result<Vec<Bytes>, Status> {
     let request = grpc_compio::Request::new(());
-    let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await;
-    let stream = stream.map_err(Status::from_compio)?;
-    let sent = stream.send_message(Bytes::copy_from_slice(message)).await;
-    sent.map_err(Status::from_compio)?;
+    let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await?;
+    stream.send_message(Bytes::copy_from_slice(message)).await?;
     stream.close_send();
     let mut messages = Vec::new();
-    while let Some(message) = stream.message().await.map_err(Status::from_compio)? {
+    while let Some(message) = stream.message().await? {
         messages.push(message);
     }
     Ok(messages)

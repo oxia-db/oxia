@@ -329,7 +329,7 @@ TestUnary = { ported = "oxia_rpc::connection::tests::metrics::test_unary" }
 TestServerStream = { ported = "oxia_rpc::connection::tests::metrics::test_server_stream" }
 TestBidiStream = { ported = "oxia_rpc::connection::tests::metrics::test_bidi_stream" }
 TestRegisterPreInitializesSeries = { ported = "oxia_metrics::grpc::tests::test_register_pre_initializes_series" }
-TestMethodMetricsHandledWithUnknownCode = { not_applicable = "grpc-go keeps a code past Unauthenticated, which Go counts under its number. The Rust transport's Code has gRPC's codes alone, and code_of reads an unknown number as Unknown." }
+TestMethodMetricsHandledWithUnknownCode = { not_applicable = "grpc-go keeps a code past Unauthenticated, which Go counts under its number. The Rust transport's Code has gRPC's codes alone, and Code::from_i32 reads an unknown number as Unknown." }
 TestSplitMethodNameWithoutService = { ported = "oxia_metrics::grpc::tests::test_split_method_name_without_service" }
 
 ["common/security"]

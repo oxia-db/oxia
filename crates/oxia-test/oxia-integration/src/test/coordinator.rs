@@ -38,7 +38,7 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
             let client = Client::new(&cluster);
             let leader = coordinator.elect().await.unwrap();
             assert!(coordinator.leader_serves().await);
-            assert_eq!(client.put(leader, "a", b"1").await, Ok(KvStatus::OK));
+            assert_eq!(client.put(leader, "a", b"1").await.unwrap(), KvStatus::OK);
             assert_eq!(client.get(leader, "a").await.unwrap(), Some(b"1".to_vec()));
 
             cluster.crash(leader);
@@ -52,7 +52,7 @@ fn test_coordinator_elects_a_leader_that_keeps_the_writes_across_a_crash() {
             while coordinator.add_follower(leader).await.is_err() {
                 cluster.runtime().sleep(Duration::from_millis(100)).await;
             }
-            assert_eq!(client.put(next, "b", b"2").await, Ok(KvStatus::OK));
+            assert_eq!(client.put(next, "b", b"2").await.unwrap(), KvStatus::OK);
             while coordinator.status(leader).await.unwrap().status != ServingStatus::FOLLOWER {
                 cluster.runtime().sleep(Duration::from_millis(100)).await;
             }
@@ -81,7 +81,7 @@ fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
             let client = Client::new(&cluster);
             let leader = coordinator.elect().await.unwrap();
             for key in ["a", "b", "c"] {
-                assert_eq!(client.put(leader, key, b"v").await, Ok(KvStatus::OK));
+                assert_eq!(client.put(leader, key, b"v").await.unwrap(), KvStatus::OK);
             }
             let follower = (leader + 1) % cluster.len();
             while coordinator.status(follower).await.unwrap().head_offset < 2 {
@@ -98,7 +98,7 @@ fn test_coordinator_add_follower_rejoins_a_crashed_follower_with_its_log() {
                 .runtime()
                 .timeout(Duration::from_secs(60), put)
                 .await;
-            assert_eq!(put, Ok(Ok(KvStatus::OK)));
+            assert_eq!(put.unwrap().unwrap(), KvStatus::OK);
             let status = coordinator.status(follower).await.unwrap();
             assert_eq!(status.status, ServingStatus::FOLLOWER);
             assert_eq!(status.head_offset, 3);
@@ -179,7 +179,7 @@ fn test_coordinator_add_follower_with_retries_waits_for_the_follower_in_its_term
                 cluster.start(follower).await.unwrap();
             };
             let (added, ()) = both(coordinator.add_follower_with_retries(follower), restart).await;
-            assert_eq!(added, Ok(()));
+            added.unwrap();
 
             let other = (leader + 2) % cluster.len();
             cluster.crash(other);

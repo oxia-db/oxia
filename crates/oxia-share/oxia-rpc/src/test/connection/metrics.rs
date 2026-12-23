@@ -25,7 +25,7 @@ use super::fixtures::{run, until};
 use crate::connection::Connection;
 use crate::grpc_server::{Call, GrpcServer, Service};
 use oxia_auth::{AuthError, Authenticated, AuthenticationProvider};
-use oxia_error::{Code, Status};
+use oxia_error::{Code, Status, code_name};
 use oxia_metrics::gather;
 use oxia_metrics::grpc::RpcType;
 
@@ -195,7 +195,7 @@ fn test_stream_that_expires() {
         // reset, whichever comes first
         let server_ended = || {
             handled("server", "ExpiredCall", Code::DeadlineExceeded)
-                || handled("server", "ExpiredCall", Code::Canceled)
+                || handled("server", "ExpiredCall", Code::Cancelled)
         };
         for _ in 0..500 {
             if server_ended() {
@@ -222,11 +222,11 @@ fn test_stream_that_the_client_cancels() {
         stream.recv_msg().await.unwrap().unwrap();
         drop(stream);
         until(&runtime, || {
-            handled("server", "CanceledCall", Code::Canceled)
+            handled("server", "CanceledCall", Code::Cancelled)
         })
         .await;
 
-        let expected = Expected::new(1, 1, 1, Code::Canceled);
+        let expected = Expected::new(1, 1, 1, Code::Cancelled);
         assert_metrics("server", RpcType::BidiStream, "CanceledCall", expected);
     });
 }
@@ -258,7 +258,7 @@ fn assert_metrics(side: &str, rpc_type: RpcType, method: &str, expected: Expecte
             format!("grpc_service=\"{TEST_SERVICE}\""),
             format!("grpc_type=\"{}\"", type_label(rpc_type)),
         ];
-        let code = code.map(|code| format!("grpc_code=\"{code}\""));
+        let code = code.map(|code| format!("grpc_code=\"{}\"", code_name(code)));
         let name = format!("grpc_{side}_{name}_total{{");
         text.lines()
             .filter(|line| line.starts_with(&name))
@@ -292,7 +292,7 @@ fn type_label(rpc_type: RpcType) -> &'static str {
 fn handled(side: &str, method: &str, code: Code) -> bool {
     let name = format!("grpc_{side}_handled_total{{");
     let method = format!("grpc_method=\"{method}\"");
-    let code = format!("grpc_code=\"{code}\"");
+    let code = format!("grpc_code=\"{}\"", code_name(code));
     gather().lines().any(|line| {
         line.starts_with(&name)
             && line.contains(&method)

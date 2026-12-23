@@ -72,7 +72,7 @@ fn test_streams_take_drops_what_comes_late() {
     assert_eq!(cores.deliver(), [3, 4]);
     let end = cores.opened.borrow_mut().pop().unwrap();
     assert_eq!(poll_now(caller.credit()), Poll::Pending);
-    assert_eq!(poll_now(caller.next()), Poll::Pending);
+    assert!(poll_now(caller.next()).is_pending());
     assert_eq!(poll_now(end.next()), Poll::Pending);
     let all = taking(RESPONSE_CREDIT);
     assert_eq!(poll_now(end.send(all)), Poll::Ready(Ok(())));
@@ -94,9 +94,15 @@ fn test_streams_letters_of_a_unary_call() {
     assert_eq!(cores.deliver(), [2, 0]);
     let next = poll_now(caller.next());
     caller.grant(credit_of(&response));
-    assert_eq!(next, Poll::Ready(ToCaller::Message(response)));
+    assert_eq!(
+        format!("{next:?}"),
+        format!("{:?}", Poll::Ready(ToCaller::Message(response)))
+    );
     let next = poll_now(caller.next());
-    assert_eq!(next, Poll::Ready(ToCaller::Close(status)));
+    assert_eq!(
+        format!("{next:?}"),
+        format!("{:?}", Poll::Ready(ToCaller::Close(status)))
+    );
     drop(caller);
     assert_eq!(cores.deliver(), [0, 0]);
 }
@@ -113,14 +119,17 @@ fn test_streams_take_sends_back_a_call_for_a_shard_not_run() {
         let (count, waker) = counting_waker();
         {
             let mut next = pin!(caller.next());
-            assert_eq!(poll(next.as_mut(), &waker), Poll::Pending);
+            assert!(poll(next.as_mut(), &waker).is_pending());
             assert_eq!(cores.deliver(), [0, 1]);
             assert_eq!(cores.deliver(), [1, 0]);
             assert!(cores.opened.borrow().is_empty());
             assert_eq!(count.load(Ordering::Relaxed), 1);
             let call = Box::new((head(path), request));
             let next = poll(next.as_mut(), &waker);
-            assert_eq!(next, Poll::Ready(ToCaller::NotHere(call)));
+            assert_eq!(
+                format!("{next:?}"),
+                format!("{:?}", Poll::Ready(ToCaller::NotHere(call)))
+            );
         }
         drop(caller);
         assert_eq!(cores.deliver(), [0, 0]);
@@ -254,10 +263,8 @@ fn test_streams_allocations() {
             );
             assert_eq!(poll_now(end.send(response.clone())), Poll::Ready(Ok(())));
             cores.deliver();
-            assert_eq!(
-                poll_now(caller.next()),
-                Poll::Ready(ToCaller::Message(response.clone()))
-            );
+            let next = poll_now(caller.next());
+            assert!(matches!(next, Poll::Ready(ToCaller::Message(got)) if got == response));
             caller.grant(credit_of(&response));
         };
         // Past a grant of the credit of the responses
@@ -420,9 +427,15 @@ async fn echoed(streams: Rc<Streams>, core: CoreId) {
     for _ in 0..10 {
         caller.credit().await;
         caller.send(message("m"));
-        assert_eq!(caller.next().await, ToCaller::Message(message("m")));
+        assert_eq!(
+            format!("{:?}", caller.next().await),
+            format!("{:?}", ToCaller::Message(message("m")))
+        );
     }
     caller.half_close();
     let ok = Status::new(Code::Ok, "");
-    assert_eq!(caller.next().await, ToCaller::Close(ok));
+    assert_eq!(
+        format!("{:?}", caller.next().await),
+        format!("{:?}", ToCaller::Close(ok))
+    );
 }

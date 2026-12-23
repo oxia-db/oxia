@@ -199,7 +199,10 @@ fn test_status_with_an_empty_leader_hint() {
     };
     let status = ProtocolError::NodeIsNotLeader
         .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
-    assert_eq!(status, Status::from(ProtocolError::NodeIsNotLeader));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", Status::from(ProtocolError::NodeIsNotLeader))
+    );
 }
 
 #[test]
@@ -277,7 +280,10 @@ fn test_with_unknown_reason_of_an_error_of_oxia() {
 #[test]
 fn test_with_unknown_reason_leaves_an_ok_status() {
     let ok = Status::new(Code::Ok, "ok");
-    assert_eq!(with_unknown_reason(ok.clone()), ok);
+    assert_eq!(
+        format!("{:?}", with_unknown_reason(ok.clone())),
+        format!("{ok:?}")
+    );
 }
 
 #[test]
@@ -292,8 +298,11 @@ fn test_from_status_skips_foreign_error_info() {
         value: info.encode_to_bytes(),
         ..Default::default()
     };
-    let status =
-        Status::new(Code::Aborted, ProtocolError::NodeIsNotLeader.to_string()).with_detail(detail);
+    let status = write_details(
+        Code::Aborted,
+        &ProtocolError::NodeIsNotLeader.to_string(),
+        vec![detail],
+    );
     assert_eq!(ProtocolError::from_status(&status), None);
 }
 
@@ -309,16 +318,54 @@ fn test_from_status_as_go_reads_it() {
             (Code::Aborted as i32, "x"),
             "{name}"
         );
-        let status = go
-            .details
-            .into_iter()
-            .fold(Status::new(Code::Aborted, "x"), Status::with_detail);
+        let status = write_details(Code::Aborted, "x", go.details);
         assert_eq!(ProtocolError::from_status(&status), error, "{name}");
     }
     assert_eq!(
         ProtocolError::from_status(&Status::new(Code::Unknown, "other")),
         None
     );
+}
+
+/// Details that aren't the `google.rpc.Status` of the status's code are left
+/// out, as grpc-go leaves them out.
+#[test]
+fn test_from_status_skips_the_details_of_another_code() {
+    let of_another_code = Status::from(ProtocolError::ShardNotFound);
+    for details in [of_another_code.details(), b"\xff"] {
+        let details = details.to_vec().into();
+        let status = Status::with_details(Code::Aborted, "x", details);
+        assert_eq!(ProtocolError::from_status(&status), None);
+    }
+}
+
+/// Every code, with its number and its name, as grpc-go 1.85's `codes.Code`
+/// printed them.
+#[test]
+fn test_code_name() {
+    let go_codes = [
+        (Code::Ok, 0, "OK"),
+        (Code::Cancelled, 1, "Canceled"),
+        (Code::Unknown, 2, "Unknown"),
+        (Code::InvalidArgument, 3, "InvalidArgument"),
+        (Code::DeadlineExceeded, 4, "DeadlineExceeded"),
+        (Code::NotFound, 5, "NotFound"),
+        (Code::AlreadyExists, 6, "AlreadyExists"),
+        (Code::PermissionDenied, 7, "PermissionDenied"),
+        (Code::ResourceExhausted, 8, "ResourceExhausted"),
+        (Code::FailedPrecondition, 9, "FailedPrecondition"),
+        (Code::Aborted, 10, "Aborted"),
+        (Code::OutOfRange, 11, "OutOfRange"),
+        (Code::Unimplemented, 12, "Unimplemented"),
+        (Code::Internal, 13, "Internal"),
+        (Code::Unavailable, 14, "Unavailable"),
+        (Code::DataLoss, 15, "DataLoss"),
+        (Code::Unauthenticated, 16, "Unauthenticated"),
+    ];
+    for (code, number, name) in go_codes {
+        assert_eq!(code as i32, number, "{name}");
+        assert_eq!(code_name(code), name);
+    }
 }
 
 /// The `google.rpc.Status` that `details`, a value of
@@ -349,6 +396,6 @@ fn decode_details(details: &str) -> (i32, String, Vec<(String, ErrorInfo)>) {
 /// the `google.rpc.Status` that grpc-compio sends, in base64 without padding,
 /// as grpc-go writes it. None when the status has no details.
 fn encode_details(status: &Status) -> Option<String> {
-    let details = status.clone().into_compio().details().to_vec();
+    let details = status.details();
     (!details.is_empty()).then(|| STANDARD_NO_PAD.encode(details))
 }

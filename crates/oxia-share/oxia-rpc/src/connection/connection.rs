@@ -283,8 +283,7 @@ impl Connection {
             request.set_timeout(timeout);
         }
         let cancel = request.cancellation_handle();
-        let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await;
-        let stream = stream.map_err(Status::from_compio)?;
+        let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await?;
         Ok(ClientStream::new(stream, cancel, metrics))
     }
 
@@ -409,5 +408,5 @@ async fn health_check_loop(runtime: Runtime, connection: Weak<Connection>, inter
 /// The status of a call on a connection that is closed, as grpc-go's
 /// `ErrClientConnClosing`.
 fn client_conn_closing() -> Status {
-    Status::new(Code::Canceled, "grpc: the client connection is closing")
+    Status::new(Code::Cancelled, "grpc: the client connection is closing")
 }

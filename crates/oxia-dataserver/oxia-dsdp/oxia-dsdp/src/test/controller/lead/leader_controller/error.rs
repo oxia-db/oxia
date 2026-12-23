@@ -62,5 +62,17 @@ fn test_leader_error_status() {
     let status = GrpcStatus::from(LeaderError::AllFollowersAttached);
     assert_eq!(status.code(), Code::Unknown);
     let status = GrpcStatus::from(LeaderError::Cancelled);
-    assert_eq!(status.code(), Code::Canceled);
+    assert_eq!(status.code(), Code::Cancelled);
+}
+
+/// The status of a follower goes on as it is, but for the metadata of its
+/// trailers, which grpc-go doesn't pass on.
+#[test]
+fn test_leader_error_status_of_a_follower() {
+    let expected = GrpcStatus::from(ProtocolError::InvalidTerm);
+    let mut status = expected.clone();
+    let value = "v".parse().unwrap();
+    status.metadata_mut().insert("x-test", value);
+    let status = GrpcStatus::from(LeaderError::Rpc(status));
+    assert_eq!(format!("{status:?}"), format!("{expected:?}"));
 }

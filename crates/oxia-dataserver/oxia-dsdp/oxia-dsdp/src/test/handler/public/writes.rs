@@ -34,13 +34,13 @@ fn test_write_request_validate_keys() {
         ..DeleteRequest::default()
     };
 
-    assert_eq!(validate_keys(&WriteRequest::default()), Ok(()));
+    validate_keys(&WriteRequest::default()).unwrap();
     let valid = WriteRequest {
         puts: vec![put("a/b", "v"), put("键", "v")],
         deletes: vec![delete(b"a")],
         ..range(b"a", b"b")
     };
-    assert_eq!(validate_keys(&valid), Ok(()));
+    validate_keys(&valid).unwrap();
 
     let invalid_requests = [
         puts(vec![put(&invalid, "v")]),
