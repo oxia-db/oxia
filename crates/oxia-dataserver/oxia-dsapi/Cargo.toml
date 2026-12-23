@@ -31,12 +31,12 @@ http.workspace = true
 oxia-auth.workspace = true
 oxia-config.workspace = true
 oxia-error.workspace = true
-oxia-http.workspace = true
 oxia-key.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
+socket2.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
@@ -57,7 +57,6 @@ oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-tls = { workspace = true, features = ["test-util"] }
 protox.workspace = true
-socket2.workspace = true
 
 [lints]
 workspace = true

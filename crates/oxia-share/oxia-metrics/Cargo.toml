@@ -31,7 +31,6 @@ opentelemetry.workspace = true
 opentelemetry-prometheus.workspace = true
 opentelemetry_sdk.workspace = true
 oxia-error.workspace = true
-oxia-http.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 prometheus.workspace = true

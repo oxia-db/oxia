@@ -13,9 +13,7 @@
 // limitations under the License.
 
 use std::io::{Read, Write};
-#[cfg(target_os = "linux")]
-use std::net::SocketAddr;
-use std::net::TcpStream;
+use std::net::{IpAddr, Ipv4Addr, TcpStream};
 use std::time::Duration;
 
 use compio_tls::rustls::pki_types::ServerName;
@@ -27,6 +25,9 @@ use super::*;
 use crate::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
+
+/// The loopback, on a port that the system picks.
+const LOCALHOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 /// The metrics of Go's exporter, as Go 0.18's data server serves them, for the
 /// same metrics recorded the same way: testdata/metric/metrics/go-metrics.txt,
@@ -239,7 +240,7 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
 
 #[test]
 fn test_prometheus_metrics() {
-    let metrics = PrometheusMetrics::start("localhost:0", None).unwrap();
+    let metrics = PrometheusMetrics::start(LOCALHOST, None).unwrap();
     let port = metrics.port();
 
     let response = get(port, "/metrics");
@@ -267,7 +268,7 @@ fn test_start_serves_metrics_over_tls() {
     let dir = TempDir::new("metrics-tls");
     let authority = Authority::new("ca");
     let tls = server_tls(&dir, &authority);
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    let metrics = PrometheusMetrics::start(LOCALHOST, tls).unwrap();
 
     let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"h2", b"http/1.1"]);
     let response = exchange(&mut stream, "/metrics");
@@ -279,11 +280,11 @@ fn test_start_serves_metrics_over_tls() {
 #[test]
 fn test_start_returns_listen_error() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = taken.local_addr().unwrap().to_string();
+    let address = taken.local_addr().unwrap();
 
-    let error = PrometheusMetrics::start(&address, None).unwrap_err();
+    let error = PrometheusMetrics::start(address, None).unwrap_err();
 
-    assert_eq!(error.bind_address, address);
+    assert_eq!(error.address, address);
     assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
     assert!(
         error.to_string().starts_with(&format!(
@@ -299,12 +300,11 @@ fn test_start_returns_listen_error() {
 fn test_start_fails_on_a_shared_port() {
     let taken = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
     taken.set_reuse_port(true).unwrap();
-    let any = std::net::SocketAddr::from(([127, 0, 0, 1], 0));
-    taken.bind(&any.into()).unwrap();
+    taken.bind(&LOCALHOST.into()).unwrap();
     taken.listen(1).unwrap();
-    let address = taken.local_addr().unwrap().as_socket().unwrap().to_string();
+    let address = taken.local_addr().unwrap().as_socket().unwrap();
 
-    let error = PrometheusMetrics::start(&address, None).unwrap_err();
+    let error = PrometheusMetrics::start(address, None).unwrap_err();
 
     assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
 }
@@ -313,7 +313,7 @@ fn test_start_fails_on_a_shared_port() {
 /// is left out of the path.
 #[test]
 fn test_start_answers_any_method() {
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let metrics = PrometheusMetrics::start(LOCALHOST, None).unwrap();
     let send = |request: &str| {
         let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
         send(&mut stream, request)
@@ -345,8 +345,8 @@ fn test_start_answers_any_method() {
 fn test_close_does_not_wait_for_connections() {
     let dir = TempDir::new("metrics-close");
     let authority = Authority::new("ca");
-    let plain = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
-    let tls = PrometheusMetrics::start("127.0.0.1:0", server_tls(&dir, &authority)).unwrap();
+    let plain = PrometheusMetrics::start(LOCALHOST, None).unwrap();
+    let tls = PrometheusMetrics::start(LOCALHOST, server_tls(&dir, &authority)).unwrap();
     let (port, tls_port) = (plain.port(), tls.port());
     let mut idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut idle_tls = TcpStream::connect(("127.0.0.1", tls_port)).unwrap();
@@ -377,7 +377,7 @@ fn test_close_does_not_wait_for_connections() {
 /// and the port serves the next ones.
 #[test]
 fn test_start_closes_connections_in_error() {
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let metrics = PrometheusMetrics::start(LOCALHOST, None).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     let response = send(&mut stream, "garbage\r\n\r\n");
     assert!(
@@ -390,7 +390,7 @@ fn test_start_closes_connections_in_error() {
     let dir = TempDir::new("metrics-tls-errors");
     let authority = Authority::new("ca");
     let tls = server_tls(&dir, &authority);
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    let metrics = PrometheusMetrics::start(LOCALHOST, tls).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     stream.write_all(b"GET /metrics HTTP/1.1\r\n\r\n").unwrap();
     // An alert of TLS, at most
@@ -426,7 +426,7 @@ fn test_start_and_accept_when_the_files_run_out() {
         maximum: limit.maximum,
     };
     setrlimit(Resource::Nofile, lowered).unwrap();
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let metrics = PrometheusMetrics::start(LOCALHOST, None).unwrap();
     let client = || Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
     let (stream, waiting) = (client(), client());
     let mut files = Vec::new();
@@ -434,13 +434,13 @@ fn test_start_and_accept_when_the_files_run_out() {
         files.push(file);
     }
 
-    let error = PrometheusMetrics::start("127.0.0.1:0", None).unwrap_err();
+    let error = PrometheusMetrics::start(LOCALHOST, None).unwrap_err();
     assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
 
     // Until there are enough: those that bind the port may be too few to serve
     let stopped = loop {
         files.pop().expect("checked: it started with more files");
-        if let Ok(stopped) = PrometheusMetrics::start("127.0.0.1:0", None) {
+        if let Ok(stopped) = PrometheusMetrics::start(LOCALHOST, None) {
             break stopped;
         }
     };

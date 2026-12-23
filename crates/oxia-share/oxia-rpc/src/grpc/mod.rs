@@ -18,7 +18,9 @@
 //! statuses are Oxia's own, since clients act on the codes (D46).
 
 mod headers;
+mod keepalive;
 mod message;
 
 pub use self::headers::MAX_HEADER_LIST_SIZE;
+pub use self::keepalive::{TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES};
 pub use self::message::MAX_GRPC_FRAME_SIZE;
