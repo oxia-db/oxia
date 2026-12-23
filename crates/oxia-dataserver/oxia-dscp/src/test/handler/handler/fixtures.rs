@@ -275,7 +275,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
     oxia_db::tests::logged_test(|runtime| async move {
-        let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+        let rpc = ReplicationRpcProvider::new(None, String::new);
         test(Env::new(runtime, rpc)).await;
     });
 }

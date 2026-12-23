@@ -264,6 +264,10 @@ pub(crate) struct FakeDataServer {
 impl FakeDataServer {
     async fn serve(&self, call: &mut Call) -> Result<(), Status> {
         let method = call.method().to_owned();
+        if method == "/grpc.health.v1.Health/Watch" {
+            // The channel then takes the server as healthy
+            return Err(Status::new(Code::Unimplemented, ""));
+        }
         self.calls
             .borrow_mut()
             .push((method.clone(), call.metadata().clone()));

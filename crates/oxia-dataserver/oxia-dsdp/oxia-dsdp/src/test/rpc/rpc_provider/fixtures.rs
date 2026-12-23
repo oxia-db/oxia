@@ -19,6 +19,7 @@ use std::pin::pin;
 use std::rc::Rc;
 
 use buffa::Message;
+use bytes::Bytes;
 use oxia_dsapi::headers::{
     METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
 };
@@ -42,7 +43,8 @@ pub(super) const INVALID_TARGET: &str = "%zz://invalid";
 /// A follower's replication service, which records what it sees.
 #[derive(Default)]
 pub(super) struct FakeReplicationServer {
-    /// Whether `Truncate` fails with `ErrInvalidTerm`.
+    /// Whether `Truncate` fails with `ErrInvalidTerm`, and `Replicate` with an
+    /// ack that doesn't decode.
     pub(super) fail: Cell<bool>,
     events: RefCell<Vec<String>>,
 }
@@ -96,6 +98,10 @@ impl FakeReplicationServer {
                     let Some(message) = call.requests.next().await? else {
                         return Ok(());
                     };
+                    if self.fail.get() {
+                        let undecodable = Bytes::from_static(b"\xff");
+                        return call.responses.send(undecodable).await;
+                    }
                     let append = Append::decode_from_slice(&message).unwrap();
                     let ack = Ack {
                         offset: append.commit_offset,

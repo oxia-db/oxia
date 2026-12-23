@@ -22,7 +22,7 @@ use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::client::ClientPool;
 
 use super::*;
 
@@ -38,10 +38,8 @@ fn test_cluster_starts_its_servers_on_the_network() {
                 cluster.start(i).await.unwrap();
             }
             for i in 0..cluster.len() {
-                health(&cluster, &cluster.internal_address(i))
-                    .await
-                    .unwrap();
-                health(&cluster, &cluster.public_address(i)).await.unwrap();
+                health(&cluster.internal_address(i)).await.unwrap();
+                health(&cluster.public_address(i)).await.unwrap();
             }
             let ip = cluster.machine(2).ip();
             assert_eq!(cluster.internal_address(2), format!("{ip}:6649"));
@@ -63,15 +61,13 @@ fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
             cluster.start(0).await.unwrap();
             cluster.crash(0);
             assert!(!cluster.is_running(0));
-            let status = health(&cluster, &cluster.internal_address(0)).await;
+            let status = health(&cluster.internal_address(0)).await;
             assert_eq!(status.unwrap_err().code(), Code::Unavailable);
             let manifest = PathBuf::from("/oxia/db/MANIFEST");
             assert!(cluster.disk(0).snapshot().read(&manifest).is_some());
 
             cluster.start(0).await.unwrap();
-            health(&cluster, &cluster.internal_address(0))
-                .await
-                .unwrap();
+            health(&cluster.internal_address(0)).await.unwrap();
             cluster.close(0).await;
             assert!(!cluster.is_running(0));
             cluster.close(0).await;
@@ -120,11 +116,11 @@ fn test_cluster_start_refuses_a_server_that_runs() {
     });
 }
 
-async fn health(cluster: &Cluster, address: &str) -> Result<(), Status> {
-    let pool = ClientPool::new(cluster.runtime(), None, None);
-    let connection = pool.health_rpc(address)?;
+async fn health(address: &str) -> Result<(), Status> {
+    let pool = ClientPool::new(None, None);
+    let client = pool.connect(address)?;
     let timeout = Some(Duration::from_secs(30));
-    let response = connection
+    let response = client
         .invoke(HEALTH_CHECK, Bytes::new(), HeaderMap::new(), timeout)
         .await?;
     pool.close();

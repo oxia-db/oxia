@@ -39,7 +39,7 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
-use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::client::{Client as RpcClient, ClientPool, build_endpoint};
 
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;

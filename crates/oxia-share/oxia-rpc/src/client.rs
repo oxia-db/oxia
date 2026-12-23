@@ -43,7 +43,7 @@ use crate::proxy;
 
 #[cfg(test)]
 #[path = "test/client.rs"]
-mod tests;
+pub(crate) mod tests;
 
 /// The prefix of a target that is dialed with TLS: Go's `AddressSchemaTLS`.
 const ADDRESS_SCHEMA_TLS: &str = "tls://";
