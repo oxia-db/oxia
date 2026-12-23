@@ -102,6 +102,8 @@ fn test_server_stops_on_sigterm() {
     std::net::TcpStream::connect(("127.0.0.1", server.public_port())).unwrap();
     let logs = server.stop("TERM");
     assert!(logs.contains("Shutting down the data server"), "{logs}");
+    // One for each port
+    assert_eq!(logs.matches("Started Grpc server").count(), 2, "{logs}");
     let fields = [
         ("Component", "DATASERVER"),
         ("InstanceID", "unassigned"),
@@ -239,6 +241,7 @@ fn test_standalone_stops_on_sigterm() {
         logs.contains("Shutting down the standalone server"),
         "{logs}"
     );
+    assert_eq!(logs.matches("Started Grpc server").count(), 1, "{logs}");
     let fields = [
         ("Component", "STANDALONE"),
         ("Public Endpoint", "127.0.0.1:0"),

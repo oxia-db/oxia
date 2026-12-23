@@ -131,6 +131,10 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
                 return Err(error);
             }
         }
+        // As Go: some tests wait for this line of a server in a container
+        for (name, address) in ["public", "internal"].iter().zip(&ports) {
+            tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
+        }
         Ok(server)
     }
 }
