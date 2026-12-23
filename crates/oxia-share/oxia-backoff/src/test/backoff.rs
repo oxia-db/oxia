@@ -50,24 +50,3 @@ fn test_new_back_off_with_initial_interval() {
     })
     .expect("compio starts");
 }
-
-#[test]
-fn test_new_accept_back_off_doubles_up_to_a_second() {
-    let delays: Vec<Duration> = new_accept_back_off().take(12).collect();
-    let millis = [5, 10, 20, 40, 80, 160, 320, 640, 1000, 1000, 1000, 1000];
-    for (delay, millis) in delays.iter().zip(millis) {
-        // backon doubles in f32 seconds: a few nanoseconds short of grpc-go's
-        let grpc_go = Duration::from_millis(millis);
-        assert!(
-            delay.abs_diff(grpc_go) < Duration::from_micros(1),
-            "{delays:?}"
-        );
-    }
-    assert_eq!(delays[8..], [ACCEPT_MAX_DELAY; 4]);
-}
-
-#[test]
-fn test_new_accept_back_off_never_ends() {
-    let last = new_accept_back_off().take(10_000).last();
-    assert_eq!(last, Some(ACCEPT_MAX_DELAY));
-}

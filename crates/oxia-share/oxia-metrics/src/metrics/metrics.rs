@@ -13,31 +13,27 @@
 // limitations under the License.
 
 use std::convert::Infallible;
-use std::future::poll_fn;
 use std::io;
-use std::net::SocketAddr;
-use std::pin::{Pin, pin};
+use std::num::NonZeroUsize;
 use std::sync::{Arc, LazyLock, mpsc};
-use std::task::Poll;
 use std::thread::{self, JoinHandle};
+use std::time::Duration;
 
-use compio::net::TcpListener;
-use compio_tls::TlsAcceptor;
 use compio_tls::rustls::ServerConfig;
-use http::StatusCode;
+use grpc_compio::server::{HttpBody, HttpServer, Listener, Slot, SlotContext, SlotHandle};
+use grpc_compio::transport::{self, ServerTlsConfig};
+use http::header::CONTENT_TYPE;
+use http::{HeaderValue, Request, Response, StatusCode};
 use opentelemetry::Key;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
+use oxia_http::tcp;
 use oxia_rt::Runtime;
 use prometheus::{Registry, TextEncoder};
 use tokio::sync::oneshot;
 
 use super::super::collector::HistogramCollector;
 use super::process::ProcessCollector;
-use oxia_backoff::backoff::new_accept_back_off;
-use oxia_http::http1::{self, Response};
-use oxia_http::is_temporary;
-use oxia_http::tcp::{self, TcpIo, TlsIo};
 
 /// The target of the logs here: that of the module before it moved into a
 /// file of its own, so that the filters on it still apply.
@@ -49,6 +45,9 @@ const THREAD_STOPPED: &str = "the metrics thread stopped";
 
 /// The content type of the text format of Prometheus, as promhttp gives it.
 const TEXT_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
+
+/// The largest head of a request that the server reads.
+const MAX_HEAD_SIZE: u32 = 64 * 1024;
 
 const CARDINALITY_LIMIT: usize = 1 << 16;
 
@@ -143,12 +142,14 @@ fn resource() -> Resource {
 }
 
 /// The server of the metrics, as Go's `PrometheusMetrics`: it serves
-/// [`gather`] on `/metrics`, over HTTP/1.1, on a thread of its own, until it is
+/// [`gather`] on `/metrics`, over HTTP/1.1, on a slot of its own, until it is
 /// closed or dropped.
 #[derive(Debug)]
 pub struct PrometheusMetrics {
     port: u16,
     stop: Option<oneshot::Sender<Infallible>>,
+    /// Holds the handle of the slot, which another thread can't take, and
+    /// waits for its end on compio.
     thread: Option<JoinHandle<()>>,
 }
 
@@ -184,9 +185,8 @@ impl PrometheusMetrics {
         let thread = thread::Builder::new()
             .name("oxia-metrics".to_owned())
             .spawn(move || {
-                let served = Runtime::block_on_compio(|runtime| {
-                    serve(runtime, address, tls, bound.clone(), stopped)
-                });
+                let served =
+                    Runtime::block_on_compio(|_| serve(address, tls, bound.clone(), stopped));
                 if let Err(error) = served {
                     // The receiver waits for the start
                     let _ = bound.send(Err(error));
@@ -233,135 +233,93 @@ impl Drop for PrometheusMetrics {
     }
 }
 
-/// Binds `address`, reports its port or why it couldn't, and serves until
-/// `stopped` ends.
+/// Starts serving on `address`, reports its port or why it couldn't, and stops
+/// once `stopped` ends.
 async fn serve(
-    runtime: Runtime,
     address: String,
     tls: Option<Arc<ServerConfig>>,
     bound: mpsc::Sender<io::Result<u16>>,
     stopped: oneshot::Receiver<Infallible>,
 ) {
-    let socket = match oxia_http::bind("metrics", &address, std::num::NonZeroUsize::MIN).await {
-        Ok(mut sockets) => sockets.pop().expect("checked: a socket for each server"),
+    let (port, slot) = match start_slot(&address, tls).await {
+        Ok(started) => started,
         Err(error) => {
-            let _ = bound.send(Err(error.source));
+            let _ = bound.send(Err(error));
             return;
         }
     };
-    let local = socket.local_addr().expect("a bound socket has an address");
-    let listener = TcpListener::from_std(socket).expect("compio takes any socket of Unix");
+    let _ = bound.send(Ok(port));
+    let _ = stopped.await;
+    slot.shutdown();
+    // A slot that failed has logged why
+    let _ = slot.await;
+}
+
+/// Binds `address` and serves the metrics on it, on a slot of their own, which
+/// serves once this returns its port and its handle.
+async fn start_slot(
+    address: &str,
+    tls: Option<Arc<ServerConfig>>,
+) -> io::Result<(u16, SlotHandle)> {
+    // Not by the slot, which would share the port with another server that
+    // does, rather than fail
+    let bound = oxia_http::bind("metrics", address, NonZeroUsize::MIN).await;
+    let mut sockets = bound.map_err(|error| error.source)?;
+    let socket = sockets.pop().expect("checked: a socket for each server");
+    let port = socket.local_addr()?.port();
     let scheme = if tls.is_some() { "https" } else { "http" };
+    let slot = Slot::new("metrics")
+        .add_server(move |_: SlotContext| new_server(socket, tls))
+        .serve();
+    if let Err(error) = slot.ready().await {
+        // Its files are free once it has ended
+        let _ = slot.await;
+        return Err(io::Error::other(error));
+    }
     tracing::info!(
         target: LOG_TARGET,
-        "Serving Prometheus metrics at {scheme}://localhost:{}/metrics",
-        local.port()
+        "Serving Prometheus metrics at {scheme}://localhost:{port}/metrics"
     );
-    let _ = bound.send(Ok(local.port()));
-    let acceptor = tls.map(|tls| {
-        let mut config = (*tls).clone();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        TlsAcceptor::from(Arc::new(config))
-    });
-    accept_loop(&runtime, &listener, acceptor, stopped).await;
-    // compio closes a socket that is dropped on its runtime later, which ends
-    // with this thread: the port is free once it returns
-    let _ = listener.close().await;
+    Ok((port, slot))
 }
 
-/// Serves the connections of `listener` until `stopped` ends, or an accept
-/// fails for good. An accept that fails for a while, as when the files run
-/// out, is retried after a delay, as Go's `http.Server.Serve` does.
-async fn accept_loop(
-    runtime: &Runtime,
-    listener: &TcpListener,
-    acceptor: Option<TlsAcceptor>,
-    stopped: oneshot::Receiver<Infallible>,
-) {
-    let mut stopped = pin!(stopped);
-    let mut backoff = new_accept_back_off();
-    loop {
-        let error = match until_stopped(stopped.as_mut(), listener.accept()).await {
-            None => return,
-            Some(Ok((stream, peer))) => {
-                backoff = new_accept_back_off();
-                tcp::set_options(&stream);
-                runtime
-                    .spawn(serve_connection(stream, peer, acceptor.clone()))
-                    .detach();
-                continue;
-            }
-            Some(Err(error)) => error,
-        };
-        if !is_temporary(&error) {
-            tracing::error!(target: LOG_TARGET, %error, "Failed to serve metrics");
-            return;
-        }
-        let delay = backoff.next().expect("the backoff of accepts never ends");
-        tracing::warn!(target: LOG_TARGET, %error, ?delay, "Accept failed, retrying");
-        if until_stopped(stopped.as_mut(), runtime.sleep(delay))
-            .await
-            .is_none()
-        {
-            return;
-        }
-    }
-}
-
-/// The output of `future`, unless `stopped` ends first.
-async fn until_stopped<T>(
-    mut stopped: Pin<&mut oneshot::Receiver<Infallible>>,
-    future: impl Future<Output = T>,
-) -> Option<T> {
-    let mut future = pin!(future);
-    poll_fn(|cx| {
-        if stopped.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(None);
-        }
-        future.as_mut().poll(cx).map(Some)
-    })
-    .await
-}
-
-async fn serve_connection(
-    stream: compio::net::TcpStream,
-    peer: SocketAddr,
-    tls: Option<TlsAcceptor>,
-) {
-    let served = match tls {
-        None => http1::serve_connection(TcpIo::new(stream), handle)
-            .await
-            .map_err(|error| error.to_string()),
-        Some(acceptor) => match acceptor.accept(stream).await {
-            Ok(stream) => http1::serve_connection(TlsIo::new(stream), handle)
-                .await
-                .map_err(|error| error.to_string()),
-            Err(error) => Err(error.to_string()),
-        },
-    };
-    if let Err(error) = served {
-        tracing::debug!(
-            target: LOG_TARGET,
-            %peer, %error, "Failed to serve a connection of the metrics"
-        );
+/// The server of the metrics on `socket`, whose connections have the options
+/// of Go's.
+fn new_server(
+    socket: std::net::TcpListener,
+    tls: Option<Arc<ServerConfig>>,
+) -> Result<HttpServer, transport::Error> {
+    let server = HttpServer::builder()
+        .listener(Listener::from_std(socket)?)
+        .tcp_keepalive(tcp::KEEPALIVE_IDLE)
+        .tcp_keepalive_interval(tcp::KEEPALIVE_INTERVAL)
+        .tcp_keepalive_retries(tcp::KEEPALIVE_RETRIES)
+        .max_header_size(MAX_HEAD_SIZE)
+        // A scrape that a client is slow to read doesn't hold the close
+        .shutdown_grace(Duration::ZERO)
+        .add_service("/", async |request: Request<HttpBody>| {
+            answer_request(request.uri().path())
+        });
+    match tls {
+        Some(tls) => server.tls_config(ServerTlsConfig::from_rustls(tls)),
+        None => Ok(server),
     }
 }
 
 /// The metrics on `/metrics`, as promhttp's handler gives them, and Go's
 /// `404 page not found` on any other path.
-fn handle(path: &str) -> Response {
-    if path == "/metrics" {
-        return Response {
-            status: StatusCode::OK,
-            content_type: TEXT_CONTENT_TYPE,
-            body: gather().into_bytes(),
-        };
-    }
-    Response {
-        status: StatusCode::NOT_FOUND,
-        content_type: "text/plain; charset=utf-8",
-        body: b"404 page not found\n".to_vec(),
-    }
+fn answer_request(path: &str) -> Response<HttpBody> {
+    let (status, content_type, body) = if path == "/metrics" {
+        (StatusCode::OK, TEXT_CONTENT_TYPE, gather())
+    } else {
+        let body = "404 page not found\n".to_owned();
+        (StatusCode::NOT_FOUND, "text/plain; charset=utf-8", body)
+    };
+    let mut response = Response::new(HttpBody::from(body));
+    *response.status_mut() = status;
+    let content_type = HeaderValue::from_static(content_type);
+    response.headers_mut().insert(CONTENT_TYPE, content_type);
+    response
 }
 
 #[cfg(test)]
