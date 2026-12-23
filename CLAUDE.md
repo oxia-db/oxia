@@ -104,7 +104,7 @@ On top of the guide, the module files and the names of the API follow the conven
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/implementation-plan.md) §2):
 - foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
-- infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-http`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
+- infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
 - storage: `oxia-wal`, `oxia-db`;
 - the server: `oxia-dsapi` (what the planes share: the assignments, the headers and the checks of a call, and how
   its handler runs), the data plane `oxia-dsdp`, the control plane `oxia-dscp` (which uses `oxia-dsdp`), and

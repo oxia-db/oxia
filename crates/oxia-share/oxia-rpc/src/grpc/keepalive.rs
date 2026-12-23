@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Listening on TCP, for the servers of gRPC and of the metrics, and the
-//! options of its connections.
+use std::time::Duration;
 
-mod listener;
-pub mod tcp;
+/// The time without traffic before Go's sockets send the first TCP keep-alive
+/// probe, which the connections of gRPC keep, both ways.
+pub const TCP_KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
 
-pub use self::listener::{StartError, bind, maps_ipv4};
+/// The time between Go's TCP keep-alive probes.
+pub const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The TCP keep-alive probes that go unanswered before Go's sockets fail the
+/// connection.
+pub const TCP_KEEPALIVE_RETRIES: u32 = 9;

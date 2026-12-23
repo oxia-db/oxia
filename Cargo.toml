@@ -28,7 +28,6 @@ members = [
     "crates/oxia-share/oxia-backoff",
     "crates/oxia-share/oxia-config",
     "crates/oxia-share/oxia-error",
-    "crates/oxia-share/oxia-http",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
     "crates/oxia-share/oxia-proto",
@@ -141,7 +140,6 @@ oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
 oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
-oxia-http = { path = "crates/oxia-share/oxia-http" }
 oxia-key = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-key" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
@@ -194,10 +192,8 @@ rustls-native-certs = "0.8"
 # pipe, which is safe in a signal handler, and it is installed before it
 # returns.
 signal-hook = "0.4.6"
-# The socket of a server, which it binds as Go's `net.Listen` does, and the
-# options of the connections it accepts, where compio sets neither. compio's
-# version, with the features that compio turns on: `all` adds the count of the
-# keep-alive probes.
+# The options of a socket that std doesn't set: IPv4's clients on IPv6's, and in
+# tests, sharing a port. compio's version, with the features that compio turns on.
 socket2 = { version = "0.6", features = ["all"] }
 # The `Display` and `Error` impls of the error types, derived.
 thiserror = "2"

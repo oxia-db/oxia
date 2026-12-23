@@ -127,7 +127,10 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             metrics: None,
             options: None,
         };
-        let metrics = started.and_then(|()| start_metrics(&metric_options));
+        let metrics = match started {
+            Ok(()) => start_metrics(&metric_options).await,
+            Err(error) => Err(error),
+        };
         match metrics {
             Ok(metrics) => server.metrics = metrics,
             Err(error) => {
@@ -209,13 +212,13 @@ async fn wait_ready<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// The server of the metrics of `options`, unless they are disabled.
-fn start_metrics(options: &MetricOptions) -> Result<Option<PrometheusMetrics>, StartError> {
+async fn start_metrics(options: &MetricOptions) -> Result<Option<PrometheusMetrics>, StartError> {
     if !options.is_enabled() {
         return Ok(None);
     }
     let tls = options.tls.try_into_server_tls_conf()?;
-    let started = PrometheusMetrics::start(&options.bind_address, tls)?;
-    Ok(Some(started))
+    let address = resolve("metrics", &options.bind_address).await?;
+    Ok(Some(PrometheusMetrics::start(address, tls)?))
 }
 
 /// A port of the server.

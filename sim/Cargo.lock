@@ -2397,7 +2397,6 @@ dependencies = [
  "oxia-config",
  "oxia-db",
  "oxia-error",
- "oxia-http",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
@@ -2479,18 +2478,6 @@ dependencies = [
  "buffa-types",
  "grpc-compio",
  "oxia-proto",
- "thiserror",
-]
-
-[[package]]
-name = "oxia-http"
-version = "0.0.0-dev"
-dependencies = [
- "compio",
- "compio-dst",
- "grpc-compio",
- "libc",
- "socket2",
  "thiserror",
 ]
 
@@ -2580,7 +2567,6 @@ dependencies = [
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
  "oxia-error",
- "oxia-http",
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
@@ -2619,7 +2605,6 @@ dependencies = [
  "grpc-compio",
  "http",
  "oxia-error",
- "oxia-http",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rt",

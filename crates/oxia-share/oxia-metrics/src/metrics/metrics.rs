@@ -14,7 +14,7 @@
 
 use std::convert::Infallible;
 use std::io;
-use std::num::NonZeroUsize;
+use std::net::{SocketAddr, TcpListener};
 use std::sync::{Arc, LazyLock, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
@@ -27,7 +27,6 @@ use http::{HeaderValue, Request, Response, StatusCode};
 use opentelemetry::Key;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
-use oxia_http::tcp;
 use oxia_rt::Runtime;
 use prometheus::{Registry, TextEncoder};
 use tokio::sync::oneshot;
@@ -48,6 +47,13 @@ const TEXT_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
 /// The largest head of a request that the server reads.
 const MAX_HEAD_SIZE: u32 = 64 * 1024;
+
+/// How long a connection is idle before Go's sockets probe it, and the time
+/// between the probes. oxia-rpc, which has them for gRPC, builds on this crate.
+const TCP_KEEPALIVE_TIME: Duration = Duration::from_secs(15);
+
+/// The probes that go unanswered before Go's sockets fail the connection.
+const TCP_KEEPALIVE_RETRIES: u32 = 9;
 
 const CARDINALITY_LIMIT: usize = 1 << 16;
 
@@ -156,32 +162,27 @@ pub struct PrometheusMetrics {
 /// Why the server of the metrics couldn't start: its address couldn't be
 /// bound.
 #[derive(Debug, thiserror::Error)]
-#[error("failed to start the metrics server on {bind_address}: {source}")]
+#[error("failed to start the metrics server on {address}: {source}")]
 pub struct StartError {
     /// The address that it was to bind.
-    pub bind_address: String,
-    /// Why: the address isn't one, or the system refused it.
+    pub address: SocketAddr,
+    /// Why the system refused it.
     pub source: io::Error,
 }
 
 impl PrometheusMetrics {
-    /// Starts serving the metrics on `bind_address`, `host:port`, as Go's
-    /// `Start`, with `tls` if it is given.
+    /// Starts serving the metrics on `address`, as Go's `Start`, with `tls` if
+    /// it is given. The system picks the port for port 0.
     ///
     /// # Errors
     ///
     /// If the address can't be bound, or if the thread can't start compio.
     pub fn start(
-        bind_address: &str,
+        address: SocketAddr,
         tls: Option<Arc<ServerConfig>>,
     ) -> Result<PrometheusMetrics, StartError> {
-        let start_error = |source| StartError {
-            bind_address: bind_address.to_owned(),
-            source,
-        };
         let (bound, started) = mpsc::channel();
         let (stop, stopped) = oneshot::channel();
-        let address = bind_address.to_owned();
         let thread = thread::Builder::new()
             .name("oxia-metrics".to_owned())
             .spawn(move || {
@@ -203,7 +204,10 @@ impl PrometheusMetrics {
             }),
             Err(error) => {
                 let _ = thread.join();
-                Err(start_error(error))
+                Err(StartError {
+                    address,
+                    source: error,
+                })
             }
         }
     }
@@ -236,12 +240,12 @@ impl Drop for PrometheusMetrics {
 /// Starts serving on `address`, reports its port or why it couldn't, and stops
 /// once `stopped` ends.
 async fn serve(
-    address: String,
+    address: SocketAddr,
     tls: Option<Arc<ServerConfig>>,
     bound: mpsc::Sender<io::Result<u16>>,
     stopped: oneshot::Receiver<Infallible>,
 ) {
-    let (port, slot) = match start_slot(&address, tls).await {
+    let (port, slot) = match start_slot(address, tls).await {
         Ok(started) => started,
         Err(error) => {
             let _ = bound.send(Err(error));
@@ -258,14 +262,12 @@ async fn serve(
 /// Binds `address` and serves the metrics on it, on a slot of their own, which
 /// serves once this returns its port and its handle.
 async fn start_slot(
-    address: &str,
+    address: SocketAddr,
     tls: Option<Arc<ServerConfig>>,
 ) -> io::Result<(u16, SlotHandle)> {
     // Not by the slot, which would share the port with another server that
     // does, rather than fail
-    let bound = oxia_http::bind("metrics", address, NonZeroUsize::MIN).await;
-    let mut sockets = bound.map_err(|error| error.source)?;
-    let socket = sockets.pop().expect("checked: a socket for each server");
+    let socket = TcpListener::bind(address)?;
     let port = socket.local_addr()?.port();
     let scheme = if tls.is_some() { "https" } else { "http" };
     let slot = Slot::new("metrics")
@@ -286,14 +288,14 @@ async fn start_slot(
 /// The server of the metrics on `socket`, whose connections have the options
 /// of Go's.
 fn new_server(
-    socket: std::net::TcpListener,
+    socket: TcpListener,
     tls: Option<Arc<ServerConfig>>,
 ) -> Result<HttpServer, transport::Error> {
     let server = HttpServer::builder()
         .listener(Listener::from_std(socket)?)
-        .tcp_keepalive(tcp::KEEPALIVE_IDLE)
-        .tcp_keepalive_interval(tcp::KEEPALIVE_INTERVAL)
-        .tcp_keepalive_retries(tcp::KEEPALIVE_RETRIES)
+        .tcp_keepalive(TCP_KEEPALIVE_TIME)
+        .tcp_keepalive_interval(TCP_KEEPALIVE_TIME)
+        .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
         .max_header_size(MAX_HEAD_SIZE)
         // A scrape that a client is slow to read doesn't hold the close
         .shutdown_grace(Duration::ZERO)
