@@ -1957,6 +1957,8 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
+ "http",
+ "oxia-db",
  "oxia-dsapi",
  "oxia-dsdp",
  "oxia-error",
@@ -1965,12 +1967,14 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-stream",
+ "oxia-wal",
  "roble",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

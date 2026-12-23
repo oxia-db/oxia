@@ -12,16 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the internal port that are for a shard, from
-//! `internal_rpc_server.go`: those of the coordinator, which the control plane
-//! serves ([`oxia_dscp::handler`]), and those of the leaders of
-//! other servers, which the data plane serves
-//! ([`oxia_dsdp::handler::replication`]). The router has answered the others.
+//! The handlers of the internal port on a shard, by behavior: those of the
+//! coordinator, and those of the leaders, whose follower they change too.
 
-mod internal_rpc_server;
-
-#[cfg(test)]
-#[path = "../test/internal_rpc_server/mod.rs"]
-mod tests;
-
-pub(crate) use internal_rpc_server::serve;
+mod calls;
+mod fixtures;
+mod followers;
+mod replication;
+mod shards;
+mod status;
+mod terms;

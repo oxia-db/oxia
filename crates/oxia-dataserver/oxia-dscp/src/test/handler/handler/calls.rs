@@ -21,14 +21,12 @@ use oxia_error::Code;
 use oxia_proto::replication::{FreezeShardRequest, RemoveObserverRequest};
 
 use super::fixtures::{
-    ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, HANDSHAKE, NEW_TERM,
-    REMOVE_OBSERVER, TRUNCATE, become_leader, capture_logs, new_term, simulate,
+    ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, NEW_TERM, REMOVE_OBSERVER,
+    TRUNCATE, become_leader, capture_logs, new_term, serve, simulate,
 };
-use crate::internal_rpc_server::serve;
-use crate::router::method::{Port, find};
-use crate::router::shards::Shard;
-use crate::router::stream::{Open, ToCaller};
 use oxia_db::tests::poll_now;
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{Open, ToCaller};
 
 /// A coordinator that goes away before the shard reads its request ends the
 /// call without an answer, whatever the method.
@@ -128,18 +126,7 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
                 "{path}: {status}"
             );
         }
-        Shard::close(director).await;
-    });
-}
-
-/// A method that isn't for a shard, which the router answers itself.
-#[test]
-fn test_internal_method_not_for_a_shard() {
-    simulate(async |env| {
-        let director = env.shard(1);
-        let (_, status) = env.call(&director, HANDSHAKE, &new_term(1, 1)).await;
-        assert_eq!(status.code(), Code::Unimplemented, "{status}");
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }
 

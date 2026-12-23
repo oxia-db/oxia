@@ -18,7 +18,6 @@ use oxia_error::ProtocolError;
 use oxia_proto::replication::{DeleteShardRequest, FreezeShardRequest, FreezeShardResponse};
 
 use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, simulate};
-use crate::router::shards::Shard;
 
 #[test]
 fn test_internal_freeze_shard_error() {
@@ -86,7 +85,7 @@ fn test_internal_delete_shard() {
         let (response, status) = env.call(&director, DELETE_SHARD, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }
 
@@ -106,6 +105,6 @@ fn test_internal_delete_shard_invalid_term() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }

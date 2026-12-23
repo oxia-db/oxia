@@ -32,6 +32,10 @@ use super::messages::{
     get_status_response, leadership, new_follower, new_term_response, term_config,
 };
 
+#[cfg(test)]
+#[path = "../test/handler/handler/mod.rs"]
+mod tests;
+
 /// Serves `NewTerm`: the follower of the shard takes the term, or else its
 /// leader, which it opens if it has none.
 ///
