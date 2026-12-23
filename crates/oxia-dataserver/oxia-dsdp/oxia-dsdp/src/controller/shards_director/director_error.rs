@@ -43,6 +43,9 @@ pub enum DirectorError {
         /// The term of the leader.
         current: i64,
     },
+    /// The snapshots that a previous run left of the shard couldn't be removed.
+    #[error("failed to delete the database snapshots: {0}")]
+    Snapshots(roble::Error),
     /// The leader failed.
     #[error("{0}")]
     Leader(#[from] LeaderError),
@@ -57,7 +60,7 @@ impl From<DirectorError> for oxia_error::Status {
             DirectorError::Closed => ProtocolError::ResourceUnavailable.into(),
             DirectorError::InvalidTerm { .. } => ProtocolError::InvalidTerm.into(),
             DirectorError::NotMember => ProtocolError::NodeIsNotMember.into(),
-            DirectorError::ShardNotMember { .. } => {
+            DirectorError::ShardNotMember { .. } | DirectorError::Snapshots(_) => {
                 oxia_error::Status::new(oxia_error::Code::Unknown, error.to_string())
             }
             DirectorError::Leader(error) => error.into(),

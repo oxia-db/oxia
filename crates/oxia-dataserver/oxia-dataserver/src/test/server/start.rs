@@ -169,25 +169,6 @@ fn test_server_start_fails_without_its_manifest() {
     assert!(matches!(error, StartError::Manifest(_)), "{error}");
 }
 
-/// The start removes the snapshots that a previous run left, as Go's factory
-/// does, and fails when it can't.
-#[test]
-fn test_server_new_fails_when_snapshots_cannot_be_removed() {
-    let dir = DataDir::new("snapshots");
-    fs::create_dir_all(&dir.0).unwrap();
-    fs::write(dir.0.join("snapshots"), b"not a directory").unwrap();
-
-    let error = Server::try_new(options(1, &dir)).unwrap_err();
-
-    assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
-    assert!(
-        error
-            .to_string()
-            .starts_with("failed to delete database snapshots"),
-        "{error}"
-    );
-}
-
 #[test]
 fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
     let dir = DataDir::new("database-under-file");
@@ -199,7 +180,7 @@ fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
 
     let error = Server::try_new(options).unwrap_err();
 
-    assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
+    assert!(matches!(error, StartError::Manifest(_)), "{error:?}");
 }
 
 /// The start fails when a core panics as it starts, once the cores that

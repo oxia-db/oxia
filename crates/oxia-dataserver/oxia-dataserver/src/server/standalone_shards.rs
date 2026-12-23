@@ -76,6 +76,6 @@ impl Server {
                 },
             ) as Factory<StandaloneShard>
         });
-        start_threads(options, false, Some(shards), factories.collect())
+        start_threads(options, Some(shards), factories.collect())
     }
 }

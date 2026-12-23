@@ -82,7 +82,7 @@ fn test_cluster_start_fails_as_the_server() {
         let cluster = Cluster::new(2, NonZeroUsize::MIN);
         cluster.disk(0).fail_at(1, libc::EIO, OpFilter::any());
         let error = cluster.start(0).await.unwrap_err();
-        assert!(matches!(error, StartError::Snapshots(_)), "{error}");
+        assert!(matches!(error, StartError::Manifest(_)), "{error}");
         assert!(!cluster.is_running(0));
 
         // The port taken on the server's machine, by another process

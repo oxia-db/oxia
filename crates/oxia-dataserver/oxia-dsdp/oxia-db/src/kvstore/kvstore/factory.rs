@@ -224,6 +224,19 @@ impl<F: Fs> Factory<F> {
             .join(format!("shard-{shard}"))
     }
 
+    /// Removes the snapshots that a previous run of the server left of
+    /// `shard`: the files of each, those that it was installing too. Their
+    /// directories stay, empty, as roble's filesystem removes none; a snapshot
+    /// takes one that holds no file. The shard calls it once, before it opens
+    /// its store. Go's factory removes those of every shard when it opens.
+    ///
+    /// # Errors
+    ///
+    /// The filesystem failed to remove them.
+    pub async fn cleanup_snapshots(&self, shard: i64) -> roble::Result<()> {
+        remove_all(&self.env.fs, &self.snapshots_dir(shard)).await
+    }
+
     /// Counts the replacements of the store of `shard` of `namespace` since
     /// the factory was made, as Go's `DatabaseGeneration`: a snapshot loader
     /// made for it, or its deletion. A caller that took a checkpoint compares
@@ -354,20 +367,6 @@ impl<F: Fs> Factory<F> {
             Err(source) => Err(DbError::Open { dir, source }),
         }
     }
-}
-
-/// Removes the snapshots that a previous run of the server left in
-/// `data_dir`, the directory of the stores, as Go's factory does when it
-/// opens: the files of each, those that it was installing too. Their
-/// directories stay, empty, as roble's filesystem removes none; a snapshot
-/// takes one that holds no file. The server calls it once, before its cores
-/// open their factories, and the cores share the directory of the snapshots.
-///
-/// # Errors
-///
-/// The filesystem failed to remove them.
-pub async fn cleanup_snapshots<F: Fs>(fs: &F, data_dir: &Path) -> roble::Result<()> {
-    remove_all(fs, &data_dir.join(KEYWORD_NAMESPACE_SNAPSHOTS)).await
 }
 
 // Written out rather than derived: a meter provider has nothing worth printing

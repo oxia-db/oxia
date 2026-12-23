@@ -24,7 +24,6 @@ use tokio::sync::oneshot;
 use crate::manifest::Manifest;
 use crate::option::{Options, ServerOptions};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use oxia_db::kvstore;
 
 use super::control::Running;
 use super::core_parts::{Assignments, CoreParts, InstanceId, director_parts};
@@ -121,9 +120,6 @@ impl Server {
         let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
         let fs = host.fs();
         let dir = &options.storage.database.dir;
-        kvstore::cleanup_snapshots(&fs, dir)
-            .await
-            .map_err(StartError::Snapshots)?;
         let manifest = Manifest::open(fs.clone(), dir).await?;
         let count = options.server.cores();
         let internal = oxia_http::bind("internal", &internal.bind_address, count).await?;
