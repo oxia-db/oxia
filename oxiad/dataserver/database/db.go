@@ -1570,12 +1570,17 @@ func (d *db) checkExpectedVersionId(batch kvstore.WriteBatch, key string, expect
 		return nil, err
 	}
 
-	// A record that exists never satisfies versionIdNotExists, not even one
-	// that holds it as its version id
-	if expectedVersionId != nil &&
-		(*expectedVersionId == versionIdNotExists || se.VersionId != *expectedVersionId) {
-		se.ReturnToVTPool()
-		return nil, errs.ErrDBBadVersion
+	if expectedVersionId != nil {
+		// A record that exists never satisfies versionIdNotExists, not even one
+		// that holds it as its version id. The shard has to have negotiated the
+		// feature first: a replica that rejects the write while another applies
+		// it would commit different data at the same log offset
+		assertsNotExists := *expectedVersionId == versionIdNotExists &&
+			d.IsFeatureEnabled(proto.Feature_FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS)
+		if assertsNotExists || se.VersionId != *expectedVersionId {
+			se.ReturnToVTPool()
+			return nil, errs.ErrDBBadVersion
+		}
 	}
 
 	return se, nil

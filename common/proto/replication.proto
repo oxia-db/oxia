@@ -106,6 +106,12 @@ enum Feature {
   // leaves the session shadow key alone, instead of deleting and writing it
   // again
   FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION = 13;
+  // An expected_version_id of -1 asserts that the record does not exist, so a
+  // put or a delete that sends it gets the UNEXPECTED_VERSION_ID status on a
+  // record that is there, whatever version id it holds. Without the feature,
+  // -1 is also compared against the stored version id, so a record stored
+  // with an override_version_id of -1 satisfies the assertion
+  FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS = 14;
 }
 
 message GetInfoRequest {
