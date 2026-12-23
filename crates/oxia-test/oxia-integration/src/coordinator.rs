@@ -276,9 +276,12 @@ impl<'c> Coordinator<'c> {
             return false;
         };
         let status = self.check_status(leader).await;
-        status.is_ok_and(|status| {
-            status.term == self.term.get() && status.status == ServingStatus::LEADER
-        })
+        status.is_ok_and(|status| self.leads(&status))
+    }
+
+    /// Whether `status` is that of a leader in the current term.
+    pub(super) fn leads(&self, status: &GetStatusResponse) -> bool {
+        status.term == self.term.get() && status.status == ServingStatus::LEADER
     }
 
     /// The status of server `i` for the shard.
