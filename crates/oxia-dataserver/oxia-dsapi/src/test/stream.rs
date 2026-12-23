@@ -20,7 +20,11 @@ use std::time::Duration;
 use grpc_compio::Request;
 use grpc_compio::client::{Endpoint, GrpcService};
 use grpc_compio::server::{Call, Listener, Server, Service};
+#[cfg(not(target_env = "msvc"))]
+use oxia_db::tests::poll_now;
 use oxia_proto::services::BytesCodec;
+#[cfg(not(target_env = "msvc"))]
+use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 
@@ -129,6 +133,24 @@ fn test_run_to_end_outlives_its_caller() {
         assert_eq!(answer.unwrap(), 5);
         let refused = run_to_end(&runtime, async { Err::<(), _>(Status::aborted("x")) });
         assert_eq!(refused.await.unwrap_err().code(), Code::Aborted);
+    });
+}
+
+/// The task of a change holds it once: that of a shard takes thousands of
+/// bytes.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_run_to_end_holds_the_change_once() {
+    run(|runtime| async move {
+        let state = [7_u8; 1 << 13];
+        let change = async move { Ok(state[0]) };
+        let size = size_of_val(&change) as u64;
+        let mut answer = Box::pin(run_to_end(&runtime, change));
+        let (allocated, polled) = allocated_bytes(|| poll_now(&mut answer));
+        assert!(polled.is_pending());
+        let expected = size..2 * size;
+        assert!(expected.contains(&allocated), "{allocated} for {size}");
+        assert_eq!(answer.await.unwrap(), 7);
     });
 }
 

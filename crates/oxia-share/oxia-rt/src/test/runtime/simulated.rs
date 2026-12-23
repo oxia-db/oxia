@@ -120,6 +120,23 @@ fn test_runtime_does_not_allocate() {
     .expect("compio starts");
 }
 
+/// A task holds its future once: that of a call takes thousands of bytes, and
+/// compio copies it several times.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_runtime_spawn_holds_the_future_once() {
+    Runtime::block_on_compio(|rt| async move {
+        let state = [7_u8; 1 << 13];
+        let future = async move { state[0] };
+        let size = size_of_val(&future) as u64;
+        let (allocated, task) = allocated_bytes(|| rt.spawn(future));
+        let expected = size..2 * size;
+        assert!(expected.contains(&allocated), "{allocated} for {size}");
+        assert_eq!(task.await, 7);
+    })
+    .expect("compio starts");
+}
+
 #[test]
 fn test_join_handle_drop_cancels_and_detach_runs() {
     Runtime::block_on_compio(|rt| async move {

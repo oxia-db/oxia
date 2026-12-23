@@ -26,6 +26,7 @@ publish.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
+futures-util.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
 oxia-auth.workspace = true
