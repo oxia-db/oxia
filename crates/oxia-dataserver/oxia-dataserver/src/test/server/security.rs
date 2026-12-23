@@ -39,7 +39,7 @@ fn test_server_start_serves_tls() {
     let mut options = options(2, &dir);
     options.server.public.tls = tls.clone();
     options.server.internal.tls = tls;
-    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    let server = Blocking::start(options).unwrap();
     let (public_port, internal_port) = (server.public_port(), server.internal_port());
     Runtime::block_on_compio(|runtime| async move {
         let client = TlsOptions {
@@ -97,7 +97,7 @@ fn test_server_start_authenticates_public_requests() {
         provider_params: params.to_string(),
         ..AuthOptions::default()
     };
-    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    let server = Blocking::start(options).unwrap();
     let (public_port, internal_port) = (server.public_port(), server.internal_port());
     let sign = |key: &rcgen::KeyPair| {
         let expiry = SystemTime::now() + Duration::from_secs(3600);
@@ -148,7 +148,7 @@ fn test_server_start_authenticates_public_requests() {
 /// start started has ended, and its ports are free.
 #[test]
 fn test_server_start_rejects_invalid_auth_options() {
-    // In a process of its own: the control thread logs the failures, which a
+    // In a process of its own: the data slots log the failures, which a
     // process-wide subscriber collects
     if run_alone(
         module_path!(),
@@ -170,29 +170,22 @@ fn test_server_start_rejects_invalid_auth_options() {
         let mut options = options(1, &dir);
         set(&mut options);
 
-        let error = Server::start(options.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
+        let error = Blocking::start(options.clone()).unwrap_err();
 
-        assert!(
-            matches!(error, StartError::Auth(ProviderError::NotImplemented)),
-            "{error}"
-        );
-        assert_eq!(
-            error.to_string(),
-            "not implemented: authentication provider"
-        );
-        let error = Server::try_new(options).unwrap_err();
-        assert!(matches!(error, StartError::Auth(_)), "{error}");
+        assert!(matches!(error, StartError::Slot(_)), "{error}");
+        let expected = "not implemented: authentication provider";
+        assert!(error.to_string().contains(expected), "{error}");
+        let error = Blocking::start(options).unwrap_err();
+        assert!(matches!(error, StartError::Slot(_)), "{error}");
     }
     let mut oidc = options(1, &dir);
     oidc.server.public.auth.provider = PROVIDER_OIDC.to_owned();
     oidc.server.public.auth.provider_params = "{}".to_owned();
-    let error = Server::start(oidc, |_: &Runtime| serving(drop_call)).unwrap_err();
-    assert!(
-        matches!(error, StartError::Auth(ProviderError::Oidc(_))),
-        "{error}"
-    );
-    assert_eq!(error.to_string(), "empty issuer URL: invalid argument");
-    // The control thread logs each failure with the options of the port
+    let error = Blocking::start(oidc).unwrap_err();
+    assert!(matches!(error, StartError::Slot(_)), "{error}");
+    let expected = "empty issuer URL: invalid argument";
+    assert!(error.to_string().contains(expected), "{error}");
+    // The data slots log each failure with the options of the port
     let logs = logs.text();
     let failures: Vec<_> = logs
         .lines()
@@ -203,7 +196,7 @@ fn test_server_start_rejects_invalid_auth_options() {
         assert!(logged, "{options}: {logs}");
     }
 
-    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    let server = Blocking::start(options(1, &dir)).unwrap();
     server.close().unwrap();
 }
 
@@ -219,7 +212,7 @@ fn test_server_new_rejects_invalid_replication_tls() {
         ..TlsOptions::default()
     };
 
-    let error = Server::try_new(options).unwrap_err();
+    let error = Blocking::start(options).unwrap_err();
 
     assert!(
         matches!(
@@ -240,7 +233,7 @@ fn test_server_new_fails_without_the_replication_ca() {
         ..TlsOptions::default()
     };
 
-    let error = Server::try_new(options).unwrap_err();
+    let error = Blocking::start(options).unwrap_err();
 
     assert!(
         matches!(
@@ -256,7 +249,7 @@ fn test_server_new_fails_without_the_replication_ca() {
 fn test_server_start_does_not_authenticate_internal_requests_by_default() {
     let _ports = ports();
     let dir = DataDir::new("internal-auth");
-    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    let server = Blocking::start(options(1, &dir)).unwrap();
     let port = server.internal_port();
     Runtime::block_on_compio(|runtime| async move {
         let client = connect(&runtime, port).await;

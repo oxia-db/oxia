@@ -22,7 +22,7 @@ fn test_server_new_without_the_checksums() {
     let dir = DataDir::new("no-checksums");
     let mut options = options(1, &dir);
     options.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
-    let server = Server::try_new(options).unwrap();
+    let server = Blocking::start(options).unwrap();
     server.close().unwrap();
 }
 
@@ -38,7 +38,7 @@ fn test_server_start_fills_the_defaults() {
         options.server.public.bind_address = "127.0.0.1:0".to_owned();
         options.server.internal.bind_address = "127.0.0.1:0".to_owned();
         options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-        let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+        let server = Blocking::start(options).unwrap();
         server.close().unwrap();
         assert!(Path::new("data/db/MANIFEST").exists());
         return;
@@ -67,7 +67,7 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
     let mut options = options(1, &dir);
     options.storage.wal.dir.clone_from(&dir.0);
 
-    let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
+    let error = Blocking::start(options).unwrap_err();
 
     assert!(matches!(error, StartError::Options(_)), "{error:?}");
     assert!(
@@ -84,18 +84,20 @@ fn test_server_new_rejects_invalid_options() {
     let dir = DataDir::new("invalid-options");
     let mut options = options(1, &dir);
     options.storage.wal.dir.clone_from(&dir.0);
-    let check = |started: Result<Server, StartError>| {
+    let check = |started: Result<Blocking, StartError>| {
         let error = started.unwrap_err();
         assert!(matches!(error, StartError::Options(_)), "{error:?}");
     };
 
-    check(Server::try_new(options.clone()));
-    check(Server::try_new_with_replication_rpc(
-        options.clone(),
-        |_, _| -> Rc<FakeReplicationRpc> { unreachable!("the options don't validate") },
-    ));
-    let (_options, watched) = tokio::sync::watch::channel(options);
-    check(Server::try_new_with_options_watch(watched));
+    check(Blocking::start(options.clone()));
+    check(Blocking::run({
+        let options = options.clone();
+        move || {
+            Server::start_with_rpc(options, FileFs, |_, _| -> Rc<FakeReplicationRpc> {
+                unreachable!("the options don't validate")
+            })
+        }
+    }));
     assert!(!dir.0.exists());
 }
 
@@ -108,7 +110,15 @@ fn test_server_reconfigures_log_level() {
     let options = options(1, &dir);
     oxia_logging::configure_logger(tracing::Level::ERROR, false);
     let (publish, watch) = tokio::sync::watch::channel(options.clone());
-    let server = Server::try_new_with_options_watch(watch).unwrap();
+    let server = Blocking::run({
+        let options = options.clone();
+        move || async move {
+            let mut server = Server::start(options).await?;
+            server.watch_options(watch);
+            Ok(server)
+        }
+    })
+    .unwrap();
     assert!(!tracing::enabled!(tracing::Level::DEBUG));
     let publish_log_level = |level: &str| {
         let mut updated = options.clone();

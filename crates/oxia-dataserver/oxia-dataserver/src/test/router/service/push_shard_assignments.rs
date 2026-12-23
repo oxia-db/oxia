@@ -15,9 +15,10 @@ use buffa::Message;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 
-use super::fixtures::{PUSH, Push, applied, assignments, leading, not_decoded, shake};
-use crate::slots::tests::fixtures::{
-    ID, READ, TestServer, accept, answer, expected, framed, ok, run, start, start_open,
+use oxia_rpc::test_client::{answer, expected, framed, start, start_open};
+
+use super::fixtures::{
+    ID, PUSH, Push, READ, TestServer, applied, assignments, leading, not_decoded, ok, run,
 };
 
 /// The server applies each message until the coordinator ends its request,
@@ -25,7 +26,7 @@ use crate::slots::tests::fixtures::{
 #[test]
 fn test_internal_push_shard_assignments_accepts_matching_instance_id() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 3, Some("cluster-a"), accept).await;
+        let server = TestServer::start(&runtime, 3, Some("cluster-a"), false).await;
         let [first, last] = ["server1", "server2"].map(|leader| leading(leader).encode_to_vec());
         let (response, _send) = start(&server.internal(), PUSH, &[ID], &[&first, &last]).await;
         assert_eq!(answer(response).await, expected(&[], &ok()));
@@ -38,9 +39,7 @@ fn test_internal_push_shard_assignments_accepts_matching_instance_id() {
 #[test]
 fn test_push_shard_assignments_reaches_every_slot() {
     run(|runtime| async move {
-        let new_shards = |_: &_| crate::slots::tests::fixtures::serving(|_, end| end.close(ok()));
-        let server =
-            TestServer::with_shards(&runtime, 3, Some("cluster-a"), true, new_shards).await;
+        let server = TestServer::start(&runtime, 3, Some("cluster-a"), true).await;
         let read = async |authority: &str, shard: u8| {
             let client = server.public().with_authority(authority);
             let (response, _send) = start(&client, READ, &[], &[&[0x08, shard]]).await;
@@ -80,7 +79,7 @@ fn test_push_shard_assignments_reaches_every_slot() {
 #[test]
 fn test_internal_push_shard_assignments_error() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, Some("cluster-a"), accept).await;
+        let server = TestServer::start(&runtime, 2, Some("cluster-a"), false).await;
         let client = server.internal();
         let (response, mut send) = start_open(&client, PUSH, &[ID]).await;
         let before = framed(&[&leading("server1").encode_to_vec()]);
@@ -97,27 +96,5 @@ fn test_internal_push_shard_assignments_error() {
         // It doesn't hold back the next one
         let mut next = Push::start(&runtime, &server).await;
         next.send(&leading("server4")).await;
-    });
-}
-
-/// The coordinator keeps its stream open: the close of the server ends it,
-/// with `OK`, and it doesn't hold the port. The server changes nothing after.
-#[test]
-fn test_push_shard_assignments_ends_when_the_server_closes() {
-    run(|runtime| async move {
-        let (mut server, release) = TestServer::holding(&runtime, 2, false).await;
-        let idle = start_open(&server.internal(), PUSH, &[ID]).await;
-        let (response, mut send) = start_open(&server.internal(), PUSH, &[ID]).await;
-        let message = leading("server1").encode_to_vec();
-        send.send_data(framed(&[&message]), false).unwrap();
-        applied(&runtime, &server, &leading("server1")).await;
-        let closing = server.closing();
-        for response in [idle.0, response] {
-            assert_eq!(answer(response).await, expected(&[], &ok()));
-        }
-        let unavailable = expected(&[], &ProtocolError::ResourceUnavailable.into());
-        assert_eq!(shake(&server.internal(), "cluster-a").await, unavailable);
-        release.add_permits(2);
-        closing.await.unwrap();
     });
 }

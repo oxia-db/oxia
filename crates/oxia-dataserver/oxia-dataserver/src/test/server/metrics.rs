@@ -21,8 +21,8 @@ use super::*;
 fn test_server_new_serves_its_metrics() {
     let _ports = ports();
     let dir = DataDir::new("metrics");
-    let server = Server::try_new(options(1, &dir)).unwrap();
-    let port = server.metrics.as_ref().unwrap().port();
+    let server = Blocking::start(options(1, &dir)).unwrap();
+    let port = server.metrics_port().unwrap();
 
     let response = get_metrics(port);
 
@@ -35,8 +35,8 @@ fn test_server_new_serves_its_metrics() {
 
     let mut disabled = options(1, &dir);
     disabled.observability.metric.enabled = Some(false);
-    let server = Server::try_new(disabled).unwrap();
-    assert!(server.metrics.is_none());
+    let server = Blocking::start(disabled).unwrap();
+    assert!(server.metrics_port().is_none());
     server.close().unwrap();
 }
 
@@ -65,12 +65,12 @@ fn test_server_serves_the_go_metrics() {
     let mut options = options(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     options.feature_flags.authority_validation = Some(false);
-    let server = Server::try_new(options).unwrap();
-    let follower = Server::try_new(self::options(1, &follower_dir)).unwrap();
+    let server = Blocking::start(options).unwrap();
+    let follower = Blocking::start(self::options(1, &follower_dir)).unwrap();
     let follower_address = format!("127.0.0.1:{}", follower.internal_port());
     let (internal, public) = (server.internal_port(), server.public_port());
     let follower_port = follower.internal_port();
-    let metrics_port = server.metrics.as_ref().unwrap().port();
+    let metrics_port = server.metrics_port().unwrap();
     let follower_label = format!("follower=\"127.0.0.1:{follower_port}\"");
     let acked_by = follower_label.clone();
     let text = Runtime::block_on_compio(|runtime| async move {

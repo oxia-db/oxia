@@ -37,8 +37,8 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             0..=follower_head,
             follower_head,
         );
-        let leader = Server::try_new(options(1, &leader_dir)).unwrap();
-        let follower = Server::try_new(options(1, &follower_dir)).unwrap();
+        let leader = Blocking::start(options(1, &leader_dir)).unwrap();
+        let follower = Blocking::start(options(1, &follower_dir)).unwrap();
         let follower_address = format!("127.0.0.1:{}", follower.internal_port());
         let (leader_port, follower_port) = (leader.internal_port(), follower.internal_port());
         Runtime::block_on_compio(|runtime| async move {
@@ -138,11 +138,11 @@ fn test_server_split_as_the_coordinator_drives_it() {
     let servers = dirs.each_ref().map(|dir| {
         let mut options = options(1, dir);
         options.feature_flags.authority_validation = Some(false);
-        Server::try_new(options).unwrap()
+        Blocking::start(options).unwrap()
     });
-    let internal = servers.each_ref().map(Server::internal_port);
-    let public = servers.each_ref().map(Server::public_port);
-    let metrics_port = servers[0].metrics.as_ref().unwrap().port();
+    let internal = servers.each_ref().map(Blocking::internal_port);
+    let public = servers.each_ref().map(Blocking::public_port);
+    let metrics_port = servers[0].metrics_port().unwrap();
     let middle = u32::MAX / 2;
     let ranges = [(0, middle), (middle + 1, u32::MAX)];
     let records: Vec<String> = (0..10)
@@ -418,18 +418,24 @@ fn test_server_new_with_replication_rpc_calls_the_followers_through_it() {
     let _ports = ports();
     let dir = DataDir::new("replication-rpc");
     let (events, received) = mpsc::channel();
-    let server = Server::try_new_with_replication_rpc(options(1, &dir), move |_, instance_id| {
-        let rpc = FakeReplicationRpc::default();
-        let opened = events.clone();
-        *rpc.get_replicate_stream.borrow_mut() = Box::new(move |follower| {
-            opened
-                .send(format!("open {follower} {}", instance_id()))
-                .unwrap();
-            Ok(())
-        });
-        let closed = events.clone();
-        *rpc.close.borrow_mut() = Box::new(move || closed.send("close".to_owned()).unwrap());
-        Rc::new(rpc)
+    let server = Blocking::run({
+        let options = options(1, &dir);
+        move || {
+            Server::start_with_rpc(options, FileFs, move |_, instance_id| {
+                let rpc = FakeReplicationRpc::default();
+                let opened = events.clone();
+                *rpc.get_replicate_stream.borrow_mut() = Box::new(move |follower| {
+                    opened
+                        .send(format!("open {follower} {}", instance_id()))
+                        .unwrap();
+                    Ok(())
+                });
+                let closed = events.clone();
+                *rpc.close.borrow_mut() =
+                    Box::new(move || closed.send("close".to_owned()).unwrap());
+                Rc::new(rpc)
+            })
+        }
     })
     .unwrap();
     let port = server.internal_port();

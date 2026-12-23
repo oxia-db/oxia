@@ -11,212 +11,136 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 use super::fixtures::*;
 use super::*;
 
-/// The close goes in Go's order, each step on every core before the next one:
-/// the health checks say NOT_SERVING and end; the table closes, and the ports,
-/// which still serve, refuse the calls; each core closes its shards, which
-/// ends the calls that they hold; and the ports close, which frees them.
+/// The close ends the health checks, which say NOT_SERVING first, and the
+/// streams of the coordinator and of the clients, closes the shards, and frees
+/// the ports. A server that starts again opens the shards, and leads on.
 #[test]
-fn test_server_close_closes_in_go_order() {
+fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("close");
-    // The close of each of the two shards, and the test
-    let barrier = Arc::new(Barrier::new(3));
-    let (held, mut holding) = unbounded_channel();
-    let new_shards = {
-        let barrier = Arc::clone(&barrier);
-        move |_: &Runtime| holding_calls(held.clone(), Arc::clone(&barrier))
-    };
-    let server = Server::start(options(2, &dir), new_shards).unwrap();
+    let server = Blocking::start(options(2, &dir)).unwrap();
     let (public_port, internal_port) = (server.public_port(), server.internal_port());
-    let closed = Runtime::block_on_compio(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let client = connect(&runtime, internal_port).await;
         bind(&client).await;
+        for shard in [1, 2] {
+            let request = NewTermRequest {
+                shard,
+                ..new_term_request(1)
+            };
+            let _: NewTermResponse = coordinate(&client, NEW_TERM, &request).await;
+        }
         let (watch, _send) = start(&client, WATCH, &[], &[b""]).await;
         let mut watch = Messages::of(watch).await;
         assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
-        // The table places the first shard on the first core, the next on
-        // the other
-        let mut calls = Vec::new();
-        for shard in [1, 2] {
-            let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(shard)]).await;
-            assert_eq!(holding.recv().await, Some(i64::from(shard)));
-            calls.push(call);
+        let push = oxia_rpc::test_client::start_open(&client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE);
+        let (pushed, mut push) = push.await;
+        // One without a namespace, which makes the server ready
+        push.send_data(oxia_rpc::test_client::framed(&[b""]), false)
+            .unwrap();
+        let ready = b"\x0a\x0eoxia-readiness";
+        while answer(start(&client, HEALTH_CHECK, &[], &[ready]).await.0)
+            .await
+            .1
+            .0
+            != "0"
+        {
+            runtime.sleep(Duration::from_millis(5)).await;
         }
         let closed = thread::spawn(move || server.close());
         assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
         assert_eq!(watch.end().await, "0");
-        // Both shards close
-        barrier.wait().await;
-        let (refused, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(3)]).await;
-        let unavailable = Status::from(ProtocolError::ResourceUnavailable);
-        assert_eq!(answer(refused).await, expected(&[], &unavailable));
-        barrier.wait().await;
-        for call in calls {
-            assert_eq!(answer(call).await, expected(&[], &closed_calls()));
-        }
-        closed
-    });
-    closed.unwrap().join().unwrap().unwrap();
+        assert_eq!(pushed.end().await, "0");
+        closed.join().unwrap().unwrap();
+    })
+    .unwrap();
     for port in [public_port, internal_port] {
         StdListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
     }
-}
-
-/// The ports close as Go's do, the public one first, and each waits for the
-/// calls left, as `GracefulStop` does: here a call that its shard keeps past
-/// its close.
-#[test]
-fn test_server_close_waits_for_the_calls_left() {
-    let _ports = ports();
-    let dir = DataDir::new("left");
-    let (held, mut holding) = unbounded_channel();
-    let release = Arc::new(Semaphore::new(0));
-    let new_shards = {
-        let release = Arc::clone(&release);
-        move |_: &Runtime| keeping_calls(held.clone(), Arc::clone(&release))
-    };
-    let server = Server::start(options(1, &dir), new_shards).unwrap();
-    let (public_port, internal_port) = (server.public_port(), server.internal_port());
-    let closed = Runtime::block_on_compio(|runtime| async move {
-        let client = connect(&runtime, internal_port).await;
-        bind(&client).await;
-        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
-        holding.recv().await.unwrap();
-        let closed = thread::spawn(move || server.close());
-        // Once the shards have closed
-        while TcpStream::connect((Ipv4Addr::LOCALHOST, public_port))
-            .await
-            .is_ok()
-        {
-            runtime.sleep(Duration::from_millis(1)).await;
-        }
-        release.add_permits(1);
-        assert_eq!(answer(call).await, expected(&[], &closed_calls()));
-        closed
-    })
-    .unwrap();
-    closed.join().unwrap().unwrap();
-}
-
-/// What the shards of a core share closes once its ports have closed, as Go's
-/// `Close` closes the `ReplicationRpcProvider` last.
-#[test]
-fn test_server_close_closes_what_the_shards_share_after_the_ports() {
-    let _ports = ports();
-    let dir = DataDir::new("shared");
-    let port = Arc::new(Mutex::new(None));
-    let (closed, mut closes) = unbounded_channel();
-    let new_shards = {
-        let port = Arc::clone(&port);
-        move |_: &Runtime, _: &InstanceId, _: &Assignments| {
-            let port = Arc::clone(&port);
-            let closed = closed.clone();
-            let close: CloseShared = Box::new(move || {
-                Box::pin(async move {
-                    let port = port.lock().unwrap().expect("the server started");
-                    let free = StdListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
-                    closed.send(free).unwrap();
-                })
-            });
-            (serving(drop_call), Some(close))
-        }
-    };
-    let server = start_slots(options(1, &dir), new_shards).unwrap();
-    *port.lock().unwrap() = Some(server.public_port());
-    assert!(closes.try_recv().is_err());
-    server.close().unwrap();
-    assert_eq!(closes.try_recv(), Ok(true));
-    assert!(closes.try_recv().is_err());
-}
-
-/// A core that stops in the middle of the close stops the others, in the
-/// middle of a step too: the close of the shard of the first core never ends,
-/// and that of the other core panics.
-#[test]
-fn test_server_close_stops_every_core_once_one_stops() {
-    let _ports = ports();
-    let dir = DataDir::new("stop");
-    let new_shards = |_: &Runtime| {
-        serving_and_closing(drop_call, |shard| -> Task {
-            if shard.id == 2 {
-                panic!("the close of shard 2");
-            }
-            Box::pin(pending())
-        })
-    };
-    let server = Server::start(options(2, &dir), new_shards).unwrap();
+    let server = Blocking::start(options(2, &dir)).unwrap();
     let internal_port = server.internal_port();
     Runtime::block_on_compio(|runtime| async move {
         let client = connect(&runtime, internal_port).await;
-        bind(&client).await;
-        for shard in [1, 2] {
-            let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(shard)]).await;
-            answer(call).await;
-        }
+        let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term_request(2)).await;
     })
     .unwrap();
-    let stopped = server.close().unwrap_err();
-    assert_eq!(stopped.to_string(), "data-1 panicked: the close of shard 2");
+    server.close().unwrap();
 }
 
-/// A task of a core that panics stops the server, which reports the panic:
-/// that of the call of a shard, which opens the shard in its task, as the
-/// server has one core.
+/// A server whose replication panics when its leader calls the follower.
+fn panicking(options: Options) -> Blocking {
+    let started = Blocking::run(move || {
+        Server::start_with_rpc(options, FileFs, |_, _| {
+            let rpc = FakeReplicationRpc::default();
+            *rpc.get_replicate_stream.borrow_mut() =
+                Box::new(|follower| panic!("the call of {follower}"));
+            Rc::new(rpc)
+        })
+    });
+    started.unwrap()
+}
+
+/// A task of a slot that panics stops the server at once, every slot of it,
+/// which reports the panic: that of a leader that calls its follower.
 #[test]
-fn test_server_close_reports_the_panic_of_a_task() {
+fn test_server_stops_when_a_task_panics() {
     let _ports = ports();
     let dir = DataDir::new("task");
-    let new_shards = |_: &Runtime| serving(|shard, _| panic!("the call of shard {}", shard.id));
-    let server = Server::start(options(1, &dir), new_shards).unwrap();
-    let internal_port = server.internal_port();
+    let server = panicking(options(2, &dir));
+    let (public_port, internal_port) = (server.public_port(), server.internal_port());
     Runtime::block_on_compio(|runtime| async move {
         let client = connect(&runtime, internal_port).await;
         bind(&client).await;
-        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
-        // The call ends UNKNOWN, then the core stops (grpc-compio's
-        // HandlerPanics::Propagate): a client never sees it succeed
-        let (messages, (status, _, _)) = answer(call).await;
-        assert!(messages.is_empty());
-        assert_eq!(status, "2");
+        let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term_request(1)).await;
+        let no_entry = EntryId {
+            term: -1,
+            offset: -1,
+            ..EntryId::default()
+        };
+        let request = BecomeLeaderRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: 0,
+            term: 1,
+            replication_factor: 2,
+            follower_maps: [("follower:6649".to_owned(), no_entry)]
+                .into_iter()
+                .collect(),
+            ..BecomeLeaderRequest::default()
+        };
+        let messages: [&[u8]; 1] = [&request.encode_to_vec()];
+        let (call, _send) = start(&client, BECOME_LEADER, &INSTANCE, &messages).await;
+        answer(call).await;
+        // It stops by itself
+        for port in [public_port, internal_port] {
+            while TcpStream::connect((Ipv4Addr::LOCALHOST, port))
+                .await
+                .is_ok()
+            {
+                runtime.sleep(Duration::from_millis(5)).await;
+            }
+        }
     })
     .unwrap();
     let stopped = server.close().unwrap_err();
-    assert_eq!(stopped.to_string(), "data-0 panicked: the call of shard 1");
+    assert_eq!(
+        stopped.to_string(),
+        "data-0 panicked: the call of follower:6649"
+    );
 }
 
-/// A core that panics stops the server, which reports the panic: that of the
-/// core that makes a shard, as its inbox tells it to. The other core stops
-/// then too, before the close.
+/// Two servers can't have the same port: they would each get a part of its
+/// connections.
 #[test]
-fn test_server_close_reports_the_panic_of_a_core() {
+fn test_server_start_fails_on_the_port_of_another_server() {
     let _ports = ports();
-    let dir = DataDir::new("core");
-    let (dropped, mut drops) = unbounded_channel();
-    let new_shards = move |_: &Runtime| {
-        // Dropped with the shards of its core, once the core has stopped
-        let dropped = Dropped(dropped.clone());
-        move |shard: i64, _: Entry<FakeShard>| -> FakeShard {
-            let _dropped = &dropped;
-            panic!("the shard {shard}")
-        }
-    };
-    let server = Server::start(options(2, &dir), new_shards).unwrap();
-    let internal_port = server.internal_port();
-    Runtime::block_on_compio(|runtime| async move {
-        let client = connect(&runtime, internal_port).await;
-        bind(&client).await;
-        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
-        let (_, (code, ..)) = answer(call).await;
-        assert_ne!(code, "0");
-        for _ in 0..2 {
-            drops.recv().await.unwrap();
-        }
-    })
-    .unwrap();
-    let stopped = server.close().unwrap_err();
-    assert_eq!(stopped.to_string(), "data-0 panicked: the shard 1");
+    let (dir, other) = (DataDir::new("first"), DataDir::new("second"));
+    let first = Blocking::start(options(2, &dir)).unwrap();
+    let mut options = options(2, &other);
+    options.server.public.bind_address = format!("127.0.0.1:{}", first.public_port());
+    let error = Blocking::start(options).unwrap_err();
+    assert!(matches!(error, StartError::Bind(_)), "{error}");
+    first.close().unwrap();
 }

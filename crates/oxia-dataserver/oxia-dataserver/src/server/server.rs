@@ -64,6 +64,8 @@ pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = Replic
     failures: UnboundedReceiver<Failure>,
     /// Whether each set of slots has ended: its handle says so once.
     ended: Ended,
+    /// Why the server stopped by itself, until someone hears it.
+    stopped: Option<SlotError>,
     public_port: u16,
     internal_port: u16,
     metrics: Option<PrometheusMetrics>,
@@ -238,6 +240,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             control,
             failures,
             ended: Ended::default(),
+            stopped: None,
             public_port: 0,
             internal_port: 0,
             metrics: None,
@@ -325,10 +328,14 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// takes a bug, such as a panic. It doesn't close in order then: every
     /// slot stops at once.
     pub async fn failed(&mut self) -> SlotError {
-        let error = poll_fn(|cx| self.poll_failed(cx)).await;
-        tracing::error!(%error, "The data server stopped");
+        if self.stopped.is_none() {
+            let error = poll_fn(|cx| self.poll_failed(cx)).await;
+            tracing::error!(%error, "The data server stopped");
+            self.stopped = Some(error);
+        }
+        // Kept meanwhile: the close returns it if no one waits here any more
         self.stop().await;
-        error
+        self.stopped.take().expect("set above")
     }
 
     fn poll_failed(&mut self, cx: &mut Context<'_>) -> Poll<SlotError> {
@@ -390,8 +397,8 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         self.data.shutdown();
         self.control.shutdown();
         let ended = self.ended().await.map_err(SlotError::from);
-        match self.failures.try_recv() {
-            Ok(Failure::Panicked(error)) => Err(error),
+        match (self.stopped.take(), self.failures.try_recv()) {
+            (Some(error), _) | (None, Ok(Failure::Panicked(error))) => Err(error),
             _ => ended,
         }
     }

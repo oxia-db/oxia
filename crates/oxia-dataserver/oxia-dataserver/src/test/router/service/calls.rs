@@ -15,20 +15,19 @@ use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use tracing::Level;
 
+use oxia_rpc::test_client::{answer, expected, start};
+
 use super::fixtures::{
-    ALREADY_BOUND, BOUND, Client, FEATURES, GET_SHARD_ASSIGNMENTS, PUSH, assignments, leading,
-    not_decoded, shake, shaken,
+    ALREADY_BOUND, BOUND, Client, FEATURES, GET_INFO, GET_SHARD_ASSIGNMENTS, ID, PUSH, TestServer,
+    assignments, leading, not_decoded, ok, run, shake, shaken,
 };
 use crate::server::tests::fixtures::{Logs, run_alone};
-use crate::slots::tests::fixtures::{
-    GET_INFO, ID, TestServer, accept, answer, expected, ok, run, start,
-};
 
 /// The bytes are those of Go's server.
 #[test]
 fn test_internal_get_info_accepts_matching_instance_id() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 1, Some("cluster-a"), accept).await;
+        let server = TestServer::start(&runtime, 1, Some("cluster-a"), false).await;
         let client = server.internal();
         let response = [&b"\x0a\x0d"[..], &FEATURES].concat();
         for (message, answered) in [
@@ -56,7 +55,7 @@ fn test_calls_log() {
         ..assignments(&[("ns", &[(3, "s3"), (2, "")]), ("default", &[(1, "s1")])])
     };
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 1, None, accept).await;
+        let server = TestServer::start(&runtime, 1, None, false).await;
         let client = server.internal();
         shake(&client, "cluster-a").await;
         let (response, _send) = start(&client, GET_INFO, &[ID], &[b""]).await;
@@ -98,7 +97,7 @@ fn test_calls_log() {
 fn test_calls_between_threads() {
     const VERSIONS: usize = 200;
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, None, accept).await;
+        let server = TestServer::start(&runtime, 2, None, false).await;
         for expected in [BOUND, ALREADY_BOUND] {
             let answered = shake(&server.internal(), "cluster-a").await;
             assert_eq!(answered, shaken(expected));

@@ -26,7 +26,7 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
     for (validation, status) in [(None, not_initialized), (Some(false), not_leader)] {
         let mut options = options(1, &dir);
         options.feature_flags.authority_validation = validation;
-        let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+        let server = Blocking::start(options).unwrap();
         let public_port = server.public_port();
         Runtime::block_on_compio(|runtime| async move {
             let client = connect(&runtime, public_port).await;
@@ -39,25 +39,23 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
 }
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
-/// cluster reach the shards on every core without a handshake.
+/// cluster reach the shards on every slot without a handshake.
 #[test]
-fn test_server_start_binds_the_cores_to_the_instance_of_the_manifest() {
+fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     let _ports = ports();
     let dir = DataDir::new("manifest");
-    Runtime::block_on_compio(|_| async {
-        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
-        assert!(manifest.set_instance_id("cluster-a").await.unwrap());
-    })
-    .unwrap();
-    let new_shards = |_: &Runtime| serving(|_, end| end.close(ok()));
-    let server = Server::start(options(2, &dir), new_shards).unwrap();
+    bind_instance(&dir);
+    let server = Blocking::start(options(2, &dir)).unwrap();
     let internal_port = server.internal_port();
     Runtime::block_on_compio(|runtime| async move {
         let client = connect(&runtime, internal_port).await;
-        // A shard on each core
+        // A shard on each slot
         for shard in [1, 2] {
-            let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(shard)]).await;
-            assert_eq!(answer(call).await, expected(&[], &ok()));
+            let request = NewTermRequest {
+                shard,
+                ..new_term_request(1)
+            };
+            let _: NewTermResponse = coordinate(&client, NEW_TERM, &request).await;
         }
     })
     .unwrap();
@@ -84,13 +82,13 @@ fn test_server_start_releases_what_it_started_on_error() {
         .bind_address
         .clone_from(&public_address);
     options.server.internal.bind_address = internal_address.to_string();
-    let error = Server::start(options.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
+    let error = Blocking::start(options.clone()).unwrap_err();
     let failed = format!("failed to start the public gRPC server on {public_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
     drop(StdListener::bind(internal_address).unwrap());
     // A retry binds the same internal address and opens the same directory
     options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    let server = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap();
+    let server = Blocking::start(options).unwrap();
     assert_eq!(server.internal_port(), internal_address.port());
     server.close().unwrap();
 }
@@ -113,10 +111,10 @@ fn test_server_start_releases_what_it_started_on_startup_error() {
             true => invalid.server.internal.tls = invalid_tls.clone(),
             false => invalid.server.public.tls = invalid_tls.clone(),
         }
-        let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+        let error = Blocking::start(invalid).unwrap_err();
         let invalid = matches!(error, StartError::Tls(TlsError::InvalidTlsCertFile));
         assert!(invalid, "{name} tls: {error}");
-        let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+        let server = Blocking::start(options(1, &dir)).unwrap();
         server.close().unwrap();
     }
     let internal = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
@@ -127,18 +125,18 @@ fn test_server_start_releases_what_it_started_on_startup_error() {
         .internal
         .bind_address
         .clone_from(&internal_address);
-    let error = Server::start(bound.clone(), |_: &Runtime| serving(drop_call)).unwrap_err();
+    let error = Blocking::start(bound.clone()).unwrap_err();
     let failed = format!("failed to start the internal gRPC server on {internal_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
     bound.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    let server = Server::start(bound, |_: &Runtime| serving(drop_call)).unwrap();
+    let server = Blocking::start(bound).unwrap();
     server.close().unwrap();
     let mut invalid = options(1, &dir);
     invalid.observability.metric.tls = invalid_tls;
-    let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+    let error = Blocking::start(invalid).unwrap_err();
     let invalid = matches!(error, StartError::Tls(TlsError::InvalidTlsCertFile));
     assert!(invalid, "metric tls: {error}");
-    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    let server = Blocking::start(options(1, &dir)).unwrap();
     server.close().unwrap();
     let metrics = StdListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let metrics_address = metrics.local_addr().unwrap().to_string();
@@ -148,10 +146,10 @@ fn test_server_start_releases_what_it_started_on_startup_error() {
         .metric
         .bind_address
         .clone_from(&metrics_address);
-    let error = Server::start(invalid, |_: &Runtime| serving(drop_call)).unwrap_err();
+    let error = Blocking::start(invalid).unwrap_err();
     let failed = format!("failed to start the metrics server on {metrics_address}: ");
     assert!(error.to_string().starts_with(&failed), "{error}");
-    let server = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap();
+    let server = Blocking::start(options(1, &dir)).unwrap();
     server.close().unwrap();
 }
 
@@ -165,7 +163,7 @@ fn test_server_start_fails_without_its_manifest() {
     fs::write(&file, b"").unwrap();
     let mut options = options(1, &dir);
     options.storage.database.dir = file.join("db");
-    let error = Server::start(options, |_: &Runtime| serving(drop_call)).unwrap_err();
+    let error = Blocking::start(options).unwrap_err();
     assert!(matches!(error, StartError::Manifest(_)), "{error}");
 }
 
@@ -178,7 +176,7 @@ fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
     let mut options = options(1, &dir);
     options.storage.database.dir = file.join("db");
 
-    let error = Server::try_new(options).unwrap_err();
+    let error = Blocking::start(options).unwrap_err();
 
     assert!(matches!(error, StartError::Manifest(_)), "{error:?}");
 }
@@ -189,12 +187,18 @@ fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
 fn test_server_start_fails_when_a_core_panics() {
     let _ports = ports();
     let dir = DataDir::new("panic");
-    let new_shards =
-        |_: &Runtime| -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
-    let error = Server::start(options(2, &dir), new_shards).unwrap_err();
+    let error = Blocking::run({
+        let options = options(2, &dir);
+        move || {
+            Server::start_with_rpc(options, FileFs, |_, _| -> Rc<FakeReplicationRpc> {
+                panic!("the calls of a slot")
+            })
+        }
+    });
     // Both slots panic, in any order
-    let error = error.to_string().replacen("data-1", "data-0", 1);
-    assert_eq!(error, "data-0 panicked: the shards of a core");
+    let error = error.unwrap_err().to_string();
+    let error = error.replacen("data-1", "data-0", 1);
+    assert!(error.contains("slot data-0 panicked"), "{error}");
 }
 
 /// The start fails once the process may open no more files: compio doesn't
@@ -206,9 +210,9 @@ fn test_server_start_fails_when_compio_fails() {
     if std::env::var_os(CHILD).is_some() {
         let dir = DataDir::new("compio");
         let _files = exhaust_files();
-        let error = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap_err();
+        let error = Blocking::start(options(1, &dir)).unwrap_err();
         let failed = io::Error::from(Errno::MFILE);
-        let expected = format!("failed to start compio on oxia-server: {failed}");
+        let expected = format!("failed to start compio: {failed}");
         assert_eq!(error.to_string(), expected);
         return;
     }

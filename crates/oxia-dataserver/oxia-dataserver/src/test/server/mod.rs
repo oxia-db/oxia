@@ -16,9 +16,7 @@
 //! from a runtime of compio's on the test's thread. The test closes a server
 //! on another thread when it has calls to read meanwhile.
 
-use std::cell::RefCell;
 use std::fs::{self, File};
-use std::future::pending;
 use std::net::{Ipv4Addr, TcpListener as StdListener};
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
@@ -32,9 +30,7 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use compio::net::TcpStream;
 use http::HeaderMap;
-use oxia_auth::{
-    AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, ProviderError, TOKEN_PREFIX,
-};
+use oxia_auth::{AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
@@ -61,32 +57,24 @@ use oxia_tls::{TlsError, TlsOptions};
 use roble::FileFs;
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
-use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
-use tokio::sync::{Barrier, Semaphore};
 
-use super::server::start_threads;
-use super::slot_parts::{Assignments, Factory};
+use self::blocking::Blocking;
 use super::*;
 use crate::manifest::Manifest;
 use crate::option::Options;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::slots::tests::fixtures::{
-    Client, FakeShard, Response, Task, answer, client_of, drop_call, expected, ok, serving,
-    serving_and_closing, start,
-};
-use crate::slots::{CloseShared, DpParts, Entry, InstanceId, Shard};
 use oxia_db::kvstore::{self, GetBuf, StoreEnv};
 use oxia_db::tests::{OnDisk, output};
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, NoOpCallback};
 use oxia_dsdp::controller::statemachine::apply_log_entry;
 use oxia_dsdp::controller::statemachine::tests::write_entry;
-use oxia_stream::stream::ShardEnd;
+use oxia_rpc::test_client::{Client, Response, answer, client_of, expected, start};
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 
+pub(crate) mod blocking;
 mod close;
 pub(crate) mod fixtures;
-mod host;
 mod metrics;
 mod options;
 mod replication;

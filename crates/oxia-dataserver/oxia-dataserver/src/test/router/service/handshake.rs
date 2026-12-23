@@ -17,11 +17,13 @@ use std::{fs, path::Path};
 use oxia_error::{Code, Status};
 use roble::FileFs;
 
-use super::fixtures::{ALREADY_BOUND, BOUND, HANDSHAKE, MISMATCH, not_decoded, shake, shaken};
-use crate::manifest::read_instance_id;
-use crate::slots::tests::fixtures::{
-    GET_STATUS, ID, TestServer, accept, answer, expected, run, start,
+use oxia_rpc::test_client::{answer, expected, start};
+
+use super::fixtures::{
+    ALREADY_BOUND, BOUND, GET_STATUS, HANDSHAKE, ID, MISMATCH, TestServer, not_decoded, run, shake,
+    shaken,
 };
+use crate::manifest::read_instance_id;
 
 async fn written(dir: &Path) -> Option<String> {
     read_instance_id(&FileFs, dir).await.unwrap()
@@ -32,7 +34,7 @@ async fn written(dir: &Path) -> Option<String> {
 #[test]
 fn test_internal_handshake_binds_instance_id() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 3, None, accept).await;
+        let server = TestServer::start(&runtime, 3, None, false).await;
         let (response, _send) = start(&server.internal(), GET_STATUS, &[ID], &[b"\x08\x01"]).await;
         // `ErrNotInitialized`
         assert_eq!(answer(response).await.1.0, "14");
@@ -51,7 +53,7 @@ fn test_internal_handshake_binds_instance_id() {
 #[test]
 fn test_internal_handshake_returns_mismatch_for_different_instance_id() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, Some("cluster-a"), accept).await;
+        let server = TestServer::start(&runtime, 2, Some("cluster-a"), false).await;
         assert_eq!(
             shake(&server.internal(), "cluster-b").await,
             shaken(MISMATCH)
@@ -64,7 +66,7 @@ fn test_internal_handshake_returns_mismatch_for_different_instance_id() {
 #[test]
 fn test_internal_handshake_rejects_empty_instance_id() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, None, accept).await;
+        let server = TestServer::start(&runtime, 2, None, false).await;
         let client = server.internal();
         let invalid = |message| expected(&[], &Status::new(Code::InvalidArgument, message));
         for (message, error) in [
@@ -83,7 +85,7 @@ fn test_internal_handshake_rejects_empty_instance_id() {
 #[test]
 fn test_internal_handshake_already_bound() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, Some("cluster-a"), accept).await;
+        let server = TestServer::start(&runtime, 2, Some("cluster-a"), false).await;
         assert_eq!(
             shake(&server.internal(), "cluster-a").await,
             shaken(ALREADY_BOUND)
@@ -99,7 +101,7 @@ fn test_internal_handshake_fails_to_bind_instance_id() {
         return;
     }
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, None, accept).await;
+        let server = TestServer::start(&runtime, 2, None, false).await;
         let client = server.internal();
         let set_mode = |mode| fs::set_permissions(server.dir(), fs::Permissions::from_mode(mode));
         set_mode(0o500).unwrap();
@@ -120,7 +122,7 @@ fn test_internal_handshake_fails_to_bind_instance_id() {
 #[test]
 fn test_internal_handshake_from_several_coordinators() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, None, accept).await;
+        let server = TestServer::start(&runtime, 2, None, false).await;
         let shakes = (0..8).map(|i| {
             let client = server.internal();
             let id = format!("cluster-{}", i % 2);

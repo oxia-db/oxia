@@ -11,24 +11,130 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use buffa::Message;
+use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardAssignmentsRequest,
 };
-use oxia_proto::replication::HandshakeRequest;
+use oxia_proto::replication::{GetStatusResponse, HandshakeRequest, NewTermRequest};
+use oxia_rpc::test_client::{
+    Answer, Client as PortClient, Response, Sending, answer, client_of, expected, framed, start,
+    start_open,
+};
 use oxia_rt::Runtime;
 use oxia_stream::method::decode_status;
+use roble::FileFs;
 
-use crate::slots::tests::fixtures::{
-    Answer, Client as PortClient, ID, Response, Sending, TestServer, answer, expected, framed, ok,
-    start, start_open,
-};
+use crate::manifest::Manifest;
+use crate::server::Server;
+use crate::server::tests::fixtures::{DataDir, options};
 
 pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(super) const PUSH: &str = "/replication.OxiaCoordination/PushShardAssignments";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
+
+pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
+pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
+pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
+pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
+pub(super) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
+pub(super) const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
+pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
+pub(super) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+
+/// The header with the id of the instance that the tests bind their server to.
+pub(super) const ID: (&str, &str) = ("instance-id", "cluster-a");
+
+/// A server, which the tests call through its ports.
+pub(super) struct TestServer {
+    runtime: Runtime,
+    pub(super) server: Server,
+    dir: DataDir,
+}
+
+impl TestServer {
+    /// A server of `data_slots`, bound to the instance `instance_id` if there
+    /// is one, which checks the authorities if `validate`.
+    pub(super) async fn start(
+        runtime: &Runtime,
+        data_slots: usize,
+        instance_id: Option<&str>,
+        validate: bool,
+    ) -> Self {
+        static DIRS: AtomicUsize = AtomicUsize::new(0);
+        let dir = DataDir::new(&format!("ports-{}", DIRS.fetch_add(1, Ordering::Relaxed)));
+        if let Some(instance_id) = instance_id {
+            let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+            manifest.set_instance_id(instance_id).await.unwrap();
+        }
+        let mut options = options(data_slots, &dir);
+        options.feature_flags.authority_validation = Some(validate);
+        options.observability.metric.enabled = Some(false);
+        TestServer {
+            runtime: runtime.clone(),
+            server: Server::start(options).await.unwrap(),
+            dir,
+        }
+    }
+
+    /// A client of the public port.
+    pub(super) fn public(&self) -> PortClient {
+        client_of(&self.runtime, self.server.public_port())
+    }
+
+    /// A client of the internal port.
+    pub(super) fn internal(&self) -> PortClient {
+        client_of(&self.runtime, self.server.internal_port())
+    }
+
+    pub(super) fn dir(&self) -> &Path {
+        &self.dir.0
+    }
+
+    /// Fences `shard` in `term`, which opens it.
+    pub(super) async fn new_term(&self, shard: i64, term: i64) -> Answer {
+        let request = NewTermRequest {
+            namespace: "default".into(),
+            shard,
+            term,
+            ..Default::default()
+        };
+        let messages: [&[u8]; 1] = [&request.encode_to_vec()];
+        let (response, _send) = start(&self.internal(), NEW_TERM, &[ID], &messages).await;
+        answer(response).await
+    }
+
+    /// The term of `shard`, as a new connection finds it, or the code of the
+    /// error.
+    pub(super) async fn term(&self, shard: u8) -> Result<i64, String> {
+        let client = self.internal();
+        let (response, _send) = start(&client, GET_STATUS, &[ID], &[&[0x08, shard]]).await;
+        let (messages, (code, ..)) = answer(response).await;
+        let message = messages.first().ok_or(code)?;
+        Ok(GetStatusResponse::decode_from_slice(message).unwrap().term)
+    }
+}
+
+pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+    Runtime::block_on_compio(test).expect("compio starts");
+}
+
+/// Runs `test` with a server of one data slot, and then of two.
+pub(super) fn on_one_slot_and_two<F: Future<Output = ()>>(test: impl Fn(Runtime, usize) -> F) {
+    for data_slots in [1, 2] {
+        run(|runtime| test(runtime, data_slots));
+    }
+}
+
+pub(super) fn ok() -> Status {
+    Status::new(Code::Ok, "")
+}
 
 /// The features that the server announces, as their encoding lists them.
 pub(super) const FEATURES: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];

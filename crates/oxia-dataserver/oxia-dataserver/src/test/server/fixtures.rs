@@ -43,7 +43,7 @@ pub(super) const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
 
 /// The options of a server of `cores` on ports that the system picks, with its
 /// database in `dir`, and its WAL in a directory of it.
-pub(super) fn options(cores: usize, dir: &DataDir) -> Options {
+pub(crate) fn options(cores: usize, dir: &DataDir) -> Options {
     let mut options = Options::default();
     options.server.cores = cores;
     options.server.public.bind_address = "127.0.0.1:0".to_owned();
@@ -52,64 +52,6 @@ pub(super) fn options(cores: usize, dir: &DataDir) -> Options {
     options.storage.wal.dir = dir.0.join("wal");
     options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     options
-}
-
-/// What makes shards that hold each call that they get, and tell `held` of
-/// it. Their close waits at `barrier` twice, for the test to see it and then
-/// to let it go on, and ends the calls that they hold.
-pub(super) fn holding_calls(
-    held: UnboundedSender<i64>,
-    barrier: Arc<Barrier>,
-) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
-    let calls = Rc::new(RefCell::new(Vec::<ShardEnd>::new()));
-    let hold = Rc::clone(&calls);
-    let serve = move |shard: Rc<FakeShard>, end| {
-        hold.borrow_mut().push(end);
-        held.send(shard.id).unwrap();
-    };
-    serving_and_closing(serve, move |_| {
-        let (calls, barrier) = (Rc::clone(&calls), Arc::clone(&barrier));
-        Box::pin(async move {
-            barrier.wait().await;
-            barrier.wait().await;
-            for end in calls.take() {
-                end.close(closed_calls());
-            }
-        })
-    })
-}
-
-/// What makes shards that keep each call that they get past their close, and
-/// tell `held` of it: the call ends once `release` has a permit for it.
-pub(super) fn keeping_calls(
-    held: UnboundedSender<()>,
-    release: Arc<Semaphore>,
-) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
-    let runtime = Runtime::compio();
-    serving(move |_, end| {
-        let release = Arc::clone(&release);
-        let ended = async move {
-            release.acquire().await.unwrap().forget();
-            end.close(closed_calls());
-        };
-        runtime.spawn(ended).detach();
-        held.send(()).unwrap();
-    })
-}
-
-/// Tells its receiver once dropped.
-pub(super) struct Dropped(pub(super) UnboundedSender<()>);
-
-impl Drop for Dropped {
-    fn drop(&mut self) {
-        self.0.send(()).unwrap();
-    }
-}
-
-/// The status that the shards of [`holding_calls`] and [`keeping_calls`] end
-/// their calls with.
-pub(super) fn closed_calls() -> Status {
-    Status::new(Code::Unavailable, "the shard closed")
 }
 
 /// Writes the shard 0 of `namespace` of the server in `dir`, before it starts:
@@ -194,7 +136,7 @@ impl CommitOffsetProvider for NoTrimming {
 
 /// Binds the server of `dir` to the instance of [`INSTANCE`], before it
 /// starts, without any shard.
-pub(super) fn bind_instance(dir: &DataDir) {
+pub(crate) fn bind_instance(dir: &DataDir) {
     Runtime::block_on_compio(|_| async {
         let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
@@ -250,10 +192,6 @@ pub(super) async fn coordinate<Res: Message + Default>(
     assert_eq!(code, "0", "{path}: {message}");
     Res::decode_from_slice(&messages[0]).unwrap()
 }
-/// The request of `NewTerm` for `shard`.
-pub(super) fn new_term(shard: u8) -> [u8; 2] {
-    [0x10, shard]
-}
 
 /// The message of the health service that says `status`.
 pub(super) fn health(status: ServingStatus) -> Bytes {
@@ -298,7 +236,7 @@ impl Messages {
 }
 
 /// The response to a GET of `/metrics` on `port` of 127.0.0.1.
-pub(super) fn get_metrics(port: u16) -> String {
+pub(crate) fn get_metrics(port: u16) -> String {
     let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
@@ -310,24 +248,24 @@ pub(super) fn get_metrics(port: u16) -> String {
 /// Held by each test that binds ports, while it runs, as Go runs the tests of
 /// a package one at a time: a port that a test frees stays free until it
 /// binds it again.
-pub(super) fn ports() -> MutexGuard<'static, ()> {
+pub(crate) fn ports() -> MutexGuard<'static, ()> {
     static PORTS: Mutex<()> = Mutex::new(());
     PORTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// A directory of a test, which it doesn't have yet, and which goes once
 /// dropped.
-pub(super) struct DataDir(pub(super) PathBuf, Option<OnDisk>);
+pub(crate) struct DataDir(pub(crate) PathBuf, Option<OnDisk>);
 
 impl DataDir {
-    pub(super) fn new(name: &str) -> Self {
+    pub(crate) fn new(name: &str) -> Self {
         let mut dir = Self::for_child(name);
         dir.1 = Some(OnDisk::new());
         dir
     }
 
     /// One for a process of the test, which has no store on disk in this one.
-    pub(super) fn for_child(name: &str) -> Self {
+    pub(crate) fn for_child(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("oxia-server-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         DataDir(dir, None)
@@ -364,7 +302,7 @@ pub(super) fn exhaust_files() -> Vec<File> {
 /// The value of the series of the metric `name` in `text`, as the endpoint
 /// of the metrics gives it, whose labels have each of `labels`, written
 /// `key="value"`.
-pub(super) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
+pub(crate) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
     text.lines().find_map(|line| {
         let series = line.strip_prefix(name)?;
         if !series.starts_with(['{', ' ']) {
@@ -432,42 +370,5 @@ impl io::Write for Logs {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
-    }
-}
-
-/// What a data slot of a test makes its shards with, and closes last.
-pub(super) type Parts<N> = (N, Option<CloseShared>);
-
-/// Starts a server with `options`, each of whose slots calls `new_shards`, with
-/// its runtime, for what makes its shards, and what it closes last.
-pub(super) fn start_slots<S: Shard, N: Fn(i64, Entry<S>) -> S + 'static>(
-    mut options: Options,
-    new_shards: impl Fn(&Runtime, &InstanceId, &Assignments) -> Parts<N> + Clone + Send + 'static,
-) -> Result<Server, StartError> {
-    options.fill_defaults();
-    options.validate()?;
-    let factories = (0..options.server.cores().get()).map(|_| {
-        let new_shards = new_shards.clone();
-        Box::new(
-            move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
-                let (new_shard, close) = new_shards(runtime, instance_id, assignments);
-                DpParts {
-                    new_shard: Box::new(new_shard),
-                    close,
-                    lead: None,
-                }
-            },
-        ) as Factory<S>
-    });
-    start_threads(options, None, factories.collect())
-}
-
-impl Server {
-    /// As [`start_slots`], with nothing to close last.
-    pub(super) fn start<S: Shard, N: Fn(i64, Entry<S>) -> S + 'static>(
-        options: Options,
-        new_shards: impl Fn(&Runtime) -> N + Clone + Send + 'static,
-    ) -> Result<Server, StartError> {
-        start_slots(options, move |runtime, _, _| (new_shards(runtime), None))
     }
 }
