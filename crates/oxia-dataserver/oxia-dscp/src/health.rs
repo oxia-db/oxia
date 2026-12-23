@@ -21,13 +21,19 @@
 //! the close change. Here nothing keeps them: the core that accepts the call
 //! tells them from its copy of the assignments, which both come to.
 
+use std::rc::Rc;
+
 use buffa::Message;
+use bytes::Bytes;
+use grpc_compio::{Request, Response};
+use oxia_dsapi::stream::{ReplyStream, stream_replies};
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
     HealthCheckRequest, HealthCheckResponse, HealthListRequest, HealthListResponse,
 };
-use oxia_rpc::grpc_server::{Call, Responses};
+use oxia_proto::services::health::health_server::Health;
+use oxia_rpc::grpc_server::Call;
 use oxia_stream::method::{Method, decode_status};
 
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
@@ -39,6 +45,48 @@ pub use oxia_stream::method::HEALTH_SERVICE as SERVICE;
 /// as Go's `ReadinessProbeService`.
 pub const READINESS: &str = "oxia-readiness";
 
+#[cfg(test)]
+#[path = "test/health.rs"]
+mod tests;
+
+/// The health service of a data slot, told from its copy of the assignments.
+/// Nothing uses it yet: the data server serves the health with [`serve`].
+#[derive(Debug)]
+pub struct HealthService {
+    assignments: Rc<ShardAssignmentsDispatcher>,
+}
+
+impl HealthService {
+    /// The health of the server whose slot has `assignments`.
+    #[must_use]
+    pub fn new(assignments: Rc<ShardAssignmentsDispatcher>) -> Self {
+        HealthService { assignments }
+    }
+}
+
+impl Health for HealthService {
+    async fn check(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+        let response = check(request.get_ref(), &self.assignments)?;
+        Ok(Response::new(response.encode_to_bytes()))
+    }
+
+    async fn list(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+        let response = list(request.get_ref(), &self.assignments)?;
+        Ok(Response::new(response.encode_to_bytes()))
+    }
+
+    type WatchStream = ReplyStream;
+
+    async fn watch(&self, request: Request<Bytes>) -> Result<Response<ReplyStream>, Status> {
+        let service = decode_service(request.get_ref())?;
+        let assignments = Rc::clone(&self.assignments);
+        Ok(Response::new(stream_replies(|replies| async move {
+            let send = async |status| Ok(replies.send(status).await?);
+            watch(&service, &assignments, send).await
+        })))
+    }
+}
+
 /// Serves a call to `method` of the health service, whose request is
 /// `message`, from the core's copy of the `assignments`.
 pub async fn serve(
@@ -48,7 +96,10 @@ pub async fn serve(
     mut call: Call,
 ) -> Result<(), Status> {
     let response = match method.name {
-        "Watch" => return watch(message, assignments, &mut call.responses).await,
+        "Watch" => {
+            let send = async |status| call.responses.send(status).await;
+            return watch(&decode_service(message)?, assignments, send).await;
+        }
         "List" => list(message, assignments)?.encode_to_vec(),
         // `Check`, the last one
         _ => check(message, assignments)?.encode_to_vec(),
@@ -62,8 +113,7 @@ fn check(
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
 ) -> Result<HealthCheckResponse, Status> {
-    let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_status)?;
-    let status = serving_status(&request.service, assignments);
+    let status = serving_status(&decode_service(message)?, assignments);
     let status = status.ok_or_else(|| Status::new(Code::NotFound, "unknown service"))?;
     Ok(response(status))
 }
@@ -85,7 +135,13 @@ fn list(
     })
 }
 
-/// Serves `Watch`: sends the status of the service that `message` names, then
+/// The service that `message`, the request of `Check` or `Watch`, names.
+fn decode_service(message: &[u8]) -> Result<String, Status> {
+    let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_status)?;
+    Ok(request.service)
+}
+
+/// Serves `Watch`: has `send` send the client the status of `service`, then
 /// each one that follows, until the server closes. A client still busy with a
 /// status gets the latest one next, as from Go's channel of one.
 ///
@@ -93,18 +149,16 @@ fn list(
 /// may end first. The coordinator fences a server that says that it doesn't
 /// serve at once, but one whose stream only ends, not before it has checked.
 async fn watch(
-    message: &[u8],
+    service: &str,
     assignments: &ShardAssignmentsDispatcher,
-    responses: &mut Responses,
+    mut send: impl AsyncFnMut(Bytes) -> Result<(), Status>,
 ) -> Result<(), Status> {
-    let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_status)?;
     let mut sent = None;
     loop {
-        let status = serving_status(&request.service, assignments);
+        let status = serving_status(service, assignments);
         let status = status.unwrap_or(ServingStatus::SERVICE_UNKNOWN);
         if sent != Some(status) {
-            let response = response(status).encode_to_vec();
-            responses.send(response.into()).await?;
+            send(response(status).encode_to_bytes()).await?;
             sent = Some(status);
         } else if assignments.is_closed() {
             return Ok(());

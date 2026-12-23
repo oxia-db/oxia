@@ -43,8 +43,10 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+futures-util.workspace = true
 http.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
+oxia-dsapi = { workspace = true, features = ["test-util"] }
 oxia-dsdp = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-wal = { workspace = true, features = ["test-util"] }

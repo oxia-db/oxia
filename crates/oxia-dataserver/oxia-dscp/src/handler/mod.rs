@@ -17,9 +17,11 @@
 //! its status. The data server passes each call to its handler, on the core
 //! that runs the shard.
 
+mod cluster;
 mod handler;
 mod messages;
 
+pub use self::cluster::{get_info, get_shard_assignments, handshake, push_shard_assignments};
 pub use self::handler::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
