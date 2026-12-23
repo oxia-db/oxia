@@ -68,6 +68,25 @@ jobs:
             config: "paths-ignore: [sim/compio]"
     steps:
       - uses: actions/checkout@v6
+        with:
+          # The PR's merge commit and its first parent, the base branch
+          fetch-depth: 2
+
+      # Skip the analysis of Rust on a pull request that changes none of what it
+      # depends on: the Rust files, cargo's, and the protos that the build
+      # scripts generate code from. It would find no new alert, and end after
+      # all the other checks. The pull request's CodeQL check then notes a
+      # missing configuration, which doesn't block it, and still reports the
+      # alerts of the other languages. A push to main always runs it.
+      - name: Check for Rust changes
+        id: diff
+        if: matrix.language == 'rust' && github.event_name == 'pull_request'
+        run: |
+          files=$(git diff --name-only HEAD^1 HEAD)
+          if [ -n "$files" ] && ! grep -qE '\.(rs|proto)$|(^|/)Cargo\.(toml|lock)$|^\.cargo/|^rust-toolchain(\.toml)?$' <<< "$files"; then
+            echo "::notice::No Rust change: skipping the analysis"
+            echo "rust=false" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Set up Go
         if: matrix.language == 'go'
@@ -78,10 +97,11 @@ jobs:
           cache-dependency-path: "go.work.sum"
 
       - name: Set up Rust
-        if: matrix.language == 'rust'
+        if: matrix.language == 'rust' && steps.diff.outputs.rust != 'false'
         uses: dtolnay/rust-toolchain@stable
 
       - uses: github/codeql-action/init@v4
+        if: steps.diff.outputs.rust != 'false'
         with:
           languages: ${{ matrix.language }}
           build-mode: ${{ matrix.build-mode }}
@@ -89,6 +109,7 @@ jobs:
 
       # The category of default setup, so that the alerts carry over
       - uses: github/codeql-action/analyze@v4
+        if: steps.diff.outputs.rust != 'false'
         with:
           category: "/language:${{ matrix.language }}"
 
