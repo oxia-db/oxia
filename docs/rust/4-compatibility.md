@@ -202,6 +202,9 @@ grpc-go and of the Go handlers: the method; the request message, which grpc-go d
 first; the instance id, on the internal port; the headers, or the shard of the request;
 then the authority, on the public port. Where it differs:
 
+- The request message is decoded last, by the handler: a call that also names another
+  instance, or an authority that isn't allowed, gets that refusal, where Go answers
+  `INTERNAL`.
 - An integer in a header is its decimal digits, as every client and server sends it,
   and anything else is refused. Go reads it with `fmt.Sscan`, which also takes spaces
   before it, a base prefix, underscores, and anything after it, and `010` for 8.

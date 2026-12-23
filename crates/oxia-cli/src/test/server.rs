@@ -14,6 +14,9 @@
 
 use clap::Parser;
 
+use oxia_dataserver::rpc::rpc_provider::ReplicationRpcProvider;
+use roble::FileFs;
+
 use super::*;
 
 /// Every key that a flag has, with values that aren't the defaults.
@@ -184,12 +187,69 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
 fn test_catch_signals_keeps_the_signals_caught_during_the_start() {
     use rustix::process::{Signal, getpid, kill_process};
 
-    let signals = catch_signals().unwrap();
+    let mut signals = catch_signals().unwrap();
     for signal in [Signal::TERM, Signal::INT].repeat(50) {
         kill_process(getpid(), signal).unwrap();
-        signals.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(signals.blocking_recv(), Some(()));
     }
     assert!(signals.try_recv().is_err());
+}
+
+/// The process ends, with an error, once a task of a slot has panicked, though
+/// no signal comes. It is a process of its own, which must not hang.
+#[test]
+fn test_serve_ends_the_process_when_a_slot_panics() {
+    const CHILD: &str = "OXIA_TEST_CHILD_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let error = serve_until_a_panic(&PathBuf::from(dir)).unwrap_err();
+        assert_eq!(error.to_string(), "data-0 panicked: a bug");
+        return;
+    }
+    let dir = TempDir::new("slot-panics");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "server::tests::test_serve_ends_the_process_when_a_slot_panics",
+            "--exact",
+        ])
+        .env(CHILD, &dir.0)
+        .spawn()
+        .unwrap();
+    for _ in 0..600 {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    child.kill().unwrap();
+    panic!("the process goes on");
+}
+
+/// Runs a server whose first slot panics once the server serves.
+fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
+    let mut options = Options::default();
+    options.server.cores = 1;
+    options.server.public.bind_address = "127.0.0.1:0".to_owned();
+    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    options.storage.database.dir = dir.join("db");
+    options.storage.wal.dir = dir.join("wal");
+    let (panic, panics) = tokio::sync::oneshot::channel::<()>();
+    let panics = std::sync::Mutex::new(Some(panics));
+    Runtime::block_on_compio(|_| async move {
+        let server = Server::start_with_rpc(options, FileFs, move |runtime, _| {
+            let panics = panics.lock().unwrap().take().unwrap();
+            let bug = async {
+                panics.await.unwrap();
+                panic!("a bug");
+            };
+            runtime.spawn(bug).detach();
+            ReplicationRpcProvider::new(None, String::new)
+        });
+        let server = server.await.unwrap();
+        panic.send(()).unwrap();
+        serve(server, "data server", catch_signals()?).await
+    })?
 }
 
 /// Replaces the file at `path` with `content` at once, as a rename, so that

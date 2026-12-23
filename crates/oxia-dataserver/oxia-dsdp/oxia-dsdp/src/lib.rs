@@ -22,9 +22,9 @@
 //! ([`slots`]).
 //!
 //! It knows nothing of the coordinator and of the cores: the control plane
-//! (`oxia-dscp`) moves a shard between terms and roles, and the data server
-//! (`oxia-dataserver`) places the shards on the cores and passes each call
-//! to its handler.
+//! (`oxia-dscp`) places the shards on the slots and moves them between terms and
+//! roles, and the data server (`oxia-dataserver`) passes each call to its
+//! handler.
 
 mod checksum_scheduler;
 pub mod controller;

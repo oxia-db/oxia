@@ -14,14 +14,16 @@
 
 //! The Oxia data server, as `oxiad/dataserver` is in Go: the assembly of its
 //! control plane (`oxia-dscp`) and its data plane (`oxia-dsdp`). It owns the
-//! options, the cores and their threads, the control thread and its table of
-//! the shards, the router of the two gRPC ports, and the standalone mode, and
-//! it starts and closes the server ([`server::Server`]).
+//! options and the services of the two gRPC ports, and it starts and closes the
+//! slots of a server, in a cluster or standalone ([`slots::Server`]).
+//!
+//! Nothing runs the former server ([`server`], [`router`], [`standalone`]) any
+//! more. It is still to be removed.
 
 pub mod option;
 pub mod router;
 pub mod server;
-pub mod service;
+mod service;
 pub mod slots;
 pub mod standalone;
 

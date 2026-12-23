@@ -45,9 +45,10 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
+use crate::service::checks::CalledAuthority;
 use crate::service::{
-    AuthorityCheck, CalledAuthority, ClientService, CoordinationService, InstanceCheck, Placed,
-    ReplicationService, route_call,
+    AuthorityCheck, ClientService, CoordinationService, InstanceCheck, Placed, ReplicationService,
+    route_call,
 };
 
 type Ctl = CtlSlot<SimFs, ReplicationRpcProvider>;

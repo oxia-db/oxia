@@ -17,8 +17,8 @@
 //! hashes that the shards hold ([`sharding`]), the headers that a call
 //! carries ([`headers`]), where it says which shard it is for ([`method`]),
 //! its checks ([`authority`], [`instance_id`]), how its handler runs
-//! ([`stream`]), and what the ctl slot and the data slots tell each other
-//! ([`messages`]).
+//! ([`stream`]), what the ctl slot and the data slots tell each other
+//! ([`messages`]), and the settings of the gRPC servers ([`server`]).
 
 pub mod assignment;
 pub mod authority;
