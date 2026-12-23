@@ -1,0 +1,151 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use oxia_error::Code;
+
+use super::fixtures::{
+    AUTHORITY, DELETE_SHARD, GET_INFO, GET_STATUS, ID, NEW_TERM, Port, REPLICATE, Start, WRITE,
+    WRITE_STREAM, headers, invoke, with_server,
+};
+
+/// Whichever slot accepts a call, the slot of its shard serves it. A shard
+/// opens on the slot with the fewest, which may be the other one.
+#[test]
+fn test_calls_reach_the_slot_of_their_shard() {
+    with_server(Start::Bound, async |server| {
+        for (accepting, shard, opened) in [
+            (0, 1, "slot 0 runs [1]"),
+            (0, 2, "slot 1 runs [2]"),
+            (1, 3, "slot 0 runs [1, 3]"),
+            (1, 4, "slot 1 runs [2, 4]"),
+        ] {
+            assert_eq!(server.open(accepting, shard).await.unwrap(), opened);
+        }
+        for accepting in [0, 1] {
+            for (shard, expected) in [(1, "slot 0 runs [1, 3]"), (2, "slot 1 runs [2, 4]")] {
+                assert_eq!(server.status(accepting, shard).await.unwrap(), expected);
+                let public = server.client(accepting, Port::Public, AUTHORITY);
+                let answered = invoke(&public, WRITE, &[], &[0x08, shard]).await;
+                let expected = format!("{expected} for Some({AUTHORITY:?})");
+                assert_eq!(answered.unwrap(), expected);
+            }
+        }
+    });
+}
+
+/// A slot asks once for a shard of another one.
+#[test]
+fn test_calls_find_a_shard_again_without_the_ctl_slot() {
+    with_server(Start::Bound, async |server| {
+        assert_eq!(server.open(1, 1).await.unwrap(), "slot 0 runs [1]");
+        assert_eq!(server.status(0, 1).await.unwrap(), "slot 0 runs [1]");
+        server.stop_ctl_slot().await;
+        for accepting in [0, 1] {
+            let answered = server.status(accepting, 1).await;
+            assert_eq!(answered.unwrap(), "slot 0 runs [1]");
+        }
+        // Nothing can say where another shard is
+        assert_eq!(server.open(1, 2).await.unwrap(), "slot 1 runs []");
+    });
+}
+
+/// The slot that accepts such a call serves it, and nothing opens.
+#[test]
+fn test_calls_that_find_no_shard_stay() {
+    with_server(Start::Bound, async |server| {
+        server.open(0, 1).await.unwrap();
+        for (path, fields, message) in [
+            // Not a method of a shard
+            (GET_INFO, &[ID][..], &b"\x08\x01"[..]),
+            ("/unknown", &[ID], b"\x08\x01"),
+            // No shard, where it is optional
+            (WRITE, &[ID], b""),
+            // Not decoded
+            (GET_STATUS, &[ID], b"\xff"),
+            // The shard of a stream is in its headers alone
+            (WRITE_STREAM, &[ID], b"\x08\x01"),
+            (WRITE_STREAM, &[ID, ("shard-id", "x")], b"\x08\x01"),
+            // A shard that no slot runs
+            (GET_STATUS, &[ID], b"\x08\x05"),
+        ] {
+            let answered = server.call(1, path, fields, message).await;
+            assert_eq!(answered.unwrap(), "slot 1 runs []", "{path} {message:?}");
+        }
+    });
+}
+
+/// It is not a call for shard 0, as one with an empty message is.
+#[test]
+fn test_call_without_a_message_opens_nothing() {
+    with_server(Start::Bound, async |server| {
+        let client = server.client(0, Port::Internal, AUTHORITY);
+        let call = client.open(NEW_TERM, headers(&[ID]), None);
+        let call = call.await.unwrap();
+        call.close_send();
+        assert_eq!(call.message().await.unwrap_err().code(), Code::Internal);
+        assert_eq!(server.status(0, 0).await.unwrap(), "slot 0 runs []");
+        let opened = server.call(1, NEW_TERM, &[ID], b"").await;
+        assert_eq!(opened.unwrap(), "slot 0 runs [0]");
+    });
+}
+
+/// The shard of the headers saves the read of the message: it routes the call,
+/// even if the message names another one, for the handler to refuse.
+#[test]
+fn test_calls_go_to_the_shard_of_their_headers_first() {
+    with_server(Start::Bound, async |server| {
+        server.open(0, 1).await.unwrap();
+        server.open(0, 2).await.unwrap();
+        let (first, second) = ("slot 0 runs [1]", "slot 1 runs [2]");
+        for (path, header, message, expected) in [
+            (GET_STATUS, "1", b"\x08\x01", first),
+            (GET_STATUS, "2", b"\x08\x01", second),
+            // Not a number: the message says
+            (GET_STATUS, "x", b"\x08\x01", first),
+            (WRITE_STREAM, "2", b"\x08\x01", second),
+            (REPLICATE, "1", b"\x08\x02", first),
+        ] {
+            let fields = [ID, ("shard-id", header)];
+            for accepting in [0, 1] {
+                let answered = server.call(accepting, path, &fields, message).await;
+                assert_eq!(answered.unwrap(), expected, "{path} {header}");
+            }
+        }
+        // A stream opens the shard of its headers
+        let fields = [ID, ("shard-id", "3")];
+        let opened = server.call(1, REPLICATE, &fields, b"").await;
+        assert_eq!(opened.unwrap(), "slot 0 runs [1, 3]");
+    });
+}
+
+/// A shard that was deleted opens again on another slot, and the calls find it
+/// there, even those of a slot that remembered the first.
+#[test]
+fn test_calls_follow_a_shard_that_left_its_slot() {
+    with_server(Start::Bound, async |server| {
+        for shard in [1, 2, 3] {
+            server.open(1, shard).await.unwrap();
+        }
+        assert_eq!(server.status(1, 1).await.unwrap(), "slot 0 runs [1, 3]");
+        let deleted = server.call(1, DELETE_SHARD, &[ID], b"\x10\x01").await;
+        assert_eq!(deleted.unwrap(), "slot 0 runs [3]");
+        // The first slot has the most shards once it gets this one
+        assert_eq!(server.open(1, 4).await.unwrap(), "slot 0 runs [3, 4]");
+        assert_eq!(server.open(1, 1).await.unwrap(), "slot 1 runs [1, 2]");
+        for accepting in [0, 1] {
+            let answered = server.status(accepting, 1).await;
+            assert_eq!(answered.unwrap(), "slot 1 runs [1, 2]");
+        }
+    });
+}
