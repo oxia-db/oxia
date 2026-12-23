@@ -66,9 +66,11 @@ the system maps IPv4 into IPv6, and a name binds its first IPv4 address. Its bac
 the system's largest. A connection that it accepts has `TCP_NODELAY`, and TCP
 keep-alive: a probe after 15 s without traffic, then every 15 s, and the connection
 fails after 9 go unanswered. A client that hasn't sent HTTP/2's preface within 120 s is
-disconnected. An accept that fails for want of a descriptor, or for another temporary
-error, is retried after 5 ms, then twice as long each time up to a second, as grpc-go
-does; any other error stops the server, which logs it. Where it differs:
+disconnected. A client can open and cancel any number of calls on a connection, as with
+grpc-go: `h2`'s limit of 20 on those that the server hasn't taken up is off. An accept
+that fails for want of a descriptor, or for another temporary error, is retried after
+5 ms, then twice as long each time up to a second, as grpc-go does; any other error
+stops the server, which logs it. Where it differs:
 
 - Go listens with Multipath TCP where the system has it, on Linux, and the Rust server
   with TCP, which an MPTCP client falls back to.
