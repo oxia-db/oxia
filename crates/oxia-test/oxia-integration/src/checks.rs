@@ -16,6 +16,10 @@ use std::time::Duration;
 
 use crate::{Client, Cluster, Coordinator, History};
 
+#[cfg(test)]
+#[path = "test/checks.rs"]
+mod tests;
+
 /// How often [`wait_caught_up`] asks a follower how far it is.
 const CATCH_UP_POLL: Duration = Duration::from_millis(100);
 
@@ -36,12 +40,12 @@ pub async fn wait_caught_up(
     let Some(leader) = coordinator.leader() else {
         return Err(vec!["no leader is elected".to_owned()]);
     };
-    if !coordinator.leader_serves().await {
-        let term = coordinator.term();
-        return Err(vec![format!("leader {leader} doesn't lead term {term}")]);
-    }
     let head = match coordinator.check_status(leader).await {
-        Ok(status) => status.head_offset,
+        Ok(status) if coordinator.leads(&status) => status.head_offset,
+        Ok(_) => {
+            let term = coordinator.term();
+            return Err(vec![format!("leader {leader} doesn't lead term {term}")]);
+        }
         Err(status) => return Err(vec![format!("leader {leader} answers {status}")]),
     };
     let mut failures = Vec::new();
