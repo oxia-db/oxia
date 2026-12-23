@@ -28,6 +28,7 @@
 
 mod error;
 mod server;
+mod start;
 
 pub use self::error::{SlotError, StartError};
 pub use self::server::Server;

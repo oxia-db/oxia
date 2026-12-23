@@ -99,3 +99,17 @@ fn test_internal_delete_shard() {
         }
     });
 }
+
+#[test]
+fn test_internal_delete_shard_invalid_term() {
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, Some("cluster-a"), false).await;
+        server.new_term(1, 5).await;
+        // DeleteShardRequest{Namespace: "default", Shard: 1, Term: 4}
+        let delete = b"\x0a\x07default\x10\x01\x18\x04";
+        let client = server.internal();
+        let (response, _send) = start(&client, DELETE_SHARD, &[ID], &[delete]).await;
+        let status = ProtocolError::InvalidTerm.into();
+        assert_eq!(answer(response).await, expected(&[], &status));
+    });
+}

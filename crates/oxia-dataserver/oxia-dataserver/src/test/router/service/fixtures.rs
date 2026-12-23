@@ -70,7 +70,7 @@ impl TestServer {
         static DIRS: AtomicUsize = AtomicUsize::new(0);
         let dir = DataDir::new(&format!("ports-{}", DIRS.fetch_add(1, Ordering::Relaxed)));
         if let Some(instance_id) = instance_id {
-            let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+            let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
             manifest.set_instance_id(instance_id).await.unwrap();
         }
         let mut options = options(data_slots, &dir);

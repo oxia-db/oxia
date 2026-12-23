@@ -153,14 +153,14 @@ fn instance_of<'a>(request: &RouteRequest<'a>) -> Option<&'a str> {
 
 /// The slot of each shard, for grpc-compio.
 pub(crate) struct Placed<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    slot: SlotContext<Data<F, R>>,
+    slot_ctx: SlotContext<Data<F, R>>,
     port: Port,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placed<F, R> {
-    /// The slots of the shards, as `slot` finds them for the calls of `port`.
-    pub(crate) fn new(slot: SlotContext<Data<F, R>>, port: Port) -> Self {
-        Placed { slot, port }
+    /// The slots of the shards, as this slot finds them for the calls of `port`.
+    pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>, port: Port) -> Self {
+        Placed { slot_ctx, port }
     }
 
     /// Whether the call of `request` may open its shard: its method does, and
@@ -186,7 +186,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placed<F, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Clone for Placed<F, R> {
     fn clone(&self) -> Self {
         Placed {
-            slot: self.slot.clone(),
+            slot_ctx: self.slot_ctx.clone(),
             port: self.port,
         }
     }
@@ -194,13 +194,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Clone for Placed<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<F, R> {
     fn lookup(&self, key: RouteKey) -> Lookup {
-        let slot = self.slot.local();
+        let slot = self.slot_ctx.local();
         if slot.status() == SlotStatus::Closing {
             // The service refuses the call
             return Lookup::Here;
         }
         match slot.director().get(key.get().cast_signed()) {
-            Some(_) => Lookup::Slot(self.slot.id()),
+            Some(_) => Lookup::Slot(self.slot_ctx.id()),
             None => Lookup::Miss,
         }
     }
@@ -213,10 +213,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<F, R> {
         let shard = key.get().cast_signed();
         let may_open = shard != NO_SHARD && self.may_open(request);
         let instance_id = may_open.then(|| instance_of(request).map(str::to_owned));
-        let slot = self.slot.clone();
+        let slot_ctx = self.slot_ctx.clone();
         Box::pin(async move {
             let instance_id = instance_id.flatten();
-            DataSlot::find(&slot, shard, may_open, instance_id).await
+            DataSlot::find(&slot_ctx, shard, may_open, instance_id).await
         })
     }
 }

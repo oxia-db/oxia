@@ -13,13 +13,14 @@
 // limitations under the License.
 //! The control slot of the server
 //! ([routing](../../../../../docs/rust/3-routing.md) §6): which data slot has
-//! each shard ([`RouteTable`]), the instance that the server is bound to, and
+//! each shard (its `RouteTable`), the instance that the server is bound to, and
 //! the assignments that the data slots get ([`ControlSlot`]).
 
 mod control_slot;
+mod messages;
 mod route_table;
 mod standalone;
 
 pub use self::control_slot::{ControlSlot, Coordinator, Data};
-pub use self::route_table::RouteTable;
+pub use self::messages::{Bound, ControlMessage};
 pub use self::standalone::{StandaloneError, StandaloneShards};

@@ -110,13 +110,13 @@ pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     respond(stream, BecomeLeaderResponse::default().encode_to_vec()).await
 }
 
-/// Serves `DeleteShard`: deletes the shard, which then leaves its `slot`.
+/// Serves `DeleteShard`: deletes the shard, which then leaves its slot.
 ///
 /// # Errors
 ///
 /// The status that the call ends with.
 pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    slot: &SlotContext<Data<F, R>>,
+    slot_ctx: &SlotContext<Data<F, R>>,
     controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
@@ -126,7 +126,7 @@ pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = DeleteShardRequestView::decode_view(&message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     controller.delete_shard(&namespace, request.term).await?;
-    DataSlot::leave(slot, controller.shard()).await;
+    DataSlot::leave(slot_ctx, controller.shard()).await;
     respond(stream, DeleteShardResponse::default().encode_to_vec()).await
 }
 

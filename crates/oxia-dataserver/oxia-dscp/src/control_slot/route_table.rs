@@ -25,23 +25,28 @@ mod tests;
 /// is written to the disk.
 #[derive(Debug)]
 pub struct RouteTable {
-    slots: HashMap<i64, SlotId>,
-    /// How many data slots the server has.
-    count: u32,
+    routes: HashMap<i64, SlotId>,
+    /// How many shards each data slot has: a slot without any has no route.
+    shards: Vec<usize>,
 }
 
 impl RouteTable {
-    /// A table with no shards, for `count` data slots.
-    pub fn new(count: u32) -> Self {
+    /// A table with no shards, for `data_slots`.
+    pub fn new(data_slots: usize) -> Self {
         RouteTable {
-            slots: HashMap::new(),
-            count,
+            routes: HashMap::new(),
+            shards: vec![0; data_slots],
         }
+    }
+
+    /// The data slots.
+    pub fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
+        (0..).map(SlotId::new).take(self.shards.len())
     }
 
     /// The slot that has `shard`.
     pub fn get(&self, shard: i64) -> Option<SlotId> {
-        self.slots.get(&shard).copied()
+        self.routes.get(&shard).copied()
     }
 
     /// The slot that has `shard`, which is the one with the fewest shards,
@@ -50,23 +55,17 @@ impl RouteTable {
         if let Some(slot) = self.get(shard) {
             return slot;
         }
-        let mut shards = vec![0_usize; self.count as usize];
-        for slot in self.slots.values() {
-            shards[slot.index()] += 1;
-        }
-        let fewest = (0..self.count).min_by_key(|&slot| shards[slot as usize]);
-        let slot = SlotId::new(fewest.expect("a server has a data slot"));
-        self.slots.insert(shard, slot);
+        let fewest = self.slots().min_by_key(|slot| self.shards[slot.index()]);
+        let slot = fewest.expect("a server has a data slot");
+        self.shards[slot.index()] += 1;
+        self.routes.insert(shard, slot);
         slot
-    }
-
-    /// How many data slots the server has.
-    pub fn count(&self) -> u32 {
-        self.count
     }
 
     /// Forgets `shard`, which was deleted.
     pub fn remove(&mut self, shard: i64) {
-        self.slots.remove(&shard);
+        if let Some(slot) = self.routes.remove(&shard) {
+            self.shards[slot.index()] -= 1;
+        }
     }
 }

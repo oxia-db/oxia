@@ -11,7 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-use oxia_error::{ProtocolError, Status};
+use oxia_error::{Code, ProtocolError, Status};
 
 use oxia_rpc::test_client::{answer, expected, start, start_open};
 
@@ -39,6 +39,18 @@ fn test_internal_protected_rpc_rejected_while_uninitialized() {
         let (response, _send) = start(&client, PUSH, &[], &[]).await;
         let (_, (code, _, _)) = answer(response).await;
         assert_eq!(code, "14");
+    });
+}
+
+#[test]
+fn test_internal_health_check_remains_open_while_uninitialized() {
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, None, false).await;
+        let check = "/grpc.health.v1.Health/Check";
+        let (response, _send) = start(&server.internal(), check, &[], &[b""]).await;
+        // HealthCheckResponse{Status: SERVING}
+        let ok = Status::new(Code::Ok, "");
+        assert_eq!(answer(response).await, expected(&[b"\x08\x01"], &ok));
     });
 }
 

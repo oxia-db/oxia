@@ -40,8 +40,8 @@ oxia_rt::test_global_allocator!();
     missing_debug_implementations,
     clippy::unwrap_used,
     clippy::expect_used,
-    clippy::must_use_candidate
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use
 )]
 #[cfg_attr(not(test), allow(clippy::all, clippy::pedantic))]
-#[path = "test/client.rs"]
 pub mod test_client;

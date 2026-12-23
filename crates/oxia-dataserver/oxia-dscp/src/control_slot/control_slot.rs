@@ -18,7 +18,6 @@ use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
-use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_dsdp::assignment::{Assignments, ShardAssignmentsDispatcher};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
@@ -27,10 +26,11 @@ use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_stream::method::decode_status;
 use roble::Fs;
-use tokio::sync::Mutex;
+use tokio::sync::oneshot;
 
+use super::messages::{Bound, ControlMessage};
 use super::route_table::RouteTable;
-use crate::manifest::{Manifest, ManifestError};
+use crate::manifest::Manifest;
 use crate::no_shard::Coordinated;
 
 #[cfg(test)]
@@ -45,13 +45,9 @@ pub type Data<F, R> = DataSlot<F, R, ControlSlot<F, R>>;
 pub struct ControlSlot<F: Fs, R> {
     status: Cell<SlotStatus>,
     pub(super) routes: RefCell<RouteTable>,
-    /// The instance of the `MANIFEST`, once the disk has it.
-    instance_id: RefCell<Option<String>>,
-    /// The turn of the changes of the server, a handshake or a version of the
-    /// assignments, one at a time, with the `MANIFEST`, which a standalone
-    /// server has none of. Two coordinators may call at once, as one takes
-    /// over from the other.
-    turn: Mutex<Option<Manifest<F>>>,
+    /// The instance that the server is bound to, which a standalone server has
+    /// none of.
+    manifest: Option<Manifest<F>>,
     /// The slot's own copy of the assignments, whose close ends the streams
     /// of the coordinator.
     assignments: ShardAssignmentsDispatcher,
@@ -64,29 +60,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
     /// The control slot of a server of `data_slots`, with its `manifest`, if
     /// it isn't standalone. The instance that the `MANIFEST` has counts as
     /// the handshake: a server that starts again serves at once.
-    pub fn new(data_slots: u32, manifest: Option<Manifest<F>>) -> Self {
-        let instance_id = manifest.as_ref().and_then(|manifest| {
-            let instance_id = manifest.instance_id();
-            instance_id.map(str::to_owned)
-        });
-        let status = if instance_id.is_some() || manifest.is_none() {
-            SlotStatus::Serving
-        } else {
-            SlotStatus::Pending
+    pub fn new(data_slots: usize, manifest: Option<Manifest<F>>) -> Self {
+        let status = match &manifest {
+            Some(manifest) if manifest.instance_id().is_none() => SlotStatus::Pending,
+            _ => SlotStatus::Serving,
         };
         ControlSlot {
             status: Cell::new(status),
             routes: RefCell::new(RouteTable::new(data_slots)),
-            instance_id: RefCell::new(instance_id),
-            turn: Mutex::new(manifest),
+            manifest,
             assignments: ShardAssignmentsDispatcher::new(),
             rpc: PhantomData,
         }
-    }
-
-    /// How many data slots the server has.
-    pub(super) fn data_slots(&self) -> u32 {
-        self.routes.borrow().count()
     }
 
     /// The slot's own copy of the assignments.
@@ -95,8 +80,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
     }
 
     /// The instance that the server is bound to, if it is.
-    pub fn instance_id(&self) -> Option<String> {
-        self.instance_id.borrow().clone()
+    pub fn instance_id(&self) -> Option<&str> {
+        self.manifest.as_ref()?.instance_id()
     }
 
     /// Where `shard` is, for the call that a data slot has. If no slot has
@@ -113,29 +98,58 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
             Some(slot) => Some(slot),
             None if may_open
                 && self.status.get() == SlotStatus::Serving
-                && instance_id == bound.as_deref() =>
+                && instance_id == bound =>
             {
                 Some(routes.assign(shard))
             }
             None => None,
         };
+        let instance_id = bound.map(str::to_owned);
         match slot {
-            Some(slot) => Found::Slot {
-                slot,
-                instance_id: bound,
-            },
-            None => Found::None { instance_id: bound },
+            Some(slot) => Found::Slot { slot, instance_id },
+            None => Found::None { instance_id },
         }
     }
 
     /// Mails `assignments` to every data slot.
-    pub(super) async fn publish(&self, slot: &SlotContext<Self>, assignments: &Assignments) {
-        for data_slot in 0..self.data_slots() {
-            let mailbox = slot.bridge().mailbox(SlotId::new(data_slot));
+    pub(super) async fn publish(&self, slot_ctx: &SlotContext<Self>, assignments: &Assignments) {
+        let data_slots = self.routes.borrow().slots();
+        for data_slot in data_slots {
+            let mailbox = slot_ctx.bridge().mailbox(data_slot);
             let message = ToData::Assignments(Box::new(assignments.clone()));
             // Fails for a slot that has stopped, as the server closes
             let _ = mailbox.mail(message).await;
         }
+    }
+
+    /// As Go's `updateShardAssignment`.
+    async fn assign(
+        &self,
+        slot_ctx: &SlotContext<Self>,
+        assignments: Assignments,
+    ) -> Result<(), ProtocolError> {
+        self.check_open()?;
+        if tracing::enabled!(tracing::Level::DEBUG) {
+            tracing::debug!(?assignments, "Update shard assignments.");
+        } else {
+            tracing::info!("Update shard assignments.");
+        }
+        self.publish(slot_ctx, &assignments).await;
+        self.assignments.update(Rc::new(assignments));
+        Ok(())
+    }
+
+    /// Binds the server. The data slots hear of the instance with the answer
+    /// to their first question.
+    async fn bind(&self, instance_id: &str) -> Result<Bound, ProtocolError> {
+        self.check_open()?;
+        let manifest = self.manifest.as_ref();
+        let manifest = manifest.expect("a standalone server has no internal port");
+        let bound = manifest.set_instance_id(instance_id).await;
+        if manifest.instance_id().is_some() && self.status.get() == SlotStatus::Pending {
+            self.status.set(SlotStatus::Serving);
+        }
+        Ok(bound)
     }
 
     fn check_open(&self) -> Result<(), ProtocolError> {
@@ -146,64 +160,68 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
     }
 }
 
-/// What the coordinator asks of the server, on its control slot.
+/// What the coordinator asks of the server, which mails it to the control slot,
+/// where its calls run.
 #[derive(Debug)]
 pub struct Coordinator<'a, F: Fs + 'static, R: ReplicationRpc + 'static>(
     pub &'a SlotContext<ControlSlot<F, R>>,
 );
 
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Coordinator<'_, F, R> {
+    async fn ask<T>(
+        &self,
+        message: impl FnOnce(oneshot::Sender<Result<T, ProtocolError>>) -> ControlMessage,
+    ) -> Result<T, ProtocolError> {
+        let (reply, answer) = oneshot::channel();
+        // Fails, as the answer then does, if the slot has stopped
+        let _ = self.0.mailbox(self.0.id()).mail(message(reply)).await;
+        answer
+            .await
+            .unwrap_or(Err(ProtocolError::ResourceUnavailable))
+    }
+}
+
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Coordinated for Coordinator<'_, F, R> {
-    /// As Go's `updateShardAssignment`.
     async fn assign(&self, message: Bytes) -> Result<(), Status> {
-        let control = self.0.local();
-        let _turn = control.turn.lock().await;
-        control.check_open()?;
         let message = ShardAssignments::decode_from_slice(&message).map_err(decode_status)?;
-        let assignments = Assignments::from(message);
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            tracing::debug!(?assignments, "Update shard assignments.");
-        } else {
-            tracing::info!("Update shard assignments.");
-        }
-        control.publish(self.0, &assignments).await;
-        control.assignments.update(Rc::new(assignments));
-        Ok(())
+        let assignments = Box::new(Assignments::from(message));
+        let asked = self.ask(|reply| ControlMessage::Assign { assignments, reply });
+        Ok(asked.await?)
     }
 
-    /// The data slots hear of the instance with the answer to their first
-    /// question.
-    async fn bind(&self, instance_id: &str) -> Result<Result<bool, ManifestError>, ProtocolError> {
-        let control = self.0.local();
-        let mut turn = control.turn.lock().await;
-        control.check_open()?;
-        let manifest = turn
-            .as_mut()
-            .expect("a standalone server has no internal port");
-        let bound = manifest.set_instance_id(instance_id).await;
-        let on_disk = manifest.instance_id().map(str::to_owned);
-        if on_disk.is_some() && control.status.get() == SlotStatus::Pending {
-            control.status.set(SlotStatus::Serving);
-        }
-        control.instance_id.replace(on_disk);
-        Ok(bound)
+    async fn bind(&self, instance_id: &str) -> Result<Bound, ProtocolError> {
+        let instance_id = instance_id.to_owned();
+        self.ask(|reply| ControlMessage::Bind { instance_id, reply })
+            .await
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for ControlSlot<F, R> {
-    type Message = ToControl;
+    type Message = ControlMessage;
 
-    async fn on_message(&self, _: &SlotContext<Self>, message: ToControl) {
+    /// The changes of the server wait here, for the disk or for the mailbox of
+    /// a data slot, and so have one order. No data slot waits for this one as
+    /// it handles a message.
+    async fn on_message(&self, slot_ctx: &SlotContext<Self>, message: ControlMessage) {
+        // Whoever asked may be gone, and no longer wait for the reply
         match message {
-            ToControl::Find {
+            ControlMessage::Data(ToControl::Find {
                 shard,
                 may_open,
                 instance_id,
                 reply,
-            } => {
-                // The call may have ended, and no longer wait
+            }) => {
                 let _ = reply.send(self.find(shard, may_open, instance_id.as_deref()));
             }
-            ToControl::Left { shard } => self.routes.borrow_mut().remove(shard),
+            ControlMessage::Data(ToControl::Left { shard }) => {
+                self.routes.borrow_mut().remove(shard);
+            }
+            ControlMessage::Assign { assignments, reply } => {
+                let _ = reply.send(self.assign(slot_ctx, *assignments).await);
+            }
+            ControlMessage::Bind { instance_id, reply } => {
+                let _ = reply.send(self.bind(&instance_id).await);
+            }
         }
     }
 

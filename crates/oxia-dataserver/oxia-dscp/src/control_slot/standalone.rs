@@ -16,7 +16,6 @@
 //! standalone server embeds it, and this module goes, with
 //! [`ToData::Lead`](oxia_dsdp::slot::ToData::Lead).
 
-use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dsdp::assignment::Assignments;
@@ -104,29 +103,30 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
     ///
     /// The first failure of a slot to lead one of its shards.
     pub async fn init_standalone(
-        slot: &SlotContext<Self>,
+        slot_ctx: &SlotContext<Self>,
         shards: StandaloneShards,
     ) -> Result<(), StandaloneError> {
-        let control = slot.local();
+        let control = slot_ctx.local();
         let config = TermConfig {
             notifications_enabled: shards.notifications_enabled,
             key_sorting: key_sorting(shards.key_sorting.into()),
             features: Vec::new(),
         };
-        let mut assigned = vec![Vec::new(); control.data_slots() as usize];
+        let data_slots = control.routes.borrow().slots();
+        let mut assigned: Vec<_> = data_slots.map(|slot| (slot, Vec::new())).collect();
         for shard in 0..i64::from(shards.count) {
             let owner = control.routes.borrow_mut().assign(shard);
-            assigned[owner.index()].push(shard);
+            assigned[owner.index()].1.push(shard);
         }
         let mut answers = Vec::with_capacity(assigned.len());
-        for (data_slot, shards) in (0..).zip(assigned) {
+        for (data_slot, shards) in assigned {
             let (reply, answer) = oneshot::channel();
             let lead = ToData::Lead {
                 shards,
                 config: config.clone(),
                 reply,
             };
-            let mailbox = slot.bridge().mailbox(SlotId::new(data_slot));
+            let mailbox = slot_ctx.bridge().mailbox(data_slot);
             // Fails, as the answer then does, if the slot has stopped
             let _ = mailbox.mail(lead).await;
             answers.push(answer);
@@ -134,7 +134,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
         for answer in answers {
             answer.await.map_err(|_| StandaloneError::Stopped)??;
         }
-        control.publish(slot, &shards.assignments()).await;
+        control.publish(slot_ctx, &shards.assignments()).await;
         Ok(())
     }
 }

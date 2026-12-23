@@ -18,7 +18,7 @@ use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::test_client::{answer, expected, framed, start, start_open};
 
 use super::fixtures::{
-    ID, PUSH, Push, READ, TestServer, applied, assignments, leading, not_decoded, ok, run,
+    Client, ID, PUSH, Push, READ, TestServer, applied, assignments, leading, not_decoded, ok, run,
 };
 
 /// The server applies each message until the coordinator ends its request,
@@ -96,5 +96,44 @@ fn test_internal_push_shard_assignments_error() {
         // It doesn't hold back the next one
         let mut next = Push::start(&runtime, &server).await;
         next.send(&leading("server4")).await;
+    });
+}
+
+/// Two coordinators push at once, as one takes over from the other: every
+/// slot ends up with the same version.
+#[test]
+fn test_push_shard_assignments_gives_every_slot_the_same_order() {
+    run(|runtime| async move {
+        let server = TestServer::start(&runtime, 4, Some("cluster-a"), false).await;
+        let mut pushes = [
+            Push::start(&runtime, &server).await,
+            Push::start(&runtime, &server).await,
+        ];
+        for round in 0..20 {
+            for version in 0..10 {
+                for (coordinator, push) in pushes.iter_mut().enumerate() {
+                    let leader = format!("{coordinator}-{round}-{version}");
+                    let message = leading(&leader).encode_to_vec();
+                    push.send.send_data(framed(&[&message]), false).unwrap();
+                }
+            }
+            let last = |assigned: &ShardAssignments| {
+                let leader = &assigned.namespaces["default"].assignments[0].leader;
+                leader.ends_with(format!("-{round}-9").as_bytes())
+            };
+            // Hangs if two slots took the last versions in another order
+            loop {
+                let first = Client::start(&server, "default").await.next().await;
+                let Some(first) = first else { continue };
+                let mut same = last(&first);
+                for _ in 0..16 {
+                    let assigned = Client::start(&server, "default").await.next().await;
+                    same &= assigned.as_ref() == Some(&first);
+                }
+                if same {
+                    break;
+                }
+            }
+        }
     });
 }

@@ -241,7 +241,7 @@ TestRunProcessClosesTheProcessWhenItsContextIsDone = { not_applicable = "Go's Ru
 TestRunProcessClosesTheProcessOnATerminationSignal = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
 TestRunProcessClosesTheProcessOnASignalDuringItsStart = { ported = "oxia_rs::server::tests::test_catch_signals_keeps_the_signals_caught_during_the_start" }
 TestRunProcessFailsWhenTheProcessFailsToStart = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
-TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_dataserver::server::tests::close::test_server_close_reports_the_panic_of_a_task" }
+TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_dataserver::server::tests::close::test_server_stops_when_a_task_panics" }
 
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_compat::tests::proto::test_stored_messages_golden" }
@@ -552,24 +552,24 @@ TestWatchLoadPanicsWithoutValue = { not_applicable = "A tokio watch channel is c
 TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::try_new_with_options_watch takes the options as they change." }
 
 ["oxiad/dataserver"]
-TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::health::test_internal_health_check_remains_open_while_uninitialized" }
+TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::refusals::test_internal_health_check_remains_open_while_uninitialized" }
 TestInternalGetInfoRejectedWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::refusals::test_internal_get_info_rejected_while_uninitialized" }
 TestInternalProtectedRpcRejectedWhileUninitialized = { ported = "oxia_dataserver::router::service::tests::refusals::test_internal_protected_rpc_rejected_while_uninitialized" }
 TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_dataserver::router::service::tests::refusals::test_internal_replicate_rejects_wrong_instance_id" }
 TestInternalFreezeShardGetLeaderError = { ported = "oxia_dataserver::router::service::tests::refusals::test_internal_freeze_shard_get_leader_error" }
-TestInternalNewTermFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::terms::test_internal_new_term_follower_error" }
-TestInternalNewTermLeaderError = { ported = "oxia_dataserver::internal_rpc_server::tests::terms::test_internal_new_term_leader_error" }
-TestInternalBecomeLeaderError = { ported = "oxia_dataserver::internal_rpc_server::tests::terms::test_internal_become_leader_error" }
-TestInternalNewTermGetOrCreateLeaderError = { ported = "oxia_dataserver::internal_rpc_server::tests::terms::test_internal_new_term_get_or_create_leader_error" }
-TestInternalBecomeLeaderGetOrCreateLeaderError = { ported = "oxia_dataserver::internal_rpc_server::tests::terms::test_internal_become_leader_get_or_create_leader_error" }
-TestInternalAddFollower = { ported = "oxia_dataserver::internal_rpc_server::tests::followers::test_internal_add_follower" }
-TestInternalTruncate = { ported = "oxia_dataserver::internal_rpc_server::tests::replication::test_internal_truncate" }
-TestInternalReplicateFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::replication::test_internal_replicate_follower_error" }
-TestInternalSendSnapshotFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::replication::test_internal_replicate_follower_error" }
-TestInternalGetStatusFollowerError = { ported = "oxia_dataserver::internal_rpc_server::tests::status::test_internal_get_status_follower_error" }
-TestInternalGetStatusDirectorError = { ported = "oxia_dataserver::internal_rpc_server::tests::status::test_internal_get_status_director_error" }
-TestInternalRemoveObserver = { ported = "oxia_dataserver::internal_rpc_server::tests::followers::test_internal_remove_observer" }
-TestInternalFreezeShardError = { ported = "oxia_dataserver::internal_rpc_server::tests::shards::test_internal_freeze_shard_error" }
+TestInternalNewTermFollowerError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_new_term_follower_error" }
+TestInternalNewTermLeaderError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_new_term_leader_error" }
+TestInternalBecomeLeaderError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_become_leader_error" }
+TestInternalNewTermGetOrCreateLeaderError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_new_term_get_or_create_leader_error" }
+TestInternalBecomeLeaderGetOrCreateLeaderError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_become_leader_get_or_create_leader_error" }
+TestInternalAddFollower = { ported = "oxia_dscp::handler::handler::tests::followers::test_internal_add_follower" }
+TestInternalTruncate = { ported = "oxia_dscp::handler::handler::tests::replication::test_internal_truncate" }
+TestInternalReplicateFollowerError = { ported = "oxia_dscp::handler::handler::tests::replication::test_internal_replicate_follower_error" }
+TestInternalSendSnapshotFollowerError = { ported = "oxia_dscp::handler::handler::tests::replication::test_internal_replicate_follower_error" }
+TestInternalGetStatusFollowerError = { ported = "oxia_dscp::handler::handler::tests::status::test_internal_get_status_follower_error" }
+TestInternalGetStatusDirectorError = { ported = "oxia_dscp::handler::handler::tests::status::test_internal_get_status_director_error" }
+TestInternalRemoveObserver = { ported = "oxia_dscp::handler::handler::tests::followers::test_internal_remove_observer" }
+TestInternalFreezeShardError = { ported = "oxia_dscp::handler::handler::tests::shards::test_internal_freeze_shard_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::router::service::tests::refusals::test_public_rpc_server_get_notifications_not_leader" }
 TestPublicRpcServerSessionsNotLeader = { ported = "oxia_dsdp::handler::public::tests::sessions::test_public_rpc_server_sessions_not_leader" }
 TestWriteClientClose = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_client_close" }
@@ -611,10 +611,10 @@ TestInternalPushShardAssignmentsError = { ported = "oxia_dataserver::router::ser
 TestReadSplitHashRange = { ported = "oxia_stream::metadata::tests::test_read_split_hash_range" }
 TestReadSplitParentHashRange = { ported = "oxia_stream::metadata::tests::test_read_split_parent_hash_range" }
 TestInternalReplicateInvalidMetadata = { ported = "oxia_dataserver::router::router::tests::test_internal_replicate_invalid_metadata" }
-# TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
+# TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dscp::handler::handler::tests::replication::test_internal_replication_invalid_split_metadata.
 TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_dataserver::router::router::tests::test_internal_send_snapshot_invalid_metadata" }
-# TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
-TestSetSplitHashRange = { ported = "oxia_dsdp::handler::replication::handler::replication::tests::test_set_split_hash_range" }
+# TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dscp::handler::handler::tests::replication::test_internal_replication_invalid_split_metadata.
+TestSetSplitHashRange = { ported = "oxia_dsdp::handler::replication::tests::test_set_split_hash_range" }
 TestReadHeader = { ported = "oxia_stream::metadata::tests::test_read_header" }
 TestReadHeaderInt64 = { ported = "oxia_stream::metadata::tests::test_read_header_int64" }
 TestReadTerm = { ported = "oxia_stream::metadata::tests::test_read_term" }
@@ -624,12 +624,12 @@ TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_dataserver::router
 TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_dataserver::router::router::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }
 TestValidateAuthoritySkippedWhenDisabled = { ported = "oxia_dataserver::router::router::tests::test_validate_authority_skipped_when_disabled" }
 TestGetShardAssignmentsValidatesAuthority = { ported = "oxia_dataserver::router::router::tests::test_get_shard_assignments_validates_authority" }
-TestGetShardAssignmentsSkipsAuthorityValidationWhenDisabled = { ported = "oxia_dataserver::router::service::tests::get_shard_assignments::test_get_shard_assignments_skips_authority_validation_when_disabled" }
-TestGetShardAssignmentsConvertsRegisterError = { ported = "oxia_dataserver::router::service::tests::get_shard_assignments::test_get_shard_assignments_converts_register_error" }
+TestGetShardAssignmentsSkipsAuthorityValidationWhenDisabled = { ported = "oxia_dscp::no_shard::no_shard::tests::get_shard_assignments::test_get_shard_assignments_skips_authority_validation_when_disabled" }
+TestGetShardAssignmentsConvertsRegisterError = { ported = "oxia_dscp::no_shard::no_shard::tests::get_shard_assignments::test_get_shard_assignments_converts_register_error" }
 TestResolveLeaderValidatesAuthorityBeforeLeaderLookup = { ported = "oxia_dataserver::router::router::tests::test_resolve_leader_validates_authority_before_leader_lookup" }
 TestValidateAuthorityRejectsMissingAuthority = { ported = "oxia_dataserver::router::router::tests::test_validate_authority_rejects_missing_authority" }
 TestPublicRpcServerWriteStreamInvalidMetadata = { ported = "oxia_dataserver::router::router::tests::test_public_rpc_server_write_stream_invalid_metadata" }
-TestNewServerClosableWithHealthWatch = { ported = "oxia_dataserver::server::tests::close::test_server_close_closes_in_go_order" }
+TestNewServerClosableWithHealthWatch = { ported = "oxia_dataserver::server::tests::close::test_server_close_ends_the_streams_and_frees_the_ports" }
 TestNewServerAuthorityValidationFeatureFlag = { ported = "oxia_dataserver::server::tests::start::test_server_start_checks_the_authority_as_its_options_say" }
 TestNewWithOptionsWatchReplicationTLSError = { ported = "oxia_dataserver::server::tests::security::test_server_new_fails_without_the_replication_ca" }
 TestNewWithGrpcProviderDatabaseError = { ported = "oxia_dataserver::server::tests::start::test_server_new_fails_when_the_database_dir_is_under_a_file" }
@@ -659,13 +659,13 @@ TestNoOpReplicationRpcProvider = { not_applicable = "Go's standalone server give
 TestUninitializedAssignmentDispatcher = { ported = "oxia_dsdp::assignment::tests::test_uninitialized_assignment_dispatcher" }
 TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_dsdp::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
 TestShardAssignmentDispatcher_Initialized = { ported = "oxia_dataserver::router::service::tests::push_shard_assignments::test_push_shard_assignments_reaches_every_slot" }
-TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_dataserver::router::service::tests::health::test_shard_assignment_dispatcher_readiness_probe" }
-TestShardAssignmentDispatcher_AddClient = { ported = "oxia_dataserver::router::service::tests::get_shard_assignments::test_get_shard_assignments_sends_each_version" }
-TestShardAssignmentDispatcher_MultipleNamespaces = { ported = "oxia_dataserver::router::service::tests::get_shard_assignments::test_get_shard_assignments_of_a_namespace" }
+TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_dscp::no_shard::no_shard::tests::health::test_shard_assignment_dispatcher_readiness_probe" }
+TestShardAssignmentDispatcher_AddClient = { ported = "oxia_dscp::no_shard::no_shard::tests::get_shard_assignments::test_get_shard_assignments_sends_each_version" }
+TestShardAssignmentDispatcher_MultipleNamespaces = { ported = "oxia_dscp::no_shard::no_shard::tests::get_shard_assignments::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_dataserver::router::service::tests::push_shard_assignments::test_push_shard_assignments_reaches_every_slot" }
 TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_dataserver::router::service::tests::push_shard_assignments::test_push_shard_assignments_reaches_every_slot" }
-TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities = { ported = "oxia_dataserver::router::service::tests::get_shard_assignments::test_get_shard_assignments_of_a_namespace" }
-TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments = { ported = "oxia_dataserver::router::service::tests::get_shard_assignments::test_get_shard_assignments_busy_client_gets_latest_assignments" }
+TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities = { ported = "oxia_dscp::no_shard::no_shard::tests::get_shard_assignments::test_get_shard_assignments_of_a_namespace" }
+TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments = { ported = "oxia_dscp::no_shard::no_shard::tests::get_shard_assignments::test_get_shard_assignments_busy_client_gets_latest_assignments" }
 TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_dsdp::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
 TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { not_applicable = "Go's send to a client that is gone fails, and its error ends the stream, which leaves the clients. The Rust transport drops the call of such a client, so there is no error to return. test_client_updates_dropped_leaves_the_clients checks that the stream leaves the clients." }
 TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicable = "As for the first assignments, the Rust transport drops the call of a client that is gone, so there is no error to return, or to warn about. test_get_shard_assignments_client_gone has a client go away while the server sends it an update, and checks that the others get theirs." }
@@ -681,7 +681,7 @@ TestProcessStreamSendsResponses = { not_applicable = "Go's ProcessStream can sen
 TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }
 
 ["oxiad/dataserver/controller"]
-TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dataserver::slots::shards::tests::test_shards_close_closes_each_shard_in_turn" }
+TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_get_or_create_follower_after_close" }
 TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_get_or_create_follower_after_close" }
 TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_commit_offset_fails_when_closed" }
 TestShardsDirector_DeleteShardLeader = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_delete_shard_leader" }

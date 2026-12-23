@@ -284,15 +284,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
 
     /// Deletes the shard of `namespace` in `term`, as Go's `DeleteShard`: its
     /// leader's, its follower's, or, if it has neither, those of a follower
-    /// opened to delete them. The
-    /// shard refuses every call from then on, and leaves its slot.
+    /// opened to delete them. The shard refuses every call from then on, and
+    /// leaves its slot.
     ///
     /// # Errors
     ///
-    /// Those of [`LeaderController::delete_shard`], of
+    /// [`DirectorError::Closed`] if another call deleted it first, which has it
+    /// leave its slot, once; those of [`LeaderController::delete_shard`], of
     /// [`FollowerController::new`] and of [`FollowerController::delete`].
     pub async fn delete_shard(&self, namespace: &str, term: i64) -> Result<(), DirectorError> {
         let _lock = self.lock.lock().await;
+        if self.closed.get() {
+            return Err(DirectorError::Closed);
+        }
         let controller = self.set_controller(Controller::None);
         let deleted = match &controller {
             Controller::Leader(leader) => {

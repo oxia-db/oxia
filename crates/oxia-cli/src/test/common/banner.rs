@@ -75,7 +75,7 @@ fn read_field(dir: &std::path::Path) -> Field {
 fn test_instance_id_field_shows_instance_id() {
     let dir = TempDir::new("instance-id");
     oxia_rt::Runtime::block_on_compio(|_| async {
-        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("instance-1").await.unwrap();
     })
     .expect("compio starts");

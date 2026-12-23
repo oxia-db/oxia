@@ -166,7 +166,7 @@ async fn start_data_server<W: Write + Send + 'static>(
     options.storage.wal.dir = dir.join("wal");
     options.feature_flags.authority_validation = Some(false);
     options.observability.metric.enabled = Some(false);
-    let mut manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
+    let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
     let rpc = move |runtime: &Runtime, _: Box<dyn Fn() -> String>| replication.for_core(runtime);

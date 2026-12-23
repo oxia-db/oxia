@@ -309,9 +309,33 @@ fn test_shards_director_delete_shard_leader_error() {
     });
 }
 
+/// The shard leaves its slot once: a second deletion, which waited for the
+/// first, would have the control slot forget where the shard went since.
+#[test]
+fn test_shards_director_delete_shard_twice_at_once() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let first = {
+            let sd = Rc::clone(&sd);
+            env.director
+                .runtime()
+                .spawn(async move { sd.delete_shard(NAMESPACE, 1).await })
+        };
+        let second = sd.delete_shard(NAMESPACE, 1).await;
+        // Either may come first
+        let (deleted, refused) = match (first.await, second) {
+            (Ok(()), refused) => (Ok(()), refused),
+            (refused, deleted) => (deleted, refused),
+        };
+        deleted.unwrap();
+        let err = refused.unwrap_err();
+        assert!(matches!(err, DirectorError::Closed), "{err}");
+    });
+}
+
 /// A shard without a controller deletes through a follower opened for it,
 /// which refuses an older term, and the shard stays without one. A delete
-/// after the shard left the table deletes again.
+/// after the shard left its slot deletes again.
 #[test]
 fn test_shards_director_delete_shard_without_controller() {
     simulate(async |env| {
@@ -327,6 +351,7 @@ fn test_shards_director_delete_shard_without_controller() {
         ));
 
         sd.delete_shard(NAMESPACE, 2).await.unwrap();
+        let sd = env.shard(1);
         sd.delete_shard(NAMESPACE, 2).await.unwrap();
     });
 }

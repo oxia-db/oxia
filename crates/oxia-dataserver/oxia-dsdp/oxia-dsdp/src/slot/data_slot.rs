@@ -33,9 +33,9 @@ mod tests;
 
 /// The control slot at the other side of the bridge of a [`DataSlot`]. It is in
 /// the control plane, which this crate doesn't know.
-pub trait ControlPeer: Mailbox<Message = ToControl> {}
+pub trait ControlPeer: Mailbox<Message: From<ToControl>> {}
 
-impl<C: Mailbox<Message = ToControl>> ControlPeer for C {}
+impl<C: Mailbox<Message: From<ToControl>>> ControlPeer for C {}
 
 /// The id of the instance that the server is bound to, as a data slot knows
 /// it, once it does.
@@ -96,24 +96,24 @@ where
         self.status.get()
     }
 
-    /// Asks the control slot which slot has `shard`, for a call on `slot`,
-    /// which this state is of. A call that opens the shard (`may_open`), of the
+    /// Asks the control slot which slot has `shard`, for a call on the slot
+    /// of `slot_ctx`. A call that opens the shard (`may_open`), of the
     /// instance `instance_id`, has the shard assigned to a slot, and made here
     /// if it is this one.
     ///
     /// None if no slot has the shard, or if nothing can say, as the server
     /// closes or isn't bound yet: the slot then refuses the call.
     pub async fn find(
-        slot: &SlotContext<Self>,
+        slot_ctx: &SlotContext<Self>,
         shard: i64,
         may_open: bool,
         instance_id: Option<String>,
     ) -> Option<SlotId> {
-        let director = &slot.local().director;
+        let director = &slot_ctx.local().director;
         loop {
             let deleted = director.deleted();
-            let owner = Self::ask(slot, shard, may_open, instance_id.clone()).await?;
-            if owner != slot.id() {
+            let owner = Self::ask(slot_ctx, shard, may_open, instance_id.clone()).await?;
+            if owner != slot_ctx.id() {
                 return Some(owner);
             }
             // The answer waited for this task to run: look here again. From
@@ -133,7 +133,7 @@ where
     }
 
     async fn ask(
-        slot: &SlotContext<Self>,
+        slot_ctx: &SlotContext<Self>,
         shard: i64,
         may_open: bool,
         instance_id: Option<String>,
@@ -145,12 +145,12 @@ where
             instance_id,
             reply,
         };
-        let control = slot.bridge().mailbox(SlotId::new(0));
-        let found = match control.mail(question).await {
+        let control = slot_ctx.bridge().mailbox(SlotId::new(0));
+        let found = match control.mail(question.into()).await {
             Ok(()) => answer.await.ok(),
             Err(_) => None,
         };
-        let state = slot.local();
+        let state = slot_ctx.local();
         let Some(found) = found else {
             // The control slot has stopped, and so the server stops
             state.status.set(SlotStatus::Closing);
@@ -169,7 +169,7 @@ where
         }
     }
 
-    /// Takes `shard`, whose files are deleted, off `slot`, once the control
+    /// Takes `shard`, whose files are deleted, off its slot, once the control
     /// slot has heard of it: a call that opens the shard again may go to
     /// another slot. Until then, the calls for it still find it here, and it
     /// refuses them.
@@ -177,11 +177,11 @@ where
     /// The other way round, a call in between would ask the control slot,
     /// hear that the shard is here, and make it again, while the control slot
     /// then gives it to another slot too.
-    pub async fn leave(slot: &SlotContext<Self>, shard: i64) {
-        let control = slot.bridge().mailbox(SlotId::new(0));
+    pub async fn leave(slot_ctx: &SlotContext<Self>, shard: i64) {
+        let control = slot_ctx.bridge().mailbox(SlotId::new(0));
         // Fails only once the control slot has stopped, and so the server
-        let _ = control.mail(ToControl::Left { shard }).await;
-        slot.local().director.remove(shard);
+        let _ = control.mail(ToControl::Left { shard }.into()).await;
+        slot_ctx.local().director.remove(shard);
     }
 
     /// Keeps the instance of the server, which never changes once it has one.

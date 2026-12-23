@@ -47,7 +47,7 @@ fn test_control_slot_find_before_the_handshake() {
         assert!(control.routes.borrow().get(1).is_none());
 
         // The instance of the `MANIFEST` counts as the handshake
-        let mut manifest = Manifest::open(FileFs, &dir).await.unwrap();
+        let manifest = Manifest::open(FileFs, &dir).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
         let control = Control::new(2, Some(manifest));
         let bound = Some("cluster-a");
