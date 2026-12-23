@@ -18,8 +18,8 @@ use oxia_dscp::coordination_rpc_server::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
 use oxia_dsdp::controller::shards_director::ShardDirector;
-use oxia_dsdp::public_rpc_server::ok;
-use oxia_dsdp::replication_rpc_server::{replicate, send_snapshot, truncate};
+use oxia_dsdp::handler::public::ok;
+use oxia_dsdp::handler::replication::{replicate, send_snapshot, truncate};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_error::{Code, Status};
 use oxia_stream::stream::ShardEnd;

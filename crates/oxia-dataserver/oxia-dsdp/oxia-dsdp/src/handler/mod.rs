@@ -12,18 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the public port that are for a shard, from
-//! `public_rpc_server.go`. The router has answered the others, and checked
-//! the shard and the authority of these.
+//! The handlers of the calls to a shard: those of the clients, on the public
+//! port ([`public`]), and those of the leaders of other servers, on the
+//! internal one ([`replication`]). Those of the coordinator are in the control
+//! plane (`oxia-dscp`).
 
-mod notifications;
-mod public_rpc_server;
-mod reads;
-mod sessions;
-mod writes;
-
-#[cfg(test)]
-#[path = "../test/public_rpc_server/mod.rs"]
-mod tests;
-
-pub use self::public_rpc_server::{decode_error, not_leader, ok, request, respond, serve};
+pub mod public;
+pub mod replication;

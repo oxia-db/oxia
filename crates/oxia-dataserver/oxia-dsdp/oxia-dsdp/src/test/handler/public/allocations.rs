@@ -30,10 +30,10 @@ use oxia_rt::allocation::allocated_bytes;
 
 use super::fixtures::{Calls, finish, lead, message};
 use crate::controller::shards_director::tests::{Sd, simulate};
-use crate::public_rpc_server::reads::{
+use crate::handler::public::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
-use crate::public_rpc_server::serve;
+use crate::handler::public::serve;
 use oxia_db::tests::{get_value, poll_now, put, puts};
 
 /// A Read allocates only the buffers of its messages, each of them once but

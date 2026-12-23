@@ -29,7 +29,7 @@ use oxia_proto::replication::Feature;
 use crate::controller::term::Leadership;
 
 use crate::controller::shards_director::tests::{Env, Sd};
-use crate::public_rpc_server::serve;
+use crate::handler::public::serve;
 use oxia_db::tests::Logs;
 use oxia_stream::inbox::{Inbox, inbox};
 use oxia_stream::method::{Port, find};
@@ -185,7 +185,7 @@ pub(super) fn message(request: &impl Message) -> Bytes {
 }
 
 /// The lines that `run` logs from the module, from the debug level on.
-pub(in crate::public_rpc_server) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+pub(in crate::handler::public) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     // With a second subscriber, each log asks the subscriber of its thread
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
@@ -200,7 +200,7 @@ pub(in crate::public_rpc_server) fn capture_logs(run: impl FnOnce()) -> Vec<Stri
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_dsdp::public_rpc_server::"))
+        .filter(|line| line.contains(" oxia_dsdp::handler::public::"))
         .map(str::to_owned)
         .collect()
 }

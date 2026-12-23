@@ -14,7 +14,7 @@
 
 use super::complain;
 use crate::controller::lead::leader_controller::LeaderError;
-use crate::public_rpc_server::tests::capture_logs;
+use crate::handler::public::tests::capture_logs;
 
 #[test]
 fn test_log_failure() {

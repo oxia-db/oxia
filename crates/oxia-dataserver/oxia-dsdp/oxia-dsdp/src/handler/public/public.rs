@@ -158,5 +158,5 @@ pub fn not_leader<L: LeaderLookup + ?Sized>(shard: i64, assignments: Option<&L>)
 }
 
 #[cfg(test)]
-#[path = "../test/public_rpc_server/public_rpc_server.rs"]
+#[path = "../../test/handler/public/public.rs"]
 mod tests;

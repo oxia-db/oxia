@@ -25,7 +25,7 @@ use roble::Fs;
 
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
 use crate::controller::shards_director::ShardDirector;
-use crate::public_rpc_server::{decode_error, request, respond};
+use crate::handler::public::{decode_error, request, respond};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// Serves `Truncate`: the follower of the shard, which it opens if it has
@@ -150,5 +150,5 @@ fn header(stream: &ShardEnd, name: &str) -> Result<String, Status> {
 }
 
 #[cfg(test)]
-#[path = "../test/replication_rpc_server/replication_rpc_server.rs"]
+#[path = "../test/handler/replication.rs"]
 mod tests;

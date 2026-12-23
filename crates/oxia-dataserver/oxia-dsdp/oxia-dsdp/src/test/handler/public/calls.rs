@@ -28,7 +28,7 @@ use oxia_proto::io::oxia::proto::v1::{
 
 use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message, write_on};
 use crate::controller::shards_director::tests::{simulate, simulate_once};
-use crate::public_rpc_server::serve;
+use crate::handler::public::serve;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_stream::inbox::inbox;
 use oxia_stream::method::{Port, find};

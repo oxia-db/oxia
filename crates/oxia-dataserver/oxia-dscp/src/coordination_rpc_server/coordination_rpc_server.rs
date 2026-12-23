@@ -17,7 +17,7 @@
 
 use buffa::{Message, MessageView};
 use oxia_dsdp::controller::shards_director::{DirectorError, ShardDirector};
-use oxia_dsdp::public_rpc_server::{decode_error, request, respond};
+use oxia_dsdp::handler::public::{decode_error, request, respond};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::replication::{

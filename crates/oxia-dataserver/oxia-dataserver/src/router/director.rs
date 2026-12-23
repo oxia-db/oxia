@@ -21,7 +21,7 @@
 use std::rc::Rc;
 
 use oxia_dsdp::controller::shards_director::{ShardDirector, TableEntry};
-use oxia_dsdp::public_rpc_server;
+use oxia_dsdp::handler::public;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_stream::stream::ShardEnd;
 use roble::Fs;
@@ -41,7 +41,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R>
                 if stream.head().method.service.starts_with("replication.") {
                     internal_rpc_server::serve(&self, stream).await;
                 } else {
-                    public_rpc_server::serve(&self, stream).await;
+                    public::serve(&self, stream).await;
                 }
             })
             .detach();
