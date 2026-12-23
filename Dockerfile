@@ -28,8 +28,9 @@ FROM ${REGISTRY}/library/rust:1.100-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb3
 RUN apk add --no-cache musl-dev git make
 
 # Links the musl of Alpine, 1.2.6, before the one of Rust's toolchain, 1.2.5,
-# which reads the time with a system call on arm64: since Linux 6.11, the vDSO
-# there lists its functions in a table that only 1.2.6 knows
+# which makes a system call to read the time on arm64: since Linux 6.11, the
+# vDSO there may have only a GNU hash table, as Ubuntu's, which musl reads since
+# 1.2.6
 ENV RUSTFLAGS="-L native=/usr/lib"
 
 WORKDIR /src/oxia
