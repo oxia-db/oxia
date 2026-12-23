@@ -221,10 +221,6 @@ impl HttpServer {
             let (runtime, routes, hits) = (runtime.clone(), Rc::clone(&routes), Rc::clone(&hits));
             runtime.clone().spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
-                    diag(format!(
-                        "server: accepted fd {}",
-                        std::os::fd::AsRawFd::as_raw_fd(&stream)
-                    ));
                     let (routes, hits) = (Rc::clone(&routes), Rc::clone(&hits));
                     let tls = tls.clone();
                     let serving = async move {
@@ -283,16 +279,11 @@ async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
         .any(|window| window == b"\r\n\r\n")
     {
         if !connection.fill().await.unwrap() {
-            diag(format!(
-                "server: EOF before a request, after {:?}",
-                String::from_utf8_lossy(connection.buffered())
-            ));
             return;
         }
     }
     let request = String::from_utf8(connection.buffered().to_vec()).unwrap();
     let path = request.split(' ').nth(1).unwrap().to_owned();
-    diag(format!("server: request {path}"));
     *hits.borrow_mut().entry(path.clone()).or_default() += 1;
     let route = routes.borrow().get(&path).cloned();
     let (status, body) = match route.unwrap_or(Route::Respond(404, String::new())) {
@@ -307,19 +298,8 @@ async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
     // A client may hang up before the whole response is written, as one does
     // on a `Content-Length` over its limit: a body larger than the socket's
     // buffer then fails to write, with EPIPE or ECONNRESET.
-    let written = connection.write_all(response.as_bytes()).await;
-    let closed = connection.close().await;
-    if body.len() < 100 {
-        diag(format!("server: {path} write {written:?} close {closed:?}"));
-    }
-}
-
-thread_local! {
-    pub(crate) static DIAG: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-pub(crate) fn diag(event: String) {
-    DIAG.with(|log| log.borrow_mut().push(event));
+    let _ = connection.write_all(response.as_bytes()).await;
+    let _ = connection.close().await;
 }
 
 /// Runs `test` once on compio.
