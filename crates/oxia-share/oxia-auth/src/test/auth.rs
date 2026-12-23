@@ -299,7 +299,10 @@ async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
     // on a `Content-Length` over its limit: a body larger than the socket's
     // buffer then fails to write, with EPIPE or ECONNRESET.
     let _ = connection.write_all(response.as_bytes()).await;
-    let _ = connection.close().await;
+    // The connection closes by its drop. The test may end first, with the
+    // response read, and the end of compio's runtime doesn't wait for a
+    // shutdown that the kernel has yet to run: it would then shut down the
+    // socket that another test's thread got with the same descriptor.
 }
 
 /// Runs `test` once on compio.
