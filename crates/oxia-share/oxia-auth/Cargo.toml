@@ -41,7 +41,6 @@ tracing.workspace = true
 # wakes its waiters in a random order.
 [target.'cfg(not(compio_sim))'.dependencies]
 cyper.workspace = true
-futures-util.workspace = true
 compio-tls.workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]

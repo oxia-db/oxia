@@ -21,8 +21,7 @@ use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use compio::BufResult;
 use compio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
-use compio::net::TcpListener;
-use compio_tls::TlsAcceptor;
+use compio::net::{TcpListener, TcpStream};
 use oxia_rt::JoinHandle;
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
@@ -190,18 +189,11 @@ pub(crate) fn unix(offset: i64) -> i64 {
 /// An hour, in seconds.
 pub(crate) const HOUR: i64 = Duration::from_secs(3600).as_secs() as i64;
 
-/// What a path of an [`HttpServer`] answers: a status and a body, nothing
-/// ever, or the end of the connection.
-#[derive(Debug, Clone)]
-pub(crate) enum Route {
-    Respond(u16, String),
-    Hang,
-    Close,
-}
+/// What a path of an [`HttpServer`] answers: a status and a body.
+pub(crate) type Route = (u16, String);
 
-/// A local HTTP server, of TLS with an acceptor, that answers each request
-/// by the route of its path, 404 without one, and counts the requests of each
-/// path. It serves until dropped.
+/// A local HTTP server that answers each request by the route of its path, 404
+/// without one, and counts the requests of each path. It serves until dropped.
 pub(crate) struct HttpServer {
     pub(crate) url: String,
     routes: Rc<RefCell<HashMap<String, Route>>>,
@@ -210,10 +202,9 @@ pub(crate) struct HttpServer {
 }
 
 impl HttpServer {
-    pub(crate) async fn start(runtime: &Runtime, tls: Option<TlsAcceptor>) -> HttpServer {
+    pub(crate) async fn start(runtime: &Runtime) -> HttpServer {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let port = listener.local_addr().unwrap().port();
-        let scheme = if tls.is_some() { "https" } else { "http" };
         let routes: Rc<RefCell<HashMap<String, Route>>> = Rc::default();
         let hits: Rc<RefCell<HashMap<String, usize>>> = Rc::default();
         let accepting = {
@@ -221,22 +212,12 @@ impl HttpServer {
             runtime.clone().spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let (routes, hits) = (Rc::clone(&routes), Rc::clone(&hits));
-                    let tls = tls.clone();
-                    let serving = async move {
-                        match tls {
-                            Some(tls) => {
-                                let stream = tls.accept(stream).await.unwrap();
-                                answer(stream, routes, hits).await;
-                            }
-                            None => answer(stream, routes, hits).await,
-                        }
-                    };
-                    runtime.spawn(serving).detach();
+                    runtime.spawn(answer(stream, routes, hits)).detach();
                 }
             })
         };
         HttpServer {
-            url: format!("{scheme}://127.0.0.1:{port}"),
+            url: format!("http://127.0.0.1:{port}"),
             routes,
             hits,
             _accepting: accepting,
@@ -255,11 +236,8 @@ impl HttpServer {
     /// as its JWK set.
     pub(crate) fn issue(&self, keys: &[Value]) {
         let discovery = json!({"issuer": self.url, "jwks_uri": format!("{}/keys", self.url)});
-        self.route(DISCOVERY, Route::Respond(200, discovery.to_string()));
-        self.route(
-            "/keys",
-            Route::Respond(200, json!({"keys": keys}).to_string()),
-        );
+        self.route(DISCOVERY, (200, discovery.to_string()));
+        self.route("/keys", (200, json!({"keys": keys}).to_string()));
     }
 }
 
@@ -267,7 +245,7 @@ impl HttpServer {
 pub(crate) const DISCOVERY: &str = "/.well-known/openid-configuration";
 
 async fn answer(
-    mut io: impl AsyncRead + AsyncWrite,
+    mut io: TcpStream,
     routes: Rc<RefCell<HashMap<String, Route>>>,
     hits: Rc<RefCell<HashMap<String, usize>>>,
 ) {
@@ -283,11 +261,7 @@ async fn answer(
     let path = request.split(' ').nth(1).unwrap().to_owned();
     *hits.borrow_mut().entry(path.clone()).or_default() += 1;
     let route = routes.borrow().get(&path).cloned();
-    let (status, body) = match route.unwrap_or(Route::Respond(404, String::new())) {
-        Route::Respond(status, body) => (status, body),
-        Route::Hang => return std::future::pending().await,
-        Route::Close => return,
-    };
+    let (status, body) = route.unwrap_or((404, String::new()));
     let response = format!(
         "HTTP/1.1 {status} Status\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
         body.len()

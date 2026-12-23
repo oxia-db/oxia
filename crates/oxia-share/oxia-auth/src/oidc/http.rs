@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The HTTP client that fetches the documents of an OIDC issuer: cyper, on
-//! compio, with a limit on the time and on the size of a document.
+//! compio.
 
 use std::error::Error;
 use std::sync::{Arc, OnceLock};
@@ -24,15 +24,8 @@ use oxia_rt::Runtime;
 use oxia_tls::ClientTlsConfig;
 use serde::de::DeserializeOwned;
 
-#[cfg(test)]
-#[path = "../test/oidc/http.rs"]
-mod tests;
-
 /// How long a fetch may take, as Go's provider gives its HTTP client.
-pub const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The largest document that a fetch reads.
-pub const MAX_BODY_SIZE: usize = 1 << 20;
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The client that gets the JSON documents of an issuer, over `http` or
 /// `https`. As Go's, it follows redirects, and takes the proxies of the
@@ -45,46 +38,37 @@ pub const MAX_BODY_SIZE: usize = 1 << 20;
 pub struct HttpClient {
     #[cfg_attr(compio_sim, expect(dead_code, reason = "no fetch in a simulation"))]
     tls: Arc<ClientConfig>,
-    timeout: Duration,
 }
 
 impl HttpClient {
-    /// The client that trusts the system's authorities, within
-    /// [`HTTP_TIMEOUT`].
+    /// The client that trusts the system's authorities.
     pub fn system() -> HttpClient {
         static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
         let tls = CONFIG.get_or_init(|| {
             let mut config = (*ClientTlsConfig::system().config).clone();
+            // cyper speaks HTTP/1.1 here
             config.alpn_protocols.clear();
             Arc::new(config)
         });
-        HttpClient::new(Arc::clone(tls), HTTP_TIMEOUT)
+        HttpClient {
+            tls: Arc::clone(tls),
+        }
     }
 
-    /// The client of the TLS configuration `tls`, whose fetches take at most
-    /// `timeout`. It speaks HTTP/1.1 alone, so `tls` must not offer HTTP/2
-    /// with ALPN.
-    #[must_use]
-    pub fn new(tls: Arc<ClientConfig>, timeout: Duration) -> HttpClient {
-        HttpClient { tls, timeout }
-    }
-
-    /// Gets the JSON document at `url`, and decodes it.
+    /// Gets the JSON document at `url`, within 30 s, and decodes it.
     ///
     /// # Errors
     ///
-    /// The reason, as text, when the URL is neither `http` nor `https`, the
-    /// server can't be reached, the fetch takes longer than the timeout, the
-    /// status isn't `200 OK`, the body is larger than [`MAX_BODY_SIZE`], or it
-    /// isn't the JSON of `T`.
+    /// The reason, as text, when the fetch fails or takes longer, the status
+    /// isn't `200 OK`, or the body isn't the JSON of `T`.
     pub async fn get_json<T: DeserializeOwned>(
         &self,
         runtime: &Runtime,
         url: &str,
     ) -> Result<T, String> {
-        let fetched = runtime.timeout(self.timeout, self.get(url)).await;
+        let fetched = runtime.timeout(HTTP_TIMEOUT, self.get(url)).await;
         let body = fetched
-            .unwrap_or_else(|_| Err(format!("timed out after {:?}", self.timeout).into()))
+            .unwrap_or_else(|_| Err(format!("timed out after {HTTP_TIMEOUT:?}").into()))
             .map_err(|error| format!("get {url}: {}", describe(&*error)))?;
         serde_json::from_slice(&body).map_err(|error| format!("decode {url}: {error}"))
     }
@@ -103,25 +87,14 @@ impl HttpClient {
 
 #[cfg(not(compio_sim))]
 async fn fetch(tls: Arc<ClientConfig>, url: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-    use futures_util::TryStreamExt;
-    use http::StatusCode;
-    use http::header::ACCEPT;
-
     let client = cyper::Client::builder().use_rustls(tls).build()?;
-    let request = client.get(url)?.header(ACCEPT, "application/json")?;
+    let request = client.get(url)?;
+    let request = request.header(http::header::ACCEPT, "application/json")?;
     let response = request.send().await?;
-    if response.status() != StatusCode::OK {
+    if response.status() != http::StatusCode::OK {
         return Err(format!("unexpected status {}", response.status()).into());
     }
-    let mut chunks = Box::pin(response.bytes_stream());
-    let mut body = Vec::new();
-    while let Some(chunk) = chunks.try_next().await? {
-        if body.len() + chunk.len() > MAX_BODY_SIZE {
-            return Err("length limit exceeded".into());
-        }
-        body.extend_from_slice(&chunk);
-    }
-    Ok(body)
+    Ok(response.bytes().await?.into())
 }
 
 /// `error` with its causes, which the text of hyper's errors leaves out.

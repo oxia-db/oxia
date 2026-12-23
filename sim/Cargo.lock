@@ -2228,7 +2228,6 @@ dependencies = [
  "compio-dst-tls",
  "compio-tls",
  "cyper",
- "futures-util",
  "grpc-compio",
  "http",
  "jsonwebtoken",
