@@ -30,11 +30,11 @@ use oxia_rt::{JoinHandle, Runtime};
 use super::client_stream::{ClientStream, decode};
 use crate::grpc::MAX_GRPC_FRAME_SIZE;
 use crate::grpc::MAX_HEADER_LIST_SIZE;
-use crate::grpcmetrics::{self, MethodMetrics, RpcType};
 use crate::metadata::{MetadataValueSupplier, with_outgoing_metadata};
 use crate::proxy;
 use oxia_error::{Code, Status};
 use oxia_http::tcp;
+use oxia_metrics::grpc::{self, MethodMetrics, RpcType};
 use oxia_tls::ClientTlsConfig;
 
 /// The prefix of a target that is dialed with TLS: Go's `AddressSchemaTLS`.
@@ -213,7 +213,7 @@ impl Connection {
         metadata: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<Bytes, Status> {
-        let metrics = grpcmetrics::method_metrics(true, RpcType::Unary, method);
+        let metrics = grpc::method_metrics(true, RpcType::Unary, method);
         metrics.started();
         metrics.sent();
         let response = async {
@@ -252,7 +252,7 @@ impl Connection {
         metadata: HeaderMap,
         timeout: Option<Duration>,
     ) -> Result<ClientStream, Status> {
-        let metrics = grpcmetrics::method_metrics(true, rpc_type, method);
+        let metrics = grpc::method_metrics(true, rpc_type, method);
         metrics.started();
         let opened = self
             .open(method, metadata, timeout, Some(Rc::clone(&metrics)))

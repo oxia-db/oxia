@@ -23,10 +23,10 @@ use oxia_proto::io::oxia::proto::v1::GetRequest;
 
 use super::fixtures::*;
 use crate::connection::{Connection, GenericClientStream};
-use crate::grpcmetrics::RpcType;
 use crate::metadata::MetadataValueSupplier;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::RpcType;
 use oxia_tls::ClientTlsConfig;
 
 #[test]

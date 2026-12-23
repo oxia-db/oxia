@@ -25,8 +25,8 @@ use oxia_rt::Instant;
 
 use super::{Call, Requests, Responses, Service};
 use crate::grpc::MAX_GRPC_FRAME_SIZE;
-use crate::grpcmetrics::{self, MethodMetrics, RpcType};
 use oxia_error::code_of;
+use oxia_metrics::grpc::{self, MethodMetrics, RpcType};
 
 /// A [`Service`] as grpc-compio's catch-all service.
 pub(super) struct Adapter<S>(pub(super) Rc<S>);
@@ -78,7 +78,7 @@ impl CallObserver for GoMetrics {
 
     fn on_start(&self, call: &CallInfo<'_>) -> MetricsSpan {
         let metrics = call.call_type().map(|call_type| {
-            let metrics = grpcmetrics::method_metrics(false, rpc_type(call_type), call.path());
+            let metrics = grpc::method_metrics(false, rpc_type(call_type), call.path());
             metrics.started();
             metrics
         });

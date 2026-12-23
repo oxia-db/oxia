@@ -12,21 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The metrics that the calls of a connection and of its server count.
+
+use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
 use oxia_rt::Runtime;
-#[cfg(not(target_env = "msvc"))]
-use oxia_rt::allocation::allocated_bytes;
 
-use super::*;
+use super::fixtures::{run, until};
 use crate::connection::Connection;
-use crate::connection::tests::{run, until};
 use crate::grpc_server::{Call, GrpcServer, Service};
 use oxia_auth::{AuthError, Authenticated, AuthenticationProvider};
-use oxia_error::Status;
+use oxia_error::{Code, Status};
 use oxia_metrics::gather;
+use oxia_metrics::grpc::RpcType;
 
 const TEST_SERVICE: &str = "grpc.testing.TestService";
 const EMPTY_CALL: &str = "/grpc.testing.TestService/EmptyCall";
@@ -230,92 +231,6 @@ fn test_stream_that_the_client_cancels() {
     });
 }
 
-#[test]
-fn test_register_pre_initializes_series() {
-    let service = "grpc.testing.RegisteredService";
-    let methods = [
-        (RpcType::Unary, "/grpc.testing.RegisteredService/EmptyCall"),
-        (
-            RpcType::ClientStream,
-            "/grpc.testing.RegisteredService/StreamingInputCall",
-        ),
-        (
-            RpcType::ServerStream,
-            "/grpc.testing.RegisteredService/StreamingOutputCall",
-        ),
-        (
-            RpcType::BidiStream,
-            "/grpc.testing.RegisteredService/FullDuplexCall",
-        ),
-    ];
-
-    register(methods);
-
-    let text = gather();
-    let of_service = |name: &str| -> Vec<&str> {
-        let service = format!("grpc_service=\"{service}\"");
-        text.lines()
-            .filter(|line| line.starts_with(&format!("{name}{{")) && line.contains(&service))
-            .collect()
-    };
-    for (name, help) in [
-        ("grpc_server_started_total", SERVER_NAMES.started_help),
-        ("grpc_server_msg_sent_total", SERVER_NAMES.sent_help),
-        ("grpc_server_msg_received_total", SERVER_NAMES.received_help),
-    ] {
-        assert!(text.contains(&format!("# HELP {name} {help}\n")), "{name}");
-        let series = of_service(name);
-        assert_eq!(series.len(), methods.len(), "{name}");
-        assert!(series.iter().all(|line| line.ends_with(" 0")), "{series:?}");
-    }
-    let handled = of_service("grpc_server_handled_total");
-    assert_eq!(handled.len(), methods.len() * NUM_CODES);
-    assert!(handled.iter().any(|line| {
-        line.contains("grpc_code=\"DataLoss\"")
-            && line.contains("grpc_method=\"StreamingInputCall\"")
-            && line.contains("grpc_type=\"client_stream\"")
-    }));
-    assert!(text.contains(&format!(
-        "# HELP grpc_server_handled_total {}\n",
-        SERVER_NAMES.handled_help
-    )));
-    assert!(of_service("grpc_client_started_total").is_empty());
-}
-
-#[test]
-fn test_split_method_name_without_service() {
-    assert_eq!(split_method_name("/EmptyCall"), ("unknown", "unknown"));
-    assert_eq!(
-        split_method_name("/grpc.testing.TestService/EmptyCall"),
-        (TEST_SERVICE, "EmptyCall")
-    );
-}
-
-#[test]
-fn test_method_metrics_debug() {
-    let metrics = method_metrics(true, RpcType::Unary, EMPTY_CALL);
-    let debug = format!("{metrics:?}");
-    assert!(debug.starts_with("MethodMetrics { labels: ["), "{debug}");
-    assert!(debug.contains("EmptyCall"), "{debug}");
-}
-
-#[test]
-#[cfg(not(target_env = "msvc"))]
-fn test_method_metrics_count_without_allocating() {
-    let method = "/grpc.testing.AllocationService/EmptyCall";
-    method_metrics(false, RpcType::Unary, method).handled_with(Code::Ok);
-
-    let (n, ()) = allocated_bytes(|| {
-        let metrics = method_metrics(false, RpcType::Unary, method);
-        metrics.started();
-        metrics.received();
-        metrics.sent();
-        metrics.handled_with(Code::Ok);
-    });
-
-    assert_eq!(n, 0);
-}
-
 #[derive(Debug, Clone, Copy)]
 struct Expected {
     started: u64,
@@ -341,7 +256,7 @@ fn assert_metrics(side: &str, rpc_type: RpcType, method: &str, expected: Expecte
         let labels = [
             format!("grpc_method=\"{method}\""),
             format!("grpc_service=\"{TEST_SERVICE}\""),
-            format!("grpc_type=\"{}\"", rpc_type.as_str()),
+            format!("grpc_type=\"{}\"", type_label(rpc_type)),
         ];
         let code = code.map(|code| format!("grpc_code=\"{code}\""));
         let name = format!("grpc_{side}_{name}_total{{");
@@ -363,6 +278,15 @@ fn assert_metrics(side: &str, rpc_type: RpcType, method: &str, expected: Expecte
     assert_eq!(value("msg_sent", None), expected.sent, "{side} sent");
     let handled = value("handled", Some(expected.code));
     assert_eq!(handled, expected.started, "{side} handled");
+}
+
+fn type_label(rpc_type: RpcType) -> &'static str {
+    match rpc_type {
+        RpcType::Unary => "unary",
+        RpcType::ServerStream => "server_stream",
+        RpcType::BidiStream => "bidi_stream",
+        RpcType::ClientStream => "client_stream",
+    }
 }
 
 fn handled(side: &str, method: &str, code: Code) -> bool {

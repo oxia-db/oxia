@@ -20,6 +20,7 @@
 mod calls;
 mod close;
 mod fixtures;
+mod metrics;
 mod reset;
 mod tls;
 mod wire;

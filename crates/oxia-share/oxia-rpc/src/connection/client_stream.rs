@@ -23,8 +23,8 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 
-use crate::grpcmetrics::MethodMetrics;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::MethodMetrics;
 
 /// A stream of a call, as grpc-go's `ClientStream`: the messages of its
 /// request, which [`send_msg`](Self::send_msg) sends, and those of its

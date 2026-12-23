@@ -17,12 +17,12 @@ use std::time::Duration;
 use buffa::Message;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::RpcType;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, PutRequest, PutResponse, ReadRequest, ReadResponse,
     Status as KvStatus, WriteRequest, WriteResponse,
 };
 use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::grpcmetrics::RpcType;
 
 use super::cluster::Cluster;
 use super::coordinator::SHARD;

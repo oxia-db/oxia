@@ -325,12 +325,12 @@ TestMockBaseContextDefaultsToBackground = { not_applicable = "As TestMockServerR
 TestOxiaErrorServerStreamingClientRecvConvertsTheError = { not_applicable = "Go wraps the streams of its clients to turn their statuses into Oxia's errors, and its server-streaming wrapper has no caller. The Rust calls keep the statuses, which the callers read with ProtocolError::from_status (test_from_status_as_go_reads_it)." }
 
 ["common/rpc/grpcmetrics"]
-TestUnary = { ported = "oxia_rpc::grpcmetrics::tests::test_unary" }
-TestServerStream = { ported = "oxia_rpc::grpcmetrics::tests::test_server_stream" }
-TestBidiStream = { ported = "oxia_rpc::grpcmetrics::tests::test_bidi_stream" }
-TestRegisterPreInitializesSeries = { ported = "oxia_rpc::grpcmetrics::tests::test_register_pre_initializes_series" }
+TestUnary = { ported = "oxia_rpc::connection::tests::metrics::test_unary" }
+TestServerStream = { ported = "oxia_rpc::connection::tests::metrics::test_server_stream" }
+TestBidiStream = { ported = "oxia_rpc::connection::tests::metrics::test_bidi_stream" }
+TestRegisterPreInitializesSeries = { ported = "oxia_metrics::grpc::tests::test_register_pre_initializes_series" }
 TestMethodMetricsHandledWithUnknownCode = { not_applicable = "grpc-go keeps a code past Unauthenticated, which Go counts under its number. The Rust transport's Code has gRPC's codes alone, and code_of reads an unknown number as Unknown." }
-TestSplitMethodNameWithoutService = { ported = "oxia_rpc::grpcmetrics::tests::test_split_method_name_without_service" }
+TestSplitMethodNameWithoutService = { ported = "oxia_metrics::grpc::tests::test_split_method_name_without_service" }
 
 ["common/security"]
 TestTrustedCertPool_MultipleCerts = { ported = "oxia_tls::tls_options::tests::test_trusted_cert_pool_multiple_certs" }
