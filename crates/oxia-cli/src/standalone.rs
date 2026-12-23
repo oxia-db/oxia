@@ -15,6 +15,7 @@
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::process;
 
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
@@ -84,12 +85,11 @@ impl Cmd {
         if let Some(out) = banner {
             print_banner(&mut out(), &config.data_server_options);
         }
-        let (stop, signals) = catch_signals()?;
+        let signals = catch_signals()?;
         version::register_metric(&Info::current());
         let standalone = Standalone::try_new(config).map_err(io::Error::other)?;
-        standalone.on_failure(move || {
-            let _ = stop.send(());
-        });
+        // It has logged why, and every slot has stopped
+        standalone.on_failure(|| process::exit(1));
         tracing::info!(
             public_port = standalone.public_port(),
             wal_dir = %self.wal_dir.display(),

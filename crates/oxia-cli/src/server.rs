@@ -14,9 +14,8 @@
 
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::sync::mpsc;
 use std::time::Duration;
-use std::{fs, thread};
+use std::{fs, process, thread};
 
 use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
@@ -160,13 +159,11 @@ impl Cmd {
         if let Some(path) = &self.sconfig {
             watch_config(path.clone(), publish)?;
         }
-        let (stop, signals) = catch_signals()?;
+        let signals = catch_signals()?;
         version::register_metric(&Info::current());
         let server = Server::try_new_with_options_watch(options_watch).map_err(io::Error::other)?;
-        // The close then returns why it stopped, and the process fails
-        server.on_failure(move || {
-            let _ = stop.send(());
-        });
+        // It has logged why, and every slot has stopped
+        server.on_failure(|| process::exit(1));
         tracing::info!(
             public_port = server.public_port(),
             internal_port = server.internal_port(),
@@ -366,10 +363,9 @@ fn watch_config(path: PathBuf, publish: watch::Sender<Options>) -> io::Result<()
 /// of its own: each one sends on the returned channel. The handlers are
 /// installed before it returns, and only write to a pipe, which is safe
 /// whatever the thread that the signal interrupts is doing.
-pub(crate) fn catch_signals() -> io::Result<(mpsc::Sender<()>, mpsc::Receiver<()>)> {
+pub(crate) fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
     let mut caught = Signals::new([SIGINT, SIGTERM])?;
-    let (sender, signals) = mpsc::channel();
-    let stop = sender.clone();
+    let (sender, signals) = std::sync::mpsc::channel();
     thread::Builder::new()
         .name("oxia-signals".to_owned())
         .spawn(move || {
@@ -377,7 +373,7 @@ pub(crate) fn catch_signals() -> io::Result<(mpsc::Sender<()>, mpsc::Receiver<()
                 let _ = sender.send(());
             }
         })?;
-    Ok((stop, signals))
+    Ok(signals)
 }
 
 #[cfg(test)]
