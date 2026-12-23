@@ -28,9 +28,10 @@ use grpc_compio::transport;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::messages::LeadError;
 use oxia_dsapi::server::{build_server, resolve};
 use oxia_dscp::health::HealthService;
-use oxia_dscp::slots::{CtlSlot, Data};
+use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
 use oxia_metrics::grpc::register;
@@ -43,7 +44,8 @@ use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rt::Runtime;
 use oxia_tls::rustls::ServerConfig;
 use roble::Fs;
-use tokio::sync::mpsc::unbounded_channel;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::oneshot;
 
 use super::error::{SlotError, StartError};
 use super::server::Server;
@@ -59,20 +61,26 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     pub(super) async fn bootstrap(
         mut options: Options,
         fs: F,
+        standalone: Option<StandaloneShards>,
         new_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync + 'static,
     ) -> Result<Self, StartError> {
         options.fill_defaults();
         options.validate()?;
         // Go configures and binds the internal port first
-        let manifest = Manifest::open(fs.clone(), &options.storage.database.dir).await?;
-        let internal = Port::new("internal gRPC", &options.server.internal).await?;
+        let (manifest, internal) = if standalone.is_some() {
+            (None, None)
+        } else {
+            let manifest = Manifest::open(fs.clone(), &options.storage.database.dir).await?;
+            let internal = Port::new("internal gRPC", &options.server.internal).await?;
+            (Some(manifest), Some(internal))
+        };
         let public = Port::new("public gRPC", &options.server.public).await?;
         let validate_authority = options.feature_flags.is_authority_validation_enabled();
         let data_slots = options.server.cores().get();
 
-        let (panicked, panics) = unbounded_channel();
+        let (panicked, mut panics) = unbounded_channel();
         let bridge = SlotBridge::<CtlSlot<F, R>, Data<F, R>>::new();
-        let data = Slots::new("data", data_slots)
+        let mut data = Slots::new("data", data_slots)
             .mailbox(move |slot_ctx: SlotContext| {
                 let (slot, panicked) = (format!("data-{}", slot_ctx.id()), panicked.clone());
                 let runtime = Runtime::compio_reporting(move |message| {
@@ -83,16 +91,20 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             .bridge(&bridge)
             // They close in this order, as Go's
             .add_server(move |slot_ctx| {
-                build_public_server(slot_ctx, public.clone(), validate_authority)
-            })
-            .add_server(move |slot_ctx| build_internal_server(slot_ctx, internal.clone()))
-            .serve();
+                let port = public.clone();
+                build_public_server(slot_ctx, port, validate_authority, standalone.is_some())
+            });
+        if let Some(internal) = internal {
+            data =
+                data.add_server(move |slot_ctx| build_internal_server(slot_ctx, internal.clone()));
+        }
+        let data = data.serve();
         let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| CtlSlot::<F, R>::new(data_slots, Some(manifest)))
+            .mailbox(move |_: SlotContext| CtlSlot::<F, R>::new(data_slots, manifest))
             .bridge(&bridge)
             .serve();
 
-        let ready = wait_ready(&data, &ctl).await;
+        let started = wait_started(&data, &ctl, &mut panics, standalone).await;
         let ports = data.local_addrs();
         let port = |server: usize| ports.get(server).map_or(0, SocketAddr::port);
         let mut server = Server {
@@ -102,12 +114,53 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             ctl: Some(ctl),
             panics,
             stopped: None,
+            options: None,
         };
-        if let Err(error) = ready {
+        if let Err(error) = started {
             server.stop().await;
-            return Err(SlotError::from(error).into());
+            return Err(error);
         }
         Ok(server)
+    }
+}
+
+/// Waits until every slot serves, and the `standalone` shards lead, if there
+/// are any, or until a slot fails, or one of its tasks.
+async fn wait_started<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    data: &SlotsHandle<Data<F, R>>,
+    ctl: &SlotHandle<CtlSlot<F, R>>,
+    panics: &mut UnboundedReceiver<SlotError>,
+    standalone: Option<StandaloneShards>,
+) -> Result<(), StartError> {
+    let mut started = pin!(async {
+        if let Some(shards) = standalone {
+            lead_standalone(ctl, shards).await?;
+        }
+        let ready = wait_ready(data, ctl).await;
+        Ok(ready.map_err(SlotError::from)?)
+    });
+    poll_fn(|cx| {
+        if let Poll::Ready(Some(panicked)) = panics.poll_recv(cx) {
+            return Poll::Ready(Err(panicked.into()));
+        }
+        started.as_mut().poll(cx)
+    })
+    .await
+}
+
+/// Has the data slots of a standalone server lead `shards`, before the public
+/// port serves.
+async fn lead_standalone<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    ctl: &SlotHandle<CtlSlot<F, R>>,
+    shards: StandaloneShards,
+) -> Result<(), LeadError> {
+    let (reply, led) = oneshot::channel();
+    // Fails, as the answer then does, if the ctl slot has stopped
+    let _ = ctl.mailbox().mail(CtlMessage::Lead { shards, reply }).await;
+    match led.await {
+        Ok(Err(StandaloneError::Lead(error))) => Err(error),
+        // Of a slot that stopped, the wait for the slots says why
+        Ok(Ok(()) | Err(StandaloneError::Stopped)) | Err(_) => Ok(()),
     }
 }
 
@@ -193,16 +246,21 @@ fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     DataSlot::new(director, assignments, instance_id)
 }
 
-/// The server of the public port on a data slot.
+/// The server of the public port on a data slot. In a standalone server, it
+/// waits for the assignments, which come once the shards lead.
 async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     port: Port,
     validate: bool,
+    is_standalone: bool,
 ) -> Result<Router, BoxError> {
+    let assignments = Rc::clone(slot_ctx.local().assignments());
+    while is_standalone && !assignments.initialized() {
+        assignments.changed().await;
+    }
     let server = port
         .build_server(slot_ctx.local().director().runtime())
         .await?;
-    let assignments = Rc::clone(slot_ctx.local().assignments());
     let check = AuthorityCheck {
         assignments: Rc::clone(&assignments),
         validate,

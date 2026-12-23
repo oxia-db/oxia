@@ -23,6 +23,10 @@
 //! ([`DataSlot`](oxia_dsdp::slots::DataSlot)), which run the shards and serve
 //! the ports, and the ctl slot ([`CtlSlot`](oxia_dscp::slots::CtlSlot)).
 //! [`Server::close`] closes them in Go's order.
+//!
+//! A [standalone](Server::start_standalone) server has no `MANIFEST` and no
+//! internal port: the ctl slot has the data slots lead its shards, before the
+//! public port serves.
 
 mod bootstrap;
 mod error;
@@ -30,6 +34,7 @@ mod server;
 
 pub use self::error::{SlotError, StartError};
 pub use self::server::Server;
+pub use oxia_dscp::slots::StandaloneShards;
 
 #[cfg(test)]
 #[path = "../test/slots/mod.rs"]

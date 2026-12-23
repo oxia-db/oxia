@@ -20,10 +20,12 @@ use std::time::Duration;
 
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
-use oxia_dscp::slots::{CtlSlot, Data};
-use oxia_rt::Runtime;
+use oxia_dscp::slots::{CtlSlot, Data, StandaloneShards};
+use oxia_logging::reconfigure_logger;
+use oxia_rt::{JoinHandle, Runtime};
 use roble::{FileFs, Fs};
 use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
 use super::error::{SlotError, StartError};
 use crate::option::Options;
@@ -45,6 +47,8 @@ pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = Replic
     pub(super) stopped: Option<SlotError>,
     pub(super) public_port: u16,
     pub(super) internal_port: u16,
+    /// Applies the changes of the options.
+    pub(super) options: Option<JoinHandle<()>>,
 }
 
 impl Server {
@@ -60,6 +64,33 @@ impl Server {
     /// started has then ended, and its ports are free.
     pub async fn start(options: Options) -> Result<Server, StartError> {
         Server::start_on(options, FileFs).await
+    }
+
+    /// Starts a server that serves the clients without a coordinator, as Go's
+    /// `NewStandalone`, for development and tests: it leads `shards`, which are
+    /// all those of the namespace `default`, with a replication factor of one,
+    /// and tells the clients that the authority they connected to leads them.
+    /// Its shards lead before it serves: once a client connects, the server is
+    /// ready. It ignores the options of the internal port, of the replication
+    /// and of the scheduler.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`start`](Self::start); and [`StartError::Lead`] when a shard
+    /// can't be opened or refuses to lead, such as one whose log is corrupted,
+    /// one that has enabled a feature that this binary doesn't support, or one
+    /// at the last term.
+    pub async fn start_standalone(
+        mut options: Options,
+        shards: StandaloneShards,
+    ) -> Result<Server, StartError> {
+        tracing::info!(?options, ?shards, "Starting Oxia standalone");
+        // Its shards have no checksums of their databases
+        options.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
+        let rpc = |_: &Runtime, _: Box<dyn Fn() -> String>| {
+            ReplicationRpcProvider::new(None, String::new)
+        };
+        Server::bootstrap(options, FileFs, Some(shards), rpc).await
     }
 }
 
@@ -95,7 +126,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         fs: F,
         new_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync + 'static,
     ) -> Result<Self, StartError> {
-        Server::bootstrap(options, fs, new_rpc).await
+        Server::bootstrap(options, fs, None, new_rpc).await
     }
 
     /// The port that the public port listens on, as Go's `PublicPort`.
@@ -104,10 +135,19 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         self.public_port
     }
 
-    /// The port that the internal port listens on, as Go's `InternalPort`.
+    /// The port that the internal port listens on, as Go's `InternalPort`: 0 in
+    /// a standalone server, which has none.
     #[must_use]
     pub fn internal_port(&self) -> u16 {
         self.internal_port
+    }
+
+    /// Applies the changes of the options that `options` holds, as Go's
+    /// `NewWithOptionsWatch`, that the server can while it runs: the level of
+    /// the logs. The others apply once it starts again. It must be called on a
+    /// runtime of compio's.
+    pub fn watch_options(&mut self, options: watch::Receiver<Options>) {
+        self.options = Some(Runtime::compio().spawn(apply_changes(options)));
     }
 
     /// Waits until the server fails, if it does, and returns why, once every
@@ -182,6 +222,8 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     ///
     /// Why a slot stopped before the close, or in the middle of it.
     pub async fn close(mut self) -> Result<(), SlotError> {
+        // First, as Go
+        drop(self.options.take());
         self.shut_down(None);
         let ended = self.wait_ended().await.map_err(SlotError::from);
         let panicked = self.panics.try_recv().ok();
@@ -204,5 +246,17 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             Some(grace) => ctl.shutdown_with_grace(grace),
             None => ctl.shutdown(),
         });
+    }
+}
+
+/// Applies the changes of `options` that a server can while it runs, as Go's
+/// `backgroundHandleConfChange`, until no more can come.
+async fn apply_changes(mut options: watch::Receiver<Options>) {
+    while options.changed().await.is_ok() {
+        let log = options.borrow_and_update().observability.log.clone();
+        tracing::info!("configuration options has changed. processing the dynamic updates.");
+        if reconfigure_logger(&log) {
+            tracing::info!(options = ?log, "reconfigured log options");
+        }
     }
 }
