@@ -88,7 +88,7 @@ fn test_client_pool_close_closes_the_connections() {
         let connection = pool.replication_rpc(&target).unwrap();
         pool.close();
         let invoked = connection.invoke(UNARY, Bytes::new(), HeaderMap::new(), None);
-        assert_eq!(invoked.await.unwrap_err().code(), Code::Canceled);
+        assert_eq!(invoked.await.unwrap_err().code(), Code::Cancelled);
         assert!(pool.connections.borrow().is_empty());
         server.close().await;
     });
@@ -159,7 +159,7 @@ async fn failures_on_close(runtime: Runtime) -> Vec<usize> {
         targets.push(target.clone());
         calls.push(runtime.spawn(async move {
             let invoked = connection.invoke(UNARY, Bytes::new(), HeaderMap::new(), None);
-            assert_eq!(invoked.await.unwrap_err().code(), Code::Canceled);
+            assert_eq!(invoked.await.unwrap_err().code(), Code::Cancelled);
             failed.borrow_mut().push(target);
         }));
     }

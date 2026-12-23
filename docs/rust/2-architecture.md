@@ -12,10 +12,10 @@ it is in `main` at `a804a440`.
 
 | Component | What it does | Crate, module |
 |---|---|---|
-| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http` |
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http`, and the checks of `oxia-dsapi` |
 | Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver`, with the streams, queues and methods of `oxia-stream` |
 | Control thread | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
-| Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp` |
+| Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
 | Log | The shard's write-ahead log (§4). | `oxia-wal` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
@@ -23,7 +23,8 @@ it is in `main` at `a804a440`.
 
 The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-dataserver` is the
 assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither, and only
-`oxia-dataserver` knows the ports, the cores and the threads. The three are in
+`oxia-dataserver` knows the ports, the cores and the threads. What the three share, the
+assignments of the shards, the headers and the checks of a call, and how its handler runs, is in `oxia-dsapi`, which uses none of them. The four are in
 `crates/oxia-dataserver/`, with the data plane's crates in `crates/oxia-dataserver/oxia-dsdp/`.
 The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
 `OxiaCoordination` and moves a shard between terms and roles with plain arguments and the data
@@ -331,8 +332,9 @@ bet on small shards.
   its tests run on disk; it empties the directories it removes, and takes an empty one for
   a missing one. So does the installation of a snapshot, whose tests run on a layer over
   the simulated filesystem that renames directories ([testing](5-testing.md) §2). The
-  snapshots of a previous run are emptied when the server starts, before its cores open
-  their stores, and their directories stay, as does that of a snapshot that is closed.
+  snapshots that a previous run left of a shard are emptied before the shard first opens
+  its store, and their directories stay, as does that of a snapshot that is closed. Those
+  of a shard that never opens again stay, where Go removes all of them when it starts.
   Its `destroy` empties the directory of a store, which Go removes.
 - Reads that don't allocate (D39). A get of a batch returns the value it found in a
   buffer of its own, where the store's `get_into` and a snapshot's take the caller's,

@@ -30,6 +30,7 @@ num_cpus.workspace = true
 oxia-auth.workspace = true
 oxia-config.workspace = true
 oxia-db.workspace = true
+oxia-dsapi.workspace = true
 oxia-dscp.workspace = true
 oxia-dsdp.workspace = true
 oxia-error.workspace = true

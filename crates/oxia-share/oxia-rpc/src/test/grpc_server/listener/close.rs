@@ -107,7 +107,7 @@ fn test_grpc_server_close_waits_for_the_calls() {
         other.close().await;
         assert!(!closed.get(), "close ended before the call");
         service.open();
-        assert_eq!(gated.await, Ok(vec![Bytes::from("opened")]));
+        assert_eq!(gated.await.unwrap(), vec![Bytes::from("opened")]);
         closing.await;
         assert!(closed.get());
     });
@@ -155,8 +155,8 @@ fn test_grpc_server_drop_leaves_the_connections_open() {
         }
         other.expect("the port is free after 10 s").close().await;
         assert_eq!(
-            unary(&channel, b"after").await,
-            Ok(vec![Bytes::from("after")])
+            unary(&channel, b"after").await.unwrap(),
+            vec![Bytes::from("after")]
         );
     });
 }
@@ -189,7 +189,7 @@ fn test_grpc_server_close_waits_for_the_calls_while_the_client_calls_again() {
         let refused = unary(&channel, b"refused").await.unwrap_err();
         assert_eq!(refused.code(), Code::Unavailable, "{refused}");
         service.open();
-        assert_eq!(gated.await, Ok(vec![Bytes::from("opened")]));
+        assert_eq!(gated.await.unwrap(), vec![Bytes::from("opened")]);
         closing.await;
     });
 }

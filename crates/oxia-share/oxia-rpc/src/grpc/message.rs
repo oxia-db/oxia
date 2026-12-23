@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+/// The longest message that a client or a server takes.
+pub const MAX_GRPC_FRAME_SIZE: usize = 256 * 1024 * 1024;
+
 /// The length of the prefix of a message: a byte that says how it is
 /// compressed, then its length, in four bytes, big-endian.
 pub const PREFIX_LEN: usize = 5;

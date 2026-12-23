@@ -30,6 +30,7 @@ http.workspace = true
 oxia-backoff.workspace = true
 oxia-checksum.workspace = true
 oxia-db.workspace = true
+oxia-dsapi.workspace = true
 oxia-error.workspace = true
 oxia-key.workspace = true
 oxia-metrics.workspace = true

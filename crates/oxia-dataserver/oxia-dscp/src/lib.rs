@@ -17,23 +17,21 @@
 //!
 //! - The whole server: the `MANIFEST` that a `Handshake` binds to an
 //!   instance ([`manifest`]), and the assignments of the shards that
-//!   `PushShardAssignments` gives it ([`assignment`]), which the clients get
-//!   with `GetShardAssignments`, and the health service tells from
-//!   ([`no_shard`], [`health`]).
+//!   `PushShardAssignments` gives it ([`oxia_dsapi::assignment`]), which the
+//!   clients get with `GetShardAssignments`, and the health service tells
+//!   from ([`no_shard`], [`health`]).
 //! - A shard: `NewTerm`, `BecomeLeader`, `AddFollower`, `RemoveObserver`,
 //!   `FreezeShard`, `DeleteShard` and `GetStatus`, which move a shard of the
 //!   data plane (`oxia-dsdp`) between terms and roles
-//!   ([`coordination_rpc_server`]).
+//!   ([`handler`]).
 //!
 //! The data server (`oxia-dataserver`) passes it the calls, and serves those
 //! that change the whole server on its control thread, one at a time.
 
-pub mod assignment;
-pub mod coordination_rpc_server;
+pub mod handler;
 pub mod health;
 pub mod manifest;
 pub mod no_shard;
-pub mod sharding;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

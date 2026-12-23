@@ -166,7 +166,7 @@ fn start_data_server<W: Write + Send + 'static>(
     options.observability.metric.enabled = Some(false);
     let db = options.storage.database.dir.clone();
     Runtime::block_on_compio(|_| async move {
-        let mut manifest = Manifest::open(FileFs, &db).await?;
+        let manifest = Manifest::open(FileFs, &db).await?;
         manifest.set_instance_id(INSTANCE_ID).await?;
         Ok::<_, NodeError>(())
     })??;

@@ -34,7 +34,6 @@ oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 oxia-tls.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 
 [target.'cfg(not(compio_sim))'.dependencies]
@@ -46,7 +45,6 @@ compio-dst-tls.workspace = true
 [dev-dependencies]
 oxia-tls = { workspace = true, features = ["test-util"] }
 libc.workspace = true
-oxia-rt = { workspace = true, features = ["test-util"] }
 rcgen.workspace = true
 rustix = { workspace = true, features = ["param"] }
 socket2.workspace = true

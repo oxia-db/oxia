@@ -108,7 +108,7 @@ fn test_manifest_open_fails_to_create_file() {
 #[test]
 fn test_manifest_set_instance_id() {
     simulate(async |fs| {
-        let mut manifest = open(&fs).await;
+        let manifest = open(&fs).await;
         let ops = fs.ops();
         assert!(manifest.set_instance_id("instance-1").await.unwrap());
         assert_eq!(fs.ops() - ops, SYNC_DIR);
@@ -127,7 +127,7 @@ fn test_manifest_set_instance_id() {
 #[test]
 fn test_manifest_set_instance_id_empty() {
     simulate(async |fs| {
-        let mut manifest = open(&fs).await;
+        let manifest = open(&fs).await;
         let error = manifest.set_instance_id("").await.unwrap_err();
         assert!(matches!(error, ManifestError::EmptyInstanceId));
         assert_eq!(error.to_string(), "instance id must not be empty");
@@ -138,7 +138,7 @@ fn test_manifest_set_instance_id_empty() {
 #[test]
 fn test_manifest_set_instance_id_mismatch() {
     simulate(async |fs| {
-        let mut manifest = open(&fs).await;
+        let manifest = open(&fs).await;
         manifest.set_instance_id("instance-1").await.unwrap();
 
         let error = manifest.set_instance_id("instance-2").await.unwrap_err();
@@ -161,7 +161,7 @@ fn test_manifest_set_instance_id_mismatch() {
 fn test_manifest_set_instance_id_write_error() {
     for op in MKDIR..=SYNC_DIR {
         simulate(async |fs| {
-            let (bound, mut manifest) = bind_failing_at(&fs, op).await;
+            let (bound, manifest) = bind_failing_at(&fs, op).await;
             let error = bound.unwrap_err();
             assert!(
                 matches!(&error, ManifestError::Write { path, .. } if path.ends_with(FILE_NAME)),
@@ -178,7 +178,7 @@ fn test_manifest_set_instance_id_write_error() {
 #[test]
 fn test_read_instance_id() {
     simulate(async |fs| {
-        let mut manifest = open(&fs).await;
+        let manifest = open(&fs).await;
         manifest.set_instance_id("instance-1").await.unwrap();
 
         let instance_id = read_instance_id(&fs, Path::new(DIR)).await.unwrap();
@@ -291,7 +291,7 @@ fn test_write_fails_to_write_sync_or_close() {
         open(&fs).await;
         // The read of the open succeeds: Go doesn't look at its close either
         let failing = FailingCloseFs(fs.clone());
-        let mut manifest = Manifest::open(failing, Path::new(DIR)).await.unwrap();
+        let manifest = Manifest::open(failing, Path::new(DIR)).await.unwrap();
         let error = manifest.set_instance_id("instance-1").await.unwrap_err();
         assert!(
             matches!(&error, ManifestError::Write { path, .. } if path.ends_with(FILE_NAME)),
@@ -352,7 +352,7 @@ fn test_manifest_crash_at_each_operation() {
     // A bind
     for op in 0..=SYNC_DIR {
         simulate(async |fs| {
-            let mut manifest = open(&fs).await;
+            let manifest = open(&fs).await;
             fs.fail_at(op + 1);
             let bound = manifest.set_instance_id("instance-1").await;
             fs.stop_failing();
@@ -504,7 +504,7 @@ async fn open(fs: &SimFs) -> Manifest<SimFs> {
 /// Binds a new manifest to "instance-1" with the operation `op` of the write
 /// failing, and returns what the bind returned, and the manifest.
 async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<bool, ManifestError>, Manifest<SimFs>) {
-    let mut manifest = open(fs).await;
+    let manifest = open(fs).await;
     fs.fail_at(op);
     let bound = manifest.set_instance_id("instance-1").await;
     fs.stop_failing();

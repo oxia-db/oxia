@@ -14,11 +14,11 @@
 
 //! The data plane of the Oxia data server, as the shards of
 //! `oxiad/dataserver` are in Go: the slot of each shard of a core
-//! ([`controller::shards_director`]), whose controller leads the shard or
+//! ([`controller::shard_director`]), whose controller leads the shard or
 //! follows its leader ([`controller::lead`], [`controller::follow`]), with its
 //! log and its database; the calls of the clients to a shard
-//! ([`public_rpc_server`]), and those of its leader to its followers
-//! ([`replication_rpc_server`], [`rpc`]).
+//! ([`handler::public`]), and those of its leader to its followers
+//! ([`handler::replication`], [`rpc`]).
 //!
 //! It knows nothing of the coordinator and of the cores: the control plane
 //! (`oxia-dscp`) moves a shard between terms and roles, and the data server
@@ -27,9 +27,8 @@
 
 mod checksum_scheduler;
 pub mod controller;
-pub mod public_rpc_server;
+pub mod handler;
 pub mod quorum;
-pub mod replication_rpc_server;
 pub mod rpc;
 
 pub use self::checksum_scheduler::ChecksumScheduler;

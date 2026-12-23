@@ -17,33 +17,24 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_dsdp::controller::shards_director::tests::{NAMESPACE, simulate};
+use oxia_dsdp::controller::shard_director::tests::{NAMESPACE, Sd, simulate};
 use oxia_error::ProtocolError;
-use oxia_proto::replication::NewTermRequest;
+use oxia_proto::replication::{DeleteShardRequest, NewTermRequest};
 use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CoreId, Letter, Open, Streams, ToCaller};
+use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller};
 
 use super::*;
 use crate::router::inbox::inbox;
+use crate::router::shards::Shards;
+use crate::router::table::{ToControl, Update};
 
 #[test]
-fn test_shard_director_open_routes_each_port_to_its_server() {
+fn test_shard_controller_open_routes_each_port_to_its_server() {
     simulate(async |env| {
         let sd = env.shard(1);
         let (sender, _inbox) = inbox::<Letter>();
         let streams = Streams::new(CoreId(0), vec![sender]);
-        let call = |path: &str, port: Port, request: Vec<u8>| {
-            let head = Open {
-                method: find(port, path).unwrap(),
-                shard: 1,
-                term: None,
-                metadata: HeaderMap::new(),
-                deadline: None,
-            };
-            let (caller, end) = streams.open_here(head, Some(Bytes::from(request)));
-            Shard::open(Rc::clone(&sd), end);
-            caller
-        };
+        let call = |path, port, request| open(&streams, &sd, port, path, request);
         let caller = call(
             "/replication.OxiaCoordination/NewTerm",
             Port::Internal,
@@ -76,4 +67,94 @@ fn test_shard_director_open_routes_each_port_to_its_server() {
         );
         sd.close_controller().await;
     });
+}
+
+/// Each method of the internal port for a shard has its handler: here each
+/// refuses a request that doesn't decode, or a stream without its headers. The
+/// router answers the others itself.
+#[test]
+fn test_shard_controller_open_serves_the_methods_for_a_shard() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        let (sender, _inbox) = inbox::<Letter>();
+        let streams = Streams::new(CoreId(0), vec![sender]);
+        let cases = [
+            ("/replication.OxiaCoordination/NewTerm", Code::Internal),
+            ("/replication.OxiaCoordination/BecomeLeader", Code::Internal),
+            ("/replication.OxiaCoordination/DeleteShard", Code::Internal),
+            ("/replication.OxiaCoordination/AddFollower", Code::Internal),
+            (
+                "/replication.OxiaCoordination/RemoveObserver",
+                Code::Internal,
+            ),
+            ("/replication.OxiaCoordination/FreezeShard", Code::Internal),
+            ("/replication.OxiaCoordination/GetStatus", Code::Internal),
+            ("/replication.OxiaLogReplication/Truncate", Code::Internal),
+            ("/replication.OxiaLogReplication/Replicate", Code::Unknown),
+            (
+                "/replication.OxiaLogReplication/SendSnapshot",
+                Code::Unknown,
+            ),
+            (
+                "/replication.OxiaCoordination/Handshake",
+                Code::Unimplemented,
+            ),
+        ];
+        for (path, code) in cases {
+            let caller = open(&streams, &sd, Port::Internal, path, b"\xff".to_vec());
+            let ToCaller::Close(status) = caller.next().await else {
+                panic!("{path}: the call got a response")
+            };
+            assert_eq!(status.code(), code, "{path}: {status}");
+        }
+        sd.close_controller().await;
+    });
+}
+
+/// A shard that is deleted leaves the table of its core, and the control
+/// thread's.
+#[test]
+fn test_shard_controller_leaves_the_table_once_deleted() {
+    simulate(async |env| {
+        let (control, mut control_inbox) = inbox();
+        let shards = Shards::new(CoreId(0), control, move |shard, entry| {
+            env.director.new_shard(shard, Box::new(entry))
+        });
+        shards.take(Update::Added {
+            shard: 1,
+            core: CoreId(0),
+        });
+        let sd: Rc<Sd> = shards.running(1).unwrap();
+        let (sender, _inbox) = inbox::<Letter>();
+        let streams = Streams::new(CoreId(0), vec![sender]);
+        let request = DeleteShardRequest {
+            namespace: NAMESPACE.into(),
+            shard: 1,
+            term: 1,
+            ..DeleteShardRequest::default()
+        };
+        let path = "/replication.OxiaCoordination/DeleteShard";
+        let caller = open(&streams, &sd, Port::Internal, path, request.encode_to_vec());
+        assert!(matches!(caller.next().await, ToCaller::Message(_)));
+        assert!(shards.running(1).is_none());
+        let left = control_inbox.next().await;
+        assert!(
+            matches!(left, Some(ToControl::Left { shard: 1 })),
+            "{left:?}"
+        );
+    });
+}
+
+/// Has `sd` serve a call of `path` of `port` with `request`.
+fn open(streams: &Rc<Streams>, sd: &Rc<Sd>, port: Port, path: &str, request: Vec<u8>) -> CallerEnd {
+    let head = Open {
+        method: find(port, path).unwrap(),
+        shard: sd.shard(),
+        term: None,
+        metadata: HeaderMap::new(),
+        deadline: None,
+    };
+    let (caller, end) = streams.open_here(head, Some(Bytes::from(request)));
+    Shard::open(Rc::clone(sd), end);
+    caller
 }

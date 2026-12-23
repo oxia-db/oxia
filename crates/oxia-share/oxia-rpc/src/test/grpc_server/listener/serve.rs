@@ -24,7 +24,7 @@ use http::{HeaderMap, HeaderValue};
 use super::fixtures::*;
 use crate::connection::Connection;
 use crate::grpc_server::GrpcServer;
-use oxia_error::{Code, Status};
+use oxia_error::Code;
 use oxia_http::bind;
 use oxia_tls::TlsOptions;
 
@@ -36,7 +36,7 @@ fn test_grpc_server_start_serves_calls_over_tcp() {
         let server = start(&runtime, "127.0.0.1:0").await;
         let channel = client(server.port());
         let message: Bytes = (0..1 << 20).map(|i: u32| i as u8).collect();
-        assert_eq!(unary(&channel, &message).await, Ok(vec![message]));
+        assert_eq!(unary(&channel, &message).await.unwrap(), vec![message]);
         server.close().await;
     });
 }
@@ -76,7 +76,7 @@ fn test_grpc_server_start_gives_the_authority_as_the_client_sent_it() {
             metadata.insert("x-test", HeaderValue::from_static("v"));
             let timeout = Some(Duration::from_secs(10));
             let answered = call(&channel, HEAD, metadata, timeout, b"").await;
-            assert_eq!(answered, Ok(vec![]));
+            assert!(answered.unwrap().is_empty());
             seen.extend([
                 format!(r#"Some("{authority}") Some("v") Some(true)"#),
                 "Some(127.0.0.1)".to_owned(),
@@ -113,7 +113,7 @@ fn test_grpc_authentication_delegator_get_unary_interceptor_calls_handler_with_v
 
         let answered = call(&channel, UNARY, with_token("good"), None, b"hello").await;
 
-        assert_eq!(answered, Ok(vec![Bytes::from_static(b"hello")]));
+        assert_eq!(answered.unwrap(), vec![Bytes::from_static(b"hello")]);
         server.close().await;
     });
 }
@@ -124,10 +124,12 @@ fn test_grpc_authentication_delegator_get_unary_interceptor_rejects_missing_toke
         let service = Echo::new(&runtime);
         let (server, channel) = start_authenticated(&runtime, service.clone()).await;
 
-        let refused = call(&channel, HEAD, HeaderMap::new(), None, b"").await;
+        let refused = call(&channel, HEAD, HeaderMap::new(), None, b"")
+            .await
+            .unwrap_err();
 
-        let expected = Status::new(Code::Unauthenticated, "unauthenticated: empty token");
-        assert_eq!(refused, Err(expected));
+        assert_eq!(refused.code(), Code::Unauthenticated);
+        assert_eq!(refused.message(), "unauthenticated: empty token");
         assert!(service.events().is_empty(), "{:?}", service.events());
         server.close().await;
     });
@@ -138,10 +140,12 @@ fn test_grpc_server_serve_rejects_a_refused_token() {
     simulate(|runtime| async move {
         let (server, channel) = start_authenticated(&runtime, Echo::new(&runtime)).await;
 
-        let refused = call(&channel, UNARY, with_token("bad"), None, b"hello").await;
+        let refused = call(&channel, UNARY, with_token("bad"), None, b"hello")
+            .await
+            .unwrap_err();
 
-        let expected = Status::new(Code::Unauthenticated, "bad token: unauthenticated");
-        assert_eq!(refused, Err(expected));
+        assert_eq!(refused.code(), Code::Unauthenticated);
+        assert_eq!(refused.message(), "bad token: unauthenticated");
         server.close().await;
     });
 }
@@ -165,7 +169,7 @@ fn test_grpc_server_start_serves_calls_over_tls() {
         let answered = connection
             .invoke(UNARY, message.clone(), HeaderMap::new(), None)
             .await;
-        assert_eq!(answered, Ok(message));
+        assert_eq!(answered.unwrap(), message);
         server.close().await;
     });
 }
@@ -194,7 +198,7 @@ fn test_grpc_server_start_serves_a_call_of_292_years() {
         until(&runtime, || !service.events().is_empty()).await;
         runtime.sleep(Duration::from_millis(20)).await;
         service.open();
-        assert_eq!(gated.await, Ok(vec![Bytes::from("opened")]));
+        assert_eq!(gated.await.unwrap(), vec![Bytes::from("opened")]);
         server.close().await;
     });
 }
@@ -212,7 +216,7 @@ fn test_grpc_server_serve_serves_calls_on_a_socket_of_bind() {
         assert_eq!(servers[1].port(), port);
         for message in [&b"first"[..], b"second", b"third"] {
             let answered = unary(&client(port), message).await;
-            assert_eq!(answered, Ok(vec![Bytes::copy_from_slice(message)]));
+            assert_eq!(answered.unwrap(), vec![Bytes::copy_from_slice(message)]);
         }
         for server in servers {
             server.close().await;

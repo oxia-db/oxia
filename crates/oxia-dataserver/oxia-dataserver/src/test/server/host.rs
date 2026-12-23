@@ -134,19 +134,7 @@ fn test_server_start_on_fails_as_its_host() {
         let host = TestHost::new(&disks, &runtime);
         host.fs.fail_at(1);
         let error = Server::start_on(&host, host_options(1)).await.unwrap_err();
-        assert!(matches!(error, StartError::Snapshots(_)), "{error}");
-        // The operations of the disk after the removal of the snapshots read or
-        // write the manifest
-        let manifest_failed = async |n| {
-            let host = TestHost::new(&disks, &runtime);
-            host.fs.fail_at(n);
-            let error = Server::start_on(&host, host_options(1)).await.unwrap_err();
-            matches!(error, StartError::Manifest(_))
-        };
-        let mut n = 1;
-        while !manifest_failed(n).await {
-            n += 1;
-        }
+        assert!(matches!(error, StartError::Manifest(_)), "{error}");
 
         // Options that don't validate, and TLS that can't be configured, on a
         // port or for the replication

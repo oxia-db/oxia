@@ -12,11 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MAX;
+use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MIN;
+use oxia_dsapi::headers::METADATA_SPLIT_PARENT_HASH_RANGE_MAX;
+use oxia_dsapi::headers::METADATA_SPLIT_PARENT_HASH_RANGE_MIN;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
-use oxia_rpc::grpc::METADATA_SPLIT_HASH_RANGE_MAX;
-use oxia_rpc::grpc::METADATA_SPLIT_HASH_RANGE_MIN;
-use oxia_rpc::grpc::METADATA_SPLIT_PARENT_HASH_RANGE_MAX;
-use oxia_rpc::grpc::METADATA_SPLIT_PARENT_HASH_RANGE_MIN;
 
 use super::*;
 

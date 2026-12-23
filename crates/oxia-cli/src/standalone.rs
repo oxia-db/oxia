@@ -129,8 +129,8 @@ fn print_banner(out: &mut impl Write, options: &Options) {
     let fields = vec![
         Field::new("Component", "STANDALONE"),
         Field::new("Public Endpoint", &options.server.public.bind_address),
-        banner::metrics_field(&options.observability.metric),
-        banner::pprof_field(),
+        banner::get_metrics_field(&options.observability.metric),
+        banner::get_pprof_field(),
         Field::new("WAL Dir", options.storage.wal.dir.display().to_string()),
         Field::new(
             "Data Dir",

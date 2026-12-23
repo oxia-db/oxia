@@ -17,6 +17,7 @@
 members = [
     "crates/oxia-cli",
     "crates/oxia-dataserver/oxia-dataserver",
+    "crates/oxia-dataserver/oxia-dsapi",
     "crates/oxia-dataserver/oxia-dscp",
     "crates/oxia-dataserver/oxia-dsdp/oxia-checksum",
     "crates/oxia-dataserver/oxia-dsdp/oxia-db",
@@ -74,6 +75,8 @@ compio = "0.19.2"
 compio-io = "0.10.1"
 # roble's, with its features: the default ones add a C FFI and a panic handler.
 crc-fast = { version = "1.10", default-features = false, features = ["std"] }
+# The HTTP client that fetches the documents of an OIDC issuer.
+cyper = { version = "0.9.0", default-features = false, features = ["rustls"] }
 # TLS on compio, with rustls on ring: compio-tls at compio's version. Not
 # through compio's `rustls` or `ring`, which put QUIC's crates in Cargo.lock.
 compio-tls = { version = "0.10", default-features = false, features = ["ring"] }
@@ -91,15 +94,21 @@ compio-dst-tls = { version = "=0.10.0-dst.5", default-features = false, features
 # and simulated machines, processes, disks and networks, under `--cfg
 # compio_sim` only. Each of its versions works with one compio-dst: the one
 # grpc-compio pins.
-compio-sim = { version = "0.4.8", default-features = false }
+compio-sim = { version = "0.4.12", default-features = false }
+# The trait of the streams that the handlers reply with.
+futures-core = "0.3"
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
+# The streams that the services of the tests reply with.
+futures-util = { version = "0.3", default-features = false }
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
-grpc-compio = { version = "0.11.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+grpc-compio = { version = "0.12.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+# Its generator of the services that the servers implement. Its default features
+# are those of prost-build, which it is made on.
+grpc-compio-build = "0.12.0"
 # The parser of the heads of HTTP/1.1 messages, for the endpoint that serves the
-# metrics to Prometheus, as Go's net/http does, and the client that fetches
-# the discovery document and the keys of an OIDC issuer. No dependencies.
+# metrics to Prometheus, as Go's net/http does. No dependencies.
 httparse = "1.10"
 # The JWS of the tokens that the OIDC provider verifies, their signatures and
 # their claims, as go-oidc and go-jose check them: with the pure-Rust crypto of
@@ -138,6 +147,7 @@ oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-checksum = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
 oxia-dataserver = { path = "crates/oxia-dataserver/oxia-dataserver" }
+oxia-dsapi = { path = "crates/oxia-dataserver/oxia-dsapi" }
 oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
 oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-db" }
@@ -153,11 +163,16 @@ oxia-stream = { path = "crates/oxia-share/oxia-stream" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
 oxia-wal = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-wal" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
+# The code that the build script of oxia-proto generates, as tokens, for
+# grpc-compio-build.
+proc-macro2 = "1"
 # The registry and the text encoder that the exporter fills. Its default
 # features add protobuf, which the text format doesn't need.
 prometheus = { version = "0.14", default-features = false }
 # A protobuf compiler in Rust, so that building needs no protoc.
 protox = "0.10"
+# As proc-macro2.
+quote = "1"
 # The output of `oxia-rs version -o json`, the options of a shard's term,
 # which its database keeps as Go writes them, and the configuration files of
 # the servers.

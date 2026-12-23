@@ -17,9 +17,9 @@ use std::pin::pin;
 use std::task::Poll;
 
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{EntryId, SnapshotChunk, SnapshotResponse, TruncateRequest};
-use oxia_rpc::grpc::METADATA_SPLIT_HASH_RANGE_MIN;
 
 use super::fixtures::*;
 use crate::rpc::rpc_provider::rpc_provider::*;
@@ -75,10 +75,10 @@ fn test_fake_replicate_client_recv_returns_the_manual_replies_in_order() {
             .unwrap();
         stream.send(&append(2)).await.unwrap();
         rpc.reply(FOLLOWER, Ok(None));
-        rpc.reply(FOLLOWER, Err(Status::new(Code::Canceled, "gone")));
+        rpc.reply(FOLLOWER, Err(Status::new(Code::Cancelled, "gone")));
         assert_eq!(stream.recv().await.unwrap().unwrap().offset, 1);
-        assert_eq!(stream.recv().await, Ok(None));
-        assert_eq!(stream.recv().await.unwrap_err().code(), Code::Canceled);
+        assert_eq!(stream.recv().await.unwrap(), None);
+        assert_eq!(stream.recv().await.unwrap_err().code(), Code::Cancelled);
         assert_eq!(rpc.entries(FOLLOWER)[0].offset, 2);
     });
 }

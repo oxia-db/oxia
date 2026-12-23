@@ -34,7 +34,6 @@ use crate::router::no_shard::serve_coordinator;
 use crate::router::shards::Shard;
 use crate::router::stream::CoreId;
 use crate::router::table::{ShardTable, ToControl};
-use oxia_db::kvstore;
 
 use super::core_parts::{Factory, NewShards};
 use super::core_task::{Core, Ports, TcpPorts, spawn_core};
@@ -70,14 +69,13 @@ pub(super) struct Cores {
 pub(super) async fn run_control<S: Shard>(
     runtime: Runtime,
     options: Options,
-    cleanup_snapshots: bool,
     standalone: Option<StandaloneShards>,
     factories: Vec<Factory<S>>,
     report: mpsc::Sender<Started>,
     closing: oneshot::Receiver<Infallible>,
 ) {
     let (server, cores, services) =
-        match Running::start(&runtime, options, cleanup_snapshots, standalone, factories).await {
+        match Running::start(&runtime, options, standalone, factories).await {
             Ok(started) => started,
             Err(error) => {
                 // `start_threads` waits for the report: it can't fail
@@ -125,15 +123,10 @@ impl Running {
     async fn start<S: Shard>(
         runtime: &Runtime,
         options: Options,
-        cleanup_snapshots: bool,
         standalone: Option<StandaloneShards>,
         factories: Vec<Factory<S>>,
     ) -> Result<(Running, Cores, Pin<Box<dyn Future<Output = ()>>>), StartError> {
         let dir = &options.storage.database.dir;
-        if cleanup_snapshots {
-            let cleanup = kvstore::cleanup_snapshots(&FileFs, dir);
-            cleanup.await.map_err(StartError::Snapshots)?;
-        }
         let manifest = match standalone {
             Some(_) => None,
             None => Some(Manifest::open(FileFs, dir).await?),

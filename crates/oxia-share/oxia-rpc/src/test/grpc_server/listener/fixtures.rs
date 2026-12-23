@@ -226,13 +226,11 @@ pub(super) async fn call(
     if let Some(timeout) = timeout {
         request.set_timeout(timeout);
     }
-    let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await;
-    let stream = stream.map_err(Status::from_compio)?;
-    let sent = stream.send_message(Bytes::copy_from_slice(message)).await;
-    sent.map_err(Status::from_compio)?;
+    let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await?;
+    stream.send_message(Bytes::copy_from_slice(message)).await?;
     stream.close_send();
     let mut messages = Vec::new();
-    while let Some(message) = stream.message().await.map_err(Status::from_compio)? {
+    while let Some(message) = stream.message().await? {
         messages.push(message);
     }
     Ok(messages)

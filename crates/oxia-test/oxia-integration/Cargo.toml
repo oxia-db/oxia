@@ -35,6 +35,7 @@ http.workspace = true
 oxia-backoff.workspace = true
 oxia-config.workspace = true
 oxia-dataserver.workspace = true
+oxia-dsapi.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true

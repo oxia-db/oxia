@@ -25,10 +25,19 @@ publish.workspace = true
 [dependencies]
 buffa.workspace = true
 buffa-types.workspace = true
+bytes.workspace = true
+grpc-compio.workspace = true
 
 [build-dependencies]
 buffa-build.workspace = true
+grpc-compio-build.workspace = true
+proc-macro2.workspace = true
 protox.workspace = true
+quote.workspace = true
+
+[dev-dependencies]
+futures-util.workspace = true
+oxia-rt.workspace = true
 
 [lints]
 workspace = true

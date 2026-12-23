@@ -19,7 +19,7 @@ use roble::FileFs;
 
 use crate::option::Options;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
-use oxia_dsdp::controller::shards_director::ShardDirector;
+use oxia_dsdp::controller::shard_director::ShardController;
 
 use super::core_parts::{
     Assignments, CloseShared, CoreParts, Factory, InstanceId, Lead, new_director,
@@ -37,7 +37,7 @@ pub(crate) struct StandaloneShards {
 }
 
 /// The shard of a standalone server.
-pub(crate) type StandaloneShard = ShardDirector<FileFs, ReplicationRpcProvider>;
+pub(crate) type StandaloneShard = ShardController<FileFs, ReplicationRpcProvider>;
 
 impl Server {
     /// Starts a standalone server with `options`, as Go's `NewStandalone`: it
@@ -76,6 +76,6 @@ impl Server {
                 },
             ) as Factory<StandaloneShard>
         });
-        start_threads(options, false, Some(shards), factories.collect())
+        start_threads(options, Some(shards), factories.collect())
     }
 }

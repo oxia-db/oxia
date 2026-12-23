@@ -31,8 +31,10 @@ use buffa::Message;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_integration::Cluster;
+use oxia_metrics::grpc::RpcType;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, NamespaceShardsAssignment, ReadRequest, ShardAssignment, ShardAssignments,
     ShardAssignmentsRequest,
@@ -43,8 +45,6 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::connection::Connection;
-use oxia_rpc::grpc::METADATA_INSTANCE_ID;
-use oxia_rpc::grpcmetrics::RpcType;
 use oxia_rt::Runtime;
 
 /// The cores of the server.
@@ -90,15 +90,16 @@ fn test_internal_handshake_binds_every_core_before_it_answers() {
         |runtime| async move {
             let cluster = started().await;
             let internal = connections(&runtime, &cluster.internal_address(0), CONNECTIONS);
-            let not_bound = Status::from(ProtocolError::NotInitialized);
             for connection in &internal {
-                assert_eq!(get_info(connection, INSTANCE).await, Err(not_bound.clone()));
+                let status = get_info(connection, INSTANCE).await.unwrap_err();
+                let error = ProtocolError::from_status(&status);
+                assert_eq!(error, Some(ProtocolError::NotInitialized));
             }
 
-            assert_eq!(handshake(&internal[0], INSTANCE).await, Ok(BOUND));
+            assert_eq!(handshake(&internal[0], INSTANCE).await.unwrap(), BOUND);
 
             for connection in &internal {
-                assert_eq!(get_info(connection, INSTANCE).await, Ok(()));
+                get_info(connection, INSTANCE).await.unwrap();
             }
         },
     );
@@ -130,12 +131,14 @@ fn test_internal_handshake_from_two_coordinators() {
                 for shake in shakes {
                     answers.push(shake.await);
                 }
-                let first = answers.iter().position(|(_, answer)| *answer == Ok(BOUND));
+                let first = answers
+                    .iter()
+                    .position(|(_, answer)| matches!(answer, Ok(BOUND)));
                 let (bound, _) = answers.remove(first.expect("a handshake binds the server"));
-                assert_eq!(answers[0].1, Ok(found));
+                assert_eq!(*answers[0].1.as_ref().unwrap(), found);
 
                 for connection in connections(&runtime, &target, CONNECTIONS) {
-                    assert_eq!(get_info(&connection, bound).await, Ok(()));
+                    get_info(&connection, bound).await.unwrap();
                     if other != INSTANCE {
                         let refused = get_info(&connection, answers[0].0).await;
                         let refused = refused.map_err(|status| status.code());
@@ -160,7 +163,7 @@ fn test_push_shard_assignments_in_one_order() {
             let cluster = started().await;
             let target = cluster.internal_address(0);
             let bound = handshake(&connect(&runtime, &target), INSTANCE).await;
-            assert_eq!(bound, Ok(BOUND));
+            assert_eq!(bound.unwrap(), BOUND);
             let public = cluster.public_address(0);
             let pushes: Vec<_> = ["a", "b"]
                 .into_iter()
@@ -219,7 +222,7 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
             let internal = cluster.internal_address(0);
             let public = cluster.public_address(0);
             let coordinator = connect(&runtime, &internal);
-            assert_eq!(handshake(&coordinator, INSTANCE).await, Ok(BOUND));
+            assert_eq!(handshake(&coordinator, INSTANCE).await.unwrap(), BOUND);
             let push = coordinator
                 .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
                 .await
@@ -253,12 +256,12 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
                 let term = terms.get() + 1;
                 terms.set(term);
                 let deleted = delete_shard(&coordinator, shard, DELETE_TERMS + term).await;
-                assert_eq!(deleted, Ok(()), "shard {shard} {first:?}");
+                assert!(deleted.is_ok(), "shard {shard} {first:?} {deleted:?}");
                 for connection in &everywhere {
                     let gone = status(connection, shard).await;
                     assert_eq!(gone, Err(Code::Aborted), "shard {shard}");
                 }
-                assert_eq!(new_term(&coordinator, shard, term).await, Ok(()));
+                new_term(&coordinator, shard, term).await.unwrap();
                 for connection in &everywhere {
                     let fenced = status(connection, shard).await;
                     assert_eq!(fenced, Ok((term, ServingStatus::FENCED)), "shard {shard}");

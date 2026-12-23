@@ -17,11 +17,11 @@ use std::sync::Arc;
 use buffa::Message;
 use http::HeaderValue;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_dsapi::headers::{METADATA_INSTANCE_ID, METADATA_TERM};
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ShardAssignments, ShardAssignmentsRequest, WriteRequest,
 };
 use oxia_proto::replication::{GetStatusRequest, NewTermRequest};
-use oxia_rpc::grpc::{METADATA_INSTANCE_ID, METADATA_TERM};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
@@ -55,7 +55,7 @@ fn test_validate_authority_rejects_wrong_authority() {
 fn test_validate_authority_matches_the_allowed_authorities_exactly() {
     let fqdn = "chaos-beta-0.chaos-beta-svc.oxia-chaos.svc.cluster.local:6648";
     let assignments = assignments_allowing(&[fqdn]);
-    assert_eq!(validate_authority(true, &assignments, Some(fqdn)), Ok(()));
+    validate_authority(true, &assignments, Some(fqdn)).unwrap();
     let others = [
         "chaos-beta-0:6648",
         "chaos-beta-0.chaos-beta-svc:6648",
@@ -76,10 +76,7 @@ fn test_validate_authority_matches_the_allowed_authorities_exactly() {
 
     let assignments = assignments_allowing(&[fqdn, "chaos-beta-0:6648", "10.244.0.7:6648"]);
     for authority in ["chaos-beta-0:6648", "10.244.0.7:6648"] {
-        assert_eq!(
-            validate_authority(true, &assignments, Some(authority)),
-            Ok(())
-        );
+        validate_authority(true, &assignments, Some(authority)).unwrap();
     }
 }
 
@@ -90,17 +87,17 @@ fn test_validate_authority_returns_not_initialized_before_assignments_ready() {
     let status = validate_authority(true, &assignments, Some(AUTHORITY)).unwrap_err();
 
     assert_eq!(status.code(), Code::Unavailable);
-    assert_eq!(status, Status::from(ProtocolError::NotInitialized));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", Status::from(ProtocolError::NotInitialized))
+    );
 }
 
 #[test]
 fn test_validate_authority_skipped_when_disabled() {
     let assignments = ShardAssignmentsDispatcher::new();
 
-    assert_eq!(
-        validate_authority(false, &assignments, Some("wrong-host:6648")),
-        Ok(())
-    );
+    validate_authority(false, &assignments, Some("wrong-host:6648")).unwrap();
 }
 
 #[test]
@@ -133,10 +130,7 @@ fn test_validate_authority_rejects_invalid_authority() {
 fn test_validate_authority_accepts_allowed_authority() {
     let assignments = assignments_allowing(&[AUTHORITY]);
 
-    assert_eq!(
-        validate_authority(true, &assignments, Some(AUTHORITY)),
-        Ok(())
-    );
+    validate_authority(true, &assignments, Some(AUTHORITY)).unwrap();
 }
 
 /// The router refuses the authority before the shard is looked up.
@@ -182,7 +176,7 @@ fn test_get_shard_assignments_skips_authority_validation_when_disabled() {
         false,
     );
 
-    assert_eq!(route, Ok(Route::NoShard));
+    assert_eq!(route.unwrap(), Route::NoShard);
 }
 
 #[test]
@@ -233,7 +227,7 @@ fn test_internal_get_info_accepts_matching_instance_id() {
     let metadata = pairs(&[(METADATA_INSTANCE_ID, INSTANCE)]);
     let route = route_internal(internal("GetInfo"), &metadata, Some(&[]), Some(INSTANCE));
 
-    assert_eq!(route, Ok(Route::NoShard));
+    assert_eq!(route.unwrap(), Route::NoShard);
 }
 
 #[test]
@@ -246,7 +240,7 @@ fn test_internal_push_shard_assignments_accepts_matching_instance_id() {
         Some(INSTANCE),
     );
 
-    assert_eq!(route, Ok(Route::NoShard));
+    assert_eq!(route.unwrap(), Route::NoShard);
 }
 
 #[test]
@@ -265,22 +259,28 @@ fn test_route_public_shard_field() {
     };
 
     assert_eq!(
-        route(public("Write"), &write_request(Some(7))),
-        Ok(shard_route(7))
+        route(public("Write"), &write_request(Some(7))).unwrap(),
+        shard_route(7)
     );
     // An optional shard of 0 is one
     assert_eq!(
-        route(public("Write"), &write_request(Some(0))),
-        Ok(shard_route(0))
+        route(public("Write"), &write_request(Some(0))).unwrap(),
+        shard_route(0)
     );
     // A shard that isn't optional is 0 when the request leaves it out
     let session = CreateSessionRequest::default().encode_to_vec();
-    assert_eq!(route(public("CreateSession"), &session), Ok(shard_route(0)));
+    assert_eq!(
+        route(public("CreateSession"), &session).unwrap(),
+        shard_route(0)
+    );
 
     let status = route(public("Write"), &write_request(None)).unwrap_err();
     assert_eq!(
-        status,
-        Status::new(Code::InvalidArgument, "shard id is required")
+        format!("{status:?}"),
+        format!(
+            "{:?}",
+            Status::new(Code::InvalidArgument, "shard id is required")
+        )
     );
 }
 
@@ -312,10 +312,13 @@ fn test_route_public_checks_the_authority_last() {
     )
     .unwrap_err();
     assert_eq!(
-        status,
-        Status::new(
-            Code::Unknown,
-            "Request must include 'shard-id' metadata field"
+        format!("{status:?}"),
+        format!(
+            "{:?}",
+            Status::new(
+                Code::Unknown,
+                "Request must include 'shard-id' metadata field"
+            )
         )
     );
 }
@@ -337,12 +340,12 @@ fn test_route_public_write_stream() {
     );
 
     assert_eq!(
-        route,
-        Ok(Route::Shard {
+        route.unwrap(),
+        Route::Shard {
             shard: 3,
             namespace: Some(DEFAULT_NAMESPACE.as_bytes()),
             term: None,
-        })
+        }
     );
 }
 
@@ -386,8 +389,8 @@ fn test_route_public_decodes_the_message_first() {
     // A message that the router doesn't refuse is the shard's core's to
     // decode
     assert_eq!(
-        route(public("Write"), with_shard, AUTHORITY),
-        Ok(shard_route(1))
+        route(public("Write"), with_shard, AUTHORITY).unwrap(),
+        shard_route(1)
     );
 }
 
@@ -402,11 +405,14 @@ fn test_route_internal_shard_field() {
         ..Default::default()
     };
     assert_eq!(
-        route(internal("NewTerm"), &new_term.encode_to_vec()),
-        Ok(shard_route(5))
+        route(internal("NewTerm"), &new_term.encode_to_vec()).unwrap(),
+        shard_route(5)
     );
     let status = GetStatusRequest::default().encode_to_vec();
-    assert_eq!(route(internal("GetStatus"), &status), Ok(shard_route(0)));
+    assert_eq!(
+        route(internal("GetStatus"), &status).unwrap(),
+        shard_route(0)
+    );
 }
 
 /// The request message is decoded before the instance id is checked.
@@ -445,7 +451,7 @@ fn test_route_internal_replication_headers() {
             namespace: Some(DEFAULT_NAMESPACE.as_bytes()),
             term: Some(*term),
         };
-        assert_eq!(route, Ok(expected));
+        assert_eq!(route.unwrap(), expected);
     }
 }
 
@@ -476,7 +482,10 @@ fn test_route_internal_replication_order() {
     ];
     for (metadata, code, message) in cases {
         let route = route_internal(internal("SendSnapshot"), &metadata, None, Some(INSTANCE));
-        assert_eq!(route, Err(Status::new(code, message)));
+        assert_eq!(
+            format!("{:?}", route.unwrap_err()),
+            format!("{:?}", Status::new(code, message))
+        );
     }
 }
 
@@ -485,7 +494,7 @@ fn test_route_internal_handshake_skips_the_instance_id() {
     let no_headers = HeaderMap::new();
     let route = route_internal(internal("Handshake"), &no_headers, Some(&[]), None);
 
-    assert_eq!(route, Ok(Route::NoShard));
+    assert_eq!(route.unwrap(), Route::NoShard);
 }
 
 /// The health service answers whatever authority a call names, and without the
@@ -507,14 +516,14 @@ fn test_route_health() {
             &assignments,
             true,
         );
-        assert_eq!(route, Ok(Route::NoShard), "{name}");
+        assert_eq!(route.unwrap(), Route::NoShard, "{name}");
 
         let route = route_internal(internal.unwrap(), &no_headers, Some(&[]), None);
         let expected = match name {
-            "List" => Err(ProtocolError::NotInitialized.into()),
+            "List" => Err(Status::from(ProtocolError::NotInitialized)),
             _ => Ok(Route::NoShard),
         };
-        assert_eq!(route, expected, "{name}");
+        assert_eq!(format!("{route:?}"), format!("{expected:?}"), "{name}");
     }
 }
 
@@ -700,7 +709,7 @@ fn invalid_replication_metadata() -> [(&'static str, HeaderMap, &'static str); 4
         (
             "invalid term",
             replication_metadata(&[(METADATA_TERM, "invalid")]),
-            "expected integer",
+            "invalid 'term' metadata field",
         ),
     ]
 }

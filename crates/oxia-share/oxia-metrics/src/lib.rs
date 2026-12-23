@@ -29,6 +29,7 @@
 mod collector;
 mod counter;
 mod gauge;
+pub mod grpc;
 mod histogram;
 mod meters;
 mod metrics;
