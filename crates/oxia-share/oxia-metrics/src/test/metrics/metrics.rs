@@ -14,6 +14,8 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, Ipv4Addr, TcpStream};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use compio_tls::rustls::pki_types::ServerName;
@@ -23,6 +25,7 @@ use opentelemetry::metrics::MeterProvider;
 
 use super::*;
 use crate::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
+use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
 
@@ -240,7 +243,7 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
 
 #[test]
 fn test_prometheus_metrics() {
-    let metrics = PrometheusMetrics::start(LOCALHOST, None).unwrap();
+    let metrics = start(LOCALHOST, None).unwrap();
     let port = metrics.port();
 
     let response = get(port, "/metrics");
@@ -258,7 +261,7 @@ fn test_prometheus_metrics() {
     let response = exchange_kept_alive(&mut kept, "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
 
-    metrics.close();
+    close(metrics);
 
     assert_closed(&mut kept);
 }
@@ -268,13 +271,13 @@ fn test_start_serves_metrics_over_tls() {
     let dir = TempDir::new("metrics-tls");
     let authority = Authority::new("ca");
     let tls = server_tls(&dir, &authority);
-    let metrics = PrometheusMetrics::start(LOCALHOST, tls).unwrap();
+    let metrics = start(LOCALHOST, tls).unwrap();
 
     let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"h2", b"http/1.1"]);
     let response = exchange(&mut stream, "/metrics");
 
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    metrics.close();
+    close(metrics);
 }
 
 #[test]
@@ -282,7 +285,7 @@ fn test_start_returns_listen_error() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let address = taken.local_addr().unwrap();
 
-    let error = PrometheusMetrics::start(address, None).unwrap_err();
+    let error = start(address, None).unwrap_err();
 
     assert_eq!(error.address, address);
     assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
@@ -304,7 +307,7 @@ fn test_start_fails_on_a_shared_port() {
     taken.listen(1).unwrap();
     let address = taken.local_addr().unwrap().as_socket().unwrap();
 
-    let error = PrometheusMetrics::start(address, None).unwrap_err();
+    let error = start(address, None).unwrap_err();
 
     assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
 }
@@ -313,7 +316,7 @@ fn test_start_fails_on_a_shared_port() {
 /// is left out of the path.
 #[test]
 fn test_start_answers_any_method() {
-    let metrics = PrometheusMetrics::start(LOCALHOST, None).unwrap();
+    let metrics = start(LOCALHOST, None).unwrap();
     let send = |request: &str| {
         let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
         send(&mut stream, request)
@@ -339,14 +342,14 @@ fn test_start_answers_any_method() {
     assert!(large.starts_with("HTTP/1.1 200 OK\r\n"), "{large}");
 }
 
-/// The close, or the drop, waits for no client: neither one that has sent
-/// nothing, over TCP or TLS, nor one that doesn't read its answers.
+/// The close waits for no client: neither one that has sent nothing, nor one
+/// that doesn't read its answers. The drop closes too, here over TLS.
 #[test]
 fn test_close_does_not_wait_for_connections() {
     let dir = TempDir::new("metrics-close");
     let authority = Authority::new("ca");
-    let plain = PrometheusMetrics::start(LOCALHOST, None).unwrap();
-    let tls = PrometheusMetrics::start(LOCALHOST, server_tls(&dir, &authority)).unwrap();
+    let plain = start(LOCALHOST, None).unwrap();
+    let tls = start(LOCALHOST, server_tls(&dir, &authority)).unwrap();
     let (port, tls_port) = (plain.port(), tls.port());
     let mut idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut idle_tls = TcpStream::connect(("127.0.0.1", tls_port)).unwrap();
@@ -358,8 +361,8 @@ fn test_close_does_not_wait_for_connections() {
     let response = within("a scrape beside them", move || get(port, "/metrics"));
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
 
-    within("the close", move || plain.close());
-    within("the drop over TLS", move || drop(tls));
+    close(plain);
+    drop(tls);
 
     within("the end of the idle connection", move || {
         assert_closed(&mut idle);
@@ -377,7 +380,7 @@ fn test_close_does_not_wait_for_connections() {
 /// and the port serves the next ones.
 #[test]
 fn test_start_closes_connections_in_error() {
-    let metrics = PrometheusMetrics::start(LOCALHOST, None).unwrap();
+    let metrics = start(LOCALHOST, None).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     let response = send(&mut stream, "garbage\r\n\r\n");
     assert!(
@@ -385,12 +388,12 @@ fn test_start_closes_connections_in_error() {
         "{response}"
     );
     assert!(get(metrics.port(), "/metrics").starts_with("HTTP/1.1 200 OK\r\n"));
-    metrics.close();
+    close(metrics);
 
     let dir = TempDir::new("metrics-tls-errors");
     let authority = Authority::new("ca");
     let tls = server_tls(&dir, &authority);
-    let metrics = PrometheusMetrics::start(LOCALHOST, tls).unwrap();
+    let metrics = start(LOCALHOST, tls).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     stream.write_all(b"GET /metrics HTTP/1.1\r\n\r\n").unwrap();
     // An alert of TLS, at most
@@ -400,7 +403,7 @@ fn test_start_closes_connections_in_error() {
     let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"http/1.1"]);
     let response = exchange(&mut stream, "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    metrics.close();
+    close(metrics);
 }
 
 /// When the files run out, the metrics don't start, an accept that fails is
@@ -419,46 +422,50 @@ fn test_start_and_accept_when_the_files_run_out() {
     if run_alone("test_start_and_accept_when_the_files_run_out") {
         return;
     }
-    let logs = Logs::of_the_process();
-    let limit = getrlimit(Resource::Nofile);
-    let lowered = Rlimit {
-        current: Some(64),
-        maximum: limit.maximum,
-    };
-    setrlimit(Resource::Nofile, lowered).unwrap();
-    let metrics = PrometheusMetrics::start(LOCALHOST, None).unwrap();
-    let client = || Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-    let (stream, waiting) = (client(), client());
-    let mut files = Vec::new();
-    while let Ok(file) = std::fs::File::open("/dev/null") {
-        files.push(file);
-    }
-
-    let error = PrometheusMetrics::start(LOCALHOST, None).unwrap_err();
-    assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
-
-    // Until there are enough: those that bind the port may be too few to serve
-    let stopped = loop {
-        files.pop().expect("checked: it started with more files");
-        if let Ok(stopped) = PrometheusMetrics::start(LOCALHOST, None) {
-            break stopped;
+    // Its files are open before they run out
+    Runtime::block_on_compio(async |_| {
+        let logs = Logs::of_the_process();
+        let limit = getrlimit(Resource::Nofile);
+        let lowered = Rlimit {
+            current: Some(64),
+            maximum: limit.maximum,
+        };
+        setrlimit(Resource::Nofile, lowered).unwrap();
+        let metrics = PrometheusMetrics::start(LOCALHOST, None).await.unwrap();
+        let client = || Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let (stream, waiting) = (client(), client());
+        let mut files = Vec::new();
+        while let Ok(file) = std::fs::File::open("/dev/null") {
+            files.push(file);
         }
-    };
-    while let Ok(file) = std::fs::File::open("/dev/null") {
-        files.push(file);
-    }
 
-    let address = |port| SocketAddr::from(([127, 0, 0, 1], port)).into();
-    stream.connect(&address(metrics.port())).unwrap();
-    waiting.connect(&address(stopped.port())).unwrap();
-    std::thread::sleep(Duration::from_millis(50));
-    stopped.close();
-    drop(files);
-    let response = exchange(&mut TcpStream::from(stream), "/metrics");
-    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    let logs = logs.text();
-    assert!(logs.contains("accept failed, retrying"), "{logs}");
-    metrics.close();
+        let error = PrometheusMetrics::start(LOCALHOST, None).await.unwrap_err();
+        assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
+
+        // Until there are enough: those that bind the port may be too few to serve
+        let stopped = loop {
+            files.pop().expect("checked: it started with more files");
+            if let Ok(stopped) = PrometheusMetrics::start(LOCALHOST, None).await {
+                break stopped;
+            }
+        };
+        while let Ok(file) = std::fs::File::open("/dev/null") {
+            files.push(file);
+        }
+
+        let address = |port| SocketAddr::from(([127, 0, 0, 1], port)).into();
+        stream.connect(&address(metrics.port())).unwrap();
+        waiting.connect(&address(stopped.port())).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        stopped.close().await;
+        drop(files);
+        let response = exchange(&mut TcpStream::from(stream), "/metrics");
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let logs = logs.text();
+        assert!(logs.contains("accept failed, retrying"), "{logs}");
+        metrics.close().await;
+    })
+    .unwrap();
 }
 
 /// A sample's name, labels and value, or a `# HELP` or `# TYPE` line.
@@ -564,6 +571,24 @@ fn exchange_kept_alive(stream: &mut TcpStream, path: &str) -> String {
     stream.read_exact(&mut body).unwrap();
     response.extend(body);
     String::from_utf8(response).unwrap()
+}
+
+/// [`PrometheusMetrics::start`], on a runtime of its own.
+fn start(
+    address: SocketAddr,
+    tls: Option<Arc<ServerConfig>>,
+) -> Result<PrometheusMetrics, StartError> {
+    Runtime::block_on_compio(|_| PrometheusMetrics::start(address, tls)).unwrap()
+}
+
+/// [`PrometheusMetrics::close`], on a runtime of its own. A close that hangs
+/// fails the test.
+fn close(metrics: PrometheusMetrics) {
+    Runtime::block_on_compio(async |runtime| {
+        let closed = runtime.timeout(Duration::from_secs(30), metrics.close());
+        closed.await.expect("the close hangs");
+    })
+    .unwrap();
 }
 
 /// Sends requests on `stream` and reads no answer, until the server, whose

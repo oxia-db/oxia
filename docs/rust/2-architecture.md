@@ -62,8 +62,7 @@ the messages of [routing](3-routing.md) §5.
   on the runtime of its caller, which is the main thread of the binary. It also applies the
   changes of the configuration file. The endpoint of the metrics, grpc-compio's
   `HttpServer`, has a slot of its own, `metrics`, so a scrape holds up no data slot
-  ([compatibility](4-compatibility.md) §4). Another thread, `oxia-metrics`, starts that
-  slot and waits for its close.
+  ([compatibility](4-compatibility.md) §4).
 - **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
   Then each data slot binds a socket of its own for each: a slot that can't fails the
   start, which stops the others. The close goes in the Go server's order on

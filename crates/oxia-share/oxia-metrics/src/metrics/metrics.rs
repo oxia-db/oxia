@@ -12,11 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::convert::Infallible;
 use std::io;
 use std::net::{SocketAddr, TcpListener};
-use std::sync::{Arc, LazyLock, mpsc};
-use std::thread::{self, JoinHandle};
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
@@ -27,9 +25,7 @@ use http::{HeaderValue, Request, Response, StatusCode};
 use opentelemetry::Key;
 use opentelemetry_sdk::Resource;
 use opentelemetry_sdk::metrics::{Instrument, SdkMeterProvider, Stream};
-use oxia_rt::Runtime;
 use prometheus::{Registry, TextEncoder};
-use tokio::sync::oneshot;
 
 use super::super::collector::HistogramCollector;
 use super::process::ProcessCollector;
@@ -37,10 +33,6 @@ use super::process::ProcessCollector;
 /// The target of the logs here: that of the module before it moved into a
 /// file of its own, so that the filters on it still apply.
 const LOG_TARGET: &str = "oxia_metrics::metrics";
-
-/// Why the metrics don't start when their thread ends before it reports its
-/// start, which it does only if it panics.
-const THREAD_STOPPED: &str = "the metrics thread stopped";
 
 /// The content type of the text format of Prometheus, as promhttp gives it.
 const TEXT_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
@@ -148,15 +140,13 @@ fn resource() -> Resource {
 }
 
 /// The server of the metrics, as Go's `PrometheusMetrics`: it serves
-/// [`gather`] on `/metrics`, over HTTP/1.1, on a slot of its own, until it is
-/// closed or dropped.
+/// [`gather`] on `/metrics`, over HTTP/1.1, on a slot of its own.
+///
+/// Dropped, it closes, which nothing waits for.
 #[derive(Debug)]
 pub struct PrometheusMetrics {
     port: u16,
-    stop: Option<oneshot::Sender<Infallible>>,
-    /// Holds the handle of the slot, which another thread can't take, and
-    /// waits for its end on compio.
-    thread: Option<JoinHandle<()>>,
+    slot: SlotHandle,
 }
 
 /// Why the server of the metrics couldn't start: its address couldn't be
@@ -172,44 +162,19 @@ pub struct StartError {
 
 impl PrometheusMetrics {
     /// Starts serving the metrics on `address`, as Go's `Start`, with `tls` if
-    /// it is given. The system picks the port for port 0.
+    /// it is given, and returns once they are served. The system picks the port
+    /// for port 0. It must be called on a runtime of compio's.
     ///
     /// # Errors
     ///
-    /// If the address can't be bound, or if the thread can't start compio.
-    pub fn start(
+    /// If the address can't be bound, or if the slot can't start.
+    pub async fn start(
         address: SocketAddr,
         tls: Option<Arc<ServerConfig>>,
     ) -> Result<PrometheusMetrics, StartError> {
-        let (bound, started) = mpsc::channel();
-        let (stop, stopped) = oneshot::channel();
-        let thread = thread::Builder::new()
-            .name("oxia-metrics".to_owned())
-            .spawn(move || {
-                let served =
-                    Runtime::block_on_compio(|_| serve(address, tls, bound.clone(), stopped));
-                if let Err(error) = served {
-                    // The receiver waits for the start
-                    let _ = bound.send(Err(error));
-                }
-            })
-            .expect("failed to spawn thread");
-        let started = started.recv();
-        let started = started.unwrap_or(Err(io::Error::other(THREAD_STOPPED)));
-        match started {
-            Ok(port) => Ok(PrometheusMetrics {
-                port,
-                stop: Some(stop),
-                thread: Some(thread),
-            }),
-            Err(error) => {
-                let _ = thread.join();
-                Err(StartError {
-                    address,
-                    source: error,
-                })
-            }
-        }
+        let started = start_slot(address, tls).await;
+        let (port, slot) = started.map_err(|source| StartError { address, source })?;
+        Ok(PrometheusMetrics { port, slot })
     }
 
     /// The port that the metrics are served on, as Go's `Port`.
@@ -219,44 +184,11 @@ impl PrometheusMetrics {
     }
 
     /// Stops serving, as Go's `Close`: the port is free once it returns.
-    pub fn close(mut self) {
-        self.stop_serving();
+    pub async fn close(self) {
+        self.slot.shutdown();
+        // A slot that failed has logged why
+        let _ = self.slot.await;
     }
-
-    fn stop_serving(&mut self) {
-        drop(self.stop.take());
-        if let Some(thread) = self.thread.take() {
-            let _ = thread.join();
-        }
-    }
-}
-
-impl Drop for PrometheusMetrics {
-    fn drop(&mut self) {
-        self.stop_serving();
-    }
-}
-
-/// Starts serving on `address`, reports its port or why it couldn't, and stops
-/// once `stopped` ends.
-async fn serve(
-    address: SocketAddr,
-    tls: Option<Arc<ServerConfig>>,
-    bound: mpsc::Sender<io::Result<u16>>,
-    stopped: oneshot::Receiver<Infallible>,
-) {
-    let (port, slot) = match start_slot(address, tls).await {
-        Ok(started) => started,
-        Err(error) => {
-            let _ = bound.send(Err(error));
-            return;
-        }
-    };
-    let _ = bound.send(Ok(port));
-    let _ = stopped.await;
-    slot.shutdown();
-    // A slot that failed has logged why
-    let _ = slot.await;
 }
 
 /// Binds `address` and serves the metrics on it, on a slot of their own, which
