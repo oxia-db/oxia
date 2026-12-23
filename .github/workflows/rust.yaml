@@ -64,7 +64,7 @@ jobs:
         id: diff
         run: |
           files=$(git diff --name-only HEAD^1 HEAD)
-          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|docs/rust/|common/proto/|justfile$|sim/|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
+          if [ -z "$files" ] || grep -qE '^(crates/|Cargo\.(toml|lock)$|\.cargo/|\.config/nextest\.toml$|rust-toolchain(\.toml)?$|[^/]*rustfmt\.toml$|[^/]*clippy\.toml$|common/proto/|justfile$|sim/|\.github/workflows/rust\.yaml$|\.github/scripts/rust/)|(^|/)testdata/' <<< "$files"; then
             echo "rust=true" >> "$GITHUB_OUTPUT"
           else
             echo "The Rust workspace didn't change: skipping its jobs"
@@ -85,6 +85,12 @@ jobs:
         with:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Here and below, only main's runs save their cache. A pull request
+          # restores main's: a copy of its own takes longer to save than it
+          # spares the next run, and counts towards the 10 GB that GitHub
+          # keeps for the repository, so that others are deleted for it.
+          save-if: ${{ github.event_name == 'push' }}
       - run: just rust-fmt-check
       # lib.rs and mod.rs hold declarations only (CLAUDE.md, "Module files");
       # rust-lint runs it too, this step names the failure
@@ -134,10 +140,22 @@ jobs:
           just-version: ${{ env.JUST_VERSION }}
       - if: env.RUST == 'true'
         uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
       - if: env.RUST == 'true'
         uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push' }}
       - if: env.RUST == 'true'
         run: just rust-test
+      # Format & Lint sees the code as Linux builds it, so it misses what only a
+      # build on macOS shows, such as an import that only Linux's tests use.
+      # --no-deps leaves out the other checks of rust-lint, which don't depend
+      # on the platform. After the tests, so that a finding doesn't hide their
+      # result.
+      - name: Clippy on macOS
+        if: env.RUST == 'true' && runner.os == 'macOS'
+        run: just --no-deps rust-lint
 
   # The workspace under compio-sim (`--cfg compio_sim`, docs/rust/5-testing.md):
   # clippy here, the tests built once by sim-build and run in shards by sim.
@@ -160,6 +178,7 @@ jobs:
           # The config of the simulated builds sets how their dependencies are
           # compiled, and the action's own key leaves it out
           key: ${{ hashFiles('sim/config.toml') }}
+          save-if: ${{ github.event_name == 'push' }}
       # The tests that the simulated build skips only get fewer
       # (sim-ignore-allowlist.txt); sim-check runs it too, this step names
       # the failure
@@ -184,6 +203,7 @@ jobs:
         with:
           workspaces: ". -> target/sim"
           key: ${{ hashFiles('sim/config.toml') }}
+          save-if: ${{ github.event_name == 'push' }}
       - uses: taiki-e/install-action@8ec25d6ca4de8cb6c8261af8377a9b9bab4fa112 # v2.91.5
         with:
           tool: cargo-nextest
@@ -290,6 +310,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ hashFiles('sim/config.toml') }}
+          save-if: ${{ github.event_name == 'push' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov,cargo-nextest

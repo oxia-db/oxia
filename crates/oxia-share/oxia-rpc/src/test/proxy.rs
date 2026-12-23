@@ -17,6 +17,7 @@ use std::ffi::OsString;
 use grpc_compio::client::Endpoint;
 
 use super::{can_use_proxy, connect_as_go};
+use crate::connection::tests::ports;
 
 #[test]
 fn test_can_use_proxy_as_go() {
@@ -70,6 +71,7 @@ fn test_connect_as_go_turns_the_proxy_off_where_go_does() {
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let name = format!("{module}::test_connect_as_go_turns_the_proxy_off_where_go_does");
+    let _ports = ports();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([name.as_str(), "--exact"])
         .env(CHILD, "1")

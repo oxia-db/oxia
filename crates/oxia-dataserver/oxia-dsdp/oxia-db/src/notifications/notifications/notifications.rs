@@ -19,9 +19,9 @@ use buffa::types::{
     bytes_encoded_len, encode_bytes, encode_fixed64, encode_int32, encode_int64, int32_encoded_len,
     int64_encoded_len, put_len_delimited_header,
 };
-use buffa::{DecodeError, EncodeSink};
+use buffa::{DecodeError, DecodeOptions, EncodeSink};
 use oxia_key::INTERNAL_KEY_PREFIX;
-use oxia_proto::io::oxia::proto::v1::NotificationType;
+use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationType};
 use roble::Fs;
 
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
@@ -322,6 +322,16 @@ pub(crate) fn parse_notification_batch(mut data: &[u8]) -> Result<(i64, usize), 
         }
     }
     Ok((offset, notifications))
+}
+
+/// The encoded notification batch `data`, decoded as Go's `UnmarshalVT` does:
+/// with no limit on the notifications that it carries, or on the fields that
+/// this version doesn't know, where buffa sets them by default.
+pub(crate) fn decode_notification_batch(data: &[u8]) -> Result<NotificationBatch, DecodeError> {
+    DecodeOptions::new()
+        .with_element_memory_limit(usize::MAX)
+        .with_unknown_field_limit(usize::MAX)
+        .decode_from_slice(data)
 }
 
 /// The offset of the last notification batch that `kv` stores, or -1 if it

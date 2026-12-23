@@ -20,12 +20,12 @@
 
 use buffa::Message;
 use oxia_key::hash::xxh332;
-use oxia_proto::io::oxia::proto::v1::{HashRange, NotificationBatch};
+use oxia_proto::io::oxia::proto::v1::HashRange;
 use roble::Fs;
 use serde::{Deserialize, Serialize};
 
 use super::kvstore::WriteBatch;
-use super::notifications::NotificationBatches;
+use super::notifications::{NotificationBatches, decode_notification_batch};
 use super::{DbError, put_internal};
 
 pub(super) const INHERITED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/split-notifications";
@@ -175,8 +175,7 @@ fn filter_notification_batch(
     (min_hash, max_hash): (u32, u32),
     filtered: &mut NotificationBatches,
 ) -> Result<(), DbError> {
-    let mut nb =
-        NotificationBatch::decode_from_slice(batch).map_err(DbError::CorruptedNotificationBatch)?;
+    let mut nb = decode_notification_batch(batch).map_err(DbError::CorruptedNotificationBatch)?;
     let len = nb.notifications.len();
     nb.notifications.retain(|entry| {
         let hash = xxh332(entry.key.as_deref().unwrap_or_default());

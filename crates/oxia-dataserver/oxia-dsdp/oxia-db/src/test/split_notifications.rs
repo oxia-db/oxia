@@ -17,8 +17,8 @@ use std::collections::BTreeMap;
 use buffa::MessageView;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    Notification, NotificationEntry, NotificationType, PutRequest, WriteRequest, WriteRequestView,
-    WriteResponse,
+    Notification, NotificationBatch, NotificationEntry, NotificationType, PutRequest, WriteRequest,
+    WriteRequestView, WriteResponse,
 };
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
@@ -131,6 +131,21 @@ fn test_inherited_notifications_filter_fails_on_corrupted_batch() {
             .contains("failed to deserialize notification batch"),
         "{err}"
     );
+}
+
+/// An inherited batch is filtered whatever the number of the notifications
+/// that it carries, as Go decodes it with no limit on them. Not in the Go
+/// tests.
+#[test]
+fn test_inherited_notifications_filter_batches_of_any_size() {
+    let in_ = with_split(&[], 0, u32::MAX);
+    // More notifications, empty, than buffa decodes by default
+    let notifications = buffa::DEFAULT_ELEMENT_MEMORY_LIMIT / size_of::<NotificationEntry>() + 1;
+    let mut batches = NotificationBatches::default();
+    batches.push(0, [0x22, 0x00].repeat(notifications), notifications);
+
+    filter(&in_, &mut batches).unwrap();
+    assert_eq!(batches.notifications(), notifications);
 }
 
 #[test]
