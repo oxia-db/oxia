@@ -64,9 +64,7 @@ pub(super) async fn lead<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ) -> Result<(), LeadError> {
     for shard in shards {
         let led = async {
-            let controller = director
-                .get_or_create(shard)
-                .ok_or(DirectorError::Closed)?;
+            let controller = director.get_or_create(shard).ok_or(DirectorError::Closed)?;
             lead_shard(&controller, config).await
         };
         led.await.map_err(|error| LeadError {

@@ -35,9 +35,7 @@ use crate::stream::{Cancelled, Open, ShardEnd, ToShard, serve};
 fn test_serve_passes_a_call_to_its_shard() {
     run(|runtime| async move {
         let log = Log::default();
-        let client = serving(&runtime, echoing(&log)
-        )
-        .await;
+        let client = serving(&runtime, echoing(&log)).await;
         let fields = [("x-test", "v"), ("grpc-timeout", "5S")];
         let (response, _send) = start(&client, WRITE, &fields, &[b"\x08\x03"]).await;
         let answer = answer(response).await;
@@ -313,7 +311,9 @@ fn echoing(log: &Log) -> impl Fn(&Runtime, ShardEnd) + 'static {
             let head = end.head();
             let (name, deadline) = (head.method.name, head.deadline.is_some());
             let header = head.metadata.get("x-test");
-            log.push(format!("open {name}, deadline {deadline}, x-test {header:?}"));
+            log.push(format!(
+                "open {name}, deadline {deadline}, x-test {header:?}"
+            ));
             loop {
                 match end.next().await {
                     ToShard::Message(message) => {

@@ -11,14 +11,9 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//! The calls for no shard of the public port, through a server over a slot's
+//! copy of the assignments, which the tests change and close.
 
-//! The tests of the calls of the internal port to a shard, by behavior,
-//! through [`serve`](super::serve).
-
-mod calls;
 mod fixtures;
-mod followers;
-mod replication;
-mod shards;
-mod status;
-mod terms;
+mod get_shard_assignments;
+mod health;

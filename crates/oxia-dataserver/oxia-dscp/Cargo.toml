@@ -44,6 +44,12 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+oxia-rpc = { workspace = true, features = ["test-util"] }
+http.workspace = true
+oxia-dsdp = { workspace = true, features = ["test-util"] }
+oxia-stream = { workspace = true, features = ["test-util"] }
+oxia-wal = { workspace = true, features = ["test-util"] }
+tracing-subscriber.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }

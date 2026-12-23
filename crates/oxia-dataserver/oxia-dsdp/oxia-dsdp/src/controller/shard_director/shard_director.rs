@@ -22,8 +22,8 @@ use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use super::shard_controller::ShardController;
 use super::LeaderLookup;
+use super::shard_controller::ShardController;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::kvstore;
@@ -124,9 +124,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             return None;
         }
         let mut shards = self.shards.borrow_mut();
-        let controller = shards.entry(shard).or_insert_with(|| {
-            Rc::new(ShardController::new(Rc::clone(&self.shared), shard))
-        });
+        let controller = shards
+            .entry(shard)
+            .or_insert_with(|| Rc::new(ShardController::new(Rc::clone(&self.shared), shard)));
         Some(Rc::clone(controller))
     }
 
@@ -145,7 +145,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// `GetAllLeaders`.
     pub fn all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
         let shards = self.shards.borrow();
-        shards.values().filter_map(|shard| shard.leader().ok()).collect()
+        shards
+            .values()
+            .filter_map(|shard| shard.leader().ok())
+            .collect()
     }
 
     /// Closes the shards, one at a time, in the order of their ids, as Go's

@@ -138,3 +138,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
         Ok(())
     }
 }
+
+#[cfg(test)]
+#[path = "../test/control_slot/standalone.rs"]
+mod tests;

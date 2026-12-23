@@ -11,10 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 use std::collections::BTreeMap;
 use std::iter;
-use std::time::Duration;
 
 use buffa::Message;
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse, HealthListResponse};
@@ -24,39 +22,23 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus::{
     NOT_SERVING, SERVICE_UNKNOWN, SERVING,
 };
-use oxia_rt::Runtime;
 
-use oxia_dscp::health::READINESS;
+use oxia_rpc::test_client::{Answer, Client, Response, answer, expected, start};
 use oxia_stream::method::decode_status;
 
-use super::fixtures::{Push, leading};
-use crate::slots::tests::fixtures::{
-    Answer, Client, ID, Response, TestServer, accept, answer, expected, ok, run, start,
-};
+use super::fixtures::{Served, leading, ok, run};
+use crate::health::READINESS;
 
-#[test]
-fn test_internal_health_check_remains_open_while_uninitialized() {
-    run(|runtime| async move {
-        let server = TestServer::start(&runtime, 1, Some("cluster-a"), accept).await;
-        let client = server.internal();
-        assert_eq!(check(&client, "").await, statuses(&[SERVING]));
-    });
-}
-
-/// The probes come to every slot, on both ports.
 #[test]
 fn test_shard_assignment_dispatcher_readiness_probe() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, Some("cluster-a"), accept).await;
-        let mut push = Push::start(&runtime, &server).await;
-        // On connections that reach every slot, but for bad luck
-        let clients = (0..8).flat_map(|_| [server.public(), server.internal()]);
-        let clients: Vec<_> = clients.collect();
+        let served = Served::start(&runtime).await;
+        let clients = [served.client(), served.client()];
         for client in &clients {
             // Readiness probe should fail while not initialized
             assert_eq!(check(client, READINESS).await, unknown());
         }
-        push.send(&leading("server1")).await;
+        served.push(&leading("server1")).await;
         for client in &clients {
             assert_eq!(check(client, READINESS).await, statuses(&[SERVING]));
         }
@@ -67,10 +49,9 @@ fn test_shard_assignment_dispatcher_readiness_probe() {
 #[test]
 fn test_check() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 1, Some("cluster-a"), accept).await;
-        let mut push = Push::start(&runtime, &server).await;
-        push.send(&leading("server1")).await;
-        let client = server.public();
+        let served = Served::start(&runtime).await;
+        served.push(&leading("server1")).await;
+        let client = served.client();
         let serving = || expected(&[b"\x08\x01"], &ok());
         for (message, answered) in [
             (&b""[..], serving()),
@@ -87,8 +68,8 @@ fn test_check() {
 #[test]
 fn test_serve_refuses_a_message_that_does_not_decode() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 1, Some("cluster-a"), accept).await;
-        let client = server.public();
+        let served = Served::start(&runtime).await;
+        let client = served.client();
         let name = b"\x0a\x01\xff";
         for (method, message) in [
             (CHECK, &b"\xff"[..]),
@@ -111,12 +92,10 @@ fn test_serve_refuses_a_message_that_does_not_decode() {
 #[test]
 fn test_list() {
     run(|runtime| async move {
-        let (mut server, release) = TestServer::holding(&runtime, 1, false).await;
-        let mut push = Push::start(&runtime, &server).await;
-        // The internal port has its instance checked for this one
-        let client = server.internal();
+        let served = Served::start(&runtime).await;
+        let client = served.client();
         let list = async || {
-            let (response, _send) = start(&client, LIST, &[ID], &[b""]).await;
+            let (response, _send) = start(&client, LIST, &[], &[b""]).await;
             let (messages, status) = answer(response).await;
             assert_eq!((messages.len(), status), (1, expected(&[], &ok()).1));
             let response = HealthListResponse::decode_from_slice(&messages[0]).unwrap();
@@ -132,16 +111,12 @@ fn test_list() {
                 .collect::<BTreeMap<_, _>>()
         };
         assert_eq!(list().await, named(&[("", SERVING)]));
-        push.send(&leading("server1")).await;
+        served.push(&leading("server1")).await;
         let ready = named(&[("", SERVING), (READINESS, SERVING)]);
         assert_eq!(list().await, ready);
-        drop(push);
-        let closing = server.closing();
-        until_not_serving(&runtime, &client).await;
+        served.assignments.close();
         let closed = named(&[("", NOT_SERVING), (READINESS, NOT_SERVING)]);
         assert_eq!(list().await, closed);
-        release.add_permits(1);
-        closing.await.unwrap();
     });
 }
 
@@ -150,23 +125,19 @@ fn test_list() {
 #[test]
 fn test_watch_sends_each_change() {
     run(|runtime| async move {
-        let mut server = TestServer::start(&runtime, 2, Some("cluster-a"), accept).await;
-        let mut push = Push::start(&runtime, &server).await;
-        let client = server.public();
+        let served = Served::start(&runtime).await;
+        let client = served.client();
         let watches = [
             watch(&client, "").await,
             watch(&client, READINESS).await,
             watch(&client, "other").await,
         ];
-        wait(&runtime).await;
+        served.settle().await;
         // The second changes no status
         for leader in ["server1", "server2"] {
-            push.send(&leading(leader)).await;
+            served.push(&leading(leader)).await;
         }
-        // The last status that a watch hasn't sent yet is the one it sends
-        wait(&runtime).await;
-        drop(push);
-        let closing = server.closing();
+        served.assignments.close();
         for (watch, sent) in iter::zip(
             watches,
             [
@@ -177,29 +148,32 @@ fn test_watch_sends_each_change() {
         ) {
             assert_eq!(answer(watch).await, statuses(sent));
         }
-        closing.await.unwrap();
     });
 }
 
 /// Once the server closes, nothing serves, and a watch ends with its first
-/// status. A readiness still unknown then stays so.
+/// status. A readiness still unknown then stays so, until the first assignments
+/// come, if they still do.
 #[test]
 fn test_serve_after_the_close() {
     run(|runtime| async move {
-        let (mut server, release) = TestServer::holding(&runtime, 1, true).await;
-        let closing = server.closing();
-        let client = server.public();
-        until_not_serving(&runtime, &client).await;
+        let served = Served::start(&runtime).await;
+        served.assignments.close();
+        let client = served.client();
         let answers = async |service| {
             let checked = check(&client, service).await;
             (checked, answer(watch(&client, service).await).await)
         };
-        let not_serving = (statuses(&[NOT_SERVING]), statuses(&[NOT_SERVING]));
-        assert_eq!(answers("").await, not_serving);
+        let not_serving = || (statuses(&[NOT_SERVING]), statuses(&[NOT_SERVING]));
+        assert_eq!(answers("").await, not_serving());
         let not_known = (unknown(), statuses(&[SERVICE_UNKNOWN]));
         assert_eq!(answers(READINESS).await, not_known);
-        release.add_permits(1);
-        closing.await.unwrap();
+
+        // Those that come late
+        served.push(&leading("server1")).await;
+        for service in ["", READINESS] {
+            assert_eq!(answers(service).await, not_serving(), "{service:?}");
+        }
     });
 }
 
@@ -210,23 +184,17 @@ fn test_serve_after_the_close() {
 #[test]
 fn test_watch_busy_client_gets_latest_status() {
     run(|runtime| async move {
-        let (mut server, release) = TestServer::holding(&runtime, 1, false).await;
-        let client = server.public();
+        let served = Served::start(&runtime).await;
+        let client = served.client();
         let client = client.with_window(5);
         let watching = watch(&client, READINESS).await;
-        wait(&runtime).await;
-        let mut push = Push::start(&runtime, &server).await;
-        push.send(&leading("server1")).await;
-        wait(&runtime).await;
-        drop(push);
-        let closing = server.closing();
-        until_not_serving(&runtime, &server.public()).await;
-        wait(&runtime).await;
+        served.settle().await;
+        served.push(&leading("server1")).await;
+        served.assignments.close();
+        served.settle().await;
 
         let sent = statuses(&[SERVICE_UNKNOWN, SERVING, NOT_SERVING]);
         assert_eq!(answer(watching).await, sent);
-        release.add_permits(1);
-        closing.await.unwrap();
     });
 }
 
@@ -268,16 +236,4 @@ fn statuses(statuses: &[ServingStatus]) -> Answer {
 /// The answer to a check of a service that the server doesn't know.
 fn unknown() -> Answer {
     expected(&[], &Status::new(Code::NotFound, "unknown service"))
-}
-
-/// Lets the slots do what they have to.
-async fn wait(runtime: &Runtime) {
-    runtime.sleep(Duration::from_millis(200)).await;
-}
-
-/// Waits until the server of `client` closes.
-async fn until_not_serving(runtime: &Runtime, client: &Client) {
-    while check(client, "").await != statuses(&[NOT_SERVING]) {
-        runtime.sleep(Duration::from_millis(5)).await;
-    }
 }

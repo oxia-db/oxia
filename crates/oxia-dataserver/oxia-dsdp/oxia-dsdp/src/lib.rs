@@ -25,8 +25,8 @@
 //! and roles, and the data server (`oxia-dataserver`) opens the ports and
 //! passes each call to its shard, through an [`oxia_stream::stream::ShardEnd`].
 
-mod checksum_scheduler;
 pub mod assignment;
+mod checksum_scheduler;
 pub mod controller;
 pub mod handler;
 pub mod quorum;

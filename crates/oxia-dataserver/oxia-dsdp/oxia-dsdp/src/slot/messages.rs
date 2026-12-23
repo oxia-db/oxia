@@ -13,13 +13,12 @@
 // limitations under the License.
 //! What the control slot and the data slots tell each other.
 
-use grpc_compio::routing::SlotId;
 use crate::assignment::Assignments;
 use crate::controller::term::TermConfig;
+use grpc_compio::routing::SlotId;
 use tokio::sync::oneshot;
 
 use super::standalone::LeadError;
-
 
 /// What a slot does with the calls that it gets, the control slot and the
 /// data slots alike, each for itself.

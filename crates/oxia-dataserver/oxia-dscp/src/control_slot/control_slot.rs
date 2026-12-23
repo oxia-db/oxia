@@ -148,7 +148,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
 
 /// What the coordinator asks of the server, on its control slot.
 #[derive(Debug)]
-pub struct Coordinator<'a, F: Fs + 'static, R: ReplicationRpc + 'static>(pub &'a SlotContext<ControlSlot<F, R>>);
+pub struct Coordinator<'a, F: Fs + 'static, R: ReplicationRpc + 'static>(
+    pub &'a SlotContext<ControlSlot<F, R>>,
+);
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Coordinated for Coordinator<'_, F, R> {
     /// As Go's `updateShardAssignment`.

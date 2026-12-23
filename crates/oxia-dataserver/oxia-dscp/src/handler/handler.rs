@@ -20,6 +20,7 @@ use grpc_compio::server::SlotContext;
 use oxia_dsdp::controller::shard_director::{DirectorError, ShardController};
 use oxia_dsdp::handler::public::{decode_error, request, respond};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::slot::DataSlot;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
@@ -27,13 +28,12 @@ use oxia_proto::replication::{
     GetStatusRequestView, NewTermRequestView, RemoveObserverRequestView, RemoveObserverResponse,
 };
 use oxia_stream::stream::{ShardEnd, ToShard};
-use oxia_dsdp::slot::DataSlot;
 use roble::Fs;
 
-use crate::control_slot::Data;
 use super::messages::{
     get_status_response, leadership, new_follower, new_term_response, term_config,
 };
+use crate::control_slot::Data;
 
 /// Serves `NewTerm`: the follower of the shard takes the term, or else its
 /// leader, which it opens if it has none.
@@ -254,3 +254,7 @@ pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let status = get_status_response(leader.get_status().await);
     respond(stream, status.encode_to_vec()).await
 }
+
+#[cfg(test)]
+#[path = "../test/handler/handler/mod.rs"]
+mod tests;

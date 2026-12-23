@@ -2076,6 +2076,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "grpc-compio",
+ "http",
  "oxia-config",
  "oxia-db",
  "oxia-dsdp",
@@ -2086,12 +2087,14 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-stream",
+ "oxia-wal",
  "roble",
  "serde",
  "serde_json",
  "thiserror",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

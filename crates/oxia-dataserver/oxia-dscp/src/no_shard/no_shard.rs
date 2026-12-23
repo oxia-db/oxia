@@ -27,9 +27,9 @@ use oxia_proto::replication::{
 use oxia_rpc::grpc_server::{Call, Requests};
 use oxia_stream::method::{Method, decode_status};
 
-use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 use crate::health;
 use crate::manifest::ManifestError;
+use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 
 /// What the coordinator asks of the whole server, which the control slot of the
 /// data server does, one change at a time.
@@ -202,3 +202,7 @@ fn get_info(message: &[u8]) -> Result<GetInfoResponse, Status> {
 fn features() -> Vec<EnumValue<Feature>> {
     feature::SUPPORTED.map(EnumValue::from).into()
 }
+
+#[cfg(test)]
+#[path = "../test/no_shard/no_shard/mod.rs"]
+mod tests;

@@ -20,6 +20,6 @@ mod control_slot;
 mod route_table;
 mod standalone;
 
-pub use self::control_slot::{Coordinator, ControlSlot, Data};
+pub use self::control_slot::{ControlSlot, Coordinator, Data};
 pub use self::route_table::RouteTable;
 pub use self::standalone::{StandaloneError, StandaloneShards};

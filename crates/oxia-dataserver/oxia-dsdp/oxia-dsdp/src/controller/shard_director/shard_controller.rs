@@ -24,8 +24,8 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
-use super::director_error::DirectorError;
 use super::LeaderLookup;
+use super::director_error::DirectorError;
 use super::shard_director::Shared;
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::LeaderController;

@@ -14,12 +14,17 @@
 use grpc_compio::routing::SlotId;
 use roble::FileFs;
 
-use super::CpSlot;
+use super::ControlSlot;
 use crate::manifest::Manifest;
-use crate::slots::messages::{Found, SlotStatus};
-use crate::slots::tests::fixtures::{FakeShard, run};
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_dsdp::slot::{Found, SlotStatus};
+use oxia_rt::Runtime;
 
-type Control = CpSlot<FakeShard, FileFs>;
+type Control = ControlSlot<FileFs, ReplicationRpcProvider>;
+
+fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+    Runtime::block_on_compio(test).expect("compio starts");
+}
 
 fn on(slot: u32, instance_id: Option<&str>) -> Found {
     Found::Slot {
@@ -30,9 +35,9 @@ fn on(slot: u32, instance_id: Option<&str>) -> Found {
 
 /// Before a handshake, nothing is placed.
 #[test]
-fn test_cp_slot_find_before_the_handshake() {
+fn test_control_slot_find_before_the_handshake() {
     run(|_| async move {
-        let dir = std::env::temp_dir().join(format!("oxia-cp-slot-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("oxia-control-slot-{}", std::process::id()));
         let manifest = Manifest::open(FileFs, &dir).await.unwrap();
         let control = Control::new(2, Some(manifest));
         assert_eq!(
@@ -62,13 +67,13 @@ fn test_cp_slot_find_before_the_handshake() {
         control.status.set(SlotStatus::Closing);
         assert_eq!(control.find(3, true, bound), none);
         assert_eq!(control.find(2, true, bound), on(1, bound));
-        assert!(format!("{control:?}").starts_with("CpSlot { status: Closing"));
+        assert!(format!("{control:?}").starts_with("ControlSlot { status: Closing"));
         std::fs::remove_dir_all(&dir).unwrap();
     });
 }
 
 #[test]
-fn test_cp_slot_find_in_a_standalone_server() {
+fn test_control_slot_find_in_a_standalone_server() {
     let control = Control::new(1, None);
     assert_eq!(control.find(0, true, None), on(0, None));
     assert_eq!(control.instance_id(), None);

@@ -15,10 +15,7 @@
 
 mod calls;
 mod fixtures;
-mod get_shard_assignments;
 mod handshake;
-mod health;
-mod public_service;
 mod push_shard_assignments;
 mod refusals;
 mod routing;

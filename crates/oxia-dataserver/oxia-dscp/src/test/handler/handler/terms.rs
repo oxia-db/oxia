@@ -26,11 +26,9 @@ use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 
 use super::fixtures::NoProvider;
 use super::fixtures::{
-    BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
+    BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, serve, simulate, simulate_with,
 };
-use crate::internal_rpc_server::serve;
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::slots::Shard;
+use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_stream::method::{Port, find};
 use oxia_stream::stream::{Open, open};
 use oxia_wal as wal;
@@ -97,7 +95,7 @@ fn test_internal_become_leader_error() {
 fn test_internal_new_term_get_or_create_leader_error() {
     simulate(async |env| {
         let director = env.shard(1);
-        Shard::close(Rc::clone(&director)).await;
+        director.close_controller().await;
         let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -178,7 +176,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
 fn test_internal_become_leader_get_or_create_leader_error() {
     simulate(async |env| {
         let director = env.shard(1);
-        Shard::close(Rc::clone(&director)).await;
+        director.close_controller().await;
         let (_, status) = env
             .call(&director, BECOME_LEADER, &become_leader(1, 1))
             .await;
@@ -203,7 +201,7 @@ fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         assert_eq!(status.code(), Code::Ok, "{status}");
         let follower = director.follower().unwrap();
         assert_eq!(follower.term(), 2);
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }
 
@@ -218,6 +216,6 @@ fn test_internal_new_term_leader_open_error() {
         assert!(response.is_none());
         assert_ne!(status.code(), Code::Ok, "{status}");
         assert!(director.leader().is_err());
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }

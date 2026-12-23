@@ -23,10 +23,9 @@ use oxia_rpc::grpc::{
 };
 
 use super::fixtures::{
-    Headers, NAMESPACE, NEW_TERM, REPLICATE, SEND_SNAPSHOT, TRUNCATE, new_term, simulate,
+    Headers, NAMESPACE, NEW_TERM, REPLICATE, SEND_SNAPSHOT, TRUNCATE, new_term, serve, simulate,
 };
 
-use crate::internal_rpc_server::serve;
 use oxia_stream::method::{Port, find};
 use oxia_stream::stream::{Open, ToCaller, open};
 

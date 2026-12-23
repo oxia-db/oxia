@@ -11,27 +11,27 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 use std::time::Duration;
 
 use buffa::Message;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 
-use super::fixtures::{Client, GET_SHARD_ASSIGNMENTS, Push, assignments, leading, not_decoded};
-use crate::slots::tests::fixtures::{TestServer, accept, answer, expected, ok, run, start};
+use oxia_rpc::test_client::{answer, expected, start};
+
+use super::fixtures::{GET_SHARD_ASSIGNMENTS, Served, assignments, leading, not_decoded, ok, run};
 
 #[test]
 fn test_get_shard_assignments_skips_authority_validation_when_disabled() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 1, Some("cluster-a"), accept).await;
+        let served = Served::start(&runtime).await;
         let version = ShardAssignments {
             allowed_authorities: vec![b"expected-host:6648".to_vec()],
             ..leading("server1")
         };
-        Push::start(&runtime, &server).await.send(&version).await;
+        served.push(&version).await;
         // The client names `a:1`
-        let mut client = Client::start(&server, "").await;
+        let mut client = served.get("").await;
         assert_eq!(client.next().await, Some(leading("server1")));
     });
 }
@@ -40,8 +40,8 @@ fn test_get_shard_assignments_skips_authority_validation_when_disabled() {
 #[test]
 fn test_get_shard_assignments_converts_register_error() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 1, Some("cluster-a"), accept).await;
-        let client = server.public();
+        let served = Served::start(&runtime).await;
+        let client = served.client();
         let get = async |client, message| {
             let (response, _send) = start(client, GET_SHARD_ASSIGNMENTS, &[], &[message]).await;
             answer(response).await
@@ -53,7 +53,7 @@ fn test_get_shard_assignments_converts_register_error() {
             allowed_authorities: vec![b"a:1".to_vec()],
             ..leading("server1")
         };
-        Push::start(&runtime, &server).await.send(&version).await;
+        served.push(&version).await;
         let status = ProtocolError::NamespaceNotFound.into();
         // ShardAssignmentsRequest{Namespace: "x"}
         let unknown = get(&client, b"\x0a\x01x").await;
@@ -62,27 +62,26 @@ fn test_get_shard_assignments_converts_register_error() {
     });
 }
 
-/// Go's TestShardAssignmentDispatcher_AddClient: on any slots.
+/// Go's TestShardAssignmentDispatcher_AddClient.
 #[test]
 fn test_get_shard_assignments_sends_each_version() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, Some("cluster-a"), accept).await;
-        let mut push = Push::start(&runtime, &server).await;
+        let served = Served::start(&runtime).await;
         let first = assignments(&[("default", &[(0, "server1"), (1, "server2")])]);
-        push.send(&first).await;
+        served.push(&first).await;
 
         // Should get the whole assignment as they arrived from controller
-        let mut client = Client::start(&server, "default").await;
+        let mut client = served.get("default").await;
         assert_eq!(client.next().await, Some(first));
 
         let second = assignments(&[("default", &[(0, "server1"), (1, "server3")])]);
-        push.send(&second).await;
+        served.push(&second).await;
         // Should get the assignment update as they arrived from controller
         assert_eq!(client.next().await, Some(second.clone()));
         drop(client);
 
         // Should get the whole assignment with the update applied
-        let mut client = Client::start(&server, "default").await;
+        let mut client = served.get("default").await;
         assert_eq!(client.next().await, Some(second));
     });
 }
@@ -92,7 +91,7 @@ fn test_get_shard_assignments_sends_each_version() {
 #[test]
 fn test_get_shard_assignments_of_a_namespace() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, Some("cluster-a"), accept).await;
+        let served = Served::start(&runtime).await;
         let default: &[_] = &[(0, "server0"), (1, "server1")];
         let test_ns_1: &[_] = &[(2, "server1"), (3, "server2")];
         let test_ns_2: &[_] = &[(4, "server3"), (5, "server4")];
@@ -104,17 +103,17 @@ fn test_get_shard_assignments_of_a_namespace() {
                 ("test-ns-2", test_ns_2),
             ])
         };
-        Push::start(&runtime, &server).await.send(&version).await;
+        served.push(&version).await;
 
-        let mut client = Client::start(&server, "test-ns-1").await;
+        let mut client = served.get("test-ns-1").await;
         let assigned = assignments(&[("test-ns-1", test_ns_1)]);
         assert_eq!(client.next().await, Some(assigned));
         // If namespace is not passed, it will use "default"
-        let mut client = Client::start(&server, "").await;
+        let mut client = served.get("").await;
         let assigned = assignments(&[("default", default)]);
         assert_eq!(client.next().await, Some(assigned));
         // If the namespace is not valid, we'll get an error
-        let client = server.public();
+        let client = served.client();
         let request = ShardAssignmentsRequest {
             namespace: b"non-valid-namespace".to_vec(),
             ..Default::default()
@@ -135,20 +134,19 @@ fn test_get_shard_assignments_of_a_namespace() {
 #[test]
 fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 2, Some("cluster-a"), accept).await;
-        let mut push = Push::start(&runtime, &server).await;
+        let served = Served::start(&runtime).await;
         // More than the window of the client, which doesn't read them yet
         let large = leading(&"server1".repeat(100_000));
-        push.send(&large).await;
-        let mut client = Client::start(&server, "default").await;
+        served.push(&large).await;
+        let mut client = served.get("default").await;
         // Once the call has reached its slot
-        runtime.sleep(Duration::from_millis(200)).await;
+        served.settle().await;
         // More than the 32 KiB that grpc-compio queues: the slot waits to
         // send the next one, and two updates arrive in the meantime
         let queued = leading(&"server2".repeat(5_000));
-        push.send(&queued).await;
+        served.push(&queued).await;
         for leader in ["server3", "server4", "server5"] {
-            push.send(&leading(leader)).await;
+            served.push(&leading(leader)).await;
         }
 
         assert_eq!(client.next().await, Some(large));
@@ -166,21 +164,20 @@ fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
 #[test]
 fn test_get_shard_assignments_client_gone() {
     run(|runtime| async move {
-        let server = TestServer::start(&runtime, 1, Some("cluster-a"), accept).await;
-        let mut push = Push::start(&runtime, &server).await;
+        let served = Served::start(&runtime).await;
         // More than the window of a client
         let large = leading(&"server1".repeat(100_000));
-        push.send(&large).await;
+        served.push(&large).await;
         let [mut waiting, busy, mut other] = [
-            Client::start(&server, "").await,
-            Client::start(&server, "").await,
-            Client::start(&server, "").await,
+            served.get("").await,
+            served.get("").await,
+            served.get("").await,
         ];
         assert_eq!(waiting.next().await.as_ref(), Some(&large));
         assert_eq!(other.next().await, Some(large));
-        push.send(&leading("server2")).await;
+        served.push(&leading("server2")).await;
         drop((waiting, busy));
-        push.send(&leading("server3")).await;
+        served.push(&leading("server3")).await;
         for leader in ["server2", "server3"] {
             assert_eq!(other.next().await, Some(leading(leader)));
         }
@@ -192,18 +189,16 @@ fn test_get_shard_assignments_client_gone() {
 #[test]
 fn test_get_shard_assignments_ends_when_the_server_closes() {
     run(|runtime| async move {
-        let (mut server, release) = TestServer::holding(&runtime, 1, false).await;
-        let mut push = Push::start(&runtime, &server).await;
-        push.send(&leading("server1")).await;
-        drop(push);
-        let client = server.public();
+        let served = Served::start(&runtime).await;
+        served.push(&leading("server1")).await;
+        let client = served.client();
         let (before, _send) = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[b""]).await;
-        let closing = server.closing();
-        let message = b"\x0a\x18\x0a\x07default\x12\x0d\x0a\x0b\x08\x01\x12\x07server1";
-        assert_eq!(answer(before).await, expected(&[message], &ok()));
+        served.settle().await;
+        served.assignments.close();
         let (after, _send) = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[b""]).await;
-        assert_eq!(answer(after).await, expected(&[message], &ok()));
-        release.add_permits(1);
-        closing.await.unwrap();
+        let message = b"\x0a\x18\x0a\x07default\x12\x0d\x0a\x0b\x08\x01\x12\x07server1";
+        for response in [before, after] {
+            assert_eq!(answer(response).await, expected(&[message], &ok()));
+        }
     });
 }

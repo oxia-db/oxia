@@ -25,16 +25,18 @@ use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rpc::grpc::METADATA_NAMESPACE;
 use oxia_rt::Runtime;
+use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::internal_rpc_server::serve;
-use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
-use crate::slots::Shards;
+use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
 use oxia_dsdp::controller::term::Leadership;
+use oxia_dsdp::handler::public::ok;
+use oxia_dsdp::handler::replication;
+use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_stream::method::{Port, find};
 use oxia_stream::stream::{CallerEnd, Open, ShardEnd, ToCaller, open};
 use oxia_wal as wal;
@@ -49,8 +51,6 @@ pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
 pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
-pub(super) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
-pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 pub(super) fn new_term(shard: i64, term: i64) -> NewTermRequest {
@@ -70,6 +70,27 @@ pub(super) fn become_leader(shard: i64, term: i64) -> BecomeLeaderRequest {
         replication_factor: 1,
         ..BecomeLeaderRequest::default()
     }
+}
+
+/// Serves `stream`, a call of the internal port to `controller`, as the data
+/// server does.
+pub(super) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    controller: &ShardController<F, R>,
+    stream: ShardEnd,
+) {
+    let handled = match stream.head().method.name {
+        "Replicate" => return replication::replicate(controller, stream).await,
+        "SendSnapshot" => return replication::send_snapshot(controller, stream).await,
+        "Truncate" => replication::truncate(controller, &stream).await,
+        "NewTerm" => handler::new_term(controller, &stream).await,
+        "BecomeLeader" => handler::become_leader(controller, &stream).await,
+        "AddFollower" => handler::add_follower(controller, &stream).await,
+        "RemoveObserver" => handler::remove_observer(controller, &stream).await,
+        "FreezeShard" => handler::freeze_shard(controller, &stream).await,
+        "GetStatus" => handler::get_status(controller, &stream).await,
+        name => unreachable!("{name} is not for a shard"),
+    };
+    stream.close(handled.err().unwrap_or_else(ok));
 }
 
 /// The lines that `run` logs from the module, from the info level on.
@@ -103,13 +124,14 @@ pub(super) type Sd<R = ReplicationRpcProvider> = ShardController<SimFs, R>;
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
-    shards: Rc<Shards<Sd<R>>>,
+    director: Rc<ShardDirector<SimFs, R>>,
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
     /// The director of `shard`, which the core runs.
     pub(super) fn shard(&self, shard: i64) -> Rc<Sd<R>> {
-        self.shards.get_or_create(shard).unwrap()
+        self.director.remove(shard);
+        self.director.get_or_create(shard).unwrap()
     }
 
     /// The director of `shard`, whose leader leads `term` alone.
@@ -294,12 +316,10 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         );
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let director = ShardDirector::new(runtime.clone(), kv, wal, rpc, assignments);
-        let new_shard = move |shard, entry| director.new_shard(shard, Box::new(entry));
-        let shards = Shards::new(Rc::default(), Box::new(new_shard));
         Env {
             runtime,
             fs,
-            shards,
+            director,
         }
     }
 }
