@@ -2391,6 +2391,7 @@ dependencies = [
  "oxia-error",
  "oxia-http",
  "oxia-key",
+ "oxia-logging",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
@@ -2399,6 +2400,7 @@ dependencies = [
  "protox",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]

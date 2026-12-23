@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -21,15 +20,12 @@ use compio::io::{AsyncRead, AsyncWriteExt};
 use compio::net::TcpStream;
 use http::uri::Authority;
 use http::{HeaderMap, HeaderValue};
-use tracing::{Level, Span};
 
 use super::fixtures::*;
 use crate::client::{Client, build_endpoint};
-use crate::grpc_server::{Call, GrpcServer, Service};
-use oxia_error::{Code, Status};
+use crate::grpc_server::GrpcServer;
+use oxia_error::Code;
 use oxia_http::bind;
-use oxia_logging::configure_logger;
-use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 
 /// A call over TCP, whose messages are longer than compio's buffer and than
@@ -226,42 +222,4 @@ fn test_grpc_server_serve_serves_calls_on_a_socket_of_bind() {
             server.close().await;
         }
     });
-}
-
-/// Whether each call has a span.
-#[derive(Default)]
-struct Spans(RefCell<Vec<bool>>);
-
-impl Service for Spans {
-    async fn call(&self, _: Call) -> Status {
-        self.0.borrow_mut().push(!Span::current().is_disabled());
-        Status::new(Code::Ok, "")
-    }
-}
-
-/// With the logger of the servers, a call has a span at debug and none at
-/// info, their usual level: the logger leaves it out by the module of
-/// grpc-compio that opens it, which another release may rename.
-#[test]
-fn test_grpc_server_calls_have_no_span_at_info() {
-    let spans = Runtime::block_on_compio(|runtime| async move {
-        let service = Rc::new(Spans::default());
-        let started = GrpcServer::start(
-            &runtime,
-            "test",
-            "127.0.0.1:0",
-            Rc::clone(&service),
-            None,
-            None,
-        );
-        let server = started.await.unwrap();
-        let channel = client(server.port());
-        for level in [Level::DEBUG, Level::INFO] {
-            configure_logger(level, false);
-            unary(&channel, b"").await.unwrap();
-        }
-        server.close().await;
-        service.0.take()
-    });
-    assert_eq!(spans.unwrap(), [true, false]);
 }

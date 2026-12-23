@@ -42,7 +42,6 @@ compio-dst-tls.workspace = true
 
 [dev-dependencies]
 buffa.workspace = true
-oxia-logging.workspace = true
 oxia-proto.workspace = true
 libc.workspace = true
 rcgen.workspace = true
