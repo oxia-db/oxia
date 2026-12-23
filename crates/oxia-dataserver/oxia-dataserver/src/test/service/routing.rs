@@ -37,7 +37,6 @@ fn test_calls_reach_the_slot_of_their_shard() {
                 assert_eq!(server.status(accepting, shard).await.unwrap(), expected);
                 let public = server.client(accepting, Port::Public, AUTHORITY);
                 let answered = invoke(&public, WRITE, &[], &[0x08, shard]).await;
-                let expected = format!("{expected} for Some({AUTHORITY:?})");
                 assert_eq!(answered.unwrap(), expected);
             }
         }

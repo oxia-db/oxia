@@ -31,6 +31,7 @@ import (
 	metadatacommon "github.com/oxia-db/oxia/oxiad/common/metadata"
 	metadatacodec "github.com/oxia-db/oxia/oxiad/common/metadata/codec"
 
+	"github.com/cenkalti/backoff/v4"
 	"github.com/pkg/errors"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -4006,6 +4007,39 @@ func TestControllerWaitForSplitCompleteRetriesShardStatusLoad(t *testing.T) {
 	requireClosed(t, done, "waitForSplitComplete to return")
 }
 
+// The abort of a split deletes the child shards, then closes their controllers.
+// A controller that only starts in between, or that is still waiting for the
+// split, stops without entering its event loop, whose handlers need the shard.
+func TestControllerRunStopsWhenSplitIsAborted(t *testing.T) {
+	var shard int64 = 5
+	for name, shardMetadata := range map[string]*proto.ShardMetadata{
+		"before the start": nil,
+		"during the split": {Split: &proto.SplitMetadata{ParentShardId: 1}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			metadata := newTestMetadata(t,
+				memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""),
+				&proto.ClusterConfiguration{})
+			if shardMetadata != nil {
+				storeTestShardMetadata(t, metadata, constant.DefaultNamespace, shard, namespaceConfig, shardMetadata)
+			}
+			s := &controller{
+				namespace:     constant.DefaultNamespace,
+				shard:         shard,
+				metadataStore: metadata,
+				logger:        slog.Default(),
+			}
+			s.ctx, s.ctxCancel = context.WithCancel(context.Background())
+			s.ctxCancel()
+
+			// The backoff is reset right before the event loop
+			bo := &recordingBackOff{}
+			assert.NotPanics(t, func() { assert.NoError(t, s.run(bo)) })
+			assert.False(t, bo.reset, "the controller entered its event loop")
+		})
+	}
+}
+
 // The features of a data server are notified once: if the shard status
 // can't be loaded to check them, they are sent to the event loop again.
 func TestControllerHandleFeaturesDiscoveredRetriesShardStatusLoadError(t *testing.T) {
@@ -4216,6 +4250,23 @@ func TestControllerRefreshSkipsTerminatedController(t *testing.T) {
 	s.terminating.Store(true)
 
 	s.Refresh()
+	assert.Empty(t, s.electionOp)
+}
+
+// The configuration can change after the abort of a split deleted a child shard,
+// and before its controller is closed.
+func TestControllerRefreshSkipsDeletedShard(t *testing.T) {
+	metadata := newTestMetadata(t, memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""),
+		&proto.ClusterConfiguration{})
+	s := &controller{
+		namespace:     constant.DefaultNamespace,
+		shard:         5,
+		metadataStore: metadata,
+		electionOp:    make(chan *action.ElectionAction, chanBufferSize),
+		logger:        slog.Default(),
+	}
+
+	assert.NotPanics(t, s.Refresh)
 	assert.Empty(t, s.electionOp)
 }
 
@@ -4616,6 +4667,16 @@ func (m *hookedMetadata) PatchShardStatus(namespace string, shard int64,
 		return m.patchShardStatus(namespace, shard, modify)
 	}
 	return m.Metadata.PatchShardStatus(namespace, shard, modify)
+}
+
+// recordingBackOff is a backoff that records whether it was reset.
+type recordingBackOff struct {
+	backoff.ZeroBackOff
+	reset bool
+}
+
+func (b *recordingBackOff) Reset() {
+	b.reset = true
 }
 
 // fakeElection is an election that is already elected.

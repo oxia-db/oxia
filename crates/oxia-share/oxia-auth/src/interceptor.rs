@@ -15,8 +15,8 @@
 //! The check of the token of each call, as Go's `interceptor.go`: the call
 //! carries it in its `authorization` header, as a bearer token, which the
 //! provider verifies before the service sees the call. The check is a
-//! grpc-compio [`Interceptor`], which a server runs on every call with
-//! [`Intercept`](grpc_compio::service::Intercept) as a layer.
+//! grpc-compio [`Interceptor`], which a server runs on every call, before it
+//! routes it, as an [`InterceptorLayer`](grpc_compio::service::InterceptorLayer).
 
 use std::fmt;
 use std::net::SocketAddr;

@@ -14,8 +14,7 @@
 
 //! The ctl slot of the server: which data slot has each shard (its
 //! `RouteTable`), the instance that the server is bound to, and the
-//! assignments that the data slots get ([`CtlSlot`]). The data server doesn't
-//! run on it yet.
+//! assignments that the data slots get ([`CtlSlot`]).
 
 mod ctl;
 mod messages;

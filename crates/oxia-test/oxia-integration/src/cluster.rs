@@ -22,7 +22,7 @@ use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
 use oxia_dataserver::option::Options;
-use oxia_dataserver::server::{Host, Server, StartError};
+use oxia_dataserver::server::{Server, StartError};
 use oxia_rt::Runtime;
 use tokio::sync::oneshot;
 
@@ -198,22 +198,23 @@ impl Cluster {
         let (started, starting) = oneshot::channel();
         let (close, closing) = oneshot::channel::<oneshot::Sender<()>>();
         let main = Rc::new(Cell::new(Some((started, closing))));
-        let host = Rc::new(SimHost);
         let options = self.options();
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
+            // A core for each data slot
+            .cores(self.cores.get())
             .machine(slot.machine)
             .spawn(move || {
-                let (main, host, options) = (main.take(), Rc::clone(&host), options.clone());
+                let (main, options) = (main.take(), options.clone());
                 async move {
                     let (started, closing) = main.expect("the cluster boots a process once");
-                    match Server::start_on(&*host, options).await {
+                    match Server::start_on(options, SimFileFs).await {
                         Ok(server) => {
                             let _ = started.send(Ok(()));
                             // Closed by [`Cluster::close`], or once the cluster is gone
                             let closed = closing.await;
-                            server.close().await;
+                            let _ = server.close().await;
                             let _ = closed.map(|closed| closed.send(()));
                         }
                         Err(error) => {
@@ -285,6 +286,8 @@ impl Cluster {
         options.server.internal.bind_address = format!(":{INTERNAL_PORT}");
         options.storage.database.dir = PathBuf::from(DATABASE_DIR);
         options.storage.wal.dir = PathBuf::from(WAL_DIR);
+        // They are the process's, which has every server of the simulation
+        options.observability.metric.enabled = Some(false);
         options
     }
 }
@@ -295,21 +298,5 @@ impl std::fmt::Debug for Cluster {
         f.debug_struct("Cluster")
             .field("running", &running)
             .finish_non_exhaustive()
-    }
-}
-
-/// What a server of the cluster runs on, in its process: roble's filesystem on
-/// its machine's disk, and the runtime of the process. Its sockets are those
-/// of [`Server::try_new`], which compio-sim simulates.
-struct SimHost;
-
-impl Host for SimHost {
-    type Fs = SimFileFs;
-    fn fs(&self) -> SimFileFs {
-        SimFileFs
-    }
-
-    fn runtime(&self) -> Runtime {
-        Runtime::compio()
     }
 }

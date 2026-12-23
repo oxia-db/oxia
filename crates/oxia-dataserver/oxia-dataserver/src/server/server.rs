@@ -12,159 +12,124 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::convert::Infallible;
 use std::future::poll_fn;
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::mpsc;
-use std::task::Poll;
-use std::{io, iter, thread};
+use std::task::{Context, Poll};
+use std::time::Duration;
 
-use oxia_config::MetricOptions;
+use grpc_compio::server::{SlotHandle, SlotsHandle};
+use grpc_compio::transport;
+use oxia_dscp::slots::{CtlSlot, Data, StandaloneShards};
 use oxia_logging::reconfigure_logger;
 use oxia_metrics::PrometheusMetrics;
-use oxia_rt::Runtime;
-use roble::FileFs;
-use tokio::sync::{oneshot, watch};
+use oxia_rt::{JoinHandle, Runtime};
+use roble::{FileFs, Fs};
+use tokio::sync::mpsc::UnboundedReceiver;
+use tokio::sync::watch;
 
+use super::error::{SlotError, StartError};
 use crate::option::Options;
-use crate::router::shards::{Entry, Shard};
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 
-use super::control::{Started, run_control};
-use super::core_parts::{Assignments, CloseShared, CoreParts, Factory, InstanceId, director_parts};
-use super::error::{StartError, ThreadError};
-use super::standalone_shards::StandaloneShards;
-use super::threads::{join, join_all, spawn};
-
-/// A data server, which serves until it is closed.
+/// A data server, which serves until it is closed: its data slots, its ctl
+/// slot, and the server of the metrics.
 ///
-/// Dropped, it closes on its threads, which nothing waits for.
+/// Dropped, it closes, which nothing waits for.
 #[derive(Debug)]
-pub struct Server {
-    public_port: u16,
-    internal_port: u16,
-    /// Closes the server once dropped.
-    close: oneshot::Sender<Infallible>,
-    /// Ends the thread that handles the changes of the options, if it has one,
-    /// once dropped.
-    options_close: Option<oneshot::Sender<Infallible>>,
-    /// The control thread, then each core, then the thread of the changes of
-    /// the options.
-    threads: Vec<thread::JoinHandle<io::Result<()>>>,
-    /// The server of the metrics, when the options enable it.
+pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = ReplicationRpcProvider> {
+    /// The data slots, until they end.
+    pub(super) data: Option<SlotsHandle<Data<F, R>>>,
+    /// The ctl slot, until it ends.
+    pub(super) ctl: Option<SlotHandle<CtlSlot<F, R>>>,
+    /// The first panic of a task of each data slot.
+    pub(super) panics: UnboundedReceiver<SlotError>,
+    /// Why the server stopped by itself, until someone hears it.
+    pub(super) stopped: Option<SlotError>,
+    pub(super) public_port: u16,
+    pub(super) internal_port: u16,
     pub(super) metrics: Option<PrometheusMetrics>,
+    /// Applies the changes of the options.
+    pub(super) options: Option<JoinHandle<()>>,
 }
 
 impl Server {
-    /// Starts a server with `options`, as Go's `New`, and returns once every
-    /// core serves. As Go, it fills the defaults of the options, and checks
-    /// them before it writes anything. Each core calls `new_shards` once, with its runtime, on
-    /// its thread, for what makes the shards that the table places on it, each
-    /// with the entry that it leaves by.
+    /// Starts a data server with `options`, as Go's `New`, and returns once
+    /// every slot serves, and the metrics if they are enabled. It must be called
+    /// on a runtime of compio's.
     ///
     /// # Errors
     ///
     /// If the options are refused; if the `MANIFEST` can't be opened, if the
     /// TLS or the authentication of a port can't be configured, if a port
-    /// can't be bound, or if a thread stops as it starts:
-    /// compio can't start on it, or it panics. What the server started has
-    /// then ended, and its ports are free.
-    pub fn start<S, N>(
-        options: Options,
-        new_shards: impl Fn(&Runtime) -> N + Clone + Send + 'static,
-    ) -> Result<Server, StartError>
-    where
-        S: Shard,
-        N: Fn(i64, Entry<S>) -> S + 'static,
-    {
-        start_cores(
-            options,
-            move |runtime: &Runtime, _: &InstanceId, _: &Assignments| (new_shards(runtime), None),
-        )
+    /// can't be bound, that of the metrics too, or if a slot fails as it
+    /// starts. What the server
+    /// started has then ended, and its ports are free.
+    pub async fn start(options: Options) -> Result<Server, StartError> {
+        Server::start_on(options, FileFs).await
     }
 
-    /// Starts a data server with `options`, as Go's `New`: each core runs the
-    /// shards that the coordinator assigns to it, with their databases in
-    /// the options' database directory and their logs in its log directory.
+    /// Starts a server that serves the clients without a coordinator, as Go's
+    /// `NewStandalone`, for development and tests: it leads `shards`, which are
+    /// all those of the namespace `default`, with a replication factor of one,
+    /// and tells the clients that the authority they connected to leads them.
+    /// Its shards lead before it serves: once a client connects, the server is
+    /// ready. It ignores the options of the internal port, of the replication
+    /// and of the scheduler.
     ///
     /// # Errors
     ///
-    /// Those of [`start`](Self::start).
-    pub fn try_new(mut options: Options) -> Result<Server, StartError> {
-        options.fill_defaults();
-        options.validate()?;
-        let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
-        Server::try_new_with_replication_rpc(options, move |_, instance_id| {
-            ReplicationRpcProvider::new(replication_tls.clone(), instance_id)
-        })
-    }
-
-    /// Starts a data server with `options`, as [`try_new`](Self::try_new), whose
-    /// leaders call their followers through the provider that
-    /// `new_replication_rpc` makes for each core, as Go's
-    /// `NewWithGrpcProvider` takes its `ReplicationRpcProvider`: from the
-    /// core's runtime, on its thread, and a function that gives the id of the
-    /// instance that the server is bound to, empty until a handshake binds
-    /// it. The server closes each provider once the core's ports have closed.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`start`](Self::start).
-    pub fn try_new_with_replication_rpc<R: ReplicationRpc + 'static>(
+    /// Those of [`start`](Self::start); and [`StartError::Lead`] when a shard
+    /// can't be opened or refuses to lead, such as one whose log is corrupted,
+    /// one that has enabled a feature that this binary doesn't support, or one
+    /// at the last term.
+    pub async fn start_standalone(
         mut options: Options,
-        new_replication_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R>
-        + Clone
-        + Send
-        + 'static,
+        shards: StandaloneShards,
     ) -> Result<Server, StartError> {
-        options.fill_defaults();
-        options.validate()?;
-        let storage = options.storage.clone();
-        let checksum_interval = options.scheduler.checksum.interval.to_duration();
-        let cores = options.server.cores().get();
-        start_cores(
-            options,
-            move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
-                let instance_id = Rc::clone(instance_id);
-                let rpc = new_replication_rpc(
-                    runtime,
-                    Box::new(move || instance_id.get().cloned().unwrap_or_default()),
-                );
-                let storage = &storage;
-                director_parts(
-                    runtime,
-                    &FileFs,
-                    storage,
-                    cores,
-                    checksum_interval,
-                    rpc,
-                    assignments,
-                )
-            },
-        )
+        tracing::info!(?options, ?shards, "Starting Oxia standalone");
+        // Its shards have no checksums of their databases
+        options.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
+        let rpc = |_: &Runtime, _: Box<dyn Fn() -> String>| {
+            ReplicationRpcProvider::new(None, String::new)
+        };
+        Server::bootstrap(options, FileFs, Some(shards), rpc).await
     }
+}
 
-    /// Starts a data server with the options that `options` holds, as Go's
-    /// `NewWithOptionsWatch`, which applies the changes of the options that it
-    /// can while it runs: the level of the logs. The others apply once it
-    /// starts again.
+impl<F: Fs + Clone + Send + Sync + 'static> Server<F> {
+    /// Starts a data server, as [`start`](Server::start), whose `MANIFEST`,
+    /// databases and logs are on `fs`, such as the disk of a simulation.
     ///
     /// # Errors
     ///
-    /// Those of [`try_new`](Self::try_new).
-    pub fn try_new_with_options_watch(
-        options: watch::Receiver<Options>,
-    ) -> Result<Server, StartError> {
-        let mut server = Server::try_new(options.borrow().clone())?;
-        let (close, closed) = oneshot::channel();
-        server.options_close = Some(close);
-        server
-            .threads
-            .push(spawn("oxia-options".to_owned(), move || {
-                Runtime::block_on_compio(|_| background_handle_conf_change(options, closed))
-            }));
-        Ok(server)
+    /// Those of [`start`](Server::start).
+    pub async fn start_on(options: Options, fs: F) -> Result<Self, StartError> {
+        let tls = options.replication.tls.try_into_client_tls_conf()?;
+        let rpc = move |_: &Runtime, instance_id: Box<dyn Fn() -> String>| {
+            ReplicationRpcProvider::new(tls.clone(), instance_id)
+        };
+        Server::start_with_rpc(options, fs, rpc).await
+    }
+}
+
+impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<F, R> {
+    /// Starts a data server, as [`start_on`](Server::start_on), whose leaders
+    /// call their followers through the provider that `new_rpc` makes on each
+    /// data slot, as Go's `NewWithGrpcProvider` takes its
+    /// `ReplicationRpcProvider`: from the slot's runtime, and a function that
+    /// gives the id of the instance that the server is bound to, empty until
+    /// the slot knows it. The server closes each provider last.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`start`](Server::start).
+    pub async fn start_with_rpc(
+        options: Options,
+        fs: F,
+        new_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync + 'static,
+    ) -> Result<Self, StartError> {
+        Server::bootstrap(options, fs, None, new_rpc).await
     }
 
     /// The port that the public port listens on, as Go's `PublicPort`.
@@ -173,163 +138,137 @@ impl Server {
         self.public_port
     }
 
-    /// The port that the internal port listens on, as Go's `InternalPort`.
+    /// The port that the internal port listens on, as Go's `InternalPort`: 0 in
+    /// a standalone server, which has none.
     #[must_use]
     pub fn internal_port(&self) -> u16 {
         self.internal_port
     }
 
-    /// Closes the server, as Go's `Close`, and waits for its threads to end.
+    /// The port that the metrics are served on, if they are.
+    #[must_use]
+    pub fn metrics_port(&self) -> Option<u16> {
+        self.metrics.as_ref().map(PrometheusMetrics::port)
+    }
+
+    /// Applies the changes of the options that `options` holds, as Go's
+    /// `NewWithOptionsWatch`, that the server can while it runs: the level of
+    /// the logs. The others apply once it starts again. It must be called on a
+    /// runtime of compio's.
+    pub fn watch_options(&mut self, options: watch::Receiver<Options>) {
+        self.options = Some(Runtime::compio().spawn(apply_changes(options)));
+    }
+
+    /// Waits until the server fails, if it does, and returns why, once every
+    /// slot has stopped: it takes a bug, such as a panic. They stop at once, and
+    /// don't close in order.
+    ///
+    /// Whoever runs a server must wait here meanwhile: a slot whose task
+    /// panicked goes on until then, with a shard that may be half-updated.
+    ///
+    /// Dropped while it waits, it loses nothing: the next call, or the
+    /// [close](Self::close), returns the error.
+    pub async fn wait_failed(&mut self) -> SlotError {
+        if self.stopped.is_none() {
+            let error = poll_fn(|cx| self.poll_failed(cx)).await;
+            tracing::error!(%error, "The data server stopped");
+            self.stopped = Some(error);
+        }
+        self.stop().await;
+        self.stopped.take().expect("set above")
+    }
+
+    fn poll_failed(&mut self, cx: &mut Context<'_>) -> Poll<SlotError> {
+        // First: it says more than the slot that stops for it
+        if let Poll::Ready(Some(panicked)) = self.panics.poll_recv(cx) {
+            return Poll::Ready(panicked);
+        }
+        let ended = self.poll_ended(cx);
+        ended.map_or_else(|error| Poll::Ready(error.into()), |_| Poll::Pending)
+    }
+
+    /// Whether both sets of slots have ended, or the error that one ended
+    /// with.
+    fn poll_ended(&mut self, cx: &mut Context<'_>) -> Result<bool, transport::Error> {
+        // A handle says once that its slots have ended, and goes then
+        if let Some(data) = &mut self.data
+            && let Poll::Ready(ended) = Pin::new(data).poll(cx)
+        {
+            self.data = None;
+            ended?;
+        }
+        if let Some(ctl) = &mut self.ctl
+            && let Poll::Ready(ended) = Pin::new(ctl).poll(cx)
+        {
+            self.ctl = None;
+            ended?;
+        }
+        Ok(self.data.is_none() && self.ctl.is_none())
+    }
+
+    /// Waits until both sets of slots have ended, and returns the first error.
+    async fn wait_ended(&mut self) -> Result<(), transport::Error> {
+        let mut first = Ok(());
+        poll_fn(|cx| {
+            loop {
+                match self.poll_ended(cx) {
+                    Ok(true) => return Poll::Ready(()),
+                    Ok(false) => return Poll::Pending,
+                    Err(error) => first = std::mem::replace(&mut first, Ok(())).and(Err(error)),
+                }
+            }
+        })
+        .await;
+        first
+    }
+
+    /// Closes the server, as Go's `Close`, and waits until every slot has
+    /// stopped. Each data slot closes its assignments and its shards, then the
+    /// public port and the internal one wait for the calls left. The ctl slot
+    /// refuses every change meanwhile. The metrics stop last, as they tell of the
+    /// close too.
     ///
     /// # Errors
     ///
-    /// If a thread stopped before the server closed, such as when it panicked:
-    /// the first one, in the order of the threads, the control thread and
-    /// then the cores. Every thread has ended.
-    pub fn close(self) -> Result<(), ThreadError> {
-        let Server {
-            close,
-            options_close,
-            threads,
-            metrics,
-            ..
-        } = self;
-        // Go closes the handling of the changes of the options first
-        drop(options_close);
-        drop(close);
-        let joined = join_all(threads);
-        drop(metrics);
-        joined
+    /// Why a slot stopped before the close, or in the middle of it.
+    pub async fn close(mut self) -> Result<(), SlotError> {
+        // First, as Go
+        drop(self.options.take());
+        self.shut_down(None);
+        let ended = self.wait_ended().await.map_err(SlotError::from);
+        if let Some(metrics) = self.metrics.take() {
+            metrics.close().await;
+        }
+        let panicked = self.panics.try_recv().ok();
+        self.stopped.take().or(panicked).map_or(ended, Err)
     }
-}
 
-/// Starts the server with `options`, as [`Server::start`], each core with what
-/// `new_shards` makes for it, from its runtime and its instance id: what makes
-/// its shards, and what closes what they share once its ports have closed.
-pub(super) fn start_cores<S, N>(
-    mut options: Options,
-    new_shards: impl Fn(&Runtime, &InstanceId, &Assignments) -> (N, Option<CloseShared>)
-    + Clone
-    + Send
-    + 'static,
-) -> Result<Server, StartError>
-where
-    S: Shard,
-    N: Fn(i64, Entry<S>) -> S + 'static,
-{
-    options.fill_defaults();
-    options.validate()?;
-    // The threads are then generic over the shard alone
-    let factories = (0..options.server.cores().get()).map(|_| {
-        let new_shards = new_shards.clone();
-        Box::new(
-            move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
-                let (new_shard, close) = new_shards(runtime, instance_id, assignments);
-                CoreParts {
-                    new_shard: Box::new(new_shard),
-                    close,
-                    lead: None,
-                }
-            },
-        ) as Factory<S>
-    });
-    start_threads(options, None, factories.collect())
-}
-
-/// Starts the server with `options`, each core with its factory of
-/// `factories`, as [`Server::start`], or as a standalone server that leads
-/// the `standalone` shards.
-pub(super) fn start_threads<S: Shard>(
-    options: Options,
-    standalone: Option<StandaloneShards>,
-    factories: Vec<Factory<S>>,
-) -> Result<Server, StartError> {
-    let metric_options = options.observability.metric.clone();
-    let (report, reported) = mpsc::channel();
-    let (close, closing) = oneshot::channel();
-    let control = spawn("oxia-control".to_owned(), move || {
-        Runtime::block_on_compio(|runtime| {
-            run_control(runtime, options, standalone, factories, report, closing)
-        })
-    });
-    let Ok(started) = reported.recv() else {
-        let stopped = join(control).expect_err("checked: the control thread reports its start");
-        return Err(stopped.into());
-    };
-    match started {
-        Started::Serving(cores) => start_metrics(
-            Server {
-                public_port: cores.public_port,
-                internal_port: cores.internal_port,
-                close,
-                options_close: None,
-                threads: iter::once(control).chain(cores.threads).collect(),
-                metrics: None,
-            },
-            &metric_options,
-        ),
-        Started::Failed(error) => {
-            join(control)?;
-            Err(error)
-        }
-        Started::CoreStopped(cores) => {
-            let stopped = join_all(iter::once(control).chain(cores.threads));
-            Err(stopped.expect_err("checked: a core stopped").into())
-        }
-        Started::Refused(cores, error) => {
-            let _ = join_all(iter::once(control).chain(cores.threads));
-            Err(error)
+    /// Stops every slot at once, and waits for them.
+    pub(super) async fn stop(&mut self) {
+        self.shut_down(Some(Duration::ZERO));
+        let _ = self.wait_ended().await;
+        if let Some(metrics) = self.metrics.take() {
+            metrics.close().await;
         }
     }
-}
 
-/// Starts serving the metrics of `server`, as `options` say, the last step of
-/// Go's `New` that may fail: the server is closed then.
-fn start_metrics(mut server: Server, options: &MetricOptions) -> Result<Server, StartError> {
-    if !options.is_enabled() {
-        return Ok(server);
-    }
-    let started = options
-        .tls
-        .try_into_server_tls_conf()
-        .map_err(StartError::from)
-        .and_then(|tls| {
-            PrometheusMetrics::start(&options.bind_address, tls).map_err(StartError::from)
+    /// Has the slots left stop, their calls after `grace` at most.
+    fn shut_down(&self, grace: Option<Duration>) {
+        self.data.iter().for_each(|data| match grace {
+            Some(grace) => data.shutdown_with_grace(grace),
+            None => data.shutdown(),
         });
-    match started {
-        Ok(metrics) => {
-            server.metrics = Some(metrics);
-            Ok(server)
-        }
-        Err(error) => {
-            // What stopped a thread matters less than why the start failed
-            let _ = server.close();
-            Err(error)
-        }
+        self.ctl.iter().for_each(|ctl| match grace {
+            Some(grace) => ctl.shutdown_with_grace(grace),
+            None => ctl.shutdown(),
+        });
     }
 }
 
-/// Applies the changes of `options` that the server can while it runs, as
-/// Go's `backgroundHandleConfChange`, until `closed`, or until no more can
-/// come.
-async fn background_handle_conf_change(
-    mut options: watch::Receiver<Options>,
-    mut closed: oneshot::Receiver<Infallible>,
-) {
-    loop {
-        let changed = {
-            let mut changed = pin!(options.changed());
-            poll_fn(|cx| {
-                if Pin::new(&mut closed).poll(cx).is_ready() {
-                    return Poll::Ready(false);
-                }
-                changed.as_mut().poll(cx).map(|changed| changed.is_ok())
-            })
-            .await
-        };
-        if !changed {
-            return;
-        }
+/// Applies the changes of `options` that a server can while it runs, as Go's
+/// `backgroundHandleConfChange`, until no more can come.
+async fn apply_changes(mut options: watch::Receiver<Options>) {
+    while options.changed().await.is_ok() {
         let log = options.borrow_and_update().observability.log.clone();
         tracing::info!("configuration options has changed. processing the dynamic updates.");
         if reconfigure_logger(&log) {

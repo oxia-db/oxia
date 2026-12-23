@@ -12,9 +12,9 @@ it is in `main` at `a804a440`.
 
 | Component | What it does | Crate, module |
 |---|---|---|
-| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http`, and the checks of `oxia-dsapi` |
-| Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver`, with the streams, queues and methods of `oxia-stream` |
-| Control thread | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-dsapi`, `oxia-auth` and `oxia-tls` |
+| Services | Find the shard of a call and its core, check the call, and pass it to its handler ([routing](3-routing.md)). | `oxia-dataserver`, with the methods, the headers and the messages of `oxia-dsapi` |
+| Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dscp` |
 | Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
 | Log | The shard's write-ahead log (§4). | `oxia-wal` |
@@ -35,9 +35,9 @@ message in the data plane's crates.
 
 ## 2. Threads
 
-A data server runs one compio runtime per core, and one more for control. State is
-`!Send` and owned by one thread, and threads talk only through the queues of
-[routing](3-routing.md) §5.
+A data server runs one compio runtime per core, a data slot of grpc-compio's `Slots`, and
+one more, the ctl slot. State is `!Send` and owned by one slot, and slots talk only through
+the messages of [routing](3-routing.md) §5.
 
 - **Cores.** Each accepts connections and runs the shards placed on it. A core runs
   many shards: a data server holds hundreds, and each belongs to exactly one core (D2)
@@ -50,31 +50,27 @@ A data server runs one compio runtime per core, and one more for control. State 
   file with the new option serves both implementations. A flag doesn't: the Go binary
   refuses one it doesn't know, so a node that may be downgraded sets the option in the
   file.
-- **The control thread** owns what the Go server keeps for the whole process:
+- **The ctl slot** owns what the Go server keeps for the whole process:
 
   | | In the Go server |
   |---|---|
   | The table of shards and their cores | The shards director's maps, behind its lock. |
   | The order of the assignments that the coordinators push: each core keeps a copy of the latest ([routing](3-routing.md) §9) | The assignment dispatcher. |
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
-  | The metrics endpoint | The HTTP server on `observability.metric.bindAddress`. |
-  | The watch of the configuration file | The goroutine that applies a new log level. |
 
-  It reaches the cores through the queues, so nothing it does delays a request. The
-  endpoint of the metrics runs on a thread of its own, `oxia-metrics`, with a compio
-  runtime of its own, as Go serves it from a goroutine of its own: a scrape runs on
-  neither a core nor the control thread
+  The server is a handle: it starts the two sets of slots, waits for them and closes them,
+  on the runtime of its caller, which is the main thread of the binary. It also applies the
+  changes of the configuration file. The endpoint of the metrics, grpc-compio's
+  `HttpServer`, has a slot of its own, `metrics`, so a scrape holds up no data slot
   ([compatibility](4-compatibility.md) §4).
-- **Start and close.** The control thread opens the `MANIFEST` and binds both ports, a
-  socket of each for every core, before any core serves: a port that can't be bound
-  fails the start, which frees the other. The close goes in the Go server's order, a
-  step at a time, each taken by every core before the next: the dispatchers, which end
-  the health checks; the table, whose copies then refuse the calls; the shards, which
-  end theirs; and the public port, then the internal one. A core that stops, such as
-  when it panics, stops the server: the control thread stops every core, and the close
-  reports why. A thread waits for the others in its main future, not in a task:
-  compio-executor 0.1 aborts the process when a thread that unwinds wakes a task of
-  another thread.
+- **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
+  Then each data slot binds a socket of its own for each: a slot that can't fails the
+  start, which stops the others. The close goes in the Go server's order on
+  each data slot: the dispatcher, which ends the health checks; the shards, which end
+  their calls, while new ones are refused; then, once every slot has done it, the public
+  port, and the internal one. The ctl slot ends the coordinator's streams meanwhile. A
+  slot that fails, or a task of one that panics, stops the server, for which whoever runs
+  it waits: every slot stops at once, and the binary logs why and exits with an error.
 - **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
   and polls with epoll where it doesn't, such as under the default seccomp profile of
   Docker or of Kubernetes: the file system's operations then run on compio's pool of
@@ -375,11 +371,12 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 The data server is a library, `oxia-dataserver`, and the `oxia-rs` binary (D14) is one
 user of it (D3).
 
-- **Oxia owns its threads** (D9). Starting a server starts its cores and its control
-  thread, and returns a handle that is `Send`. Dropping or closing the handle stops
-  them.
+- **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
+  starts its data slots and its ctl slot, and returns a handle, which is `!Send`: it stays
+  on the thread of that runtime. Closing the handle stops the slots in order and waits for
+  them. Dropped, it closes too, but nothing waits.
 - **The host talks through the handle.** It opens streams to shards through the
-  router, with the frames the transport uses ([routing](3-routing.md) §11). It never
+  services, with the messages of the calls ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.
 - **Several in one process.** Nothing is a process global but the metrics: not the
   log output, which goes to whatever subscriber the host

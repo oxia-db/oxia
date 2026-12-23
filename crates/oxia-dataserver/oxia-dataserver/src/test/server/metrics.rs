@@ -12,33 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::fixtures::*;
-use super::*;
+use std::time::Duration;
 
-/// The server serves its metrics on the port of its options, as Go's `New`,
-/// and not when they are disabled.
-#[test]
-fn test_server_new_serves_its_metrics() {
-    let _ports = ports();
-    let dir = DataDir::new("metrics");
-    let server = Server::try_new(options(1, &dir)).unwrap();
-    let port = server.metrics.as_ref().unwrap().port();
+use buffa::Message;
+use oxia_db::tests::put;
+use oxia_proto::io::oxia::proto::v1::{
+    CreateSessionRequest, CreateSessionResponse, NamespaceShardsAssignment, ShardAssignment,
+    ShardAssignments, ShardAssignmentsRequest, WriteRequest,
+};
+use oxia_proto::replication::{
+    BecomeLeaderRequest, BecomeLeaderResponse, Feature, NewTermRequest, NewTermResponse,
+};
 
-    let response = get_metrics(port);
+use super::fixtures::{
+    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, call,
+    connect, coordinate, get_metrics, new_term_request, options, ports, run, seed_shard, start,
+    value,
+};
+use crate::server::Server;
 
-    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    let body = response.split_once("\r\n\r\n").unwrap().1;
-    assert_eq!(&body[..7], "# HELP ");
-    server.close().unwrap();
-    let refused = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap_err();
-    assert_eq!(refused.kind(), io::ErrorKind::ConnectionRefused);
-
-    let mut disabled = options(1, &dir);
-    disabled.observability.metric.enabled = Some(false);
-    let server = Server::try_new(disabled).unwrap();
-    assert!(server.metrics.is_none());
-    server.close().unwrap();
-}
+const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
+const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 
 /// A server that leads a shard, with a follower behind the first entry of its
 /// log, and takes a write and a session through its public port, serves Go's
@@ -65,22 +60,22 @@ fn test_server_serves_the_go_metrics() {
     let mut options = options(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     options.feature_flags.authority_validation = Some(false);
-    let server = Server::try_new(options).unwrap();
-    let follower = Server::try_new(self::options(1, &follower_dir)).unwrap();
-    let follower_address = format!("127.0.0.1:{}", follower.internal_port());
-    let (internal, public) = (server.internal_port(), server.public_port());
-    let follower_port = follower.internal_port();
-    let metrics_port = server.metrics.as_ref().unwrap().port();
-    let follower_label = format!("follower=\"127.0.0.1:{follower_port}\"");
-    let acked_by = follower_label.clone();
-    let text = Runtime::block_on_compio(|runtime| async move {
-        let coordinator = connect(&runtime, internal).await;
-        let follower = connect(&runtime, follower_port).await;
+    run(async |runtime| {
+        let server = Server::start(options).await.unwrap();
+        let follower = Server::start(self::options(1, &follower_dir))
+            .await
+            .unwrap();
+        let (public, follower_port) = (server.public_port(), follower.internal_port());
+        let metrics_port = server.metrics_port().unwrap();
+        let follower_address = format!("127.0.0.1:{follower_port}");
+        let follower_label = format!("follower=\"{follower_address}\"");
+        let coordinator = connect(server.internal_port());
+        let to_follower = connect(follower_port);
         let new_term = NewTermRequest {
             namespace: NAMESPACE.into(),
             ..new_term_request(1)
         };
-        let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term).await;
+        let head: NewTermResponse = coordinate(&to_follower, NEW_TERM, &new_term).await;
         let _: NewTermResponse = coordinate(&coordinator, NEW_TERM, &new_term).await;
         let become_leader = BecomeLeaderRequest {
             namespace: NAMESPACE.into(),
@@ -109,71 +104,66 @@ fn test_server_serves_the_go_metrics() {
             ..ShardAssignments::default()
         };
         let assignments = assignments.encode_to_vec();
-        let messages: [&[u8]; 1] = [&assignments];
-        let (pushed, _send) =
-            start(&coordinator, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &messages).await;
-        let (_, (code, message, _)) = answer(pushed).await;
-        assert_eq!(code, "0", "{message}");
-        let client = connect(&runtime, public).await;
-        let write = PbWriteRequest {
+        let pushed = start(
+            &coordinator,
+            PUSH_SHARD_ASSIGNMENTS,
+            &INSTANCE,
+            &[&assignments],
+        )
+        .await;
+        pushed.end().await.unwrap();
+        let client = connect(public);
+        let write = WriteRequest {
             puts: vec![put("key", "value")],
-            ..PbWriteRequest::default()
+            ..WriteRequest::default()
         };
         let headers = [("shard-id", "0"), ("namespace", NAMESPACE)];
-        let (call, _send) = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
-        let (messages, (code, message, _)) = answer(call).await;
-        assert_eq!(code, "0", "{message}");
-        assert_eq!(messages.len(), 1);
+        let written = start(&client, WRITE_STREAM, &headers, &[&write.encode_to_vec()]).await;
+        assert_eq!(written.end().await.unwrap().len(), 1);
         let session = CreateSessionRequest {
             shard: 0,
-            session_timeout_ms: 5_000,
+            session_timeout_ms: 60_000,
             client_identity: "go-metrics".into(),
             ..CreateSessionRequest::default()
         };
-        let (call, _send) = start(
-            &client,
-            CREATE_SESSION,
-            &headers[1..],
-            &[&session.encode_to_vec()],
-        )
-        .await;
-        let (_, (code, message, _)) = answer(call).await;
-        assert_eq!(code, "0", "{message}");
+        let _: CreateSessionResponse = call(&client, CREATE_SESSION, &headers[1..], &session)
+            .await
+            .unwrap();
         // A client of the assignments, which stays while the metrics are read
         let request = ShardAssignmentsRequest {
             namespace: NAMESPACE.into(),
             ..ShardAssignmentsRequest::default()
         };
-        let (call, _assignments) = start(
-            &client,
-            GET_SHARD_ASSIGNMENTS,
-            &[],
-            &[&request.encode_to_vec()],
-        )
-        .await;
-        let mut assignments = Messages::of(call).await;
-        assignments.next().await.unwrap();
+        let request = request.encode_to_vec();
+        let assigned = start(&client, GET_SHARD_ASSIGNMENTS, &[], &[&request]).await;
+        assigned.next().await.unwrap();
 
         // The follower acknowledges the entries once it installed the snapshot,
         // and both apply the request that enabled the checksums
-        for _ in 0..1000 {
-            let response = get_metrics(metrics_port);
-            let text = response.split_once("\r\n\r\n").unwrap().1.to_owned();
+        let mut text = String::new();
+        for round in 0.. {
+            assert!(round < 1000, "no acknowledgment, or no checksum:\n{text}");
+            text = get_metrics(metrics_port);
             let acked = value(
                 &text,
                 "oxia_server_follower_ack_offset_count",
-                &[acked_by.as_str()],
+                &[follower_label.as_str()],
             );
             let checksum = value(&text, "oxia_dataserver_wal_checksum_count", &SHARD);
             if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
-                return text;
+                break;
             }
             runtime.sleep(Duration::from_millis(10)).await;
         }
-        panic!("the follower never acknowledged the entries, or no checksum came");
-    })
-    .unwrap();
+        check_metrics(&text, &follower_label, &SHARD, HEAD);
+        server.close().await.unwrap();
+        follower.close().await.unwrap();
+    });
+}
 
+/// Checks that `text` has Go's metrics, and those of the leader of `shard`, whose
+/// log ends after `head`, and of its follower.
+fn check_metrics(text: &str, follower_label: &str, shard: &[&str], head: i64) {
     for (name, kind) in [
         ("grpc_server_started_total", "counter"),
         ("grpc_server_handled_total", "counter"),
@@ -230,21 +220,21 @@ fn test_server_serves_the_go_metrics() {
     ];
     for (name, labels, at_least) in [
         ("grpc_server_handled_total", &write_stream[..], 1.0),
-        ("oxia_server_db_puts_count_total", &SHARD[..], 1.0),
-        ("oxia_server_leader_head_offset", &SHARD[..], HEAD as f64),
-        ("oxia_server_leader_commit_offset", &SHARD[..], HEAD as f64),
+        ("oxia_server_db_puts_count_total", shard, 1.0),
+        ("oxia_server_leader_head_offset", shard, head as f64),
+        ("oxia_server_leader_commit_offset", shard, head as f64),
         (
             "oxia_server_follower_ack_offset_count",
-            &[follower_label.as_str(), "shard=\"0\""][..],
-            HEAD as f64,
+            &[follower_label, "shard=\"0\""][..],
+            head as f64,
         ),
         (
             "oxia_server_snapshots_completed_count_total",
-            &["namespace=\"go-metrics\"", follower_label.as_str()][..],
+            &["namespace=\"go-metrics\"", follower_label][..],
             1.0,
         ),
-        ("oxia_server_sessions_created_count_total", &SHARD[..], 1.0),
-        ("oxia_server_session_active_count", &SHARD[..], 1.0),
+        ("oxia_server_sessions_created_count_total", shard, 1.0),
+        ("oxia_server_session_active_count", shard, 1.0),
         ("oxia_server_leaders_count", &[][..], 1.0),
         ("oxia_server_followers_count", &[][..], 1.0),
         (
@@ -253,7 +243,7 @@ fn test_server_serves_the_go_metrics() {
             1.0,
         ),
     ] {
-        let found = value(&text, name, labels);
+        let found = value(text, name, labels);
         assert!(
             found.is_some_and(|found| found >= at_least),
             "{name}: {found:?}"
@@ -263,6 +253,4 @@ fn test_server_serves_the_go_metrics() {
         line.starts_with("# TYPE ") && !line.contains(" oxia_") && !line.contains(" grpc_")
     });
     assert!(roble, "no metric of roble's:\n{text}");
-    server.close().unwrap();
-    follower.close().unwrap();
 }

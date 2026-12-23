@@ -51,6 +51,17 @@ impl Runtime {
         Self::compio_with(Rc::default())
     }
 
+    /// The runtime of a thread that compio runs, as [`compio`](Self::compio),
+    /// which calls `report` with the message of the first of its tasks that
+    /// panics.
+    #[must_use]
+    pub fn compio_reporting(report: impl FnOnce(String) + 'static) -> Self {
+        Self::compio_with(Rc::new(Panics {
+            report: Cell::new(Some(Box::new(report))),
+            ..Panics::default()
+        }))
+    }
+
     fn compio_with(panics: Rc<Panics>) -> Self {
         Runtime {
             panics,
@@ -205,6 +216,9 @@ async fn recorded<F: Future>(panics: Rc<Panics>, future: F) -> F::Output {
     .await
 }
 
+/// What takes the message of a panic.
+type Report = Box<dyn FnOnce(String)>;
+
 /// The first panic of the tasks of a runtime of compio's, which its executor
 /// keeps from the thread, for [`Runtime::block_on_compio`] to end on.
 #[derive(Default)]
@@ -213,14 +227,20 @@ struct Panics {
     first: OnceCell<String>,
     /// The run of `block_on_compio`, to wake at the first panic.
     waiter: Cell<Option<Waker>>,
+    /// What the first panic is told to, if anything.
+    report: Cell<Option<Report>>,
 }
 
 impl Panics {
     fn record(&self, panic: &(dyn Any + Send)) {
-        if self.first.set(panic_message(panic)).is_ok()
-            && let Some(waiter) = self.waiter.take()
-        {
+        if self.first.set(panic_message(panic)).is_err() {
+            return;
+        }
+        if let Some(waiter) = self.waiter.take() {
             waiter.wake();
+        }
+        if let Some(report) = self.report.take() {
+            report(panic_message(panic));
         }
     }
 

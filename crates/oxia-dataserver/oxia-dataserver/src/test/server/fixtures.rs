@@ -12,34 +12,81 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::*;
+//! What the tests of a server on slots share: its options and its directory,
+//! the shards that it finds there, and a client of its ports, which are on
+//! 127.0.0.1.
+
+use std::fs;
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::ops::RangeInclusive;
+use std::path::PathBuf;
+use std::process::Command;
+use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::{error, io};
+
+use buffa::{Message, MessageView};
+use bytes::Bytes;
+use http::{HeaderMap, HeaderName, HeaderValue};
+use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_db::kvstore::{self, StoreEnv};
+use oxia_db::tests::{OnDisk, output, put, puts};
+use oxia_db::{Db, NoOpCallback};
+use oxia_dsdp::controller::statemachine::apply_log_entry;
+use oxia_dsdp::controller::statemachine::tests::write_entry;
+use oxia_error::Status;
+use oxia_key::compare::Encoder;
+use oxia_proto::grpc::health::v1::HealthCheckResponse;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::replication::{LogEntryView, NewTermRequest};
+use oxia_rpc::client::{Client, ClientStream, build_endpoint};
+use oxia_rt::Runtime;
+use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
+use roble::FileFs;
+
+use crate::manifest::Manifest;
+use crate::option::Options;
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::server::Server;
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
 pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
-pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
-pub(super) const WATCH: &str = "/grpc.health.v1.Health/Watch";
 pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
 pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
-pub(super) const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
-pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
-pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
-pub(super) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
-pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
-
-/// The features that the terms of a split pin, and that its servers support.
-pub(super) const SPLIT_FEATURES: [Feature; 2] = [
-    Feature::FEATURE_DB_CHECKSUM,
-    Feature::FEATURE_SPLIT_DEFERRED_FILTER,
-];
 pub(super) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+pub(super) const WATCH: &str = "/grpc.health.v1.Health/Watch";
 
 /// The id of the instance that the tests bind the servers to, as a call of the
 /// cluster carries it.
 pub(super) const INSTANCE: [(&str, &str); 1] = [("instance-id", "cluster-a")];
+
+pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+    Runtime::block_on_compio(test).unwrap();
+}
+
+/// Whether no server listens on `ports`.
+pub(super) fn are_free(ports: [u16; 2]) -> bool {
+    let mut ports = ports.iter();
+    ports.all(|&port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
+}
+
+/// A server whose leaders panic as they call a follower.
+pub(super) async fn start_panicking(options: Options) -> Server<FileFs, FakeReplicationRpc> {
+    let started = Server::start_with_rpc(options, FileFs, |_, _| {
+        let rpc = FakeReplicationRpc::default();
+        *rpc.get_replicate_stream.borrow_mut() =
+            Box::new(|follower| panic!("the call of {follower}"));
+        Rc::new(rpc)
+    });
+    started.await.unwrap()
+}
 
 /// The options of a server of `cores` on ports that the system picks, with its
 /// database in `dir`, and its WAL in a directory of it.
@@ -52,64 +99,6 @@ pub(super) fn options(cores: usize, dir: &DataDir) -> Options {
     options.storage.wal.dir = dir.0.join("wal");
     options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     options
-}
-
-/// What makes shards that hold each call that they get, and tell `held` of
-/// it. Their close waits at `barrier` twice, for the test to see it and then
-/// to let it go on, and ends the calls that they hold.
-pub(super) fn holding_calls(
-    held: UnboundedSender<i64>,
-    barrier: Arc<Barrier>,
-) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
-    let calls = Rc::new(RefCell::new(Vec::<ShardEnd>::new()));
-    let hold = Rc::clone(&calls);
-    let serve = move |shard: Rc<FakeShard>, end| {
-        hold.borrow_mut().push(end);
-        held.send(shard.id).unwrap();
-    };
-    serving_and_closing(serve, move |_| {
-        let (calls, barrier) = (Rc::clone(&calls), Arc::clone(&barrier));
-        Box::pin(async move {
-            barrier.wait().await;
-            barrier.wait().await;
-            for end in calls.take() {
-                end.close(closed_calls());
-            }
-        })
-    })
-}
-
-/// What makes shards that keep each call that they get past their close, and
-/// tell `held` of it: the call ends once `release` has a permit for it.
-pub(super) fn keeping_calls(
-    held: UnboundedSender<()>,
-    release: Arc<Semaphore>,
-) -> impl Fn(i64, Entry<FakeShard>) -> FakeShard + Clone + 'static {
-    let runtime = Runtime::compio();
-    serving(move |_, end| {
-        let release = Arc::clone(&release);
-        let ended = async move {
-            release.acquire().await.unwrap().forget();
-            end.close(closed_calls());
-        };
-        runtime.spawn(ended).detach();
-        held.send(()).unwrap();
-    })
-}
-
-/// Tells its receiver once dropped.
-pub(super) struct Dropped(pub(super) UnboundedSender<()>);
-
-impl Drop for Dropped {
-    fn drop(&mut self) {
-        self.0.send(()).unwrap();
-    }
-}
-
-/// The status that the shards of [`holding_calls`] and [`keeping_calls`] end
-/// their calls with.
-pub(super) fn closed_calls() -> Status {
-    Status::new(Code::Unavailable, "the shard closed")
 }
 
 /// Writes the shard 0 of `namespace` of the server in `dir`, before it starts:
@@ -187,7 +176,7 @@ impl CommitOffsetProvider for NoTrimming {
         INVALID_OFFSET
     }
 
-    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+    async fn flush_database(&self) -> Result<(), Box<dyn error::Error>> {
         Ok(())
     }
 }
@@ -202,31 +191,6 @@ pub(super) fn bind_instance(dir: &DataDir) {
     .unwrap();
 }
 
-/// The `NewTerm` of `shard` of the default namespace for `term`, which pins
-/// [`SPLIT_FEATURES`] and the notifications, as the coordinator's split does.
-pub(super) fn split_term(shard: i64, term: i64) -> NewTermRequest {
-    NewTermRequest {
-        namespace: DEFAULT_NAMESPACE.into(),
-        shard,
-        term,
-        options: NewTermOptions {
-            enable_notifications: true,
-            features: SPLIT_FEATURES.map(Into::into).to_vec(),
-            ..NewTermOptions::default()
-        }
-        .into(),
-        ..NewTermRequest::default()
-    }
-}
-
-pub(super) fn hash_range(min: u32, max: u32) -> Int32HashRange {
-    Int32HashRange {
-        min_hash_inclusive: min,
-        max_hash_inclusive: max,
-        ..Int32HashRange::default()
-    }
-}
-
 /// The `NewTerm` of the shard 0 of the default namespace for `term`.
 pub(super) fn new_term_request(term: i64) -> NewTermRequest {
     NewTermRequest {
@@ -237,22 +201,92 @@ pub(super) fn new_term_request(term: i64) -> NewTermRequest {
     }
 }
 
-/// Calls `path` of the coordination service through `client` with `request`,
-/// as the coordinator of [`INSTANCE`], and returns its answer, which must be
-/// `Ok`.
+/// A client of the server on `port`, whose calls name the authority `a:1`.
+pub(super) fn connect(port: u16) -> Client {
+    let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+    Client::new(endpoint.origin("a:1".parse().unwrap()).connect_lazy())
+}
+
+/// The answer to a call: its stream, or the status that it failed to open with.
+pub(super) struct Answer(Result<ClientStream, Status>);
+
+impl Answer {
+    /// The next message, or None once the call has ended.
+    pub(super) async fn next(&self) -> Option<Bytes> {
+        let stream = self.0.as_ref().ok()?;
+        stream.message().await.ok().flatten()
+    }
+
+    /// The messages that the test hasn't taken, once the call has ended.
+    pub(super) async fn end(self) -> Result<Vec<Bytes>, Status> {
+        let stream = self.0?;
+        let mut messages = Vec::new();
+        while let Some(message) = stream.message().await? {
+            messages.push(message);
+        }
+        Ok(messages)
+    }
+}
+
+/// Starts a call to `path` with the headers `fields`, whose request is
+/// `messages`.
+pub(super) async fn start(
+    client: &Client,
+    path: &str,
+    fields: &[(&'static str, &str)],
+    messages: &[&[u8]],
+) -> Answer {
+    let headers = fields.iter().map(|&(name, value)| {
+        let value = HeaderValue::from_str(value).unwrap();
+        (HeaderName::from_static(name), value)
+    });
+    let opened = client
+        .open(path, headers.collect::<HeaderMap>(), None)
+        .await;
+    if let Ok(stream) = &opened {
+        for message in messages {
+            // Fails once the call has ended, and the answer says why
+            let _ = stream.send_message(Bytes::copy_from_slice(message)).await;
+        }
+        stream.close_send();
+    }
+    Answer(opened)
+}
+
+/// Calls `path` with the headers `fields` and `request`, which has one answer.
+pub(super) async fn call<Res: Message + Default>(
+    client: &Client,
+    path: &str,
+    fields: &[(&'static str, &str)],
+    request: &impl Message,
+) -> Result<Res, Status> {
+    let answer = start(client, path, fields, &[&request.encode_to_vec()]).await;
+    let messages = answer.end().await?;
+    Ok(Res::decode_from_slice(&messages[0]).unwrap())
+}
+
+/// Calls `path` of the coordination service with `request`, as the coordinator
+/// of [`INSTANCE`].
 pub(super) async fn coordinate<Res: Message + Default>(
     client: &Client,
     path: &str,
     request: &impl Message,
 ) -> Res {
-    let (call, _send) = start(client, path, &INSTANCE, &[&request.encode_to_vec()]).await;
-    let (messages, (code, message, _)) = answer(call).await;
-    assert_eq!(code, "0", "{path}: {message}");
-    Res::decode_from_slice(&messages[0]).unwrap()
+    let answered = call(client, path, &INSTANCE, request).await;
+    answered.unwrap_or_else(|status| panic!("{path}: {status}"))
 }
-/// The request of `NewTerm` for `shard`.
-pub(super) fn new_term(shard: u8) -> [u8; 2] {
-    [0x10, shard]
+
+/// Binds the server of `client` to the instance of [`INSTANCE`].
+pub(super) async fn bind(client: &Client) {
+    let bound = start(client, HANDSHAKE, &[], &[b"\x0a\x09cluster-a"]).await;
+    bound.end().await.unwrap();
+}
+
+/// Checks that the server of `client` says that it is ready.
+pub(super) async fn assert_ready(client: &Client) {
+    let readiness = b"\x0a\x0eoxia-readiness";
+    let ready = start(client, HEALTH_CHECK, &[], &[readiness]).await;
+    assert_eq!(ready.end().await.unwrap(), [health(ServingStatus::SERVING)]);
 }
 
 /// The message of the health service that says `status`.
@@ -264,46 +298,13 @@ pub(super) fn health(status: ServingStatus) -> Bytes {
     Bytes::from(response.encode_to_vec())
 }
 
-/// Binds the server of `client` to the instance of [`INSTANCE`].
-pub(super) async fn bind(client: &Client) {
-    let (call, _send) = start(client, HANDSHAKE, &[], &[b"\x0a\x09cluster-a"]).await;
-    let (_, (code, ..)) = answer(call).await;
-    assert_eq!(code, "0");
-}
-
-/// A client, on the runtime of the test, of the server on `port` of
-/// 127.0.0.1.
-pub(super) async fn connect(runtime: &Runtime, port: u16) -> Client {
-    client_of(runtime, port)
-}
-
-/// The messages of a call, as they come.
-pub(super) struct Messages(Response);
-
-impl Messages {
-    /// The messages of the answer to `call`.
-    pub(super) async fn of(call: Response) -> Self {
-        Messages(call)
-    }
-
-    /// The next message, or None once the call has no more.
-    pub(super) async fn next(&mut self) -> Option<Bytes> {
-        self.0.next().await
-    }
-
-    /// The code of the status that the call ends with, after its messages.
-    pub(super) async fn end(self) -> String {
-        self.0.end().await
-    }
-}
-
 /// The response to a GET of `/metrics` on `port` of 127.0.0.1.
 pub(super) fn get_metrics(port: u16) -> String {
-    let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
+    io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
     let mut response = String::new();
-    std::io::Read::read_to_string(&mut stream, &mut response).unwrap();
+    io::Read::read_to_string(&mut stream, &mut response).unwrap();
     response
 }
 
@@ -340,27 +341,6 @@ impl Drop for DataDir {
     }
 }
 
-/// Lowers the limit of files of the process, and opens files until it may
-/// open no more.
-pub(super) fn exhaust_files() -> Vec<File> {
-    let limit = getrlimit(Resource::Nofile);
-    let lowered = Rlimit {
-        current: Some(64),
-        maximum: limit.maximum,
-    };
-    setrlimit(Resource::Nofile, lowered).unwrap();
-    let mut files = Vec::new();
-    loop {
-        match File::open(Path::new("/dev/null")) {
-            Ok(file) => files.push(file),
-            Err(error) => {
-                assert_eq!(error.raw_os_error(), Some(Errno::MFILE.raw_os_error()));
-                return files;
-            }
-        }
-    }
-}
-
 /// The value of the series of the metric `name` in `text`, as the endpoint
 /// of the metrics gives it, whose labels have each of `labels`, written
 /// `key="value"`.
@@ -377,22 +357,19 @@ pub(super) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
 }
 
 /// Runs the test `test` of the module `module` (its `module_path!()`) again, in
-/// a process of its own, and returns whether it did: false in that process,
-/// which then runs the test.
-/// A test that installs a process-wide subscriber, to read what the server's
-/// own threads log, runs alone, so that no other test logs to it.
-pub(super) fn run_alone(module: &str, test: &str) -> bool {
+/// a process of its own, whose current directory is `dir`, and returns whether
+/// it did: false in that process, which then runs the test.
+pub(super) fn run_alone(module: &str, test: &str, dir: &DataDir) -> bool {
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return false;
     }
     let (_, module) = module.split_once("::").unwrap();
     let name = format!("{module}::{test}");
-    let output = Command::new(std::env::current_exe().unwrap())
-        .args([name.as_str(), "--exact"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
+    fs::create_dir_all(&dir.0).unwrap();
+    let mut child = Command::new(std::env::current_exe().unwrap());
+    let child = child.args([name.as_str(), "--exact"]).env(CHILD, "1");
+    let output = output(child.current_dir(&dir.0));
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stdout}{stderr}");
@@ -400,36 +377,28 @@ pub(super) fn run_alone(module: &str, test: &str) -> bool {
     true
 }
 
-/// The logs of the process, which [`Logs::install`] collects from every
-/// thread.
-#[derive(Clone, Default)]
-pub(super) struct Logs(Arc<Mutex<Vec<u8>>>);
-
-impl Logs {
-    /// Installs the process-wide subscriber that writes into these logs.
-    pub(super) fn install(&self) {
-        let subscriber = tracing_subscriber::fmt()
-            .with_ansi(false)
-            .with_writer({
-                let logs = self.clone();
-                move || logs.clone()
-            })
-            .finish();
-        tracing::subscriber::set_global_default(subscriber).unwrap();
-    }
-
-    pub(super) fn text(&self) -> String {
-        String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
-    }
-}
-
-impl io::Write for Logs {
-    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        self.0.lock().unwrap().extend_from_slice(buf);
-        Ok(buf.len())
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        Ok(())
-    }
+/// Has the public port of `options` check the tokens of an issuer, whose key goes
+/// in `dir`, and returns the header of a call with a token of it.
+pub(super) fn authenticate(options: &mut Options, dir: &DataDir) -> String {
+    let issuer = "https://issuer.example.com";
+    let signing = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
+    fs::create_dir_all(&dir.0).unwrap();
+    let key_file = dir.0.join("token-key.pem");
+    fs::write(&key_file, signing.public_key_pem()).unwrap();
+    let params = serde_json::json!({
+        "issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}},
+    });
+    options.server.public.auth = AuthOptions {
+        provider: PROVIDER_OIDC.to_owned(),
+        provider_params: params.to_string(),
+        ..AuthOptions::default()
+    };
+    let expiry = SystemTime::now() + Duration::from_secs(3600);
+    let expiry = expiry.duration_since(UNIX_EPOCH).unwrap().as_secs();
+    let claims = serde_json::json!({"iss": issuer, "aud": "oxia", "sub": "user", "exp": expiry});
+    let signing = signing.serialize_pem();
+    let signing = jsonwebtoken::EncodingKey::from_ed_pem(signing.as_bytes()).unwrap();
+    let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
+    let token = jsonwebtoken::encode(&header, &claims, &signing).unwrap();
+    format!("{TOKEN_PREFIX}{token}")
 }

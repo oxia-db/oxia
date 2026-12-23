@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests make their calls through h2 and the routers, to a server of one
-//! or more cores.
+use std::time::Duration;
 
-mod calls;
-mod fixtures;
-mod get_shard_assignments;
-mod handshake;
-mod health;
-mod push_shard_assignments;
+/// The time without traffic before Go's sockets send the first TCP keep-alive
+/// probe, which the connections of gRPC keep, both ways.
+pub const TCP_KEEPALIVE_IDLE: Duration = Duration::from_secs(15);
 
-pub(crate) use self::fixtures::ok;
+/// The time between Go's TCP keep-alive probes.
+pub const TCP_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// The TCP keep-alive probes that go unanswered before Go's sockets fail the
+/// connection.
+pub const TCP_KEEPALIVE_RETRIES: u32 = 9;

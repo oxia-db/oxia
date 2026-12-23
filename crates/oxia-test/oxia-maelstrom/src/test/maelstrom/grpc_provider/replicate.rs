@@ -172,10 +172,9 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     options.storage.database.dir = db;
     options.storage.wal.dir = dir.join("wal");
     options.observability.metric.enabled = Some(false);
-    let server = Server::try_new(options).unwrap();
-    let (internal, public) = (server.internal_port(), server.public_port());
-
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
+        let server = Server::start(options).await.unwrap();
+        let (internal, public) = (server.internal_port(), server.public_port());
         let buffer = Buffer::default();
         let output = Arc::new(Output::new("n2", buffer.clone()));
         let internal = format!("127.0.0.1:{internal}");
@@ -231,9 +230,9 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
             (1, ServingStatus::LEADER.into())
         );
         provider.pool.close();
+        server.close().await.unwrap();
     })
     .expect("compio starts");
-    server.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]

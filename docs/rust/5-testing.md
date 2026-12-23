@@ -79,7 +79,7 @@ How each thing a Go test relies on converts:
 | In Go | In Rust |
 |---|---|
 | Mock gRPC streams (`MockServerReplicateStream`, `MockRpcClient`, …) | The frames of [routing](3-routing.md) §4, exchanged in memory. A shard's entry takes frames, so a test drives a shard with no network and no mock of one. |
-| Fakes of the director, dispatcher and controllers | The same fakes, on the interfaces between the transport, the router and a shard. |
+| Fakes of the director, dispatcher and controllers | The same fakes, on the interfaces between the services, the ctl slot and a shard. |
 | `MockedClock`, and waits in real time | A unit test runs on compio and its real clock (D48). Logic that depends on time takes the time as an argument, or is a function of durations, and is tested as such; a loop is tested by its effect, with a short interval, never by asserting an exact time or that something hasn't happened yet. A test that needs an exact deadline, or a fixed timeout too long to wait out, is a scenario of the simulation (§5), in virtual time. |
 | A Pebble store and a log in a temporary directory | roble and the log on roble's simulated filesystem, or on a temporary directory where the test is about real files. |
 | `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. It renames files only: a test that renames directories, as the installation of a snapshot does, runs on `DirFs`, a layer over it in the tests of `oxia-db`. |
@@ -267,7 +267,7 @@ of compio or compio-dst in their dependencies. It appears in no test of theirs.
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
   coordinator and of a leader with its followers, the expiry of sessions at their exact
-  deadline, and the router while shards come and go on other cores.
+  deadline, and the routing while shards come and go on other slots.
 
 ### 5.3 Running it
 
@@ -300,7 +300,7 @@ compio-sim's runner, with the seeds of the environment (`OXIA_SIM_SEED`, `_SEEDS
 `_FIRST_SEED`, `_CHECK_DETERMINISM`, `_CHECK_DETERMINISM_SEEDS`), and prints
 `just sim-replay <seed> <test>` for a seed that fails; `costly_scenario` runs an eighth
 of the seeds, for the scenarios whose seeds take long. Beside the scenarios, the crate
-holds the component scenarios of the router (C-HANDSHAKE, C-ASSIGN, C-ROUTER,
+holds the component scenarios of the routing (C-HANDSHAKE, C-ASSIGN, C-ROUTER,
 `tests/components.rs`), the connections' keep-alive, dial and re-address (E-KEEPALIVE,
 E-DIAL, E-READDRESS, `tests/connections.rs`), and the harness's own tests
 (`tests/harness.rs`).

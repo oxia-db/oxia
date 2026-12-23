@@ -62,6 +62,8 @@ tokio = { workspace = true, features = ["sync"] }
 tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 
 [dev-dependencies]
+grpc-compio.workspace = true
+oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true

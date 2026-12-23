@@ -18,7 +18,7 @@ use std::time::Duration;
 use oxia_dataserver::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
 use oxia_error::Code;
 use oxia_proto::replication as pb;
-use oxia_rpc::grpc_server::GrpcServer;
+use oxia_rpc::tests::TestServer;
 use serde_json::{Value, json};
 
 use super::*;
@@ -485,16 +485,7 @@ fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
 ) {
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
         let fake = Rc::new(FakeDataServer::default());
-        let server = GrpcServer::start(
-            &runtime,
-            "test",
-            "127.0.0.1:0",
-            Rc::clone(&fake),
-            None,
-            None,
-        )
-        .await
-        .unwrap();
+        let server = TestServer::start(&runtime, Rc::clone(&fake)).await;
         let address = format!("127.0.0.1:{}", server.port());
         let dispatcher = new_dispatcher(&runtime, writer, node, &address);
         test(Rc::new(Env {

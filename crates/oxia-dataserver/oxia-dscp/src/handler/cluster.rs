@@ -22,9 +22,6 @@
 //!
 //! What they log names the client (`peer`), as in Go. At info the logger leaves
 //! out the spans of the calls, which name it too.
-//!
-//! Nothing uses them yet: the data server serves these calls with
-//! [`no_shard`](crate::no_shard).
 
 use std::future::poll_fn;
 use std::net::SocketAddr;
@@ -37,7 +34,7 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use oxia_dsapi::assignment::{Assignments, ShardAssignmentsDispatcher};
-use oxia_dsapi::stream::Replies;
+use oxia_dsapi::stream::ReplySink;
 use oxia_dsdp::feature;
 use oxia_dsdp::handler::public::decode_error;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
@@ -192,7 +189,7 @@ pub async fn get_shard_assignments(
     authority: Option<&str>,
     peer: Option<SocketAddr>,
     message: &[u8],
-    replies: &Replies,
+    replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let request = ShardAssignmentsRequest::decode_from_slice(message).map_err(decode_error)?;
     let peer = peer.map(display);

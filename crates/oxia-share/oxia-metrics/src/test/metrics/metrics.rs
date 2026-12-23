@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{IpAddr, Ipv4Addr, TcpStream};
+use std::sync::mpsc;
+use std::thread;
 use std::time::Duration;
 
 use compio_tls::rustls::pki_types::ServerName;
@@ -21,13 +23,14 @@ use compio_tls::rustls::{ClientConnection, StreamOwned};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
 
-use oxia_rt::Runtime;
-
 use super::*;
 use crate::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
-use oxia_http::http1;
+use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
+
+/// The loopback, on a port that the system picks.
+const LOCALHOST: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0);
 
 /// The metrics of Go's exporter, as Go 0.18's data server serves them, for the
 /// same metrics recorded the same way: testdata/metric/metrics/go-metrics.txt,
@@ -240,7 +243,7 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
 
 #[test]
 fn test_prometheus_metrics() {
-    let metrics = PrometheusMetrics::start("localhost:0", None).unwrap();
+    let metrics = start(LOCALHOST, None).unwrap();
     let port = metrics.port();
 
     let response = get(port, "/metrics");
@@ -258,7 +261,7 @@ fn test_prometheus_metrics() {
     let response = exchange_kept_alive(&mut kept, "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
 
-    metrics.close();
+    close(metrics);
 
     assert_closed(&mut kept);
 }
@@ -268,23 +271,23 @@ fn test_start_serves_metrics_over_tls() {
     let dir = TempDir::new("metrics-tls");
     let authority = Authority::new("ca");
     let tls = server_tls(&dir, &authority);
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    let metrics = start(LOCALHOST, tls).unwrap();
 
     let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"h2", b"http/1.1"]);
     let response = exchange(&mut stream, "/metrics");
 
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    metrics.close();
+    close(metrics);
 }
 
 #[test]
 fn test_start_returns_listen_error() {
     let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = taken.local_addr().unwrap().to_string();
+    let address = taken.local_addr().unwrap();
 
-    let error = PrometheusMetrics::start(&address, None).unwrap_err();
+    let error = start(address, None).unwrap_err();
 
-    assert_eq!(error.bind_address, address);
+    assert_eq!(error.address, address);
     assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
     assert!(
         error.to_string().starts_with(&format!(
@@ -294,60 +297,120 @@ fn test_start_returns_listen_error() {
     );
 }
 
+/// Another server that shares its port with others, as with `SO_REUSEPORT`,
+/// has the port nonetheless.
+#[test]
+fn test_start_fails_on_a_shared_port() {
+    let taken = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
+    taken.set_reuse_port(true).unwrap();
+    taken.bind(&LOCALHOST.into()).unwrap();
+    taken.listen(1).unwrap();
+    let address = taken.local_addr().unwrap().as_socket().unwrap();
+
+    let error = start(address, None).unwrap_err();
+
+    assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
+}
+
+/// Any method is answered as `GET` is, `HEAD` without the body, and the query
+/// is left out of the path.
+#[test]
+fn test_start_answers_any_method() {
+    let metrics = start(LOCALHOST, None).unwrap();
+    let send = |request: &str| {
+        let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
+        send(&mut stream, request)
+    };
+
+    let head = send("HEAD /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    let post = send(
+        "POST /metrics?a=b HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         Content-Length: 4\r\n\r\nbody",
+    );
+    let padding = "a".repeat(60 << 10);
+    let large = send(&format!(
+        "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\nPadding: {padding}\r\n\r\n"
+    ));
+
+    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+    assert!(head.contains(&format!("content-type: {TEXT_CONTENT_TYPE}\r\n")));
+    assert!(head.contains("content-length: "), "{head}");
+    assert!(!head.contains("content-length: 0\r\n"), "{head}");
+    assert!(head.ends_with("\r\n\r\n"), "{head}");
+    assert!(post.starts_with("HTTP/1.1 200 OK\r\n"), "{post}");
+    assert!(post.contains("\r\n\r\n# HELP "), "{post}");
+    assert!(large.starts_with("HTTP/1.1 200 OK\r\n"), "{large}");
+}
+
+/// The close waits for no client: neither one that has sent nothing, nor one
+/// that doesn't read its answers. The drop closes too, here over TLS.
+#[test]
+fn test_close_does_not_wait_for_connections() {
+    let dir = TempDir::new("metrics-close");
+    let authority = Authority::new("ca");
+    let plain = start(LOCALHOST, None).unwrap();
+    let tls = start(LOCALHOST, server_tls(&dir, &authority)).unwrap();
+    let (port, tls_port) = (plain.port(), tls.port());
+    let mut idle = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut idle_tls = TcpStream::connect(("127.0.0.1", tls_port)).unwrap();
+    let unread = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let unread = within("the requests of the client that reads nothing", move || {
+        fill_with_requests(unread)
+    });
+    // The server has accepted them all once it has answered a later one
+    let response = within("a scrape beside them", move || get(port, "/metrics"));
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+
+    close(plain);
+    drop(tls);
+
+    within("the end of the idle connection", move || {
+        assert_closed(&mut idle);
+    });
+    within("the end of the idle connection over TLS", move || {
+        assert_closed(&mut idle_tls);
+    });
+    within("the refusal of a new connection", move || {
+        TcpStream::connect(("127.0.0.1", port)).unwrap_err()
+    });
+    drop(unread);
+}
+
 /// A connection that doesn't speak HTTP, or TLS on a port of TLS, is closed,
-/// and the port serves the next ones: in a process of its own, whose logs the
-/// test reads, to wait for the server to be done with each connection.
+/// and the port serves the next ones.
 #[test]
 fn test_start_closes_connections_in_error() {
-    if run_alone("test_start_closes_connections_in_error") {
-        return;
-    }
-    let logs = Logs::of_the_process();
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
+    let metrics = start(LOCALHOST, None).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
-    stream.write_all(b"garbage\r\n\r\n").unwrap();
-    logs.wait_for_failure(stream.local_addr().unwrap());
+    let response = send(&mut stream, "garbage\r\n\r\n");
+    assert!(
+        response.starts_with("HTTP/1.1 400 Bad Request\r\n"),
+        "{response}"
+    );
     assert!(get(metrics.port(), "/metrics").starts_with("HTTP/1.1 200 OK\r\n"));
-    metrics.close();
+    close(metrics);
 
     let dir = TempDir::new("metrics-tls-errors");
     let authority = Authority::new("ca");
     let tls = server_tls(&dir, &authority);
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", tls).unwrap();
+    let metrics = start(LOCALHOST, tls).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
-    let response = exchange(&mut stream, "/metrics");
-    assert!(!response.starts_with("HTTP/1.1 200 OK"), "{response}");
-    logs.wait_for_failure(stream.local_addr().unwrap());
+    stream.write_all(b"GET /metrics HTTP/1.1\r\n\r\n").unwrap();
+    // An alert of TLS, at most
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    assert!(!answer.starts_with(b"HTTP"), "{answer:?}");
     let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"http/1.1"]);
-    stream.write_all(b"garbage\r\n\r\n").unwrap();
-    stream.flush().unwrap();
-    logs.wait_for_failure(stream.sock.local_addr().unwrap());
-    metrics.close();
-}
-
-/// An accept that fails for good stops the serving, which logs it: here on a
-/// socket that doesn't listen.
-#[test]
-fn test_accept_loop_stops_when_an_accept_fails_for_good() {
-    logging(|| {
-        Runtime::block_on_compio(async |runtime| {
-            let socket =
-                socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
-            let address = SocketAddr::from(([127, 0, 0, 1], 0));
-            socket.bind(&address.into()).unwrap();
-            let listener = TcpListener::from_std(socket.into()).unwrap();
-            let (_stop, stopped) = oneshot::channel();
-            accept_loop(&runtime, &listener, None, stopped).await;
-        })
-        .unwrap();
-    });
+    let response = exchange(&mut stream, "/metrics");
+    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+    close(metrics);
 }
 
 /// When the files run out, the metrics don't start, an accept that fails is
-/// retried until a file is free, as Go's `http.Server.Serve` does, with a
-/// warning, and a server closes while its accepts fail: in a process of its
-/// own, whose logs the test reads and whose files
-/// the test runs out of, with the sockets of its clients open before. io_uring
+/// retried until a file is free, as Go's `http.Server.Serve` does, and a server
+/// closes while its accepts fail: in a process of its own, whose logs the test
+/// reads and whose files the test runs out of, with the sockets of its clients
+/// open before. io_uring
 /// takes the limit of files of an accept when the accept starts: the servers
 /// start under the lowered limit.
 #[cfg(target_os = "linux")]
@@ -359,138 +422,50 @@ fn test_start_and_accept_when_the_files_run_out() {
     if run_alone("test_start_and_accept_when_the_files_run_out") {
         return;
     }
-    let logs = Logs::of_the_process();
-    let limit = getrlimit(Resource::Nofile);
-    let lowered = Rlimit {
-        current: Some(64),
-        maximum: limit.maximum,
-    };
-    setrlimit(Resource::Nofile, lowered).unwrap();
-    let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
-    let stopped = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
-    let client = || Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
-    let (stream, waiting) = (client(), client());
-    let mut files = Vec::new();
-    while let Ok(file) = std::fs::File::open("/dev/null") {
-        files.push(file);
-    }
-
-    let error = PrometheusMetrics::start("127.0.0.1:0", None).unwrap_err();
-    assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
-
-    let address = |port| SocketAddr::from(([127, 0, 0, 1], port)).into();
-    stream.connect(&address(metrics.port())).unwrap();
-    waiting.connect(&address(stopped.port())).unwrap();
-    std::thread::sleep(Duration::from_millis(50));
-    stopped.close();
-    drop(files);
-    let response = exchange(&mut TcpStream::from(stream), "/metrics");
-    assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
-    let logs = logs.text();
-    assert!(logs.contains("Accept failed, retrying"), "{logs}");
-    assert!(logs.contains("delay="), "{logs}");
-    metrics.close();
-}
-
-/// The accept loop serves the metrics on `/metrics`, and a 404 on any other
-/// path, over compio's sockets: in the simulated build, over compio-sim's
-/// network. The metrics are asked with `HEAD`: their body, which reads the
-/// real process, differs between the runs of a seed.
-#[test]
-fn test_accept_loop_serves_metrics() {
-    Runtime::block_on_compio(|runtime| async move {
-        let (port, stop, serving) = serve_on_listener(&runtime, None).await;
-
-        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let metrics = head(TcpIo::new(stream), "/metrics").await;
-        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let other = head(TcpIo::new(stream), "/other").await;
-
-        assert_metrics_head(&metrics);
-        assert!(other.starts_with("HTTP/1.1 404 Not Found\r\n"), "{other}");
-        drop(stop);
-        serving.await;
-    })
-    .expect("compio starts");
-}
-
-/// The accept loop serves the metrics over TLS, with HTTP/1.1 as ALPN's
-/// protocol: in the simulated build, over compio-sim's network.
-#[test]
-fn test_accept_loop_serves_metrics_over_tls() {
-    Runtime::block_on_compio(|runtime| async move {
-        let dir = TempDir::new("metrics-accept-tls");
-        let authority = Authority::new("ca");
-        let tls = server_tls(&dir, &authority).unwrap();
-        let mut acceptor = (*tls).clone();
-        acceptor.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let acceptor = TlsAcceptor::from(Arc::new(acceptor));
-        let (port, stop, serving) = serve_on_listener(&runtime, Some(acceptor)).await;
-        let client = TlsOptions {
-            enabled: Some(true),
-            trusted_ca_file: dir.write("ca.pem", &authority.pem),
-            ..TlsOptions::default()
+    // Its files are open before they run out
+    Runtime::block_on_compio(async |_| {
+        let logs = Logs::of_the_process();
+        let limit = getrlimit(Resource::Nofile);
+        let lowered = Rlimit {
+            current: Some(64),
+            maximum: limit.maximum,
         };
-        let mut client = (*client.try_into_client_tls_conf().unwrap().unwrap().config).clone();
-        client.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let client = Arc::new(client);
-        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let stream = compio_tls::TlsConnector::from(client)
-            .connect("localhost", stream)
-            .await
-            .unwrap();
+        setrlimit(Resource::Nofile, lowered).unwrap();
+        let metrics = PrometheusMetrics::start(LOCALHOST, None).await.unwrap();
+        let client = || Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
+        let (stream, waiting) = (client(), client());
+        let mut files = Vec::new();
+        while let Ok(file) = std::fs::File::open("/dev/null") {
+            files.push(file);
+        }
 
-        let metrics = head(TlsIo::new(stream), "/metrics").await;
+        let error = PrometheusMetrics::start(LOCALHOST, None).await.unwrap_err();
+        assert_eq!(error.source.raw_os_error(), Some(libc::EMFILE), "{error}");
 
-        assert_metrics_head(&metrics);
-        drop(stop);
-        serving.await;
+        // Until there are enough: those that bind the port may be too few to serve
+        let stopped = loop {
+            files.pop().expect("checked: it started with more files");
+            if let Ok(stopped) = PrometheusMetrics::start(LOCALHOST, None).await {
+                break stopped;
+            }
+        };
+        while let Ok(file) = std::fs::File::open("/dev/null") {
+            files.push(file);
+        }
+
+        let address = |port| SocketAddr::from(([127, 0, 0, 1], port)).into();
+        stream.connect(&address(metrics.port())).unwrap();
+        waiting.connect(&address(stopped.port())).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        stopped.close().await;
+        drop(files);
+        let response = exchange(&mut TcpStream::from(stream), "/metrics");
+        assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
+        let logs = logs.text();
+        assert!(logs.contains("accept failed, retrying"), "{logs}");
+        metrics.close().await;
     })
-    .expect("compio starts");
-}
-
-/// The head of the answer to a `HEAD` of `path` on `io`.
-async fn head<I: futures_io::AsyncRead + futures_io::AsyncWrite + Unpin>(
-    io: I,
-    path: &str,
-) -> String {
-    let mut connection = http1::Connection::new(io);
-    let request = format!("HEAD {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
-    connection.write_all(request.as_bytes()).await.unwrap();
-    while connection.fill().await.unwrap() {}
-    String::from_utf8(connection.buffered().to_vec()).unwrap()
-}
-
-fn assert_metrics_head(head: &str) {
-    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
-    assert!(
-        head.contains(&format!("content-type: {TEXT_CONTENT_TYPE}\r\n")),
-        "{head}"
-    );
-    assert!(head.ends_with("connection: close\r\n\r\n"), "{head}");
-    assert!(!head.contains("content-length: 0\r\n"), "{head}");
-}
-
-/// Serves the metrics with [`accept_loop`] on a listener of compio's: its port,
-/// the sender that stops it, and the serving.
-async fn serve_on_listener(
-    runtime: &Runtime,
-    tls: Option<TlsAcceptor>,
-) -> (u16, oneshot::Sender<Infallible>, oxia_rt::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (stop, stopped) = oneshot::channel();
-    let serving = runtime.spawn({
-        let runtime = runtime.clone();
-        async move { accept_loop(&runtime, &listener, tls, stopped).await }
-    });
-    (port, stop, serving)
+    .unwrap();
 }
 
 /// A sample's name, labels and value, or a `# HELP` or `# TYPE` line.
@@ -562,7 +537,14 @@ fn get(port: u16, path: &str) -> String {
 }
 
 fn exchange(stream: &mut (impl Read + Write), path: &str) -> String {
-    let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
+    send(
+        stream,
+        &format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n"),
+    )
+}
+
+/// The answers to `request`, until the server closes the connection.
+fn send(stream: &mut (impl Read + Write), request: &str) -> String {
     stream.write_all(request.as_bytes()).unwrap();
     let mut response = Vec::new();
     let _ = stream.read_to_end(&mut response);
@@ -591,6 +573,53 @@ fn exchange_kept_alive(stream: &mut TcpStream, path: &str) -> String {
     String::from_utf8(response).unwrap()
 }
 
+/// [`PrometheusMetrics::start`], on a runtime of its own.
+fn start(
+    address: SocketAddr,
+    tls: Option<Arc<ServerConfig>>,
+) -> Result<PrometheusMetrics, StartError> {
+    Runtime::block_on_compio(|_| PrometheusMetrics::start(address, tls)).unwrap()
+}
+
+/// [`PrometheusMetrics::close`], on a runtime of its own. A close that hangs
+/// fails the test.
+fn close(metrics: PrometheusMetrics) {
+    Runtime::block_on_compio(async |runtime| {
+        let closed = runtime.timeout(Duration::from_secs(30), metrics.close());
+        closed.await.expect("the close hangs");
+    })
+    .unwrap();
+}
+
+/// Sends requests on `stream` and reads no answer, until the server, whose
+/// answers fill the connection, takes no more requests.
+fn fill_with_requests(mut stream: TcpStream) -> TcpStream {
+    let requests = "GET /metrics HTTP/1.1\r\nHost: localhost\r\n\r\n".repeat(1_000);
+    stream
+        .set_write_timeout(Some(Duration::from_secs(1)))
+        .unwrap();
+    let error = loop {
+        if let Err(error) = stream.write_all(requests.as_bytes()) {
+            break error;
+        }
+    };
+    // Which one depends on the system
+    let timed_out = [io::ErrorKind::WouldBlock, io::ErrorKind::TimedOut];
+    assert!(timed_out.contains(&error.kind()), "{error}");
+    stream
+}
+
+/// The output of `run`, on a thread of its own: a `step` of a test that hangs
+/// fails it, with its name.
+fn within<T: Send + 'static>(step: &str, run: impl FnOnce() -> T + Send + 'static) -> T {
+    let (done, ended) = mpsc::channel();
+    thread::spawn(move || done.send(run()));
+    match ended.recv_timeout(Duration::from_secs(30)) {
+        Ok(output) => output,
+        Err(error) => panic!("{step}: {error}"),
+    }
+}
+
 fn assert_closed(stream: &mut TcpStream) {
     stream
         .set_read_timeout(Some(Duration::from_secs(10)))
@@ -604,6 +633,7 @@ fn assert_closed(stream: &mut TcpStream) {
 
 /// Runs `test` in a process of its own, and checks that it passes: true in
 /// this process, false in the child, which runs the test.
+#[cfg(target_os = "linux")]
 fn run_alone(test: &str) -> bool {
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -623,9 +653,11 @@ fn run_alone(test: &str) -> bool {
     true
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Default)]
 struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
 
+#[cfg(target_os = "linux")]
 impl Logs {
     /// The logs of every thread of the process, from the debug level, for a
     /// test that runs in a process of its own ([`run_alone`]): the servers log
@@ -647,21 +679,9 @@ impl Logs {
     fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
-
-    fn wait_for_failure(&self, peer: SocketAddr) {
-        let failure = format!("Failed to serve a connection of the metrics peer={peer} ");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let logs = self.text();
-            if logs.contains(&failure) {
-                return;
-            }
-            assert!(std::time::Instant::now() < deadline, "{logs}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
 }
 
+#[cfg(target_os = "linux")]
 impl Write for Logs {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(buf);
@@ -671,16 +691,4 @@ impl Write for Logs {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-/// Runs `run` with a subscriber that takes every log and drops it, so that the
-/// fields of the logs are evaluated.
-fn logging<T>(run: impl FnOnce() -> T) -> T {
-    // With a second subscriber, each log asks the subscriber of its thread
-    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(std::io::sink)
-        .finish();
-    tracing::subscriber::with_default(subscriber, run)
 }

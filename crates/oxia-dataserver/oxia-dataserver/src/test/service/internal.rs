@@ -75,6 +75,55 @@ fn test_internal_services_serve_each_method() {
     });
 }
 
+/// A call of another instance is refused for that, even when its message doesn't
+/// decode, which Go refuses it for first.
+#[test]
+fn test_internal_services_check_the_instance_before_the_message() {
+    with_server(Start::Serving, async |server| {
+        let other = ("instance-id", "cluster-b");
+        for path in [NEW_TERM, GET_STATUS, TRUNCATE] {
+            for (fields, code) in [
+                (&[other][..], Code::PermissionDenied),
+                (&[], Code::Unauthenticated),
+                (&[ID], Code::Internal),
+            ] {
+                let refused = server.call(0, path, fields, b"\xff").await;
+                assert_eq!(refused.unwrap_err(), code, "{path} {fields:?}");
+            }
+        }
+    });
+}
+
+/// The shard of the message counts: a call that comes to another one, which its
+/// headers name, isn't served there, and opens nothing.
+#[test]
+fn test_internal_services_refuse_a_shard_that_the_headers_do_not_name() {
+    with_server(Start::Serving, async |server| {
+        let client = internal(server, 0);
+        // Each on a slot of its own
+        for shard in [1, 2] {
+            call(&client, NEW_TERM, new_term(shard, 1)).await.unwrap();
+        }
+        let unavailable = ProtocolError::ResourceUnavailable;
+        let not_member = ProtocolError::NodeIsNotMember;
+        for (path, message, refused) in [
+            (GET_STATUS, vec![0x08, 2], not_member),
+            (GET_STATUS, vec![0x08, 7], not_member),
+            (NEW_TERM, new_term(2, 5), unavailable),
+            (NEW_TERM, new_term(7, 5), unavailable),
+        ] {
+            let fields = headers(&[ID, ("shard-id", "1")]);
+            let answered = client.invoke(path, message.into(), fields, None);
+            let error = ProtocolError::from_status(&answered.await.unwrap_err());
+            assert_eq!(error, Some(refused), "{path}");
+        }
+        for shard in [1, 2] {
+            assert_eq!(get_status(&client, shard).await.unwrap().term, 1);
+        }
+        get_status(&client, 7).await.unwrap_err();
+    });
+}
+
 /// The calls for the whole server, on a slot that accepts them.
 #[test]
 fn test_coordination_service_answers_for_the_whole_server() {

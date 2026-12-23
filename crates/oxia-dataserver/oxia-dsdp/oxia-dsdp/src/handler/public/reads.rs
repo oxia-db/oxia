@@ -24,23 +24,28 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::public::{complain, decode_error, request, send};
+use super::public::{complain, decode_error, resolve_leader};
 use crate::controller::lead::leader_controller::LeaderController;
+use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_stream::stream::ShardEnd;
+use oxia_dsapi::stream::ReplySink;
 
 pub(super) const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
 pub(super) const MAX_TOTAL_LIST_KEY_SIZE: usize = 2 << (10 * 2);
 pub(super) const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 
-pub(super) async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
+/// Serves `Read`: the records of the keys that `message` names, in batches.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+    replies: &impl ReplySink,
 ) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let request = ReadRequestView::decode_view(&message).map_err(decode_error)?;
+    let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
+    let leader = resolve_leader(director, request.shard)?;
     let mut batch = Vec::new();
     let mut last_len = 0;
     let mut bytes = 0;
@@ -51,27 +56,31 @@ pub(super) async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
             if bytes >= MAX_TOTAL_READ_VALUE_SIZE {
                 bytes = 0;
                 last_len = batch.len();
-                send(stream, std::mem::take(&mut batch)).await?;
+                replies.send(std::mem::take(&mut batch)).await?;
             }
             Ok(())
         })
         .await
         .map_err(|error| complain("Failed to perform read operation", error))?;
     if !batch.is_empty() {
-        send(stream, batch).await?;
+        replies.send(batch).await?;
     }
     Ok(())
 }
 
-pub(super) async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
+/// Serves `List`: the keys of the range that `message` names, in batches.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+    replies: &impl ReplySink,
 ) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let mut request = ListRequestView::decode_view(&message).map_err(decode_error)?;
-    request.end_inclusive = includes_range_end(leader, request.end_inclusive);
+    let mut request = ListRequestView::decode_view(message).map_err(decode_error)?;
+    let leader = resolve_leader(director, request.shard)?;
+    request.end_inclusive = includes_range_end(&leader, request.end_inclusive);
     let end_inclusive = request.end_inclusive;
     // What the encoding of each response has after its keys
     let rest = ListResponse {
@@ -92,7 +101,7 @@ pub(super) async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
                 sent = true;
                 rest.encode(&mut batch);
                 last_len = batch.len();
-                send(stream, std::mem::take(&mut batch)).await?;
+                replies.send(std::mem::take(&mut batch)).await?;
             }
             Ok(())
         })
@@ -100,20 +109,25 @@ pub(super) async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .map_err(|error| complain("Failed to perform list operation", error))?;
     if !batch.is_empty() || (end_inclusive && !sent) {
         rest.encode(&mut batch);
-        send(stream, batch).await?;
+        replies.send(batch).await?;
     }
     Ok(())
 }
 
-pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
-    stream: &ShardEnd,
+/// Serves `RangeScan`: the records of the range that `message` names, in
+/// batches.
+///
+/// # Errors
+///
+/// The status that the call ends with.
+pub async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &ShardDirector<F, R>,
+    message: &[u8],
+    replies: &impl ReplySink,
 ) -> Result<(), Status> {
-    let Some(message) = request(stream).await else {
-        return Ok(());
-    };
-    let mut request = RangeScanRequestView::decode_view(&message).map_err(decode_error)?;
-    request.end_inclusive = includes_range_end(leader, request.end_inclusive);
+    let mut request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
+    let leader = resolve_leader(director, request.shard)?;
+    request.end_inclusive = includes_range_end(&leader, request.end_inclusive);
     let end_inclusive = request.end_inclusive;
     // What the encoding of each response has after its records
     let rest = RangeScanResponse {
@@ -136,7 +150,7 @@ pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
                 sent = true;
                 rest.encode(&mut batch);
                 last_len = batch.len();
-                send(stream, std::mem::take(&mut batch)).await?;
+                replies.send(std::mem::take(&mut batch)).await?;
             }
             Ok(())
         })
@@ -144,7 +158,7 @@ pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .map_err(|error| complain("Failed to perform range scan operation", error))?;
     if !batch.is_empty() || (end_inclusive && !sent) {
         rest.encode(&mut batch);
-        send(stream, batch).await?;
+        replies.send(batch).await?;
     }
     Ok(())
 }
