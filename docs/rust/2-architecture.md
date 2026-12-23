@@ -12,7 +12,7 @@ it is in `main` at `a804a440`.
 
 | Component | What it does | Crate, module |
 |---|---|---|
-| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http` |
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http`, and the checks of `oxia-dsapi` |
 | Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver`, with the streams, queues and methods of `oxia-stream` |
 | Control thread | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
 | Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
@@ -24,7 +24,7 @@ it is in `main` at `a804a440`.
 The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-dataserver` is the
 assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither, and only
 `oxia-dataserver` knows the ports, the cores and the threads. What the three share, the
-assignments of the shards and the headers of a call, is in `oxia-dsapi`, which uses none of them. The four are in
+assignments of the shards, and the headers and the checks of a call, is in `oxia-dsapi`, which uses none of them. The four are in
 `crates/oxia-dataserver/`, with the data plane's crates in `crates/oxia-dataserver/oxia-dsdp/`.
 The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
 `OxiaCoordination` and moves a shard between terms and roles with plain arguments and the data

@@ -1942,7 +1942,6 @@ dependencies = [
  "oxia-error",
  "oxia-metrics",
  "oxia-proto",
- "oxia-rpc",
  "oxia-rt",
  "protox",
  "thiserror",
@@ -2056,6 +2055,7 @@ dependencies = [
  "oxia-backoff",
  "oxia-config",
  "oxia-dataserver",
+ "oxia-dsapi",
  "oxia-error",
  "oxia-metrics",
  "oxia-proto",
@@ -2182,7 +2182,6 @@ dependencies = [
  "rcgen",
  "rustix",
  "socket2",
- "thiserror",
  "tracing",
  "tracing-subscriber",
 ]

@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-dsapi"
-description = "What the planes of an Oxia data server and their assembly share: the assignments of the shards, the headers of a call, and where it says which shard it is for"
+description = "What the planes of an Oxia data server and their assembly share: the assignments of the shards, the headers of a call, where it says which shard it is for, and its checks"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -29,7 +29,6 @@ oxia-config.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
-oxia-rpc.workspace = true
 oxia-rt.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }

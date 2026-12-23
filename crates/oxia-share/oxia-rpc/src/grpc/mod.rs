@@ -19,8 +19,6 @@
 
 mod headers;
 mod message;
-mod metadata_keys;
 
 pub(crate) use self::headers::MAX_HEADER_LIST_SIZE;
-pub use self::message::{MAX_SEND_MESSAGE_LEN, PREFIX_LEN};
-pub use self::metadata_keys::{MAX_GRPC_FRAME_SIZE, METADATA_INSTANCE_ID};
+pub use self::message::{MAX_GRPC_FRAME_SIZE, MAX_SEND_MESSAGE_LEN, PREFIX_LEN};

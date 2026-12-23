@@ -82,7 +82,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         let instance_id = instance_id.to_owned();
         let metadata = Rc::new(move || {
             HashMap::from([(
-                oxia_rpc::grpc::METADATA_INSTANCE_ID.to_owned(),
+                oxia_dsapi::headers::METADATA_INSTANCE_ID.to_owned(),
                 instance_id.clone(),
             )])
         });

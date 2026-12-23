@@ -493,15 +493,15 @@ TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_dsdp::quorum::tests::tes
 TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's election uses MajorityOverlap, to know when the heads it fenced overlap every majority of an ensemble; the data server never calls it." }
 
 ["oxiad/common/rpc"]
-TestGetAuthority = { ported = "oxia_rpc::authority::tests::test_get_authority" }
+TestGetAuthority = { ported = "oxia_dsapi::authority::tests::test_get_authority" }
 TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_rpc::grpc_server::listener::tests::close::test_grpc_server_close_before_serve_starts" }
 TestGrpcServerCloseReleasesPort = { ported = "oxia_rpc::grpc_server::listener::tests::close::test_grpc_server_close_releases_port" }
 TestGrpcServerStartReturnsListenError = { ported = "oxia_rpc::grpc_server::listener::tests::bind::test_grpc_server_start_returns_listen_error" }
 TestGrpcServerStartRejectsUnsupportedAuthProvider = { ported = "oxia_dataserver::server::tests::security::test_server_start_rejects_invalid_auth_options" }
 TestGrpcServerServeLogsFailure = { ported = "oxia_rpc::grpc_server::listener::tests::close::test_grpc_server_serve_stops_when_its_socket_fails" }
-TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
-TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
-TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "oxia_rpc::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server" }
+TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_dsapi::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
+TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_dsapi::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
+TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "oxia_dsapi::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server" }
 
 ["oxiad/common/rpc/auth"]
 TestOptionsIsEnabled = { ported = "oxia_auth::auth::tests::test_auth_options_is_enabled" }
@@ -671,8 +671,8 @@ TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { not_applicab
 TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicable = "As for the first assignments, the Rust transport drops the call of a client that is gone, so there is no error to return, or to warn about. test_get_shard_assignments_client_gone has a client go away while the server sends it an update, and checks that the others get theirs." }
 TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
 TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_dataserver::router::no_shard::tests::calls::test_calls_log" }
-TestValidateAuthorityAddress = { ported = "oxia_rpc::authority::tests::test_validate_authority_address" }
-TestStripAuthorityScheme = { ported = "oxia_rpc::authority::tests::test_strip_authority_scheme" }
+TestValidateAuthorityAddress = { ported = "oxia_dsapi::authority::tests::test_validate_authority_address" }
+TestStripAuthorityScheme = { ported = "oxia_dsapi::authority::tests::test_strip_authority_scheme" }
 TestStreamReaderRunHandlesMessagesUntilEOF = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_internal_push_shard_assignments_accepts_matching_instance_id" }
 TestStreamReaderRunReturnsRecvError = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_internal_push_shard_assignments_error" }
 TestStreamReaderRunReturnsHandlerError = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_internal_push_shard_assignments_error" }
