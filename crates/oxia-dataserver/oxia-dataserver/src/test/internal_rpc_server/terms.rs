@@ -138,11 +138,14 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let director = env.shard(1);
         let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 2)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
+        let empty_head = EntryId {
+            term: -1,
+            offset: -1,
+            ..EntryId::default()
+        };
         let request = BecomeLeaderRequest {
             replication_factor: 2,
-            follower_maps: [("f1".to_owned(), EntryId::default())]
-                .into_iter()
-                .collect(),
+            follower_maps: [("f1".to_owned(), empty_head)].into_iter().collect(),
             ..become_leader(1, 2)
         };
         let head = Open {
