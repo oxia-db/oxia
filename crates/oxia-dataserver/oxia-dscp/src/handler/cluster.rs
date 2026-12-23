@@ -47,7 +47,7 @@ use crate::manifest::ManifestError;
 use crate::slots::{CtlMessage, Data};
 
 #[cfg(test)]
-#[path = "../test/handler/cluster/mod.rs"]
+#[path = "../test/handler/cluster.rs"]
 mod tests;
 
 /// Asks the ctl slot for a change of the server.
