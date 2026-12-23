@@ -202,6 +202,7 @@ fn test_follower_cursor_records_its_snapshots() {
                     Rc::clone(&env.db),
                     INVALID_OFFSET,
                     false,
+                    false,
                 )
                 .unwrap()
             };

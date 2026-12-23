@@ -500,6 +500,36 @@ fn test_leader_controller_add_follower_of_an_earlier_term_without_truncation() {
 }
 
 #[test]
+fn test_leader_controller_add_follower_to_a_leader_elected_with_an_empty_wal() {
+    // The head of the follower, and the first entry it gets, or -1 for a
+    // snapshot
+    for (follower_head, first_append) in [
+        ((1, 1), INVALID_OFFSET),
+        ((INVALID_TERM, INVALID_OFFSET), 0),
+    ] {
+        simulate(async |env| {
+            let lc = env.open().await;
+            new_term(&lc, 2).await.unwrap();
+            become_leader_with(
+                &lc,
+                &become_leader_request(2, 3, &[("f1", INVALID_TERM, INVALID_OFFSET)]),
+            )
+            .await
+            .unwrap();
+            for key in ["a", "b", "c"] {
+                write(&lc, key).await.unwrap();
+            }
+
+            add_follower(&lc, 2, "f2", follower_head, Some(INVALID_OFFSET))
+                .await
+                .unwrap();
+            env.check_first_append("f2", first_append).await;
+            lc.close().await.unwrap();
+        });
+    }
+}
+
+#[test]
 fn test_leader_controller_add_follower_fails_when_the_truncation_fails() {
     for observer in [false, true] {
         simulate(async |env| {

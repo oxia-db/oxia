@@ -287,6 +287,7 @@ fn test_new_follower_cursor_fails_without_room_in_the_tracker() {
             Rc::clone(&env.db),
             INVALID_OFFSET,
             false,
+            false,
         )
         .unwrap_err();
         assert_eq!(
@@ -300,22 +301,43 @@ fn test_new_follower_cursor_fails_without_room_in_the_tracker() {
 
 #[test]
 fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
-    simulate(async |mut env| {
-        env.append_entries(2).await;
-        let not_member = Cell::new(true);
-        *env.provider.get_replicate_stream.borrow_mut() = Box::new(move |_| {
-            if not_member.replace(false) {
-                return Err(ProtocolError::NodeIsNotMember.into());
-            }
-            Ok(())
-        });
-        let tracker = Rc::new(QuorumAckTracker::new(3, 1, 0));
+    for commit_offset in [0, INVALID_OFFSET] {
+        simulate(async |mut env| {
+            env.append_entries(2).await;
+            let not_member = Rc::new(Cell::new(true));
+            let fail_stream = Cell::new(true);
+            *env.provider.get_replicate_stream.borrow_mut() = Box::new({
+                let not_member = Rc::clone(&not_member);
+                move |_| {
+                    if not_member.get() {
+                        return Err(ProtocolError::NodeIsNotMember.into());
+                    }
+                    if fail_stream.replace(false) {
+                        return Err(Status::new(Code::Unknown, "injected"));
+                    }
+                    Ok(())
+                }
+            });
+            let tracker = Rc::new(QuorumAckTracker::new(3, 1, commit_offset));
 
-        let fc = env.cursor(&tracker, 0, false);
-        assert_eq!(env.next_append().await.entry.offset, 0);
-        assert_eq!(fc.ack_offset(), INVALID_OFFSET);
-        fc.close().await;
-    });
+            let fc = env.cursor(&tracker, 0, false);
+            let chunks = env.next_snapshot().await;
+            assert!(chunks.iter().all(|chunk| chunk.term == 1));
+            not_member.set(false);
+            env.provider.respond_snapshot(Ok(SnapshotResponse {
+                ack_offset: commit_offset,
+                ..SnapshotResponse::default()
+            }));
+
+            // Then it tails the log, without another snapshot when a stream
+            // fails
+            assert_eq!(env.next_append().await.entry.offset, commit_offset + 1);
+            assert_eq!(fc.ack_offset(), commit_offset);
+            assert_eq!(env.provider.streams.borrow().len(), 3);
+            assert_eq!(env.provider.snapshots.borrow().len(), 1);
+            fc.close().await;
+        });
+    }
 }
 
 #[test]

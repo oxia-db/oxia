@@ -100,7 +100,7 @@ func TestFollowerCursor(t *testing.T) {
 	assert.NoError(t, err)
 	slog.Info("Appended entry 0 to the log")
 
-	fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, wal.InvalidOffset, false)
+	fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, wal.InvalidOffset, false, false)
 	assert.NoError(t, err)
 
 	time.Sleep(10 * time.Millisecond)
@@ -227,7 +227,7 @@ func TestFollowerCursor_SendSnapshot(t *testing.T) {
 
 	ackTracker := NewQuorumAckTracker(3, n, n-1)
 
-	fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, wal.InvalidOffset, false)
+	fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, wal.InvalidOffset, false, false)
 	assert.NoError(t, err)
 
 	s := stream.SendSnapshotStream
@@ -303,7 +303,7 @@ func TestFollowerCursor_StreamToFollowerRightBeforeWalStart(t *testing.T) {
 	assert.NoError(t, w.Sync(context.Background()))
 
 	ackTracker := NewQuorumAckTracker(3, n, n-1)
-	fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, n-1, false)
+	fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, n-1, false, false)
 	assert.NoError(t, err)
 
 	select {
@@ -360,7 +360,7 @@ func TestFollowerCursor_StreamToEmptyFollowerWhenWalComplete(t *testing.T) {
 
 	ackTracker := NewQuorumAckTracker(3, n-1, n-1)
 
-	fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, wal.InvalidOffset, false)
+	fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, wal.InvalidOffset, false, false)
 	assert.NoError(t, err)
 
 	// The WAL still contains the full history: the empty follower must be
@@ -424,7 +424,7 @@ func TestFollowerCursor_CloseWaitsForInFlightSnapshot(t *testing.T) {
 		assert.NoError(t, kvf.Close())
 	})
 
-	fc, err = NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, provider, ackTracker, w, db, wal.InvalidOffset, false)
+	fc, err = NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, provider, ackTracker, w, db, wal.InvalidOffset, false, false)
 	assert.NoError(t, err)
 
 	// The blocked Send call is after db.Snapshot() succeeds, so the cursor still
@@ -741,7 +741,7 @@ func TestFollowerCursorAdvertisesCommitOffsetAtHeadWhenTheTermPinsIt(t *testing.
 			require.NoError(t, err)
 
 			fc, err := NewFollowerCursor("f1", term, constant.DefaultNamespace, shard, stream, ackTracker, w, db, 0,
-				advertise)
+				advertise, false)
 			require.NoError(t, err)
 			req := <-stream.AppendReqs
 			assert.EqualValues(t, 1, req.Entry.Offset)
@@ -778,7 +778,7 @@ func TestNewFollowerCursorFailsWithoutRoomInTheTracker(t *testing.T) {
 
 	// A replication factor of 1 has no follower
 	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, rpc.NewMockRpcClient(),
-		NewQuorumAckTracker(1, wal.InvalidOffset, wal.InvalidOffset), w, db, wal.InvalidOffset, false)
+		NewQuorumAckTracker(1, wal.InvalidOffset, wal.InvalidOffset), w, db, wal.InvalidOffset, false, false)
 	assert.ErrorIs(t, err, errs.ErrInvalidArgument)
 	assert.Nil(t, fc)
 }
@@ -795,7 +795,7 @@ func TestFollowerCursorSendsSnapshotToAFollowerBehindTheWal(t *testing.T) {
 	stream := rpc.NewMockRpcClient()
 
 	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, stream, NewQuorumAckTracker(3, n, n-1), w,
-		db, n-5, false)
+		db, n-5, false, false)
 	require.NoError(t, err)
 
 	select {
@@ -809,33 +809,60 @@ func TestFollowerCursorSendsSnapshotToAFollowerBehindTheWal(t *testing.T) {
 }
 
 // A follower that reports it's not a member lost its data, e.g. after a
-// clean-up: the cursor brings it up to date from the start.
+// clean-up: it rejects the entries until it gets a snapshot, also when the wal
+// has every entry, or none is committed yet.
 func TestFollowerCursorRestartsWhenTheFollowerIsNotAMember(t *testing.T) {
-	db, w := newCursorTestStores(t, &hookKVFactory{})
-	appendCursorTestEntries(t, w, 2)
-	notMember := &atomic.Bool{}
-	notMember.Store(true)
-	provider := &hookStreamProvider{MockRpcClient: rpc.NewMockRpcClient()}
-	provider.getReplicateStream = func(stream proto.OxiaLogReplication_ReplicateClient) (
-		proto.OxiaLogReplication_ReplicateClient, error) {
-		if notMember.CompareAndSwap(true, false) {
-			return nil, constant.ErrNodeIsNotMember
-		}
-		return stream, nil
-	}
+	for _, test := range []struct {
+		name         string
+		commitOffset int64
+	}{
+		{"committed entry", 0},
+		{"no committed entry", wal.InvalidOffset},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			db, w := newCursorTestStores(t, &hookKVFactory{})
+			appendCursorTestEntries(t, w, 2)
+			notMember := &atomic.Bool{}
+			notMember.Store(true)
+			failStream := &atomic.Bool{}
+			failStream.Store(true)
+			provider := &hookStreamProvider{MockRpcClient: rpc.NewMockRpcClient()}
+			provider.getReplicateStream = func(stream proto.OxiaLogReplication_ReplicateClient) (
+				proto.OxiaLogReplication_ReplicateClient, error) {
+				if notMember.Load() {
+					return nil, constant.ErrNodeIsNotMember
+				}
+				if failStream.CompareAndSwap(true, false) {
+					return nil, errInjected
+				}
+				return stream, nil
+			}
 
-	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, provider, NewQuorumAckTracker(3, 1, 0), w, db,
-		0, false)
-	require.NoError(t, err)
-	defer fc.Close()
+			fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, provider,
+				NewQuorumAckTracker(3, 1, test.commitOffset), w, db, 0, false, false)
+			require.NoError(t, err)
+			defer fc.Close()
 
-	select {
-	case req := <-provider.AppendReqs:
-		assert.EqualValues(t, 0, req.Entry.Offset)
-	case <-time.After(10 * time.Second):
-		assert.Fail(t, "the follower got no entry")
+			select {
+			case chunk := <-provider.SendSnapshotStream.Requests:
+				assert.EqualValues(t, 1, chunk.Term)
+			case <-time.After(10 * time.Second):
+				require.Fail(t, "the follower got no snapshot")
+			}
+			notMember.Store(false)
+			provider.SendSnapshotStream.Response <- &proto.SnapshotResponse{AckOffset: test.commitOffset}
+
+			// Then it tails the wal, without another snapshot when a stream fails
+			select {
+			case req := <-provider.AppendReqs:
+				assert.EqualValues(t, test.commitOffset+1, req.Entry.Offset)
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "the follower got no entry")
+			}
+			assert.False(t, failStream.Load())
+			assert.EqualValues(t, test.commitOffset, fc.AckOffset())
+		})
 	}
-	assert.EqualValues(t, wal.InvalidOffset, fc.AckOffset())
 }
 
 // The cursor retries a snapshot that it fails to read.
@@ -866,7 +893,7 @@ func TestFollowerCursorRetriesTheSnapshotWhenItCantBeRead(t *testing.T) {
 			stream := rpc.NewMockRpcClient()
 
 			fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, shard, stream,
-				NewQuorumAckTracker(3, 0, 0), w, db, wal.InvalidOffset, false)
+				NewQuorumAckTracker(3, 0, 0), w, db, wal.InvalidOffset, false, false)
 			require.NoError(t, err)
 
 			assert.Eventually(t, func() bool { return snapshots.Load() >= 2 }, 10*time.Second, 10*time.Millisecond)
@@ -918,7 +945,7 @@ func TestFollowerCursorRetriesTheEntriesWhenTheyCantBeStreamed(t *testing.T) {
 			}
 
 			fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, provider, NewQuorumAckTracker(3, 0, 0),
-				w, db, wal.InvalidOffset, false)
+				w, db, wal.InvalidOffset, false, false)
 			require.NoError(t, err)
 			defer fc.Close()
 
@@ -954,7 +981,7 @@ func TestFollowerCursorRetriesWhenTheCommitAdvertisementFails(t *testing.T) {
 		}}, nil
 	}
 
-	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, provider, ackTracker, w, db, 0, true)
+	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, provider, ackTracker, w, db, 0, true, false)
 	require.NoError(t, err)
 	defer fc.Close()
 	req := <-provider.AppendReqs
@@ -987,7 +1014,7 @@ func TestFollowerCursorHoldsBackTheCommitAdvertisement(t *testing.T) {
 	require.NoError(t, err)
 	stream := rpc.NewMockRpcClient()
 
-	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, stream, ackTracker, w, db, 0, true)
+	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, stream, ackTracker, w, db, 0, true, false)
 	require.NoError(t, err)
 	defer fc.Close()
 	req := <-stream.AppendReqs
@@ -1020,7 +1047,7 @@ func TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry(t *testing.T) {
 	require.NoError(t, err)
 	stream := rpc.NewMockRpcClient()
 
-	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, stream, ackTracker, w, db, 0, true)
+	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, stream, ackTracker, w, db, 0, true, false)
 	require.NoError(t, err)
 	req := <-stream.AppendReqs
 	require.EqualValues(t, 1, req.Entry.Offset)
@@ -1083,7 +1110,7 @@ func TestFollowerCursorKeepsStreamingWhenTheAcksEnd(t *testing.T) {
 				return &hookReplicateStream{OxiaLogReplication_ReplicateClient: stream, recv: recv}, nil
 			}
 
-			fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, provider, ackTracker, w, db, 0, false)
+			fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, provider, ackTracker, w, db, 0, false, false)
 			require.NoError(t, err)
 			defer fc.Close()
 			<-acksEnded
@@ -1108,7 +1135,7 @@ func TestFollowerCursorLogsTheEntriesAtDebugLevel(t *testing.T) {
 	stream := rpc.NewMockRpcClient()
 
 	fc, err := NewFollowerCursor("f1", 1, constant.DefaultNamespace, 2, stream, NewQuorumAckTracker(3, 0, 0), w, db,
-		wal.InvalidOffset, false)
+		wal.InvalidOffset, false, false)
 	require.NoError(t, err)
 	defer fc.Close()
 	<-stream.AppendReqs

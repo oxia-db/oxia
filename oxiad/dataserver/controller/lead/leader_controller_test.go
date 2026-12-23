@@ -4570,6 +4570,54 @@ func TestLeaderControllerAddFollowerOfAnEarlierTermWithoutTruncation(t *testing.
 	assert.Empty(t, provider.TruncateReqs)
 }
 
+// The entries of a follower of an earlier term aren't the ones of a leader
+// elected with an empty wal: a snapshot replaces them, also when the wal of the
+// leader has every entry since. A follower without entries tails that wal.
+func TestLeaderControllerAddFollowerToALeaderElectedWithAnEmptyWal(t *testing.T) {
+	for _, test := range []struct {
+		name         string
+		followerHead *proto.EntryId
+		getsSnapshot bool
+	}{
+		{"follower with entries", &proto.EntryId{Term: 1, Offset: 1}, true},
+		{"follower without entries", constant2.InvalidEntryId, false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rpcClient := rpc.NewMockRpcClient()
+			lc := newHookedLeaderController(t, rpcClient, &hookKVFactory{}, &hookWalFactory{})
+			becomeTestLeader(t, lc, 2, 3, map[string]*proto.EntryId{"f1": constant2.InvalidEntryId})
+			go func() {
+				for range 3 {
+					req := <-rpcClient.AppendReqs
+					rpcClient.AckResps <- &proto.Ack{Offset: req.Entry.Offset}
+				}
+			}()
+			writeTestKeys(t, lc, "a", "b", "c")
+
+			_, err := lc.AddFollower(&proto.AddFollowerRequest{
+				Shard:                1,
+				Term:                 2,
+				FollowerName:         "f2",
+				FollowerHeadEntryId:  test.followerHead,
+				FollowerCommitOffset: ptr(wal.InvalidOffset),
+			})
+			require.NoError(t, err)
+
+			select {
+			case <-rpcClient.SendSnapshotStream.Requests:
+				assert.True(t, test.getsSnapshot, "the follower got a snapshot")
+				// The leader waits for the snapshot in progress to close
+				rpcClient.SendSnapshotStream.Response <- &proto.SnapshotResponse{AckOffset: 2}
+			case req := <-rpcClient.AppendReqs:
+				assert.False(t, test.getsSnapshot, "the follower kept its entries")
+				assert.EqualValues(t, 0, req.Entry.Offset)
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "the leader sent nothing to the follower")
+			}
+		})
+	}
+}
+
 // A follower whose entries are all of a term earlier than every entry of the
 // leader gets truncated to an empty wal: the leader adds it once truncated.
 func TestLeaderControllerAddFollowerFailsWhenTheTruncationFails(t *testing.T) {
