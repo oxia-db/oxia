@@ -53,7 +53,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
         }
         assert_eq!(led.commit_offset().unwrap(), 1);
         let checkpoint = led.checkpoint().await.unwrap();
-        let kv = &env.director.kv_factory;
+        let kv = &env.director.shared.kv_factory;
         let read = read_checkpoint(kv.env(), checkpoint.snapshot.base_path()).await;
         assert_eq!(read.unwrap().0, 1);
         checkpoint.snapshot.close().await.unwrap();

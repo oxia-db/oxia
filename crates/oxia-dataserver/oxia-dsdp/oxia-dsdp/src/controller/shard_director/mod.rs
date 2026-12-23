@@ -15,11 +15,13 @@
 //! The controllers of the shards of a data server, from
 //! `shards_director.go`.
 //!
-//! The data server keeps the table of the shards and their cores, which is
-//! the map of Go's director. What is left of the director is each shard's own slot: the
-//! controller that serves it, a leader or a follower, which the coordinator's
-//! and the leaders' calls create and switch, as Go's `GetOrCreateLeader` and
-//! `GetOrCreateFollower` do, one at a time, as Go's director's lock has them.
+//! The director can keep the shards of a core, as Go's keeps those of the
+//! server. For now the data server keeps them in its own table instead, with
+//! their cores, and only has the director make them. Each shard has its own
+//! [`ShardController`]: the controller that serves it, a leader or a
+//! follower, which the coordinator's and the leaders' calls create and switch,
+//! as Go's `GetOrCreateLeader` and `GetOrCreateFollower` do, one at a time, as
+//! Go's director's lock has them.
 
 mod director_error;
 mod shard_controller;
