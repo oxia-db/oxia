@@ -2071,6 +2071,7 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "protox",
  "thiserror",
  "tokio",
 ]
