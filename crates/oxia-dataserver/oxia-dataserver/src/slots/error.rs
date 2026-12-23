@@ -35,6 +35,9 @@ pub enum StartError {
     /// A port can't be bound.
     #[error(transparent)]
     Bind(#[from] BindError),
+    /// The port of the metrics can't be bound.
+    #[error(transparent)]
+    Metrics(#[from] oxia_metrics::StartError),
     /// A standalone server failed to lead one of its shards, as Go's
     /// `NewStandalone` fails when a shard refuses its term or its leadership.
     #[error(transparent)]

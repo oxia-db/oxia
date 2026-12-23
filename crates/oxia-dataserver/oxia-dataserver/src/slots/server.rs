@@ -22,6 +22,7 @@ use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
 use oxia_dscp::slots::{CtlSlot, Data, StandaloneShards};
 use oxia_logging::reconfigure_logger;
+use oxia_metrics::PrometheusMetrics;
 use oxia_rt::{JoinHandle, Runtime};
 use roble::{FileFs, Fs};
 use tokio::sync::mpsc::UnboundedReceiver;
@@ -31,8 +32,8 @@ use super::error::{SlotError, StartError};
 use crate::option::Options;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 
-/// A data server, which serves until it is closed: its data slots and its ctl
-/// slot.
+/// A data server, which serves until it is closed: its data slots, its ctl
+/// slot, and the server of the metrics.
 ///
 /// Dropped, it closes, which nothing waits for.
 #[derive(Debug)]
@@ -47,20 +48,22 @@ pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = Replic
     pub(super) stopped: Option<SlotError>,
     pub(super) public_port: u16,
     pub(super) internal_port: u16,
+    pub(super) metrics: Option<PrometheusMetrics>,
     /// Applies the changes of the options.
     pub(super) options: Option<JoinHandle<()>>,
 }
 
 impl Server {
     /// Starts a data server with `options`, as Go's `New`, and returns once
-    /// every slot serves. It must be called on a runtime of compio's. It doesn't
-    /// serve the metrics yet, whatever the options say.
+    /// every slot serves, and the metrics if they are enabled. It must be called
+    /// on a runtime of compio's.
     ///
     /// # Errors
     ///
     /// If the options are refused; if the `MANIFEST` can't be opened, if the
     /// TLS or the authentication of a port can't be configured, if a port
-    /// can't be bound, or if a slot fails as it starts. What the server
+    /// can't be bound, that of the metrics too, or if a slot fails as it
+    /// starts. What the server
     /// started has then ended, and its ports are free.
     pub async fn start(options: Options) -> Result<Server, StartError> {
         Server::start_on(options, FileFs).await
@@ -142,6 +145,12 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         self.internal_port
     }
 
+    /// The port that the metrics are served on, if they are.
+    #[must_use]
+    pub fn metrics_port(&self) -> Option<u16> {
+        self.metrics.as_ref().map(PrometheusMetrics::port)
+    }
+
     /// Applies the changes of the options that `options` holds, as Go's
     /// `NewWithOptionsWatch`, that the server can while it runs: the level of
     /// the logs. The others apply once it starts again. It must be called on a
@@ -216,7 +225,8 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// Closes the server, as Go's `Close`, and waits until every slot has
     /// stopped. Each data slot closes its assignments and its shards, then the
     /// public port and the internal one wait for the calls left. The ctl slot
-    /// refuses every change meanwhile.
+    /// refuses every change meanwhile. The metrics stop last, as they tell of the
+    /// close too.
     ///
     /// # Errors
     ///
@@ -226,6 +236,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         drop(self.options.take());
         self.shut_down(None);
         let ended = self.wait_ended().await.map_err(SlotError::from);
+        drop(self.metrics.take());
         let panicked = self.panics.try_recv().ok();
         self.stopped.take().or(panicked).map_or(ended, Err)
     }
@@ -234,6 +245,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     pub(super) async fn stop(&mut self) {
         self.shut_down(Some(Duration::ZERO));
         let _ = self.wait_ended().await;
+        drop(self.metrics.take());
     }
 
     /// Has the slots left stop, their calls after `grace` at most.

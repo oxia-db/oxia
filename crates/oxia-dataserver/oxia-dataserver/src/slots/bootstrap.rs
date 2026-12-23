@@ -27,6 +27,7 @@ use grpc_compio::server::{Router, Slot, SlotBridge, SlotContext, SlotHandle, Slo
 use grpc_compio::transport;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider};
+use oxia_config::MetricOptions;
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::messages::LeadError;
 use oxia_dsapi::server::{build_server, resolve};
@@ -34,6 +35,7 @@ use oxia_dscp::health::HealthService;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
+use oxia_metrics::PrometheusMetrics;
 use oxia_metrics::grpc::register;
 use oxia_proto::services::health::health_server::{self, HealthServer};
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
@@ -76,6 +78,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         };
         let public = Port::new("public gRPC", &options.server.public).await?;
         let validate_authority = options.feature_flags.is_authority_validation_enabled();
+        let metric_options = options.observability.metric.clone();
         let data_slots = options.server.cores().get();
 
         let (panicked, mut panics) = unbounded_channel();
@@ -114,11 +117,16 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             ctl: Some(ctl),
             panics,
             stopped: None,
+            metrics: None,
             options: None,
         };
-        if let Err(error) = started {
-            server.stop().await;
-            return Err(error);
+        let metrics = started.and_then(|()| start_metrics(&metric_options));
+        match metrics {
+            Ok(metrics) => server.metrics = metrics,
+            Err(error) => {
+                server.stop().await;
+                return Err(error);
+            }
         }
         Ok(server)
     }
@@ -187,6 +195,16 @@ async fn wait_ready<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Poll::Pending
     })
     .await
+}
+
+/// The server of the metrics of `options`, unless they are disabled.
+fn start_metrics(options: &MetricOptions) -> Result<Option<PrometheusMetrics>, StartError> {
+    if !options.is_enabled() {
+        return Ok(None);
+    }
+    let tls = options.tls.try_into_server_tls_conf()?;
+    let started = PrometheusMetrics::start(&options.bind_address, tls)?;
+    Ok(Some(started))
 }
 
 /// A port of the server.
