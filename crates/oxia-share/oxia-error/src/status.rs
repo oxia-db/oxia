@@ -18,6 +18,18 @@ use buffa::Message;
 use buffa_types::google::protobuf::Any;
 use bytes::Bytes;
 
+impl From<grpc_compio::Status> for Status {
+    fn from(status: grpc_compio::Status) -> Self {
+        Status::from_compio(status)
+    }
+}
+
+impl From<Status> for grpc_compio::Status {
+    fn from(status: Status) -> Self {
+        status.into_compio()
+    }
+}
+
 #[cfg(test)]
 #[path = "test/status.rs"]
 mod tests;

@@ -14,24 +14,43 @@
 
 //! Generates the messages of `common/proto`, and of the files under
 //! `googleapis` and `grpc-proto`, with buffa, compiled by protox, so that
-//! building needs no `protoc`.
+//! building needs no `protoc`; and the traits of the services that the data
+//! server serves, with grpc-compio's generator.
 
+use std::collections::BTreeSet;
+use std::fmt::Write;
 use std::path::{Path, PathBuf};
 use std::{env, fs};
 
+use grpc_compio_build::CodeGenBuilder;
+use proc_macro2::TokenStream;
 use protox::prost::Message;
-use protox::prost_reflect::prost_types::DescriptorProto;
 use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
+use protox::prost_reflect::prost_types::{
+    DescriptorProto, FileDescriptorProto, ServiceDescriptorProto,
+};
+use quote::quote;
 
-/// The files of `common/proto` that declare messages. `compat/client_grpc_sn.proto`
-/// declares only a service, on the messages of `client.proto`, which the router
-/// serves by its name.
+/// The files of `common/proto` that declare messages.
 const FILES: [&str; 5] = [
     "admin.proto",
     "client.proto",
     "metadata.proto",
     "replication.proto",
     "storage.proto",
+];
+
+/// The file of `OxiaClient` under its former name, on the messages of
+/// `client.proto`.
+const COMPAT: &str = "compat/client_grpc_sn.proto";
+
+/// The services that the data server serves, with the module of each.
+const SERVICES: [(&str, &str); 5] = [
+    ("io.oxia.proto.v1.OxiaClient", "v1"),
+    ("io.streamnative.oxia.proto.OxiaClient", "compat"),
+    ("replication.OxiaCoordination", "replication"),
+    ("replication.OxiaLogReplication", "replication"),
+    ("grpc.health.v1.Health", "health"),
 ];
 
 /// The files of googleapis that the data server uses: the details of a gRPC
@@ -65,7 +84,11 @@ fn main() {
     }
     // protox has the files of google/protobuf that they import, which buffa
     // takes from buffa-types
-    let files = FILES.iter().chain(&GOOGLEAPIS).chain(&GRPC_PROTO);
+    let files = FILES
+        .iter()
+        .chain([&COMPAT])
+        .chain(&GOOGLEAPIS)
+        .chain(&GRPC_PROTO);
     let mut descriptors =
         protox::compile(files, dirs).expect("protox compiles the files of the messages");
     for file in &mut descriptors.file {
@@ -73,8 +96,12 @@ fn main() {
             file.message_type.iter_mut().for_each(strings_as_bytes);
         }
     }
-    let path =
-        PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR")).join("common_proto.binpb");
+    let out_dir = PathBuf::from(env::var("OUT_DIR").expect("cargo sets OUT_DIR"));
+    write_if_changed(
+        &out_dir.join("services.rs"),
+        generate_services(&descriptors.file).as_bytes(),
+    );
+    let path = out_dir.join("common_proto.binpb");
     write_if_changed(&path, &descriptors.encode_to_vec());
     buffa_build::Config::new()
         .descriptor_set(&path)
@@ -96,6 +123,129 @@ fn main() {
         .include_file("protos.rs")
         .compile()
         .expect("buffa generates the messages");
+}
+
+/// The server side of [`SERVICES`]: a trait for each, whose messages are the
+/// bytes that came, or that go, on the wire. The handlers decode them as views,
+/// which borrow from them, and encode some of the responses as they read them.
+fn generate_services(files: &[FileDescriptorProto]) -> String {
+    let mut code = String::new();
+    let modules: BTreeSet<_> = SERVICES.iter().map(|(_, module)| module).collect();
+    for module in modules {
+        write!(code, "pub mod {module} {{").expect("a String takes it");
+        for (name, _) in SERVICES.iter().filter(|(_, of)| of == module) {
+            let service = files.iter().find_map(|file| {
+                let mut services = file.service.iter();
+                let service = services
+                    .find(|service| format!("{}.{}", file.package(), service.name()) == *name)?;
+                Some(ServiceOf::new(file.package(), service))
+            });
+            let service = service.unwrap_or_else(|| panic!("no service {name}"));
+            let generated = CodeGenBuilder::new().generate_server(&service, "super");
+            write!(code, "{generated}").expect("a String takes it");
+        }
+        code.push('}');
+    }
+    code
+}
+
+/// A service, for grpc-compio's generator.
+struct ServiceOf {
+    package: String,
+    name: String,
+    methods: Vec<MethodOf>,
+}
+
+impl ServiceOf {
+    fn new(package: &str, service: &ServiceDescriptorProto) -> Self {
+        let methods = service.method.iter().map(|method| MethodOf {
+            name: snake_case(method.name()),
+            identifier: method.name().to_owned(),
+            client_streaming: method.client_streaming(),
+            server_streaming: method.server_streaming(),
+        });
+        ServiceOf {
+            package: package.to_owned(),
+            name: service.name().to_owned(),
+            methods: methods.collect(),
+        }
+    }
+}
+
+impl grpc_compio_build::Service for ServiceOf {
+    type Comment = String;
+    type Method = MethodOf;
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn package(&self) -> &str {
+        &self.package
+    }
+
+    fn identifier(&self) -> &str {
+        &self.name
+    }
+
+    fn methods(&self) -> &[MethodOf] {
+        &self.methods
+    }
+
+    fn comment(&self) -> &[String] {
+        &[]
+    }
+}
+
+/// A method of a [`ServiceOf`].
+struct MethodOf {
+    name: String,
+    identifier: String,
+    client_streaming: bool,
+    server_streaming: bool,
+}
+
+impl grpc_compio_build::Method for MethodOf {
+    type Comment = String;
+
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn identifier(&self) -> &str {
+        &self.identifier
+    }
+
+    fn codec_path(&self) -> &'static str {
+        "crate::services::BytesCodec"
+    }
+
+    fn client_streaming(&self) -> bool {
+        self.client_streaming
+    }
+
+    fn server_streaming(&self) -> bool {
+        self.server_streaming
+    }
+
+    fn comment(&self) -> &[String] {
+        &[]
+    }
+
+    fn request_response_name(&self, _: &str, _: bool) -> (TokenStream, TokenStream) {
+        (quote!(::bytes::Bytes), quote!(::bytes::Bytes))
+    }
+}
+
+fn snake_case(name: &str) -> String {
+    let mut snake = String::new();
+    for c in name.chars() {
+        if c.is_ascii_uppercase() && !snake.is_empty() {
+            snake.push('_');
+        }
+        snake.push(c.to_ascii_lowercase());
+    }
+    snake
 }
 
 fn strings_as_bytes(message: &mut DescriptorProto) {
