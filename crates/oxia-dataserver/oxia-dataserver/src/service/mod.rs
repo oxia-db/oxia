@@ -18,15 +18,21 @@
 //!
 //! grpc-compio takes a call to the slot of its shard first ([`Placed`], with
 //! [`route_call`]), where the layer of the port ([`AuthorityCheck`] or
-//! [`InstanceCheck`]) checks it before its service gets it. The data server
-//! doesn't run on slots yet, so nothing uses them: the module is public only
-//! until it does.
+//! [`InstanceCheck`]) checks it before its service gets it. The services of the
+//! internal port ([`CoordinationService`] and [`ReplicationService`]) pass it to
+//! its handler. The data server doesn't run on slots yet, so nothing uses them:
+//! the module is public only until it does.
 
+mod change;
 mod checks;
+mod coordination;
 mod placement;
+mod replication;
 
 pub use self::checks::{AuthorityCheck, CalledAuthority, InstanceCheck};
+pub use self::coordination::CoordinationService;
 pub use self::placement::{Placed, route_call};
+pub use self::replication::ReplicationService;
 
 #[cfg(test)]
 #[path = "../test/service/mod.rs"]
