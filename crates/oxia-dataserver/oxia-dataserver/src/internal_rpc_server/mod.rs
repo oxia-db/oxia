@@ -14,7 +14,7 @@
 
 //! The calls of the internal port that are for a shard, from
 //! `internal_rpc_server.go`: those of the coordinator, which the control plane
-//! serves ([`oxia_dscp::coordination_rpc_server`]), and those of the leaders of
+//! serves ([`oxia_dscp::handler`]), and those of the leaders of
 //! other servers, which the data plane serves
 //! ([`oxia_dsdp::handler::replication`]). The router has answered the others.
 

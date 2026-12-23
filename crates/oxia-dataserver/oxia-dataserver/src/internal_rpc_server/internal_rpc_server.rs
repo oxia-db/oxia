@@ -14,7 +14,7 @@
 
 //! The entry of the calls of the internal port to a shard.
 
-use oxia_dscp::coordination_rpc_server::{
+use oxia_dscp::handler::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
 use oxia_dsdp::controller::shards_director::ShardDirector;

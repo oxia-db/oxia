@@ -92,7 +92,7 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     logs.text()
         .lines()
         .filter(|line| {
-            line.contains(" oxia_dscp::coordination_rpc_server::")
+            line.contains(" oxia_dscp::handler::")
                 || line.contains(" oxia_dsdp::handler::replication::")
         })
         .map(str::to_owned)

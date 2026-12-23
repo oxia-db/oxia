@@ -17,10 +17,10 @@
 //! its status. The data server passes each call to its handler, on the core
 //! that runs the shard.
 
-mod coordination_rpc_server;
+mod handler;
 mod messages;
 
-pub use self::coordination_rpc_server::{
+pub use self::handler::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
 pub use self::messages::key_sorting;
