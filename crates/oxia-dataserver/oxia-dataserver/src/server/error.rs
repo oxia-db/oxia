@@ -46,10 +46,6 @@ pub enum StartError {
     /// A thread stopped as it started.
     #[error(transparent)]
     Thread(#[from] ThreadError),
-    /// The snapshots that a previous run left in the database directory
-    /// couldn't be removed.
-    #[error("failed to delete database snapshots: {0}")]
-    Snapshots(roble::Error),
     /// The options ask for what the [`Host`](super::Host) of
     /// [`Server::start_on`](super::Server::start_on) doesn't serve.
     #[error("a host doesn't serve {0}")]

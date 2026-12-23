@@ -108,6 +108,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
             controller: RefCell::new(Controller::None),
             lock: Mutex::new(()),
             closed: Cell::new(false),
+            cleaned: Cell::new(false),
         }
     }
 }

@@ -25,7 +25,6 @@ mod write_batch;
 
 pub use self::factory::{
     DEFAULT_NOTIFICATIONS_RETENTION, Factory, FactoryOptions, MAX_SNAPSHOT_CHUNK_SIZE, StoreEnv,
-    cleanup_snapshots,
 };
 pub use self::get_buf::GetBuf;
 pub use self::iterators::{KeyIter, PrefixIter};

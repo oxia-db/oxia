@@ -44,6 +44,9 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
     pub(super) lock: Mutex<()>,
     /// Whether the server shut down: the shard refuses every call.
     pub(super) closed: Cell<bool>,
+    /// Whether the shard has removed the snapshots of a previous run, which it
+    /// does before it opens anything.
+    pub(super) cleaned: Cell<bool>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardDirector<F, R> {
@@ -191,7 +194,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// # Errors
     ///
-    /// [`DirectorError::Closed`] once the server shut down, and those of
+    /// [`DirectorError::Closed`] once the server shut down,
+    /// [`DirectorError::Snapshots`] if those of a previous run can't be
+    /// removed, which the next call tries again, and those of
     /// [`FollowerController::close`] and of [`LeaderController::open`].
     pub async fn get_or_create_leader(
         &self,
@@ -211,6 +216,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             follower.close().await?;
             self.set_controller(Controller::None);
         }
+        self.cleanup_snapshots().await?;
         let leader = LeaderController::open(
             &self.director.kv_factory,
             &self.director.wal_factory,
@@ -234,6 +240,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// - [`DirectorError::Closed`] once the server shut down.
     /// - [`DirectorError::InvalidTerm`]: the shard leads another term.
+    /// - [`DirectorError::Snapshots`]: those of a previous run can't be
+    ///   removed, which the next call tries again.
     /// - Those of [`LeaderController::close`] and of
     ///   [`FollowerController::new`].
     pub async fn get_or_create_follower(
@@ -303,6 +311,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         Ok(())
     }
 
+    /// Removes the snapshots that a previous run left of the shard, once, with
+    /// the lock of the controller.
+    async fn cleanup_snapshots(&self) -> Result<(), DirectorError> {
+        if !self.cleaned.get() {
+            let cleaned = self.director.kv_factory.cleanup_snapshots(self.shard).await;
+            cleaned.map_err(DirectorError::Snapshots)?;
+            self.cleaned.set(true);
+        }
+        Ok(())
+    }
+
     fn set_controller(&self, controller: Controller<F, R>) -> Controller<F, R> {
         let director = &*self.director;
         let mut leaders = director.leaders.borrow_mut();
@@ -333,6 +352,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         namespace: &str,
         config: Option<&TermConfig>,
     ) -> Result<Rc<FollowerController<F>>, DirectorError> {
+        self.cleanup_snapshots().await?;
         Ok(FollowerController::new(
             Rc::clone(&self.director.kv_factory),
             &self.director.wal_factory,

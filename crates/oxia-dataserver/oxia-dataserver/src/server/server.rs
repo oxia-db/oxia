@@ -80,7 +80,6 @@ impl Server {
     {
         start_cores(
             options,
-            false,
             move |runtime: &Runtime, _: &InstanceId, _: &Assignments| (new_shards(runtime), None),
         )
     }
@@ -126,7 +125,6 @@ impl Server {
         let cores = options.server.cores().get();
         start_cores(
             options,
-            true,
             move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
                 let instance_id = Rc::clone(instance_id);
                 let rpc = new_replication_rpc(
@@ -210,7 +208,6 @@ impl Server {
 /// its shards, and what closes what they share once its ports have closed.
 pub(super) fn start_cores<S, N>(
     mut options: Options,
-    cleanup_snapshots: bool,
     new_shards: impl Fn(&Runtime, &InstanceId, &Assignments) -> (N, Option<CloseShared>)
     + Clone
     + Send
@@ -236,7 +233,7 @@ where
             },
         ) as Factory<S>
     });
-    start_threads(options, cleanup_snapshots, None, factories.collect())
+    start_threads(options, None, factories.collect())
 }
 
 /// Starts the server with `options`, each core with its factory of
@@ -244,7 +241,6 @@ where
 /// the `standalone` shards.
 pub(super) fn start_threads<S: Shard>(
     options: Options,
-    cleanup_snapshots: bool,
     standalone: Option<StandaloneShards>,
     factories: Vec<Factory<S>>,
 ) -> Result<Server, StartError> {
@@ -253,15 +249,7 @@ pub(super) fn start_threads<S: Shard>(
     let (close, closing) = oneshot::channel();
     let control = spawn("oxia-control".to_owned(), move || {
         Runtime::block_on_compio(|runtime| {
-            run_control(
-                runtime,
-                options,
-                cleanup_snapshots,
-                standalone,
-                factories,
-                report,
-                closing,
-            )
+            run_control(runtime, options, standalone, factories, report, closing)
         })
     });
     let Ok(started) = reported.recv() else {

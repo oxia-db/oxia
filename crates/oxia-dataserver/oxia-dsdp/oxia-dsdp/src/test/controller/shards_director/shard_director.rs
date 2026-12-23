@@ -19,7 +19,7 @@ use crate::controller::term::{Leadership, Role, TermConfig};
 use oxia_db::kvstore;
 use oxia_error::ProtocolError;
 use oxia_wal as wal;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
@@ -31,12 +31,14 @@ use oxia_proto::replication::{Append, EntryId, TruncateRequest, TruncateRequestV
 use roble::sim::SimFs;
 use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
+use std::ffi::OsString;
 use std::future::pending;
 
 use super::*;
 use crate::controller::shards_director::{director_error::*, shards_director::*};
 use crate::controller::statemachine::tests::write_entry;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{Logs, put, puts};
@@ -447,6 +449,61 @@ fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
     });
 }
 
+/// A shard removes the snapshots that a previous run left of it, and of no
+/// other shard, before it first opens a leader or a follower, and leaves those
+/// that it makes later as it switches between them.
+#[test]
+fn test_shards_director_removes_its_old_snapshots_once() {
+    for leading in [true, false] {
+        on_disk("old-snapshots", async |director, _, dir| {
+            let own = old_snapshot(dir, 1);
+            let other = old_snapshot(dir, 2);
+            let sd = director.new_shard(1, Box::new(NoTable));
+            assert_eq!(files(&own), ["a"]);
+            open(&sd, leading).await.unwrap();
+            assert!(files(&own).is_empty());
+
+            let checkpoint = sd.checkpoint().await.unwrap();
+            let taken = files(checkpoint.snapshot.base_path());
+            assert!(!taken.is_empty());
+            for leading in [!leading, leading] {
+                open(&sd, leading).await.unwrap();
+                assert_eq!(files(checkpoint.snapshot.base_path()), taken);
+            }
+            assert_eq!(files(&other), ["a"]);
+            checkpoint.snapshot.close().await.unwrap();
+            sd.close_controller().await;
+        });
+    }
+}
+
+/// A shard that can't remove its old snapshots doesn't open, and tries again
+/// the next time.
+#[test]
+fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
+    for leading in [true, false] {
+        on_disk("snapshots-kept", async |director, fs, dir| {
+            let own = old_snapshot(dir, 1);
+            let sd = director.new_shard(1, Box::new(NoTable));
+            fs.fail_when(|op, _| op == Op::Remove);
+            let err = open(&sd, leading).await.unwrap_err();
+            fs.heal();
+            assert!(matches!(err, DirectorError::Snapshots(_)), "{err}");
+            let status = Status::from(err);
+            assert_eq!(status.code(), oxia_error::Code::Unknown);
+            let failed = "failed to delete the database snapshots: ";
+            assert!(status.message().starts_with(failed), "{status:?}");
+            let err = sd.commit_offset().unwrap_err();
+            assert!(matches!(err, DirectorError::NotMember), "{err}");
+            assert_eq!(files(&own), ["a"]);
+
+            open(&sd, leading).await.unwrap();
+            assert!(files(&own).is_empty());
+            sd.close_controller().await;
+        });
+    }
+}
+
 /// The key sorting of a new term opens the store of a new shard with it.
 #[test]
 fn test_shards_director_get_or_create_leader_with_key_sorting() {
@@ -524,6 +581,54 @@ fn test_director_error_status() {
 }
 
 const INVALID_NAMESPACE: &str = "../invalid";
+
+/// Runs `test` on the director of a core, whose stores and logs are on disk,
+/// in the directory that it gets: the simulated filesystem lists no
+/// directories, so it keeps the snapshots.
+fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path)) {
+    let dir = TempDir::new(name);
+    oxia_db::tests::logged(|| {
+        Runtime::block_on_compio(async |runtime| {
+            let fs = FaultFs::default();
+            let director = new_director(fs.clone(), runtime, &dir.0, Rc::default());
+            test(director, fs, &dir.0).await;
+        })
+        .expect("compio starts");
+    });
+}
+
+type DiskDirector = ShardsDirector<FaultFs, ReplicationRpcProvider>;
+
+/// Leaves a snapshot of `shard` in `dir`, as a previous run does: its
+/// directory, with the file `a`.
+fn old_snapshot(dir: &Path, shard: i64) -> PathBuf {
+    let snapshot = dir.join(format!("data/snapshots/shard-{shard}/snapshot-1"));
+    std::fs::create_dir_all(&snapshot).unwrap();
+    std::fs::write(snapshot.join("a"), b"a").unwrap();
+    snapshot
+}
+
+/// The names of the files in `dir`, sorted.
+fn files(dir: &Path) -> Vec<OsString> {
+    let entries = std::fs::read_dir(dir).unwrap();
+    let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
+    names.sort();
+    names
+}
+
+/// Opens the leader of the shard, or its follower.
+async fn open(
+    sd: &ShardDirector<FaultFs, ReplicationRpcProvider>,
+    leading: bool,
+) -> Result<(), DirectorError> {
+    if leading {
+        sd.get_or_create_leader(NAMESPACE, None).await.map(drop)
+    } else {
+        sd.get_or_create_follower(NAMESPACE, -1, None)
+            .await
+            .map(drop)
+    }
+}
 
 /// The director of `shard`, whose leader leads `term` alone, with the store
 /// of `key_sorting`.
@@ -631,32 +736,42 @@ impl Env {
     /// The director of a core, on a new simulated filesystem.
     fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();
-        let kv = Rc::new(kvstore::Factory::new(
-            StoreEnv::new(fs.clone(), runtime.clone()),
-            FactoryOptions {
-                data_dir: "data".into(),
-                cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
-            },
-        ));
-        let wal = wal::Factory::new(
-            fs.clone(),
-            runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: "wal".into(),
-                ..wal::FactoryOptions::default()
-            },
-        );
         let assignments = Rc::new(Leaders::default());
-        let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-        let director = ShardsDirector::new(runtime, kv, wal, rpc, assignments.clone());
+        let director = new_director(fs.clone(), runtime, Path::new(""), assignments.clone());
         Env {
             fs,
             director,
             assignments,
         }
     }
+}
+
+/// The director of a core, whose stores and logs are in `dir` of `fs`.
+fn new_director<F: Fs + Clone + 'static>(
+    fs: F,
+    runtime: Runtime,
+    dir: &Path,
+    assignments: Rc<Leaders>,
+) -> Rc<ShardsDirector<F, ReplicationRpcProvider>> {
+    let kv = Rc::new(kvstore::Factory::new(
+        StoreEnv::new(fs.clone(), runtime.clone()),
+        FactoryOptions {
+            data_dir: dir.join("data"),
+            cache_size_mb: 1,
+            use_wal: false,
+            sync_data: false,
+        },
+    ));
+    let wal = wal::Factory::new(
+        fs,
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: dir.join("wal"),
+            ..wal::FactoryOptions::default()
+        },
+    );
+    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+    ShardsDirector::new(runtime, kv, wal, rpc, assignments)
 }
 
 /// The leaders that the clients are told of, which a test sets.
