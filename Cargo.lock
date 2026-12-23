@@ -2290,6 +2290,7 @@ dependencies = [
  "rustix",
  "socket2",
  "thiserror",
+ "tokio",
  "tracing",
  "tracing-subscriber",
 ]

@@ -37,6 +37,7 @@ thiserror.workspace = true
 test-util = []
 
 [dev-dependencies]
+oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 protox.workspace = true
 

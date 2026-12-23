@@ -19,12 +19,12 @@ use std::task::Context;
 
 use buffa::Message;
 use oxia_metrics::gather;
-use oxia_proto::io::oxia::proto::v1::KeySorting;
 use oxia_rpc::authority::Problem;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
+use oxia_proto::io::oxia::proto::v1::{Int32HashRange, ShardAssignment, ShardKeyRouter};
 use oxia_db::tests::{WakeCounter, poll_now};
 
 /// The log of a new version shows the leaders of the shards, and the
@@ -61,7 +61,7 @@ fn test_uninitialized_assignment_dispatcher() {
 
 #[test]
 fn test_shard_assignment_dispatcher_standalone_register_without_authority() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(vec![shard_assignment(0, "", 0, u32::MAX)]);
 
     // The standalone dispatcher sends the client's own authority as the leader,
     // so it rejects a client stream that carries no authority
@@ -242,7 +242,7 @@ fn test_shard_assignment_dispatcher_has_authority() {
 /// A standalone server takes any authority: its assignments allow none.
 #[test]
 fn test_shard_assignment_dispatcher_has_authority_standalone() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(vec![shard_assignment(0, "", 0, u32::MAX)]);
     assert!(dispatcher.has_authority("other:6648"));
 }
 
@@ -311,7 +311,7 @@ fn test_shard_assignment_dispatcher_busy_client_gets_latest_assignments() {
 
 #[test]
 fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(vec![shard_assignment(0, "", 0, u32::MAX)]);
 
     let err = dispatcher
         .register_for_updates(b"", Some("http://server1:6648"))
@@ -334,7 +334,7 @@ fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
 /// authority, as in Go.
 #[test]
 fn test_shard_assignment_dispatcher_register_for_updates_checks_the_namespace_first() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(vec![shard_assignment(0, "", 0, u32::MAX)]);
     let err = dispatcher.register_for_updates(b"other", None).unwrap_err();
     assert_eq!(err, AssignmentError::NamespaceNotFound);
 }
@@ -556,7 +556,10 @@ fn test_client_updates_next_keeps_the_unknown_fields_of_the_namespace() {
 /// leader for: each client gets as the leader the authority it connected to.
 #[test]
 fn test_shard_assignment_dispatcher_standalone() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(2, KeySortingType::NATURAL);
+    let dispatcher = standalone(vec![
+        shard_assignment(0, "", 0, 2147483647),
+        shard_assignment(1, "", 2147483648, u32::MAX),
+    ]);
     assert!(dispatcher.initialized());
     assert_eq!(dispatcher.leader(0), None);
     assert_eq!(dispatcher.leader(1), None);
@@ -564,11 +567,10 @@ fn test_shard_assignment_dispatcher_standalone() {
     let mut updates = dispatcher
         .register_for_updates(b"", Some("localhost:6648"))
         .unwrap();
-    let mut default = namespace(vec![
+    let default = namespace(vec![
         shard_assignment(0, "localhost:6648", 0, 2147483647),
         shard_assignment(1, "localhost:6648", 2147483648, u32::MAX),
     ]);
-    default.key_sorting = KeySorting::KEY_SORTING_NATURAL.into();
     let expected = assignments(vec![(DEFAULT_NAMESPACE, default)]);
     assert_eq!(poll_now(updates.next()), Poll::Ready(Some(expected)));
 
@@ -585,6 +587,14 @@ fn test_shard_assignment_dispatcher_standalone() {
         .map(|assignment| assignment.leader.as_slice())
         .collect();
     assert_eq!(leaders, [b"127.0.0.1:6648", b"127.0.0.1:6648"]);
+}
+
+/// The copy of a standalone server, whose namespace `default` has the `shards`.
+fn standalone(shards: Vec<ShardAssignment>) -> ShardAssignmentsDispatcher {
+    let message = assignments(vec![(DEFAULT_NAMESPACE, namespace(shards))]);
+    let dispatcher = ShardAssignmentsDispatcher::new();
+    dispatcher.update(Rc::new(Assignments::standalone(message)));
+    dispatcher
 }
 
 /// The assignments of one namespace, `default`, with one shard that `leader`

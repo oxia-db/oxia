@@ -24,7 +24,7 @@ use std::future::pending;
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shard_director::ShardController;
-use crate::controller::shard_director::tests::{Leaders, NoTable};
+use crate::controller::shard_director::tests::Leaders;
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
@@ -190,7 +190,7 @@ struct Shards {
 
 impl Shards {
     fn add(&self, shard: i64) -> Rc<ShardController<SimFs, ReplicationRpcProvider>> {
-        let added = Rc::new(self.director.new_shard(shard, Box::new(NoTable)));
+        let added = self.director.get_or_create(shard).unwrap();
         self.running.borrow_mut().insert(shard, Rc::clone(&added));
         added
     }

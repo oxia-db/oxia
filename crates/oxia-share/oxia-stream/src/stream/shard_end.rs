@@ -342,5 +342,5 @@ fn wake(slot: &Cell<Option<Waker>>) {
 }
 
 #[cfg(test)]
-#[path = "../test/stream/shard_end.rs"]
+#[path = "../test/stream/shard_end/mod.rs"]
 mod tests;

@@ -12,38 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
-use oxia_error::{Code, LeaderHint, ProtocolError, Status};
+use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::grpc::MAX_SEND_MESSAGE_LEN;
 use oxia_rt::Runtime;
-use oxia_stream::stream::{Cancelled, ShardEnd, ToShard};
 
-use super::fixtures::{Push, assignments};
-use crate::slots::tests::fixtures::{
-    FakeShard, Log, READ, TestServer, WRITE, WRITE_STREAM, answer, drop_calls, echoing, expected,
-    on_one_slot_and_two, start, start_open,
-};
+use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
+use oxia_rpc::test_client::{Client, answer, client_of, expected, start, start_open};
+
+use crate::method::{Port, find};
+use crate::stream::{Cancelled, Open, ShardEnd, ToShard, serve};
 
 /// A call to a shard reaches it with its head, and the shard's answer comes
 /// back.
 #[test]
-fn test_public_service_call_passes_a_call_to_its_shard() {
-    on_one_slot_and_two(|runtime, slots| async move {
+fn test_serve_passes_a_call_to_its_shard() {
+    run(|runtime| async move {
         let log = Log::default();
-        let server = TestServer::start(
-            &runtime,
-            slots,
-            Some("cluster-a"),
-            echoing(&log, Status::new(Code::Ok, "")),
+        let client = serving(&runtime, echoing(&log)
         )
         .await;
-        server.open(3).await;
-        let client = server.public();
         let fields = [("x-test", "v"), ("grpc-timeout", "5S")];
         let (response, _send) = start(&client, WRITE, &fields, &[b"\x08\x03"]).await;
         let answer = answer(response).await;
@@ -51,7 +45,7 @@ fn test_public_service_call_passes_a_call_to_its_shard() {
         assert_eq!(
             log.take(),
             [
-                r#"open Write of 3: shard 3, term None, deadline true, x-test Some("v")"#,
+                r#"open Write, deadline true, x-test Some("v")"#,
                 r#"message b"\x08\x03""#,
                 "half-close",
             ]
@@ -62,18 +56,16 @@ fn test_public_service_call_passes_a_call_to_its_shard() {
 /// The status that a shard ends a call with reaches the client, with its
 /// details, after the response messages.
 #[test]
-fn test_public_service_call_relays_the_responses_and_the_status() {
-    on_one_slot_and_two(|runtime, slots| async move {
+fn test_serve_relays_the_responses_and_the_status() {
+    run(|runtime| async move {
         let status = Status::from(ProtocolError::SessionNotFound);
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), {
+        let client = serving(&runtime, {
             let status = status.clone();
-            move |runtime: &Runtime, _, end| {
+            move |runtime: &Runtime, end| {
                 runtime.spawn(answer_three(end, status.clone())).detach();
             }
         })
         .await;
-        server.open(0).await;
-        let client = server.public();
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         let messages: [&[u8]; 3] = [b"1", b"2", b"3"];
         assert_eq!(answer(response).await, expected(&messages, &status));
@@ -83,19 +75,17 @@ fn test_public_service_call_relays_the_responses_and_the_status() {
 /// A stream of requests reaches its shard as the shard grants credit, and the
 /// others wait in the transport.
 #[test]
-fn test_public_service_call_passes_requests_as_the_shard_grants_credit() {
-    on_one_slot_and_two(|runtime, slots| async move {
+fn test_serve_passes_requests_as_the_shard_grants_credit() {
+    run(|runtime| async move {
         let log = Log::default();
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), {
+        let client = serving(&runtime, {
             let log = log.clone();
-            move |runtime: &Runtime, _, end| {
+            move |runtime: &Runtime, end| {
                 let slow = slow(runtime.clone(), log.clone(), end);
                 runtime.spawn(slow).detach();
             }
         })
         .await;
-        server.open(4).await;
-        let client = server.public();
         let fields = [("shard-id", "4"), ("namespace", "default")];
         let messages: [&[u8]; 4] = [b"a", b"b", b"c", b"d"];
         let (response, _send) = start(&client, WRITE_STREAM, &fields, &messages).await;
@@ -122,18 +112,16 @@ fn test_public_service_call_passes_requests_as_the_shard_grants_credit() {
 /// for the credit, at least: grpc-go's `Send` takes 8 of the 12, grpc-compio's
 /// server buffers 2 more. The client gets them all once it reads.
 #[test]
-fn test_public_service_call_holds_the_shard_back_for_a_slow_client() {
-    on_one_slot_and_two(|runtime, slots| async move {
+fn test_serve_holds_the_shard_back_for_a_slow_client() {
+    run(|runtime| async move {
         let sent = Arc::new(AtomicU8::new(0));
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), {
+        let client = serving(&runtime, {
             let sent = Arc::clone(&sent);
-            move |runtime: &Runtime, _, end| {
+            move |runtime: &Runtime, end| {
                 runtime.spawn(send_twelve(Arc::clone(&sent), end)).detach();
             }
         })
         .await;
-        server.open(0).await;
-        let client = server.public();
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         runtime.sleep(Duration::from_secs(1)).await;
         assert!(
@@ -150,12 +138,10 @@ fn test_public_service_call_holds_the_shard_back_for_a_slow_client() {
 
 /// A client that resets its call cancels the stream of the shard.
 #[test]
-fn test_public_service_call_cancels_the_stream_when_the_client_resets() {
-    on_one_slot_and_two(|runtime, slots| async move {
+fn test_serve_cancels_the_stream_when_the_client_resets() {
+    run(|runtime| async move {
         let log = Log::default();
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), hanging(&log)).await;
-        server.open(0).await;
-        let client = server.public();
+        let client = serving(&runtime, hanging(&log)).await;
         let (_response, mut send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         runtime.sleep(Duration::from_secs(1)).await;
         send.cancel();
@@ -175,12 +161,10 @@ fn test_public_service_call_cancels_the_stream_when_the_client_resets() {
 /// A call whose deadline passes cancels the stream of the shard, which knows
 /// the deadline from the head of the call.
 #[test]
-fn test_public_service_call_cancels_the_stream_when_the_deadline_passes() {
-    on_one_slot_and_two(|runtime, slots| async move {
+fn test_serve_cancels_the_stream_when_the_deadline_passes() {
+    run(|runtime| async move {
         let log = Log::default();
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), hanging(&log)).await;
-        server.open(0).await;
-        let client = server.public();
+        let client = serving(&runtime, hanging(&log)).await;
         let fields = [("grpc-timeout", "1S")];
         let (response, _send) = start(&client, READ, &fields, &[b"\x08\x00"]).await;
         let (_, (code, _, _)) = answer(response).await;
@@ -210,12 +194,10 @@ fn test_public_service_call_cancels_the_stream_when_the_deadline_passes() {
 /// ends, ends the call with the transport's status, and cancels the stream of
 /// the shard.
 #[test]
-fn test_public_service_call_ends_a_call_whose_request_fails_to_read() {
-    on_one_slot_and_two(|runtime, slots| async move {
+fn test_serve_ends_a_call_whose_request_fails_to_read() {
+    run(|runtime| async move {
         let log = Log::default();
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), hanging(&log)).await;
-        server.open(4).await;
-        let client = server.public();
+        let client = serving(&runtime, hanging(&log)).await;
         let fields = [("shard-id", "4"), ("namespace", "default")];
         let (_response, mut send) = start_open(&client, WRITE_STREAM, &fields).await;
         runtime.sleep(Duration::from_secs(1)).await;
@@ -228,18 +210,16 @@ fn test_public_service_call_ends_a_call_whose_request_fails_to_read() {
 /// A response message that fails to send ends the call with the transport's
 /// status, and cancels the stream of the shard.
 #[test]
-fn test_public_service_call_ends_a_call_whose_response_fails_to_send() {
-    on_one_slot_and_two(|runtime, slots| async move {
+fn test_serve_ends_a_call_whose_response_fails_to_send() {
+    run(|runtime| async move {
         let log = Log::default();
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), {
+        let client = serving(&runtime, {
             let log = log.clone();
-            move |runtime: &Runtime, _, end| {
+            move |runtime: &Runtime, end| {
                 runtime.spawn(send_huge(log.clone(), end)).detach();
             }
         })
         .await;
-        server.open(0).await;
-        let client = server.public();
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         let message = "cannot send a message of 2147483643 bytes: at most 2147483642 fit";
         let status = Status::new(Code::ResourceExhausted, message);
@@ -251,69 +231,111 @@ fn test_public_service_call_ends_a_call_whose_response_fails_to_send() {
 
 /// A shard that drops a call without a status ends it with `Internal`.
 #[test]
-fn test_public_service_call_ends_a_call_that_its_shard_drops() {
-    on_one_slot_and_two(|runtime, slots| async move {
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), drop_calls).await;
-        server.open(0).await;
-        let client = server.public();
+fn test_serve_ends_a_call_that_its_shard_drops() {
+    run(|runtime| async move {
+        let client = serving(&runtime, |_, end| drop(end)).await;
         let (response, _send) = start(&client, READ, &[], &[b"\x08\x00"]).await;
         let status = Status::new(Code::Internal, "the shard ended the call without a status");
         assert_eq!(answer(response).await, expected(&[], &status));
     });
 }
 
-/// A call for a shard that no slot runs gets `ErrNodeIsNotLeader`, with the
-/// leader that the assignments name, from every method of the
-/// public port, under both names of the service, as Go's `resolveLeader`
-/// answers.
-#[test]
-fn test_public_service_call_refuses_a_shard_not_run_here() {
-    on_one_slot_and_two(|runtime, slots| async move {
-        let server = TestServer::start(&runtime, slots, Some("cluster-a"), drop_calls).await;
-        let leading = assignments(&[("default", &[(5, "leader:6648")])]);
-        Push::start(&runtime, &server).await.send(&leading).await;
-        let client = server.public();
-        let hint = LeaderHint {
-            shard: 5,
-            leader: "leader:6648",
-        };
-        let status = ProtocolError::NodeIsNotLeader.status("oxia: node is not leader", Some(hint));
-        for service in [
-            "io.oxia.proto.v1.OxiaClient",
-            "io.streamnative.oxia.proto.OxiaClient",
-        ] {
-            for name in PUBLIC_ROUTED {
-                let path = format!("/{service}/{name}");
-                let (fields, messages): (&[_], &[&[u8]]) = if name == "WriteStream" {
-                    (&[("shard-id", "5"), ("namespace", "default")], &[])
-                } else {
-                    (&[], &[b"\x08\x05"])
-                };
-                let (response, _send) = start(&client, &path, fields, messages).await;
-                assert_eq!(answer(response).await, expected(&[], &status), "{path}");
-            }
-        }
-    });
+const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
+const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+
+/// What the hooks did, in order.
+#[derive(Debug, Clone, Default)]
+struct Log(Rc<RefCell<Vec<String>>>);
+
+impl Log {
+    fn push(&self, event: impl Into<String>) {
+        self.0.borrow_mut().push(event.into());
+    }
+
+    fn take(&self) -> Vec<String> {
+        self.0.take()
+    }
 }
 
-/// The methods of the public port that are for a shard.
-const PUBLIC_ROUTED: [&str; 10] = [
-    "Write",
-    "WriteStream",
-    "Read",
-    "List",
-    "RangeScan",
-    "GetSequenceUpdates",
-    "GetNotifications",
-    "CreateSession",
-    "KeepAlive",
-    "CloseSession",
-];
+/// Serves each call of the public port as one to the shard 0, with a hook.
+struct Hooked<H> {
+    runtime: Runtime,
+    hook: H,
+}
+
+impl<H: Fn(&Runtime, ShardEnd) + 'static> Service for Hooked<H> {
+    async fn call(&self, mut call: Call) -> Status {
+        let method = find(Port::Public, call.method()).unwrap();
+        let mut message = None;
+        if !method.kind.client_streaming() {
+            message = Some(call.requests.single().await.unwrap());
+        }
+        let head = Open {
+            method,
+            shard: 0,
+            term: None,
+            metadata: call.take_metadata(),
+            deadline: call.deadline(),
+        };
+        serve(head, message, call.requests, call.responses, |end| {
+            (self.hook)(&self.runtime, end);
+        })
+        .await
+    }
+}
+
+/// A client of a server that serves its calls with `hook`, for as long as the
+/// test runs.
+async fn serving(runtime: &Runtime, hook: impl Fn(&Runtime, ShardEnd) + 'static) -> Client {
+    let service = Rc::new(Hooked {
+        runtime: runtime.clone(),
+        hook,
+    });
+    let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", service, None, None);
+    let server = started.await.unwrap();
+    let client = client_of(runtime, server.port());
+    std::mem::forget(server);
+    client
+}
+
+fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+    Runtime::block_on_compio(test).expect("compio starts");
+}
+
+/// A hook that logs the head and the frames of each call, sends back each
+/// request message, and ends the call with `OK` at the end of the request.
+fn echoing(log: &Log) -> impl Fn(&Runtime, ShardEnd) + 'static {
+    let log = log.clone();
+    move |runtime, end| {
+        let log = log.clone();
+        let echo = async move {
+            let head = end.head();
+            let (name, deadline) = (head.method.name, head.deadline.is_some());
+            let header = head.metadata.get("x-test");
+            log.push(format!("open {name}, deadline {deadline}, x-test {header:?}"));
+            loop {
+                match end.next().await {
+                    ToShard::Message(message) => {
+                        log.push(format!("message {message:?}"));
+                        end.send(message).await.unwrap();
+                    }
+                    ToShard::HalfClose => {
+                        log.push("half-close");
+                        return end.close(Status::new(Code::Ok, ""));
+                    }
+                    ToShard::Cancel => unreachable!("the client waits for the answer"),
+                }
+            }
+        };
+        runtime.spawn(echo).detach();
+    }
+}
 
 /// A hook that serves each call with [`hang`].
-fn hanging(log: &Log) -> impl Fn(&Runtime, Rc<FakeShard>, ShardEnd) + Clone + Send + 'static {
+fn hanging(log: &Log) -> impl Fn(&Runtime, ShardEnd) + 'static {
     let log = log.clone();
-    move |runtime, _, end| {
+    move |runtime, end| {
         let hang = hang(runtime.clone(), log.clone(), end);
         runtime.spawn(hang).detach();
     }

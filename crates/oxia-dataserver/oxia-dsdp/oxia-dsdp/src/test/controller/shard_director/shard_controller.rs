@@ -20,7 +20,6 @@ use oxia_db::kvstore;
 use oxia_error::ProtocolError;
 use oxia_wal as wal;
 use std::path::Path;
-use std::pin::Pin;
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
@@ -65,7 +64,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_contr
         }
         assert_eq!(led.commit_offset().unwrap(), 1);
         let checkpoint = led.checkpoint().await.unwrap();
-        let kv = &env.director.kv_factory;
+        let kv = &env.director.shared.kv_factory;
         let read = read_checkpoint(kv.env(), checkpoint.snapshot.base_path()).await;
         assert_eq!(read.unwrap().0, 1);
         checkpoint.snapshot.close().await.unwrap();
@@ -603,9 +602,11 @@ pub struct Env {
 }
 
 impl Env {
-    /// The director of `shard`, which the core runs.
+    /// The shard `shard`, which the slot runs: a new one at each call, as after
+    /// a restart.
     pub fn shard(&self, shard: i64) -> Rc<Sd> {
-        Rc::new(self.director.new_shard(shard, Box::new(NoTable)))
+        self.director.remove(shard);
+        self.director.get_or_create(shard).unwrap()
     }
 }
 
@@ -671,15 +672,5 @@ impl Leaders {
 impl LeaderLookup for Leaders {
     fn leader(&self, shard: i64) -> Option<Vec<u8>> {
         self.0.borrow().get(&shard).cloned()
-    }
-}
-
-/// The entry of a shard that no table keeps.
-#[derive(Debug)]
-pub struct NoTable;
-
-impl TableEntry for NoTable {
-    fn leave(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()>>> {
-        Box::pin(async {})
     }
 }

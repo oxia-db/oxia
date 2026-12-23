@@ -33,3 +33,15 @@ mod proxy;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate
+)]
+#[cfg_attr(not(test), allow(clippy::all, clippy::pedantic))]
+#[path = "test/client.rs"]
+pub mod test_client;

@@ -43,7 +43,7 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
     deleted: Cell<u64>,
     /// Whether the server closes: the slot makes no more shards.
     closed: Cell<bool>,
-    shared: Rc<Shared<F, R>>,
+    pub(super) shared: Rc<Shared<F, R>>,
 }
 
 /// What the shards of a slot share: the factories of their databases and of
