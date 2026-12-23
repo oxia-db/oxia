@@ -14,7 +14,11 @@
 
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Mutex;
+use std::sync::mpsc::{Sender, channel};
+use std::task::{Context, Poll};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bytes::Bytes;
@@ -204,18 +208,43 @@ fn test_server_start_fails_when_a_slot_panics() {
     });
 }
 
-/// So does a task of a slot that panics as the slot starts.
+/// So does a task of a slot that panics while another slot still starts.
 #[test]
 fn test_server_start_fails_when_a_task_panics() {
+    /// Panics once it runs. It is dropped after the server has heard of it.
+    struct Panicking {
+        _dropped: Sender<()>,
+    }
+
+    impl Future for Panicking {
+        type Output = ();
+
+        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
+            panic!("a task")
+        }
+    }
+
     let _ports = ports();
     let dir = DataDir::new("slots-panic-task");
     run(async |_| {
-        let started = Server::start_with_rpc(options(1, &dir), FileFs, |runtime, _| {
-            runtime.spawn(async { panic!("a task") }).detach();
+        let (sender, dropped) = channel();
+        let (task, dropped) = (
+            Mutex::new(Some(Panicking { _dropped: sender })),
+            Mutex::new(dropped),
+        );
+        let started = Server::start_with_rpc(options(2, &dir), FileFs, move |runtime, _| {
+            let task = task.lock().unwrap().take();
+            match task {
+                Some(task) => runtime.spawn(task).detach(),
+                // The other slot, which isn't ready before
+                None => drop(dropped.lock().unwrap().recv()),
+            }
             Rc::new(FakeReplicationRpc::default())
         });
-        let error = started.await.err().unwrap();
-        assert_eq!(error.to_string(), "data-0 panicked: a task");
+        let error = started.await.err().unwrap().to_string();
+        // Either of them has the task
+        let error = error.replace("data-1", "data-0");
+        assert_eq!(error, "data-0 panicked: a task");
     });
 }
 
