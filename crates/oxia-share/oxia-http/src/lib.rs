@@ -12,11 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Listening on TCP, the TCP and TLS streams, and HTTP/1.1 on them, for the
-//! servers' endpoints that aren't gRPC, such as /metrics.
+//! Listening on TCP, for the servers of gRPC and of the metrics, and the
+//! options of its connections.
 
-pub mod http1;
 mod listener;
 pub mod tcp;
 
-pub use self::listener::{StartError, bind, is_temporary, maps_ipv4};
+pub use self::listener::{StartError, bind, maps_ipv4};

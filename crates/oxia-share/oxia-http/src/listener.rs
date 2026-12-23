@@ -212,27 +212,6 @@ impl StartError {
     }
 }
 
-/// Whether an accept that failed is worth retrying: on the errors that Go's
-/// runtime retries itself, `EINTR`, `EAGAIN` and `ECONNABORTED`, though Go
-/// retries them at once, and on those that grpc-go retries, which Go 1.27
-/// calls temporary: `ECONNRESET`, `EMFILE`, `ENFILE` and `ETIMEDOUT`.
-/// `EWOULDBLOCK` is `EAGAIN` on Linux and macOS.
-#[must_use]
-pub fn is_temporary(error: &io::Error) -> bool {
-    matches!(
-        error.raw_os_error(),
-        Some(
-            libc::EINTR
-                | libc::EAGAIN
-                | libc::ECONNABORTED
-                | libc::ECONNRESET
-                | libc::EMFILE
-                | libc::ENFILE
-                | libc::ETIMEDOUT
-        )
-    )
-}
-
 #[cfg(test)]
 #[path = "test/listener.rs"]
 mod tests;

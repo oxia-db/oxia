@@ -99,39 +99,6 @@ fn test_bind_shares_the_connections_of_the_port() {
     });
 }
 
-/// The errors of an accept that Go and grpc-go retry.
-#[test]
-fn test_is_temporary() {
-    for errno in [
-        libc::EINTR,
-        libc::EAGAIN,
-        libc::EWOULDBLOCK,
-        libc::ECONNABORTED,
-        libc::ECONNRESET,
-        libc::EMFILE,
-        libc::ENFILE,
-        libc::ETIMEDOUT,
-    ] {
-        assert!(
-            is_temporary(&io::Error::from_raw_os_error(errno)),
-            "{errno}"
-        );
-    }
-    for errno in [
-        libc::EINVAL,
-        libc::EBADF,
-        libc::ENOBUFS,
-        libc::ENOMEM,
-        libc::EPROTO,
-    ] {
-        assert!(
-            !is_temporary(&io::Error::from_raw_os_error(errno)),
-            "{errno}"
-        );
-    }
-    assert!(!is_temporary(&io::Error::other("not the system's")));
-}
-
 /// Addresses split as Go's `SplitHostPort` splits them, with Go's reasons.
 #[test]
 fn test_split_host_port() {
