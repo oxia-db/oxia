@@ -33,6 +33,7 @@ use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_metrics::grpc::RpcType;
+use oxia_rpc::client;
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::connection::Connection;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
@@ -71,6 +72,41 @@ fn test_connection_reconnects_to_new_address_of_restarted_server() {
             net::add_host("oxia.test", new.ip());
             let _server = serve_on(new);
             until_answered(&runtime, &connection).await;
+        },
+    );
+}
+
+/// The channel of a pool dials a server that went away again every second at
+/// least, however long it was away, so that its calls go through about a second
+/// after it is back: gRPC's own backoff would have grown to 6 s by then, and
+/// grows to 2 minutes.
+#[test]
+fn test_client_pool_reaches_a_server_soon_after_an_outage() {
+    simulated(
+        "test_client_pool_reaches_a_server_soon_after_an_outage",
+        |runtime| async move {
+            let machine = machine::add("server", machine::add_datacenter());
+            let server = serve_on(machine);
+            let pool = client::ClientPool::new(None, None);
+            let client = pool.connect(&target_of(machine)).unwrap();
+            let unary = || client.invoke(UNARY, Bytes::new(), HeaderMap::new(), None);
+            unary().await.unwrap();
+
+            process::kill(server);
+            let outage = runtime.now();
+            while runtime.now() - outage < Duration::from_secs(10) {
+                assert_eq!(unary().await.unwrap_err().code(), Code::Unavailable);
+                runtime.sleep(Duration::from_millis(100)).await;
+            }
+            let _server = serve_on(machine);
+            let back = runtime.now();
+            while unary().await.is_err() {
+                runtime.sleep(Duration::from_millis(10)).await;
+            }
+
+            // A second, with gRPC's jitter of 20%, and the dial
+            let waited = runtime.now() - back;
+            assert!(waited <= Duration::from_millis(1300), "{waited:?}");
         },
     );
 }

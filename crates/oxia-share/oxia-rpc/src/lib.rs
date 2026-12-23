@@ -22,6 +22,7 @@
 //! connections are ported yet.
 
 pub mod authority;
+pub mod client;
 pub mod client_pool;
 pub mod connection;
 pub mod grpc;
