@@ -992,9 +992,14 @@ func (lc *leaderController) truncateFollowerIfNeeded(follower string, shardId in
 		return followerHeadEntryId, nil
 	}
 
+	termMismatch := lastEntryInFollowerTerm.Term != followerHeadEntryId.Term
+	if followerCommitOffset == nil && termMismatch && followerHeadEntryId.Term > lc.leaderElectionHeadEntryId.Term {
+		return nil, constant.ErrInvalidTerm
+	}
+
 	if followerCommitOffset != nil {
 		followerCommittedOffset := min(*followerCommitOffset, followerHeadEntryId.Offset)
-		if followerCommittedOffset > lastEntryInFollowerTerm.Offset {
+		if followerCommittedOffset > lastEntryInFollowerTerm.Offset || termMismatch {
 			leaderFirstOffset := lc.wal.FirstOffset()
 			// The leader streams the follower from its next entry, if its wal has it
 			followerNextOffset := followerCommittedOffset + 1

@@ -1428,20 +1428,30 @@ func TestLeaderController_AddFollower_TruncateDeposedLeader(t *testing.T) {
 	assert.Nil(t, afRes)
 	assert.ErrorIs(t, err, constant.ErrInvalidTerm)
 
-	rpcClient.TruncateResps <- rpc.TruncateResps{Response: &proto.TruncateResponse{HeadEntryId: &proto.EntryId{Term: 5, Offset: 9}}}
-
 	// f2 led term 6 and appended entry 10, which no other member has
-	_, err = lc.AddFollower(&proto.AddFollowerRequest{
+	afRes, err = lc.AddFollower(&proto.AddFollowerRequest{
 		Shard:               shard,
 		Term:                7,
 		FollowerName:        "f2",
 		FollowerHeadEntryId: &proto.EntryId{Term: 6, Offset: 10},
 	})
+	assert.Nil(t, afRes)
+	assert.ErrorIs(t, err, constant.ErrInvalidTerm, "without a commit offset")
+
+	rpcClient.TruncateResps <- rpc.TruncateResps{Response: &proto.TruncateResponse{HeadEntryId: &proto.EntryId{Term: 5, Offset: 9}}}
+
+	_, err = lc.AddFollower(&proto.AddFollowerRequest{
+		Shard:                shard,
+		Term:                 7,
+		FollowerName:         "f2",
+		FollowerHeadEntryId:  &proto.EntryId{Term: 6, Offset: 10},
+		FollowerCommitOffset: ptr(9),
+	})
 	require.NoError(t, err)
 
 	trReq := <-rpcClient.TruncateReqs
 	assert.EqualValues(t, 7, trReq.Term)
-	AssertProtoEqual(t, &proto.EntryId{Term: 5, Offset: 9}, trReq.HeadEntryId)
+	AssertProtoEqual(t, &proto.EntryId{Term: wal.InvalidTerm, Offset: 9}, trReq.HeadEntryId)
 
 	assert.NoError(t, lc.Close())
 	assert.NoError(t, kvFactory.Close())
@@ -3884,6 +3894,51 @@ func TestLeaderController_BecomeLeaderWithFollowerBehindTheWalOfTheLeader(t *tes
 					assert.Fail(t, "the leader sent no entry to the follower")
 				}
 				assert.Empty(t, rpcClient.SendSnapshotStream.Requests, "the follower got a snapshot")
+			}
+		})
+	}
+}
+
+func TestLeaderControllerAddFollowerTruncatesAnEntryOfAnotherTermToTheCommitOffset(t *testing.T) {
+	for _, test := range []struct {
+		name                 string
+		followerOffset       int64
+		followerCommitOffset int64
+	}{
+		{name: "entry at the leader's head", followerOffset: 9, followerCommitOffset: 8},
+		{name: "leader's head past the follower's", followerOffset: 8, followerCommitOffset: 7},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			lc, rpcClient, closeAll := newLeaderWithWalAfter(t, 0, 10)
+			defer closeAll()
+			rpcClient.TruncateResps <- rpc.TruncateResps{Response: &proto.TruncateResponse{
+				HeadEntryId: &proto.EntryId{Term: 1, Offset: test.followerCommitOffset},
+			}}
+
+			_, err := lc.BecomeLeader(context.Background(),
+				&proto.BecomeLeaderRequest{Shard: 1, Term: 3, ReplicationFactor: 3})
+			require.NoError(t, err)
+			_, err = lc.AddFollower(&proto.AddFollowerRequest{
+				Shard:                1,
+				Term:                 3,
+				FollowerName:         "f1",
+				FollowerHeadEntryId:  &proto.EntryId{Term: 2, Offset: test.followerOffset},
+				FollowerCommitOffset: ptr(test.followerCommitOffset),
+			})
+			require.NoError(t, err)
+
+			select {
+			case req := <-rpcClient.TruncateReqs:
+				AssertProtoEqual(t, &proto.EntryId{Term: wal.InvalidTerm, Offset: test.followerCommitOffset},
+					req.HeadEntryId)
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "the follower didn't get truncated")
+			}
+			select {
+			case req := <-rpcClient.AppendReqs:
+				assert.EqualValues(t, test.followerCommitOffset+1, req.Entry.Offset)
+			case <-time.After(10 * time.Second):
+				assert.Fail(t, "the leader sent no entry to the follower")
 			}
 		})
 	}
