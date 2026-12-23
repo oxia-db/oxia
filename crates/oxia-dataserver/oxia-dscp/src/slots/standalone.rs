@@ -14,7 +14,7 @@
 //! What stands in for the coordinator of a standalone server, which leads its
 //! shards itself. It is temporary: once the coordinator is written in Rust, a
 //! standalone server embeds it, and this module goes, with
-//! [`ToData::Lead`](oxia_dsdp::slots::ToData::Lead).
+//! [`ToData::Lead`](oxia_dsapi::messages::ToData::Lead).
 
 use grpc_compio::server::SlotContext;
 use oxia_config::DEFAULT_NAMESPACE;

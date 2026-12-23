@@ -11,11 +11,13 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+
 //! A data slot of the server ([routing](../../../../../../../docs/rust/3-routing.md)
 //! §6): a thread with a runtime of its own, which runs shards
 //! ([`DataSlot`]), and what it and the ctl slot tell each other
-//! ([`ToCtl`], [`ToData`]), over a bridge of grpc-compio. Slots share
-//! nothing.
+//! ([`ToCtl`](oxia_dsapi::messages::ToCtl),
+//! [`ToData`](oxia_dsapi::messages::ToData)), over a bridge of
+//! grpc-compio. Slots share nothing.
 
 mod data;
 mod standalone;
