@@ -281,10 +281,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`LeaderController::delete_shard`], of
+    /// [`DirectorError::Closed`] once the server shut down or another call
+    /// deleted the shard, and those of [`LeaderController::delete_shard`], of
     /// [`FollowerController::new`] and of [`FollowerController::delete`].
     pub async fn delete_shard(&self, namespace: &str, term: i64) -> Result<(), DirectorError> {
         let _lock = self.lock.lock().await;
+        if self.closed.get() {
+            return Err(DirectorError::Closed);
+        }
         let controller = self.set_controller(Controller::None);
         let deleted = match &controller {
             Controller::Leader(leader) => {
@@ -305,9 +309,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             return Err(error);
         }
         self.closed.set(true);
-        if let Some(entry) = self.entry.take() {
-            entry.leave();
-        }
+        let entry = self.entry.take();
+        entry.expect("checked: the shard was not closed").leave();
         Ok(())
     }
 
@@ -403,5 +406,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../../test/controller/shards_director/shard_director.rs"]
+#[path = "../../test/controller/shards_director/shard_director/mod.rs"]
 pub mod tests;
