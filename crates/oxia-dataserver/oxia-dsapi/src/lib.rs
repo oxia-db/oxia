@@ -16,7 +16,8 @@
 //! share: the assignments of the shards ([`assignment`]), the ranges of the
 //! hashes that the shards hold ([`sharding`]), the headers that a call
 //! carries ([`headers`]), where it says which shard it is for ([`method`]),
-//! and its checks ([`authority`], [`instance_id`]).
+//! its checks ([`authority`], [`instance_id`]), and how its handler runs
+//! ([`stream`]).
 
 pub mod assignment;
 pub mod authority;
@@ -24,6 +25,7 @@ pub mod headers;
 pub mod instance_id;
 pub mod method;
 pub mod sharding;
+pub mod stream;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
