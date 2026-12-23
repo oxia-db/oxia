@@ -43,8 +43,8 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_db::tests::OnDisk;
 use oxia_db::{Db, NoOpCallback, TermOptions};
-use oxia_dscp::control_slot::StandaloneError;
-use oxia_dsdp::slot::LeadError;
+use oxia_dscp::slots::StandaloneError;
+use oxia_dsdp::slots::LeadError;
 use oxia_proto::replication::Feature;
 use oxia_wal::codec::Codec;
 

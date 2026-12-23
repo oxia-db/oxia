@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use clap::error::ErrorKind;
-use oxia_rt::Runtime;
 
 use super::*;
 
@@ -21,10 +20,10 @@ fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("oxia-rs").chain(args.iter().copied()))
 }
 
-fn run_args(args: &[&str]) -> String {
+async fn run_args(args: &[&str]) -> String {
     let mut out = Vec::new();
     let ran = run(parse(args).unwrap(), || &mut out);
-    Runtime::block_on_compio(|_| ran).unwrap().unwrap();
+    ran.await.unwrap();
     String::from_utf8(out).unwrap()
 }
 
@@ -80,16 +79,16 @@ fn test_log_level_error_lists_the_levels() {
     );
 }
 
-#[test]
-fn test_root_prints_the_build() {
+#[compio::test]
+async fn test_root_prints_the_build() {
     let expected = Info::current().to_string();
-    assert_eq!(run_args(&["--version"]), expected);
-    assert_eq!(run_args(&["-v"]), expected);
+    assert_eq!(run_args(&["--version"]).await, expected);
+    assert_eq!(run_args(&["-v"]).await, expected);
 }
 
-#[test]
-fn test_root_without_command_prints_the_help() {
-    assert!(run_args(&[]).contains("Usage: oxia-rs"));
+#[compio::test]
+async fn test_root_without_command_prints_the_help() {
+    assert!(run_args(&[]).await.contains("Usage: oxia-rs"));
 }
 
 #[test]
@@ -100,18 +99,17 @@ fn test_root_rejects_unknown_command() {
     );
 }
 
-#[test]
-fn test_root_runs_the_commands() {
-    assert_eq!(run_args(&["version"]), Info::current().to_string());
-    assert!(run_args(&["completion", "bash"]).contains("oxia-rs"));
+#[compio::test]
+async fn test_root_runs_the_commands() {
+    assert_eq!(run_args(&["version"]).await, Info::current().to_string());
+    assert!(run_args(&["completion", "bash"]).await.contains("oxia-rs"));
 }
 
 /// The data server runs through `run` too: here it fails, as its
 /// configuration file is missing.
-#[test]
-fn test_root_runs_the_server_without_the_output() {
+#[compio::test]
+async fn test_root_runs_the_server_without_the_output() {
     let cli = parse(&["server", "--sconfig", "/nonexistent/oxia-rs.yaml"]).unwrap();
-    let ran = Runtime::block_on_compio(|_| run(cli, Vec::new)).unwrap();
-    let error = ran.unwrap_err();
+    let error = run(cli, Vec::new).await.unwrap_err();
     assert!(error.to_string().contains("oxia-rs.yaml"), "{error}");
 }

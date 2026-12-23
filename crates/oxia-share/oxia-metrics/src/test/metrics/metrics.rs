@@ -13,7 +13,9 @@
 // limitations under the License.
 
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream};
+#[cfg(target_os = "linux")]
+use std::net::SocketAddr;
+use std::net::TcpStream;
 use std::pin::Pin;
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
@@ -513,6 +515,7 @@ fn assert_closed(stream: &mut TcpStream) {
 
 /// Runs `test` in a process of its own, and checks that it passes: true in
 /// this process, false in the child, which runs the test.
+#[cfg(target_os = "linux")]
 fn run_alone(test: &str) -> bool {
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
@@ -532,9 +535,11 @@ fn run_alone(test: &str) -> bool {
     true
 }
 
+#[cfg(target_os = "linux")]
 #[derive(Clone, Default)]
 struct Logs(Arc<std::sync::Mutex<Vec<u8>>>);
 
+#[cfg(target_os = "linux")]
 impl Logs {
     /// The logs of every thread of the process, from the debug level, for a
     /// test that runs in a process of its own ([`run_alone`]): the servers log
@@ -558,6 +563,7 @@ impl Logs {
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Write for Logs {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(buf);

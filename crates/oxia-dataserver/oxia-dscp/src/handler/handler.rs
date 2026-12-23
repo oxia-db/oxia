@@ -20,7 +20,7 @@ use grpc_compio::server::SlotContext;
 use oxia_dsdp::controller::shard_director::{DirectorError, ShardController};
 use oxia_dsdp::handler::public::{decode_error, request, respond};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::slot::DataSlot;
+use oxia_dsdp::slots::DataSlot;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
@@ -33,7 +33,7 @@ use roble::Fs;
 use super::messages::{
     get_status_response, leadership, new_follower, new_term_response, term_config,
 };
-use crate::control_slot::Data;
+use crate::slots::Data;
 
 /// Serves `NewTerm`: the follower of the shard takes the term, or else its
 /// leader, which it opens if it has none.

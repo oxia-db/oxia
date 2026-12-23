@@ -17,7 +17,7 @@ use roble::FileFs;
 use super::ControlSlot;
 use crate::manifest::Manifest;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
-use oxia_dsdp::slot::{Found, SlotStatus};
+use oxia_dsdp::slots::{Found, SlotStatus};
 use oxia_rt::Runtime;
 
 type Control = ControlSlot<FileFs, ReplicationRpcProvider>;

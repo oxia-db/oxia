@@ -14,7 +14,7 @@
 //! What the control slot is told, one message at a time.
 
 use oxia_dsdp::assignment::Assignments;
-use oxia_dsdp::slot::ToControl;
+use oxia_dsdp::slots::ToControl;
 use oxia_error::ProtocolError;
 use tokio::sync::oneshot;
 

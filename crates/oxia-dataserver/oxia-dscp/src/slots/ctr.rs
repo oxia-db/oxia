@@ -21,7 +21,7 @@ use bytes::Bytes;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_dsdp::assignment::{Assignments, ShardAssignmentsDispatcher};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::slot::{DataSlot, Found, SlotStatus, ToControl, ToData};
+use oxia_dsdp::slots::{DataSlot, Found, SlotStatus, ToControl, ToData};
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_stream::method::decode_status;
@@ -34,7 +34,7 @@ use crate::manifest::Manifest;
 use crate::no_shard::Coordinated;
 
 #[cfg(test)]
-#[path = "../test/control_slot/control_slot.rs"]
+#[path = "../test/slots/ctr.rs"]
 mod tests;
 
 /// The data slot at the other side of the bridge.

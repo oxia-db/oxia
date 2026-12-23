@@ -28,7 +28,7 @@ use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 #[cfg(test)]
-#[path = "../test/slot/data_slot.rs"]
+#[path = "../test/slots/data.rs"]
 mod tests;
 
 /// The control slot at the other side of the bridge of a [`DataSlot`]. It is in

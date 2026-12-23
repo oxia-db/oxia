@@ -17,10 +17,10 @@
 //! ([`ToControl`], [`ToData`]), over a bridge of grpc-compio. Slots share
 //! nothing.
 
-mod data_slot;
+mod data;
 mod messages;
 mod standalone;
 
-pub use self::data_slot::{ControlPeer, DataSlot, InstanceId};
+pub use self::data::{ControlPeer, DataSlot, InstanceId};
 pub use self::messages::{Found, SlotStatus, ToControl, ToData};
 pub use self::standalone::LeadError;

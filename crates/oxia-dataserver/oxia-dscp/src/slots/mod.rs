@@ -16,11 +16,11 @@
 //! each shard (its `RouteTable`), the instance that the server is bound to, and
 //! the assignments that the data slots get ([`ControlSlot`]).
 
-mod control_slot;
+mod ctr;
 mod messages;
 mod route_table;
 mod standalone;
 
-pub use self::control_slot::{ControlSlot, Coordinator, Data};
+pub use self::ctr::{ControlSlot, Coordinator, Data};
 pub use self::messages::{Bound, ControlMessage};
 pub use self::standalone::{StandaloneError, StandaloneShards};

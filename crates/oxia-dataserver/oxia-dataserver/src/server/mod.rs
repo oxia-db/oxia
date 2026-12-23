@@ -18,9 +18,9 @@
 //!
 //! [`Server::start`] opens the `MANIFEST`, checks both ports, and starts the
 //! slots on grpc-compio's `Slots`: the data slots
-//! ([`DataSlot`](oxia_dsdp::slot::DataSlot)), which run the shards and serve
+//! ([`DataSlot`](oxia_dsdp::slots::DataSlot)), which run the shards and serve
 //! the ports, and the control slot
-//! ([`ControlSlot`](oxia_dscp::control_slot::ControlSlot)).
+//! ([`ControlSlot`](oxia_dscp::slots::ControlSlot)).
 //!
 //! A [standalone](crate::standalone) server starts the same way, without the
 //! `MANIFEST` and the internal port: the control slot has each data slot lead

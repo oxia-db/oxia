@@ -25,15 +25,15 @@
 //!   data plane (`oxia-dsdp`) between terms and roles
 //!   ([`handler`]).
 //!
-//! The control slot ([`control_slot`]) does what changes the whole server, one
+//! The control slot ([`slots`]) does what changes the whole server, one
 //! thing at a time, and assigns the shards to the data slots.
 
-pub mod control_slot;
 pub mod handler;
 pub mod health;
 pub mod manifest;
 pub mod no_shard;
 pub mod sharding;
+pub mod slots;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

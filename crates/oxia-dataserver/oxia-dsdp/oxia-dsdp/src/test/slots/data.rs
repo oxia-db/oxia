@@ -19,7 +19,7 @@ use roble::sim::SimFs;
 use super::{DataSlot, InstanceId};
 use crate::controller::shard_director::tests::simulate;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::slot::{SlotStatus, ToControl};
+use crate::slots::{SlotStatus, ToControl};
 
 /// A control slot that nothing runs.
 struct Control;

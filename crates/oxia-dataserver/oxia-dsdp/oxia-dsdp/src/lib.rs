@@ -20,7 +20,7 @@
 //! and those of its leader to its followers ([`handler`], [`rpc`]).
 //!
 //! A data slot of the server, a thread with a runtime of its own, runs its
-//! shards ([`slot`]). It knows nothing of the coordinator: the control plane
+//! shards ([`slots`]). It knows nothing of the coordinator: the control plane
 //! (`oxia-dscp`) assigns the shards to the slots and moves them between terms
 //! and roles, and the data server (`oxia-dataserver`) opens the ports and
 //! passes each call to its shard, through an [`oxia_stream::stream::ShardEnd`].
@@ -31,7 +31,7 @@ pub mod controller;
 pub mod handler;
 pub mod quorum;
 pub mod rpc;
-pub mod slot;
+pub mod slots;
 
 pub use self::checksum_scheduler::ChecksumScheduler;
 /// The features that the data plane supports, which the server announces to

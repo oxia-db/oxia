@@ -13,7 +13,7 @@
 // limitations under the License.
 use std::io;
 
-use oxia_dscp::control_slot::StandaloneError;
+use oxia_dscp::slots::StandaloneError;
 use oxia_metrics as metric;
 use oxia_tls::TlsError;
 

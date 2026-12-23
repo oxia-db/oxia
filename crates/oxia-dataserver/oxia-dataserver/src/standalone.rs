@@ -23,7 +23,7 @@
 //! `MANIFEST`. Its shards lead before the public port serves: once a client
 //! connects, the server is ready, which its health service says too.
 
-use oxia_dscp::control_slot::StandaloneShards;
+use oxia_dscp::slots::StandaloneShards;
 use oxia_proto::replication::KeySortingType;
 
 use crate::option::Options;

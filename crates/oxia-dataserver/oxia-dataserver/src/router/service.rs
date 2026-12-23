@@ -22,16 +22,16 @@ use std::rc::Rc;
 
 use bytes::Bytes;
 use grpc_compio::server::SlotContext;
-use oxia_dscp::control_slot::{ControlSlot, Coordinator, Data};
 use oxia_dscp::handler::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
 use oxia_dscp::no_shard;
+use oxia_dscp::slots::{ControlSlot, Coordinator, Data};
 use oxia_dsdp::controller::shard_director::ShardController;
 use oxia_dsdp::handler::public::{self, not_leader, ok};
 use oxia_dsdp::handler::replication::{replicate, send_snapshot, truncate};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::slot::{DataSlot, SlotStatus};
+use oxia_dsdp::slots::{DataSlot, SlotStatus};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::grpc_server::{Call, Requests, Service};
 use oxia_rpc::grpcmetrics::{self, RpcType};

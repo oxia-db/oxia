@@ -14,14 +14,14 @@
 //! What stands in for the coordinator of a standalone server, which leads its
 //! shards itself. It is temporary: once the coordinator is written in Rust, a
 //! standalone server embeds it, and this module goes, with
-//! [`ToData::Lead`](oxia_dsdp::slot::ToData::Lead).
+//! [`ToData::Lead`](oxia_dsdp::slots::ToData::Lead).
 
 use grpc_compio::server::SlotContext;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dsdp::assignment::Assignments;
 use oxia_dsdp::controller::term::TermConfig;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::slot::{LeadError, ToData};
+use oxia_dsdp::slots::{LeadError, ToData};
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };
@@ -29,7 +29,7 @@ use oxia_proto::replication::KeySortingType;
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::control_slot::ControlSlot;
+use super::ctr::ControlSlot;
 use crate::handler::key_sorting;
 use crate::sharding::generate_shards;
 
@@ -140,5 +140,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
 }
 
 #[cfg(test)]
-#[path = "../test/control_slot/standalone.rs"]
+#[path = "../test/slots/standalone.rs"]
 mod tests;

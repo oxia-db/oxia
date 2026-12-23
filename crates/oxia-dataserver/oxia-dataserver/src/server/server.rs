@@ -20,7 +20,7 @@ use std::time::Duration;
 
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
-use oxia_dscp::control_slot::{ControlSlot, Data, StandaloneError, StandaloneShards};
+use oxia_dscp::slots::{ControlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_logging::reconfigure_logger;
 use oxia_rt::{JoinHandle, Runtime};
 use roble::{FileFs, Fs};
