@@ -34,6 +34,7 @@ use grpc_compio::transport::{Server, ServerTlsConfig};
 use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use oxia_http::maps_ipv4;
 use oxia_http::tcp::accept_with_go_keepalive;
+use oxia_metrics::grpc::GoMetrics;
 use oxia_rpc::grpc::MAX_HEADER_LIST_SIZE;
 use oxia_rt::Runtime;
 
@@ -78,7 +79,8 @@ pub fn build_server(
         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
         // A panic stops the slot, as that of any of its tasks does: the
         // shards of the call may be half-updated
-        .handler_panics(HandlerPanics::Propagate);
+        .handler_panics(HandlerPanics::Propagate)
+        .observer(GoMetrics::Server);
     let server = accept_with_go_keepalive(server);
     let mut server = match authentication {
         Some(provider) => server.authenticate(FromInterceptor(GrpcAuthenticationDelegator::new(

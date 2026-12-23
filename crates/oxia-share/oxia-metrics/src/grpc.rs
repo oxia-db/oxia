@@ -19,40 +19,111 @@
 //! The counters of a method are those of the thread that makes or serves its
 //! calls: each core has its own, which add up to the series of the method.
 
-use std::cell::{OnceCell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
+use std::time::Duration;
 
-use oxia_error::{Code, code_name};
+use grpc_compio::service::{CallInfo, CallObserver, CallSpan, CallType};
+use oxia_error::{Code, Status, code_name};
+use oxia_proto::services::{self, find_call_type};
 
 use crate::{Counter, KeyValue, Unit, new_counter};
 
-/// How the messages of a method stream, as Go's `rpcType`, the `grpc_type`
-/// label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum RpcType {
-    /// A request message, and a response message.
-    Unary,
-    /// A stream of request messages, and a response message.
-    ClientStream,
-    /// A request message, and a stream of response messages.
-    ServerStream,
-    /// A stream of request messages, and one of response messages.
-    BidiStream,
+/// The `grpc_type` label of a method, as Go's `rpcType`.
+fn type_label(call_type: CallType) -> &'static str {
+    match call_type {
+        CallType::ClientStreaming => "client_stream",
+        CallType::ServerStreaming => "server_stream",
+        CallType::BidiStreaming => "bidi_stream",
+        _ => "unary",
+    }
 }
 
-impl RpcType {
-    fn as_str(self) -> &'static str {
-        match self {
-            RpcType::Unary => "unary",
-            RpcType::ClientStream => "client_stream",
-            RpcType::ServerStream => "server_stream",
-            RpcType::BidiStream => "bidi_stream",
+/// Counts the calls of a server or of a client, as Go's interceptors do: those
+/// of the methods that Oxia's services have.
+#[derive(Debug, Clone, Copy)]
+pub enum GoMetrics {
+    /// Of a server: the calls to the methods that its services know. The others
+    /// aren't counted, as grpc-go's interceptors don't see them.
+    Server,
+    /// Of a client. A unary call is counted as a whole: its request as sent,
+    /// even if it reaches no server, and its response once the call ends with
+    /// `OK`. A call that is dropped before it ends counts as started, and not as
+    /// handled, as Go counts the end of a stream when a receive gives it.
+    Client,
+}
+
+/// The counters of the method of a call, until it ends.
+#[derive(Debug)]
+pub struct MetricsSpan {
+    /// None for a call that isn't counted.
+    metrics: Option<Rc<MethodMetrics>>,
+    client: bool,
+    /// Whether the messages are counted with the start and the end of the call,
+    /// and not as they go.
+    whole: bool,
+    /// Whether the client dropped the call before it ended.
+    dropped: Cell<bool>,
+}
+
+impl MetricsSpan {
+    /// The counters of the messages that are counted as they go.
+    fn of_messages(&self) -> Option<&MethodMetrics> {
+        self.metrics.as_deref().filter(|_| !self.whole)
+    }
+}
+
+impl CallObserver for GoMetrics {
+    type Span = MetricsSpan;
+
+    fn on_start(&self, call: &CallInfo<'_>) -> MetricsSpan {
+        let (client, call_type) = match self {
+            GoMetrics::Server => (false, call.call_type()),
+            GoMetrics::Client => (true, find_call_type(call.path())),
+        };
+        let whole = client && call_type == Some(CallType::Unary);
+        let metrics = call_type.map(|call_type| method_metrics(client, call_type, call.path()));
+        if let Some(metrics) = &metrics {
+            metrics.started();
+            if whole {
+                metrics.sent();
+            }
+        }
+        MetricsSpan {
+            metrics,
+            client,
+            whole,
+            dropped: Cell::new(false),
+        }
+    }
+}
+
+impl CallSpan for MetricsSpan {
+    fn on_message_received(&self) {
+        if let Some(metrics) = self.of_messages() {
+            metrics.received();
         }
     }
 
-    fn index(self) -> usize {
-        self as usize
+    fn on_message_sent(&self) {
+        if let Some(metrics) = self.of_messages() {
+            metrics.sent();
+        }
+    }
+
+    fn on_cancel(&self) {
+        self.dropped.set(self.client);
+    }
+
+    fn on_end(self, status: &Status, _: Duration) {
+        let Some(metrics) = self.metrics.filter(|_| !self.dropped.get()) else {
+            return;
+        };
+        if self.whole && status.code() == Code::Ok {
+            metrics.received();
+        }
+        metrics.handled_with(status.code());
     }
 }
 
@@ -96,7 +167,7 @@ static CLIENT_NAMES: SideNames = SideNames {
 
 /// The counters of a method, on one side, of the thread that made them, as
 /// Go's `methodMetrics`.
-pub struct MethodMetrics {
+struct MethodMetrics {
     labels: [KeyValue; 3],
     names: &'static SideNames,
     started: Counter,
@@ -116,11 +187,11 @@ impl std::fmt::Debug for MethodMetrics {
 }
 
 impl MethodMetrics {
-    fn new(client: bool, rpc_type: RpcType, full_method: &str) -> Self {
+    fn new(client: bool, call_type: CallType, full_method: &str) -> Self {
         let names = if client { &CLIENT_NAMES } else { &SERVER_NAMES };
         let (service, method) = split_method_name(full_method);
         let labels = [
-            KeyValue::new("grpc_type", rpc_type.as_str()),
+            KeyValue::new("grpc_type", type_label(call_type)),
             KeyValue::new("grpc_service", service.to_owned()),
             KeyValue::new("grpc_method", method.to_owned()),
         ];
@@ -137,25 +208,25 @@ impl MethodMetrics {
 
     /// Counts a call that starts.
     #[inline]
-    pub fn started(&self) {
+    fn started(&self) {
         self.started.inc();
     }
 
     /// Counts a message that the call received.
     #[inline]
-    pub fn received(&self) {
+    fn received(&self) {
         self.received.inc();
     }
 
     /// Counts a message that the call sent.
     #[inline]
-    pub fn sent(&self) {
+    fn sent(&self) {
         self.sent.inc();
     }
 
     /// Counts a call that ended with `code`, as Go's `handledWith`.
     #[inline]
-    pub fn handled_with(&self, code: Code) {
+    fn handled_with(&self, code: Code) {
         self.handled(code).inc();
     }
 
@@ -181,8 +252,7 @@ thread_local! {
 /// The counters of `full_method` of the thread, on the client's side or the
 /// server's, as Go's `getMethodMetrics`. It allocates only the first time the
 /// thread sees the method.
-#[must_use]
-pub fn method_metrics(client: bool, rpc_type: RpcType, full_method: &str) -> Rc<MethodMetrics> {
+fn method_metrics(client: bool, call_type: CallType, full_method: &str) -> Rc<MethodMetrics> {
     METHODS.with_borrow_mut(|methods| {
         let methods = &mut methods[usize::from(client)];
         let by_type = match methods.get_mut(full_method) {
@@ -190,17 +260,20 @@ pub fn method_metrics(client: bool, rpc_type: RpcType, full_method: &str) -> Rc<
             None => methods.entry(full_method.to_owned()).or_default(),
         };
         Rc::clone(
-            by_type[rpc_type.index()]
-                .get_or_insert_with(|| Rc::new(MethodMetrics::new(client, rpc_type, full_method))),
+            by_type[call_type as usize]
+                .get_or_insert_with(|| Rc::new(MethodMetrics::new(client, call_type, full_method))),
         )
     })
 }
 
-/// Makes the series of the server's `methods`, each with its full name, as
-/// Go's `Register`: they are exported at zero before any call, with each code.
-pub fn register<'a>(methods: impl IntoIterator<Item = (RpcType, &'a str)>) {
-    for (rpc_type, full_method) in methods {
-        let metrics = method_metrics(false, rpc_type, full_method);
+/// Makes the series of the methods of `service` on the server's side, as Go's
+/// `Register`: they are exported at zero before any call, with each code.
+pub fn register(service: &str) {
+    let methods = services::METHODS
+        .iter()
+        .filter(|(method, _)| split_method_name(method).0 == service);
+    for &(full_method, call_type) in methods {
+        let metrics = method_metrics(false, call_type, full_method);
         for code in 0..NUM_CODES {
             metrics.handled(Code::from_i32(code as i32));
         }

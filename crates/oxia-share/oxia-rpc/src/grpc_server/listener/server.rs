@@ -27,6 +27,7 @@ use crate::grpc::MAX_HEADER_LIST_SIZE;
 use crate::grpc_server::{HANDSHAKE_TIMEOUT, Service};
 use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use oxia_http::{StartError, bind};
+use oxia_metrics::grpc::GoMetrics;
 
 /// The target of the logs of the module, its path before its split into
 /// files, which the logs keep.
@@ -122,7 +123,7 @@ impl GrpcServer {
             // A panic stops the core, as that of any of its tasks does: the
             // shards of the call may be half-updated
             .handler_panics(grpc_compio::server::HandlerPanics::Propagate)
-            .observer(crate::grpc_server::on_grpc_compio::GoMetrics);
+            .observer(GoMetrics::Server);
         // The check of the token of each call, as Go's interceptors
         let server = match authentication {
             Some(provider) => {

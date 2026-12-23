@@ -34,7 +34,6 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_integration::Cluster;
-use oxia_metrics::grpc::RpcType;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, NamespaceShardsAssignment, ReadRequest, ShardAssignment, ShardAssignments,
     ShardAssignmentsRequest,
@@ -172,7 +171,7 @@ fn test_push_shard_assignments_in_one_order() {
                     runtime.clone().spawn(async move {
                         let connection = connect(&target);
                         let stream = connection
-                            .open(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
+                            .open(PUSH, instance(INSTANCE), None)
                             .await
                             .expect("the push opens");
                         for i in 0..5 {
@@ -223,7 +222,7 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
             let coordinator = connect(&internal);
             assert_eq!(handshake(&coordinator, INSTANCE).await.unwrap(), BOUND);
             let push = coordinator
-                .open(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
+                .open(PUSH, instance(INSTANCE), None)
                 .await
                 .expect("the push opens");
             let pushed = push.send_message(assignments(&public, &public)).await;
@@ -440,9 +439,7 @@ async fn read(connection: &Client, shard: i64) -> Result<(), Status> {
         }],
         ..ReadRequest::default()
     };
-    let stream = connection
-        .open(READ, RpcType::ServerStream, HeaderMap::new(), None)
-        .await?;
+    let stream = connection.open(READ, HeaderMap::new(), None).await?;
     stream.send_last_message(request.encode_to_bytes()).await?;
     while stream.message().await?.is_some() {}
     Ok(())
@@ -479,12 +476,7 @@ async fn leader_of(connection: &Client) -> String {
         ..ShardAssignmentsRequest::default()
     };
     let stream = connection
-        .open(
-            GET_SHARD_ASSIGNMENTS,
-            RpcType::ServerStream,
-            HeaderMap::new(),
-            None,
-        )
+        .open(GET_SHARD_ASSIGNMENTS, HeaderMap::new(), None)
         .await
         .expect("the call opens");
     let sent = stream.send_message(request.encode_to_bytes()).await;

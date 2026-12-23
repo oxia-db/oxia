@@ -17,7 +17,6 @@ use std::time::Duration;
 use buffa::Message;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
-use oxia_metrics::grpc::RpcType;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, PutRequest, PutResponse, ReadRequest, ReadResponse,
     Status as KvStatus, WriteRequest, WriteResponse,
@@ -74,7 +73,7 @@ impl<'c> Client<'c> {
             }],
             ..WriteRequest::default()
         };
-        let response = self.call(i, "Write", RpcType::Unary, &request).await?;
+        let response = self.call(i, "Write", &request).await?;
         let response = decode::<WriteResponse>(&response)?;
         Ok(response.puts.into_iter().next().unwrap_or_default())
     }
@@ -112,9 +111,7 @@ impl<'c> Client<'c> {
             }],
             ..ReadRequest::default()
         };
-        let response = self
-            .call(i, "Read", RpcType::ServerStream, &request)
-            .await?;
+        let response = self.call(i, "Read", &request).await?;
         let response = decode::<ReadResponse>(&response)?;
         Ok(response.gets.into_iter().next())
     }
@@ -123,13 +120,12 @@ impl<'c> Client<'c> {
         &self,
         i: usize,
         method: &str,
-        rpc_type: RpcType,
         request: &impl Message,
     ) -> Result<bytes::Bytes, Status> {
         let client = self.pool.connect(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
         let timeout = Some(REQUEST_TIMEOUT);
-        let stream = client.open(&method, rpc_type, HeaderMap::new(), timeout);
+        let stream = client.open(&method, HeaderMap::new(), timeout);
         let stream = stream.await?;
         stream.send_last_message(request.encode_to_bytes()).await?;
         let response = stream.message().await?;
