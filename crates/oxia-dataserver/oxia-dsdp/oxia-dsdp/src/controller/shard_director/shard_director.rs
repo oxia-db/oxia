@@ -12,30 +12,50 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the shards of a core share, and the making of each shard's slot.
+//! The shards of a core, and what they share.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_error::ProtocolError;
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
-use tokio::sync::Mutex;
 
-use super::shard_controller::{Controller, ShardController};
+use super::shard_controller::ShardController;
 use super::{LeaderLookup, TableEntry};
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::kvstore;
 use oxia_wal as wal;
 
+#[cfg(test)]
+#[path = "../../test/controller/shard_director/shard_director.rs"]
+mod tests;
+
+/// The shards of a core, by their id, as Go's director keeps those of the
+/// server.
+///
+/// The core owns it. Its tasks run one at a time, and none holds a borrow of
+/// the shards across a wait.
+#[derive(Debug)]
+pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    /// Without those of [`new_shard`](Self::new_shard), which the data server
+    /// keeps.
+    shards: RefCell<BTreeMap<i64, Rc<ShardController<F, R>>>>,
+    deleted: Cell<u64>,
+    /// Whether the server closes: the director makes no more shards.
+    closed: Cell<bool>,
+    pub(super) shared: Rc<Shared<F, R>>,
+}
+
 /// What the shards of a core share: the factories of their databases and of
 /// their logs, on the core's runtime, and the calls of their leaders to their
 /// followers.
 #[derive(Debug)]
-pub struct ShardDirector<F: Fs, R> {
+pub(super) struct Shared<F: Fs, R> {
     pub(super) runtime: Runtime,
     pub(super) kv_factory: Rc<kvstore::Factory<F>>,
     pub(super) wal_factory: wal::Factory<F>,
@@ -62,7 +82,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         rpc: Rc<R>,
         assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {
-        Rc::new(ShardDirector {
+        let shared = Shared {
             runtime,
             kv_factory,
             wal_factory,
@@ -81,35 +101,98 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
                 Unit::NONE,
                 &[],
             ),
+        };
+        Rc::new(ShardDirector {
+            shards: RefCell::default(),
+            deleted: Cell::new(0),
+            closed: Cell::new(false),
+            shared: Rc::new(shared),
         })
+    }
+
+    /// The shard `shard`, if the director keeps it.
+    pub fn get(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {
+        self.shards.borrow().get(&shard).cloned()
+    }
+
+    /// The shard `shard`, which the core runs: made now, if the director
+    /// doesn't keep it yet. It opens its log and its database itself, as its
+    /// calls ask. None once the server closes.
+    pub fn get_or_create(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {
+        if self.closed.get() {
+            return None;
+        }
+        let mut shards = self.shards.borrow_mut();
+        let controller = shards.entry(shard).or_insert_with(|| {
+            let shared = Rc::clone(&self.shared);
+            Rc::new(ShardController::new(shared, shard, None))
+        });
+        Some(Rc::clone(controller))
+    }
+
+    /// The shard `shard`, for a call that opens it: the core of the call made
+    /// it before, and another call may have deleted it since.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtocolError::ResourceUnavailable`] without it, which the caller
+    /// tries again.
+    pub fn opened(&self, shard: i64) -> Result<Rc<ShardController<F, R>>, ProtocolError> {
+        self.get(shard).ok_or(ProtocolError::ResourceUnavailable)
+    }
+
+    /// The leader of `shard`, as Go's `GetLeader`.
+    ///
+    /// # Errors
+    ///
+    /// [`ProtocolError::ResourceUnavailable`] once the server closes, and
+    /// [`ProtocolError::NodeIsNotLeader`] if the core doesn't lead the shard.
+    pub fn leader(&self, shard: i64) -> Result<Rc<LeaderController<F, R>>, ProtocolError> {
+        match self.get(shard) {
+            Some(controller) => controller.leader(),
+            None if self.closed.get() => Err(ProtocolError::ResourceUnavailable),
+            None => Err(ProtocolError::NodeIsNotLeader),
+        }
+    }
+
+    /// Forgets `shard`, once it is
+    /// [deleted](ShardController::delete_shard).
+    pub fn remove(&self, shard: i64) {
+        self.shards.borrow_mut().remove(&shard);
+        self.deleted.set(self.deleted.get() + 1);
+    }
+
+    /// How many times a shard was [removed](Self::remove). If it changed while
+    /// a task waited to learn that a shard is on this core, the shard may have
+    /// left since.
+    pub fn deleted(&self) -> u64 {
+        self.deleted.get()
+    }
+
+    /// Closes the shards, one at a time, in the order of their ids, as Go's
+    /// `Close`. The director makes none after.
+    pub async fn close(&self) {
+        self.closed.set(true);
+        for shard in self.shards.take().into_values() {
+            shard.close_controller().await;
+        }
     }
 
     /// The leaders of the core's shards, in the order of the shards, as Go's
     /// `GetAllLeaders`.
     pub fn all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
-        self.leaders
+        self.shared
+            .leaders
             .borrow()
             .values()
             .filter_map(Weak::upgrade)
             .collect()
     }
 
-    /// The shard `shard`, which the data server places on the core, and which
-    /// leaves the table by `entry`.
-    pub fn new_shard(
-        self: &Rc<Self>,
-        shard: i64,
-        entry: Box<dyn TableEntry>,
-    ) -> ShardController<F, R> {
-        ShardController {
-            director: Rc::clone(self),
-            shard,
-            entry: Cell::new(Some(entry)),
-            controller: RefCell::new(Controller::None),
-            lock: Mutex::new(()),
-            closed: Cell::new(false),
-            cleaned: Cell::new(false),
-        }
+    /// The shard `shard`, which the data server places on the core and keeps
+    /// in its own table, which the shard leaves by `entry`.
+    pub fn new_shard(&self, shard: i64, entry: Box<dyn TableEntry>) -> ShardController<F, R> {
+        ShardController::new(Rc::clone(&self.shared), shard, Some(entry))
     }
 }
 

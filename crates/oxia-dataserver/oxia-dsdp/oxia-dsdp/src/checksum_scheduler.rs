@@ -33,7 +33,7 @@ mod tests;
 /// Records, every interval, the checksum of the database of each shard that the
 /// core leads, whose leader enables the feature.
 #[derive(Debug)]
-pub struct ChecksumScheduler<F: Fs, R> {
+pub struct ChecksumScheduler<F: Fs + 'static, R: ReplicationRpc + 'static> {
     runtime: Runtime,
     interval: Duration,
     shard_director: Weak<ShardDirector<F, R>>,
