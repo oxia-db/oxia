@@ -204,7 +204,7 @@ pub(super) fn new_term_request(term: i64) -> NewTermRequest {
 /// A client of the server on `port`, whose calls name the authority `a:1`.
 pub(super) fn connect(port: u16) -> Client {
     let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
-    Client::new(endpoint.authority("a:1".parse().unwrap()).connect_lazy())
+    Client::new(endpoint.origin("a:1".parse().unwrap()).connect_lazy())
 }
 
 /// The answer to a call: its stream, or the status that it failed to open with.

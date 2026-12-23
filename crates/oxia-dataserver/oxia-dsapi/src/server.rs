@@ -29,8 +29,9 @@ use std::time::Duration;
 
 use compio::net::ToSocketAddrsAsync;
 use compio_tls::rustls::ServerConfig;
-use grpc_compio::server::{FromInterceptor, HandlerPanics, Listener, ListenerOptions};
-use grpc_compio::transport::{Server, ServerTlsConfig};
+use grpc_compio::server::{HandlerPanics, Listener, ListenerOptions, Server};
+use grpc_compio::service::InterceptorLayer;
+use grpc_compio::transport::ServerTlsConfig;
 use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use oxia_http::maps_ipv4;
 use oxia_http::tcp::accept_with_go_keepalive;
@@ -73,8 +74,8 @@ pub fn build_server(
         .initial_connection_window_size(65_535)
         .handshake_timeout(HANDSHAKE_TIMEOUT)
         // The pings that Go's EnforcementPolicy allows
-        .http2_keepalive_min_time(KEEP_ALIVE_MIN_TIME)
-        .http2_keepalive_permit_without_stream(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+        .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
+        .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
         .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
         // A panic stops the slot, as that of any of its tasks does: the
@@ -83,10 +84,9 @@ pub fn build_server(
         .observer(GoMetrics::Server);
     let server = accept_with_go_keepalive(server);
     let mut server = match authentication {
-        Some(provider) => server.authenticate(FromInterceptor(GrpcAuthenticationDelegator::new(
-            runtime.clone(),
-            provider,
-        ))),
+        Some(provider) => server.authenticate(InterceptorLayer::new(
+            GrpcAuthenticationDelegator::new(runtime.clone(), provider),
+        )),
         None => server,
     };
     if let Some(tls) = tls {
