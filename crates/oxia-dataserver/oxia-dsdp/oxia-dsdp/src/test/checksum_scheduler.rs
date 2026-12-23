@@ -14,17 +14,13 @@
 
 // Not in the Go tests, which don't test the scheduler.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
-
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use std::future::pending;
 
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::controller::shard_director::ShardController;
-use crate::controller::shard_director::tests::{Leaders, NoTable};
+use crate::controller::shard_director::tests::Leaders;
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
@@ -40,9 +36,9 @@ type Leader = LeaderController<SimFs, ReplicationRpcProvider>;
 /// has `FEATURE_DB_CHECKSUM` enabled, and to no other.
 #[test]
 fn test_checksum_scheduler_record_checksums() {
-    simulate(async |runtime, director, shards| {
-        let with = lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
-        let without = lead(&shards, 2, &[]).await;
+    simulate(async |runtime, director| {
+        let with = lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
+        let without = lead(&director, 2, &[]).await;
         let (with_head, without_head) = (head(&with).await, head(&without).await);
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         runtime.spawn(scheduler.run()).detach();
@@ -54,17 +50,17 @@ fn test_checksum_scheduler_record_checksums() {
             ticks += 1;
         }
         assert_eq!(head(&without).await, without_head);
-        close(&shards, &[1, 2]).await;
+        close(&director, &[1, 2]).await;
     });
 }
 
 /// A leader that closed is no longer one of the director's.
 #[test]
 fn test_checksum_scheduler_skips_closed_leaders() {
-    simulate(async |runtime, director, shards| {
-        lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
+    simulate(async |runtime, director| {
+        lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         assert_eq!(director.all_leaders().len(), 1);
-        close(&shards, &[1]).await;
+        close(&director, &[1]).await;
         assert!(director.all_leaders().is_empty());
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         scheduler.record_checksums(&director);
@@ -76,8 +72,8 @@ fn test_checksum_scheduler_skips_closed_leaders() {
 #[test]
 fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
     Runtime::block_on_compio(async |runtime| {
-        let (director, shards) = director(&runtime);
-        let leader = lead(&shards, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
+        let director = director(&runtime);
+        let leader = lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         let start = head(&leader).await;
         let interval = Duration::from_millis(200);
         let scheduler = ChecksumScheduler::new(runtime.clone(), interval, &director);
@@ -87,7 +83,7 @@ fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
         std::thread::sleep(interval * 5 / 2);
         runtime.sleep(interval / 4).await;
         assert_eq!(head(&leader).await, start + 1);
-        close(&shards, &[1]).await;
+        close(&director, &[1]).await;
     })
     .unwrap();
 }
@@ -95,10 +91,10 @@ fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
 /// The scheduler ends once the director is gone.
 #[test]
 fn test_checksum_scheduler_run_ends_with_the_director() {
-    simulate(async |runtime, director, shards| {
+    simulate(async |runtime, director| {
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         let run = runtime.spawn(scheduler.run());
-        drop((director, shards));
+        drop(director);
         // At its next tick
         runtime
             .timeout(Duration::from_secs(10), run)
@@ -107,16 +103,16 @@ fn test_checksum_scheduler_run_ends_with_the_director() {
     });
 }
 
-fn simulate(test: impl AsyncFn(Runtime, Rc<Director>, Rc<Shards>) + Sync) {
+fn simulate(test: impl AsyncFn(Runtime, Rc<Director>) + Sync) {
     let test = &test;
     Runtime::block_on_compio(|runtime| async move {
-        let (director, shards) = director(&runtime);
-        test(runtime, director, shards).await;
+        let director = director(&runtime);
+        test(runtime, director).await;
     })
     .expect("compio starts");
 }
 
-fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>) {
+fn director(runtime: &Runtime) -> Rc<Director> {
     let fs = SimFs::new();
     let kv = Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
@@ -136,23 +132,19 @@ fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>) {
         },
     );
     let rpc = ReplicationRpcProvider::new(None, String::new);
-    let director = ShardDirector::new(
+    ShardDirector::new(
         runtime.clone(),
         Rc::new(kv),
         wal,
         rpc,
         Rc::new(Leaders::default()),
-    );
-    let shards = Rc::new(Shards {
-        director: Rc::clone(&director),
-        running: RefCell::default(),
-    });
-    (director, shards)
+    )
 }
 
-async fn lead(shards: &Rc<Shards>, shard: i64, features: &[Feature]) -> Rc<Leader> {
-    let leader = shards
-        .add(shard)
+async fn lead(director: &Director, shard: i64, features: &[Feature]) -> Rc<Leader> {
+    let leader = director
+        .get_or_create(shard)
+        .unwrap()
         .get_or_create_leader(NAMESPACE, None)
         .await
         .unwrap();
@@ -176,26 +168,8 @@ async fn head(leader: &Leader) -> i64 {
     leader.get_status().await.head_offset
 }
 
-async fn close(shards: &Rc<Shards>, ids: &[i64]) {
+async fn close(director: &Director, ids: &[i64]) {
     for id in ids {
-        shards.running(*id).unwrap().close_controller().await;
-    }
-}
-
-/// The shards of the core, by id.
-struct Shards {
-    director: Rc<Director>,
-    running: RefCell<HashMap<i64, Rc<ShardController<SimFs, ReplicationRpcProvider>>>>,
-}
-
-impl Shards {
-    fn add(&self, shard: i64) -> Rc<ShardController<SimFs, ReplicationRpcProvider>> {
-        let added = Rc::new(self.director.new_shard(shard, Box::new(NoTable)));
-        self.running.borrow_mut().insert(shard, Rc::clone(&added));
-        added
-    }
-
-    fn running(&self, shard: i64) -> Option<Rc<ShardController<SimFs, ReplicationRpcProvider>>> {
-        self.running.borrow().get(&shard).cloned()
+        director.get(*id).unwrap().close_controller().await;
     }
 }

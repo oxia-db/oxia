@@ -15,9 +15,8 @@
 //! The controllers of the shards of a data server, from
 //! `shards_director.go`.
 //!
-//! The director can keep the shards of a core, as Go's keeps those of the
-//! server. For now the data server keeps them in its own table instead, with
-//! their cores, and only has the director make them. Each shard has its own
+//! The director keeps the shards of a core, as Go's keeps those of the
+//! server. Each shard has its own
 //! [`ShardController`]: the controller that serves it, a leader or a
 //! follower, which the coordinator's and the leaders' calls create and switch,
 //! as Go's `GetOrCreateLeader` and `GetOrCreateFollower` do, one at a time, as
@@ -30,13 +29,6 @@ mod shard_director;
 pub use self::director_error::DirectorError;
 pub use self::shard_controller::ShardController;
 pub use self::shard_director::ShardDirector;
-
-/// The entry of a shard in the table of the shards, which the data server keeps,
-/// and gives the shard when it places it on a core.
-pub trait TableEntry {
-    /// Takes the shard off the table, once it is deleted.
-    fn leave(self: Box<Self>);
-}
 
 /// Where the clients find the leader of a shard that the core doesn't lead, as
 /// Go's `resolveLeader` finds it: the assignments that the coordinator

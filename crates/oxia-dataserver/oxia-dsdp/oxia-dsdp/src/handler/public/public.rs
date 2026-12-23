@@ -119,11 +119,8 @@ pub async fn request(stream: &ShardEnd) -> Option<Bytes> {
 }
 
 /// Sends the response message of a unary call.
-pub async fn respond(stream: &ShardEnd, message: Vec<u8>) -> Result<(), Status> {
-    stream
-        .send(Bytes::from(message))
-        .await
-        .map_err(|_| cancelled())
+pub async fn respond(stream: &ShardEnd, message: impl Into<Bytes>) -> Result<(), Status> {
+    stream.send(message.into()).await.map_err(|_| cancelled())
 }
 
 /// The status of a request message that doesn't decode, as grpc-go answers it.

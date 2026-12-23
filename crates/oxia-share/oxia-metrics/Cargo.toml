@@ -23,6 +23,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+grpc-compio.workspace = true
 http.workspace = true
 nanometer.workspace = true
 opentelemetry.workspace = true
@@ -31,6 +32,7 @@ opentelemetry_sdk.workspace = true
 oxia-backoff.workspace = true
 oxia-error.workspace = true
 oxia-http.workspace = true
+oxia-proto.workspace = true
 oxia-rt.workspace = true
 prometheus.workspace = true
 rustix = { workspace = true, features = ["param"] }

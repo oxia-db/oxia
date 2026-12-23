@@ -18,29 +18,11 @@ use oxia_rt::allocation::allocated_bytes;
 use super::*;
 use crate::gather;
 
-const TEST_SERVICE: &str = "grpc.testing.TestService";
-const EMPTY_CALL: &str = "/grpc.testing.TestService/EmptyCall";
-
 #[test]
 fn test_register_pre_initializes_series() {
-    let service = "grpc.testing.RegisteredService";
-    let methods = [
-        (RpcType::Unary, "/grpc.testing.RegisteredService/EmptyCall"),
-        (
-            RpcType::ClientStream,
-            "/grpc.testing.RegisteredService/StreamingInputCall",
-        ),
-        (
-            RpcType::ServerStream,
-            "/grpc.testing.RegisteredService/StreamingOutputCall",
-        ),
-        (
-            RpcType::BidiStream,
-            "/grpc.testing.RegisteredService/FullDuplexCall",
-        ),
-    ];
+    let service = "replication.OxiaLogReplication";
 
-    register(methods);
+    register(service);
 
     let text = gather();
     let of_service = |name: &str| -> Vec<&str> {
@@ -56,14 +38,14 @@ fn test_register_pre_initializes_series() {
     ] {
         assert!(text.contains(&format!("# HELP {name} {help}\n")), "{name}");
         let series = of_service(name);
-        assert_eq!(series.len(), methods.len(), "{name}");
+        assert_eq!(series.len(), 3, "{name}");
         assert!(series.iter().all(|line| line.ends_with(" 0")), "{series:?}");
     }
     let handled = of_service("grpc_server_handled_total");
-    assert_eq!(handled.len(), methods.len() * NUM_CODES);
+    assert_eq!(handled.len(), 3 * NUM_CODES);
     assert!(handled.iter().any(|line| {
         line.contains("grpc_code=\"DataLoss\"")
-            && line.contains("grpc_method=\"StreamingInputCall\"")
+            && line.contains("grpc_method=\"SendSnapshot\"")
             && line.contains("grpc_type=\"client_stream\"")
     }));
     assert!(text.contains(&format!(
@@ -77,14 +59,14 @@ fn test_register_pre_initializes_series() {
 fn test_split_method_name_without_service() {
     assert_eq!(split_method_name("/EmptyCall"), ("unknown", "unknown"));
     assert_eq!(
-        split_method_name("/grpc.testing.TestService/EmptyCall"),
-        (TEST_SERVICE, "EmptyCall")
+        split_method_name("/replication.OxiaLogReplication/Truncate"),
+        ("replication.OxiaLogReplication", "Truncate")
     );
 }
 
 #[test]
 fn test_method_metrics_debug() {
-    let metrics = method_metrics(true, RpcType::Unary, EMPTY_CALL);
+    let metrics = method_metrics(true, CallType::Unary, "/grpc.testing.TestService/EmptyCall");
     let debug = format!("{metrics:?}");
     assert!(debug.starts_with("MethodMetrics { labels: ["), "{debug}");
     assert!(debug.contains("EmptyCall"), "{debug}");
@@ -94,10 +76,10 @@ fn test_method_metrics_debug() {
 #[cfg(not(target_env = "msvc"))]
 fn test_method_metrics_count_without_allocating() {
     let method = "/grpc.testing.AllocationService/EmptyCall";
-    method_metrics(false, RpcType::Unary, method).handled_with(Code::Ok);
+    method_metrics(false, CallType::Unary, method).handled_with(Code::Ok);
 
     let (n, ()) = allocated_bytes(|| {
-        let metrics = method_metrics(false, RpcType::Unary, method);
+        let metrics = method_metrics(false, CallType::Unary, method);
         metrics.started();
         metrics.received();
         metrics.sent();

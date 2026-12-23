@@ -12,21 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //! A [`Service`] served by grpc-compio, on the sockets of TCP: the server
-//! sends it every call, as the services' router checks the method itself, and
-//! counts the calls under go-grpc-prometheus' names.
+//! sends it every call, as the services' router checks the method itself.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use grpc_compio::server::Call as CompioCall;
-use grpc_compio::service::{CallInfo, CallObserver, CallSpan, CallType};
+use grpc_compio::service::CallType;
 use http::Request;
 use oxia_error::Status;
 use oxia_rt::Instant;
 
 use super::{Call, Requests, Responses, Service};
 use crate::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_metrics::grpc::{self, MethodMetrics, RpcType};
 
 /// A [`Service`] as grpc-compio's catch-all service.
 pub(super) struct Adapter<S>(pub(super) Rc<S>);
@@ -57,64 +54,6 @@ impl<S: Service> grpc_compio::server::Service for Adapter<S> {
     }
 
     fn call_type(&self, method: &str) -> Option<CallType> {
-        let call_type = match self.0.rpc_type(method)? {
-            RpcType::Unary => CallType::Unary,
-            RpcType::ClientStream => CallType::ClientStreaming,
-            RpcType::ServerStream => CallType::ServerStreaming,
-            RpcType::BidiStream => CallType::BidiStreaming,
-        };
-        Some(call_type)
+        self.0.call_type(method)
     }
 }
-
-/// Counts the calls of the methods that the services know, as Go's
-/// interceptors of go-grpc-prometheus do.
-pub(super) struct GoMetrics;
-
-pub(super) struct MetricsSpan(Option<Rc<MethodMetrics>>);
-
-impl CallObserver for GoMetrics {
-    type Span = MetricsSpan;
-
-    fn on_start(&self, call: &CallInfo<'_>) -> MetricsSpan {
-        let metrics = call.call_type().map(|call_type| {
-            let metrics = grpc::method_metrics(false, rpc_type(call_type), call.path());
-            metrics.started();
-            metrics
-        });
-        MetricsSpan(metrics)
-    }
-}
-
-impl CallSpan for MetricsSpan {
-    fn on_message_received(&self) {
-        if let Some(metrics) = &self.0 {
-            metrics.received();
-        }
-    }
-
-    fn on_message_sent(&self) {
-        if let Some(metrics) = &self.0 {
-            metrics.sent();
-        }
-    }
-
-    fn on_end(self, status: &Status, _: Duration) {
-        if let Some(metrics) = &self.0 {
-            metrics.handled_with(status.code());
-        }
-    }
-}
-
-fn rpc_type(call_type: CallType) -> RpcType {
-    match call_type {
-        CallType::ClientStreaming => RpcType::ClientStream,
-        CallType::ServerStreaming => RpcType::ServerStream,
-        CallType::BidiStreaming => RpcType::BidiStream,
-        _ => RpcType::Unary,
-    }
-}
-
-#[cfg(test)]
-#[path = "../test/grpc_server/on_grpc_compio.rs"]
-mod tests;

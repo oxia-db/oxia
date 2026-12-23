@@ -27,6 +27,7 @@ use crate::grpc::MAX_HEADER_LIST_SIZE;
 use crate::grpc_server::{HANDSHAKE_TIMEOUT, Service};
 use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use oxia_http::{StartError, bind};
+use oxia_metrics::grpc::GoMetrics;
 
 /// The target of the logs of the module, its path before its split into
 /// files, which the logs keep.
@@ -114,10 +115,15 @@ impl GrpcServer {
             .http2_keepalive_permit_without_stream(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
             .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
             .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
+            // As grpc-go, which doesn't limit the calls that a client cancels.
+            // h2's default closes the connection, under the client's other
+            // calls, at the 21st that the server hasn't taken up yet. It guards
+            // a limit on the concurrent calls, and neither server sets one
+            .http2_max_pending_accept_reset_streams(usize::MAX)
             // A panic stops the core, as that of any of its tasks does: the
             // shards of the call may be half-updated
             .handler_panics(grpc_compio::server::HandlerPanics::Propagate)
-            .observer(crate::grpc_server::on_grpc_compio::GoMetrics);
+            .observer(GoMetrics::Server);
         // The check of the token of each call, as Go's interceptors
         let server = match authentication {
             Some(provider) => {

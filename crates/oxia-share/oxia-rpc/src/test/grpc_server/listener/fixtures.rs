@@ -284,14 +284,28 @@ pub(super) fn cores(n: usize) -> NonZeroUsize {
 
 /// The frames that a client of HTTP/2 that names no `:authority` sends, as a
 /// proxy of HTTP/1.1 does, for a call of [`HEAD`] with the `host` header
-/// `host`, after the preface: an empty SETTINGS, then the HEADERS of the
-/// request, in literals of HPACK that aren't indexed, which end the stream.
+/// `host`, after the preface.
 pub(super) fn forwarded_request(host: &[u8]) -> Vec<u8> {
+    let mut frames = preface();
+    frames.extend(headers(1, HEAD, host));
+    frames
+}
+
+/// What a client of HTTP/2 sends first: the preface, then an empty SETTINGS.
+pub(super) fn preface() -> Vec<u8> {
+    let mut frames = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    frames.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 0, 0]);
+    frames
+}
+
+/// The HEADERS of a call of `method` with the `host` header `host`, in
+/// literals of HPACK that aren't indexed, which end the stream `id`.
+pub(super) fn headers(id: u32, method: &str, host: &[u8]) -> Vec<u8> {
     let mut block = Vec::new();
     for (name, value) in [
         (&b":method"[..], &b"POST"[..]),
         (b":scheme", b"http"),
-        (b":path", HEAD.as_bytes()),
+        (b":path", method.as_bytes()),
         (b"content-type", b"application/grpc"),
         (b"te", b"trailers"),
         (b"host", host),
@@ -302,13 +316,21 @@ pub(super) fn forwarded_request(host: &[u8]) -> Vec<u8> {
             block.extend_from_slice(part);
         }
     }
-    let mut frames = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
-    frames.extend_from_slice(&[0, 0, 0, 4, 0, 0, 0, 0, 0]);
     let len = u32::try_from(block.len()).unwrap().to_be_bytes();
-    // HEADERS, with END_STREAM and END_HEADERS, of stream 1
-    frames.extend_from_slice(&[len[1], len[2], len[3], 1, 5, 0, 0, 0, 1]);
-    frames.extend_from_slice(&block);
-    frames
+    // HEADERS, with END_STREAM and END_HEADERS
+    let mut frame = vec![len[1], len[2], len[3], 1, 5];
+    frame.extend_from_slice(&id.to_be_bytes());
+    frame.extend_from_slice(&block);
+    frame
+}
+
+/// The RST_STREAM of a client that cancels the call of the stream `id`.
+pub(super) fn cancel(id: u32) -> Vec<u8> {
+    let mut frame = vec![0, 0, 4, 3, 0];
+    frame.extend_from_slice(&id.to_be_bytes());
+    // CANCEL
+    frame.extend_from_slice(&[0, 0, 0, 8]);
+    frame
 }
 
 /// Runs `run` with the logs, from the debug level, going to the `Logs` that it

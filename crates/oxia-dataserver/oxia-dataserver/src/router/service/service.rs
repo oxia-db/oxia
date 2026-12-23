@@ -21,14 +21,16 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use bytes::Bytes;
+use grpc_compio::service::CallType;
 use oxia_dsdp::handler::public::not_leader;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
-use oxia_metrics::grpc::{self, RpcType};
+use oxia_metrics::grpc;
+use oxia_proto::services::find_call_type;
 use oxia_rpc::grpc_server::{Call, Requests, Responses, Service};
 
 use crate::router::inbox::{Inbox, Sender, ToCore};
-use crate::router::method::{self, Kind, Lookup, Method, Port};
+use crate::router::method::{self, Lookup, Method, Port};
 use crate::router::no_shard::{self, CoordinatorRequest};
 use crate::router::shards::{Place, Shard, Shards};
 use crate::router::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
@@ -75,8 +77,8 @@ impl<S> PublicRouter<S> {
 }
 
 impl<S: Shard> Service for PublicRouter<S> {
-    fn rpc_type(&self, method: &str) -> Option<RpcType> {
-        rpc_type(Port::Public, method)
+    fn call_type(&self, method: &str) -> Option<CallType> {
+        call_type(Port::Public, method)
     }
 
     async fn call(&self, mut call: Call) -> Status {
@@ -137,8 +139,8 @@ impl<S> InternalRouter<S> {
 }
 
 impl<S: Shard> Service for InternalRouter<S> {
-    fn rpc_type(&self, method: &str) -> Option<RpcType> {
-        rpc_type(Port::Internal, method)
+    fn call_type(&self, method: &str) -> Option<CallType> {
+        call_type(Port::Internal, method)
     }
 
     async fn call(&self, mut call: Call) -> Status {
@@ -173,35 +175,18 @@ impl<S: Shard> Service for InternalRouter<S> {
 
 /// How the messages of `method` stream, if `port` serves it, for the metrics
 /// of its calls.
-fn rpc_type(port: Port, method: &str) -> Option<RpcType> {
-    method::find(port, method)
-        .ok()
-        .map(|method| rpc_type_of(method.kind))
+fn call_type(port: Port, method: &str) -> Option<CallType> {
+    method::find(port, method).ok()?;
+    find_call_type(method)
 }
 
-fn rpc_type_of(kind: Kind) -> RpcType {
-    match kind {
-        Kind::Unary => RpcType::Unary,
-        Kind::ServerStreaming => RpcType::ServerStream,
-        Kind::ClientStreaming => RpcType::ClientStream,
-        Kind::BidiStreaming => RpcType::BidiStream,
-    }
-}
-
-/// Makes the series of the methods of `port` on the core, as Go's `Register`
+/// Makes the series of the services of `port` on the core, as Go's `Register`
 /// does for each gRPC server.
 fn register(port: Port) {
-    let methods: Vec<(RpcType, String)> = method::all(port)
-        .map(|method| {
-            let name = format!("/{}/{}", method.service, method.name);
-            (rpc_type_of(method.kind), name)
-        })
-        .collect();
-    grpc::register(
-        methods
-            .iter()
-            .map(|(rpc_type, name)| (*rpc_type, name.as_str())),
-    );
+    // The methods of a service follow each other
+    let mut services: Vec<_> = method::all(port).map(|method| method.service).collect();
+    services.dedup();
+    services.into_iter().for_each(grpc::register);
 }
 
 /// The status that ends a call that the core served itself.

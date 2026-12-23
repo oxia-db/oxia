@@ -26,7 +26,6 @@ use oxia_backoff::backoff::{new_back_off, new_back_off_with_initial_interval};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, Status};
-use oxia_metrics::grpc::RpcType;
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
@@ -429,7 +428,7 @@ impl<'c> Coordinator<'c> {
         let client = self.pool.connect(&self.cluster.internal_address(i))?;
         let method = "/replication.OxiaCoordination/PushShardAssignments";
         let timeout = Some(RPC_TIMEOUT);
-        let stream = client.open(method, RpcType::ClientStream, HeaderMap::new(), timeout);
+        let stream = client.open(method, HeaderMap::new(), timeout);
         let stream = stream.await?;
         stream
             .send_last_message(assignments.encode_to_bytes())

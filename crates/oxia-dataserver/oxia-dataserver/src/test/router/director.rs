@@ -12,60 +12,57 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::pending;
+use std::pin::pin;
 use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_dsdp::controller::shard_director::tests::{NAMESPACE, Sd, simulate};
+use oxia_db::tests::{poll_now, put, puts};
+use oxia_dsdp::controller::shard_director::tests::{Env, NAMESPACE, simulate};
+use oxia_dsdp::controller::term::{Leadership, Role};
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_error::ProtocolError;
-use oxia_proto::replication::{DeleteShardRequest, NewTermRequest};
+use oxia_proto::replication::{
+    BecomeLeaderRequest, DeleteShardRequest, EntryId, LogEntry, NewTermRequest,
+};
+use oxia_rt::Runtime;
 use oxia_stream::method::{Port, find};
 use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller};
+use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET};
+use roble::sim::SimFs;
 
 use super::*;
-use crate::router::inbox::inbox;
+use crate::router::inbox::{Inbox, inbox};
 use crate::router::shards::Shards;
 use crate::router::table::{ToControl, Update};
 
-#[test]
-fn test_shard_controller_open_routes_each_port_to_its_server() {
-    simulate(async |env| {
-        let sd = env.shard(1);
-        let (sender, _inbox) = inbox::<Letter>();
-        let streams = Streams::new(CoreId(0), vec![sender]);
-        let call = |path, port, request| open(&streams, &sd, port, path, request);
-        let caller = call(
-            "/replication.OxiaCoordination/NewTerm",
-            Port::Internal,
-            NewTermRequest {
-                namespace: NAMESPACE.into(),
-                shard: 1,
-                term: 1,
-                ..NewTermRequest::default()
-            }
-            .encode_to_vec(),
-        );
-        assert!(matches!(caller.next().await, ToCaller::Message(_)));
-        let ToCaller::Close(status) = caller.next().await else {
-            panic!("the call got a second response")
-        };
-        assert_eq!(status.code(), oxia_error::Code::Ok, "{status}");
+const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
+const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
+const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 
-        let caller = call(
-            "/io.oxia.proto.v1.OxiaClient/Write",
-            Port::Public,
-            Vec::new(),
-        );
-        let ToCaller::Close(status) = caller.next().await else {
-            panic!("the call got a response")
-        };
+#[test]
+fn test_routed_shard_open_routes_each_port_to_its_server() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let shard = core.place(1);
+        assert_eq!(format!("{shard:?}"), "RoutedShard { shard: 1, .. }");
+        let (messages, status) = core.call(&shard, NEW_TERM, new_term(1)).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        assert_eq!(messages.len(), 1);
+
+        let write = "/io.oxia.proto.v1.OxiaClient/Write";
+        let caller = core.open(&shard, Port::Public, write, Some(Vec::new()));
+        let (messages, status) = answer_of(&caller).await;
+        assert!(messages.is_empty());
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader),
             "{status}"
         );
-        sd.close_controller().await;
+        shard.close().await;
     });
 }
 
@@ -73,22 +70,21 @@ fn test_shard_controller_open_routes_each_port_to_its_server() {
 /// refuses a request that doesn't decode, or a stream without its headers. The
 /// router answers the others itself.
 #[test]
-fn test_shard_controller_open_serves_the_methods_for_a_shard() {
+fn test_routed_shard_open_serves_the_methods_for_a_shard() {
     simulate(async |env| {
-        let sd = env.shard(1);
-        let (sender, _inbox) = inbox::<Letter>();
-        let streams = Streams::new(CoreId(0), vec![sender]);
+        let core = Core::new(&env);
+        let shard = core.place(1);
         let cases = [
-            ("/replication.OxiaCoordination/NewTerm", Code::Internal),
-            ("/replication.OxiaCoordination/BecomeLeader", Code::Internal),
-            ("/replication.OxiaCoordination/DeleteShard", Code::Internal),
+            (NEW_TERM, Code::Internal),
+            (BECOME_LEADER, Code::Internal),
+            (DELETE_SHARD, Code::Internal),
             ("/replication.OxiaCoordination/AddFollower", Code::Internal),
             (
                 "/replication.OxiaCoordination/RemoveObserver",
                 Code::Internal,
             ),
             ("/replication.OxiaCoordination/FreezeShard", Code::Internal),
-            ("/replication.OxiaCoordination/GetStatus", Code::Internal),
+            (GET_STATUS, Code::Internal),
             ("/replication.OxiaLogReplication/Truncate", Code::Internal),
             ("/replication.OxiaLogReplication/Replicate", Code::Unknown),
             (
@@ -101,60 +97,285 @@ fn test_shard_controller_open_serves_the_methods_for_a_shard() {
             ),
         ];
         for (path, code) in cases {
-            let caller = open(&streams, &sd, Port::Internal, path, b"\xff".to_vec());
-            let ToCaller::Close(status) = caller.next().await else {
-                panic!("{path}: the call got a response")
-            };
+            let (messages, status) = core.call(&shard, path, b"\xff".to_vec()).await;
+            assert!(messages.is_empty(), "{path}");
             assert_eq!(status.code(), code, "{path}: {status}");
         }
-        sd.close_controller().await;
+        shard.close().await;
     });
 }
 
-/// A shard that is deleted leaves the table of its core, and the control
-/// thread's.
+/// A coordinator that goes away before the shard reads its request changes
+/// nothing, and one that goes away after it gets no answer, but its change is
+/// made.
 #[test]
-fn test_shard_controller_leaves_the_table_once_deleted() {
+fn test_routed_shard_open_when_the_coordinator_goes_away() {
     simulate(async |env| {
-        let (control, mut control_inbox) = inbox();
-        let shards = Shards::new(CoreId(0), control, move |shard, entry| {
-            env.director.new_shard(shard, Box::new(entry))
-        });
-        shards.take(Update::Added {
-            shard: 1,
-            core: CoreId(0),
-        });
-        let sd: Rc<Sd> = shards.running(1).unwrap();
-        let (sender, _inbox) = inbox::<Letter>();
-        let streams = Streams::new(CoreId(0), vec![sender]);
-        let request = DeleteShardRequest {
+        let core = Core::new(&env);
+        let shard = core.place(1);
+        let controller = shard.controller().unwrap();
+        for path in [NEW_TERM, BECOME_LEADER, DELETE_SHARD, GET_STATUS] {
+            let (caller, end) = core.stream(Port::Internal, path, None);
+            drop(caller);
+            shard.serve_internal(&controller, end).await;
+        }
+        assert!(controller.leader().is_err());
+
+        let (caller, end) = core.stream(Port::Internal, NEW_TERM, Some(new_term(1)));
+        env.fs.pause_at(1);
+        let mut served = pin!(shard.serve_internal(&controller, end));
+        assert!(poll_now(served.as_mut()).is_pending());
+        drop(caller);
+        served.await;
+        assert_eq!(controller.leader().unwrap().role(), Role::Fenced);
+        shard.clone().close().await;
+    });
+}
+
+/// A coordinator that goes away while the leader waits for its followers to
+/// commit the entries of its log ends the wait.
+#[test]
+fn test_routed_shard_become_leader_ends_as_the_coordinator_goes_away() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let shard = core.place(1);
+        log_an_entry(&env, shard.controller().unwrap().runtime()).await;
+        let (_, status) = core.call(&shard, NEW_TERM, new_term(2)).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        let head = EntryId {
+            term: -1,
+            offset: -1,
+            ..EntryId::default()
+        };
+        let request = BecomeLeaderRequest {
             namespace: NAMESPACE.into(),
             shard: 1,
-            term: 1,
-            ..DeleteShardRequest::default()
+            term: 2,
+            replication_factor: 2,
+            // No one listens there
+            follower_maps: [("127.0.0.1:1".to_owned(), head)].into_iter().collect(),
+            ..BecomeLeaderRequest::default()
         };
-        let path = "/replication.OxiaCoordination/DeleteShard";
-        let caller = open(&streams, &sd, Port::Internal, path, request.encode_to_vec());
-        assert!(matches!(caller.next().await, ToCaller::Message(_)));
-        assert!(shards.running(1).is_none());
-        let left = control_inbox.next().await;
+        let request = Some(request.encode_to_vec());
+        let (caller, end) = core.stream(Port::Internal, BECOME_LEADER, request);
+        let controller = shard.controller().unwrap();
+        let mut served = pin!(shard.serve_internal(&controller, end));
+        assert!(poll_now(served.as_mut()).is_pending());
+        drop(caller);
+        served.await;
+        assert_eq!(controller.leader().unwrap().role(), Role::Fenced);
+        shard.clone().close().await;
+    });
+}
+
+/// A shard that is deleted leaves its director, the table of its core, and the
+/// control thread's, and refuses the calls that still come to it. Placed again,
+/// it is a new one.
+#[test]
+fn test_routed_shard_leaves_the_table_once_deleted() {
+    simulate(async |env| {
+        let mut core = Core::new(&env);
+        let shard = core.place(1);
+        let (messages, status) = core.call(&shard, DELETE_SHARD, delete_shard_of(1)).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        assert_eq!(messages.len(), 1);
+        assert!(core.shards.running(1).is_none());
+        assert!(env.director.get(1).is_none());
+        let left = core.control.next().await;
         assert!(
             matches!(left, Some(ToControl::Left { shard: 1 })),
             "{left:?}"
         );
+
+        let (_, status) = core.call(&shard, GET_STATUS, Vec::new()).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceUnavailable),
+            "{status}"
+        );
+        // It has nothing left to close
+        shard.close().await;
+
+        let again = core.place(1);
+        let (_, status) = core.call(&again, NEW_TERM, new_term(1)).await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        again.close().await;
     });
 }
 
-/// Has `sd` serve a call of `path` of `port` with `request`.
-fn open(streams: &Rc<Streams>, sd: &Rc<Sd>, port: Port, path: &str, request: Vec<u8>) -> CallerEnd {
-    let head = Open {
-        method: find(port, path).unwrap(),
-        shard: sd.shard(),
-        term: None,
-        metadata: HeaderMap::new(),
-        deadline: None,
+/// A coordinator that goes away while its shard is deleted doesn't stop it: the
+/// shard leaves the table all the same.
+#[test]
+fn test_routed_shard_leaves_the_table_when_the_coordinator_goes_away() {
+    simulate(async |env| {
+        let mut core = Core::new(&env);
+        let shard = core.place(1);
+        lead_with_an_entry(&shard).await;
+        env.fs.pause_at(1);
+        let request = Some(delete_shard_of(1));
+        let caller = core.open(&shard, Port::Internal, DELETE_SHARD, request);
+        // The handler starts first, and waits for the disk
+        let controller = env.director.get(1).unwrap();
+        controller.runtime().spawn(async {}).await;
+        assert!(core.shards.running(1).is_some());
+        drop(caller);
+        let left = core.control.next().await;
+        assert!(
+            matches!(left, Some(ToControl::Left { shard: 1 })),
+            "{left:?}"
+        );
+        assert!(core.shards.running(1).is_none());
+        assert!(env.director.get(1).is_none());
+    });
+}
+
+type TestShard = RoutedShard<SimFs, ReplicationRpcProvider>;
+
+/// A core that runs the shards that a test places on it.
+struct Core {
+    shards: Rc<Shards<TestShard>>,
+    /// What the core tells the control thread.
+    control: Inbox<ToControl>,
+    streams: Rc<Streams>,
+    _inbox: Inbox<Letter>,
+}
+
+impl Core {
+    fn new(env: &Env) -> Self {
+        let director = Rc::clone(&env.director);
+        let (sender, control) = inbox();
+        let shards = Shards::new(CoreId(0), sender, move |shard, entry| {
+            RoutedShard::new(&director, shard, entry)
+        });
+        let (sender, inbox) = inbox::<Letter>();
+        let streams = Streams::new(CoreId(0), vec![sender]);
+        Core {
+            shards,
+            control,
+            streams,
+            _inbox: inbox,
+        }
+    }
+
+    /// Places `shard` on the core, as the control thread does.
+    fn place(&self, shard: i64) -> Rc<TestShard> {
+        let core = CoreId(0);
+        self.shards.take(Update::Added { shard, core });
+        self.shards.running(shard).unwrap()
+    }
+
+    /// A call of `path` of `port` to the shard 1, with its `request` if it has
+    /// come.
+    fn stream(&self, port: Port, path: &str, request: Option<Vec<u8>>) -> (CallerEnd, ShardEnd) {
+        let head = Open {
+            method: find(port, path).unwrap(),
+            shard: 1,
+            term: None,
+            metadata: HeaderMap::new(),
+            deadline: None,
+        };
+        self.streams.open_here(head, request.map(Bytes::from))
+    }
+
+    /// Has `shard` serve a call.
+    fn open(
+        &self,
+        shard: &Rc<TestShard>,
+        port: Port,
+        path: &str,
+        request: Option<Vec<u8>>,
+    ) -> CallerEnd {
+        let (caller, end) = self.stream(port, path, request);
+        Rc::clone(shard).open(end);
+        caller
+    }
+
+    /// The answer of `shard` to a call of `path` of the internal port.
+    async fn call(
+        &self,
+        shard: &Rc<TestShard>,
+        path: &str,
+        request: Vec<u8>,
+    ) -> (Vec<Bytes>, Status) {
+        answer_of(&self.open(shard, Port::Internal, path, Some(request))).await
+    }
+}
+
+/// The messages of the answer to `caller`, and the status that it ends with.
+async fn answer_of(caller: &CallerEnd) -> (Vec<Bytes>, Status) {
+    let mut messages = Vec::new();
+    loop {
+        match caller.next().await {
+            ToCaller::Message(message) => messages.push(message),
+            ToCaller::Close(status) => return (messages, status),
+            ToCaller::NotHere(_) => panic!("the shard is here"),
+        }
+    }
+}
+
+fn new_term(term: i64) -> Vec<u8> {
+    let request = NewTermRequest {
+        namespace: NAMESPACE.into(),
+        shard: 1,
+        term,
+        ..NewTermRequest::default()
     };
-    let (caller, end) = streams.open_here(head, Some(Bytes::from(request)));
-    Shard::open(Rc::clone(sd), end);
-    caller
+    request.encode_to_vec()
+}
+
+fn delete_shard_of(term: i64) -> Vec<u8> {
+    let request = DeleteShardRequest {
+        namespace: NAMESPACE.into(),
+        shard: 1,
+        term,
+        ..DeleteShardRequest::default()
+    };
+    request.encode_to_vec()
+}
+
+/// Leaves an entry in the log of the shard 1, which no leader has committed.
+async fn log_an_entry(env: &Env, runtime: &Runtime) {
+    let options = wal::FactoryOptions {
+        base_dir: "wal".into(),
+        ..wal::FactoryOptions::default()
+    };
+    let wal = wal::Factory::new(env.fs.clone(), runtime.clone(), options);
+    let log = wal.new_wal(NAMESPACE, 1, NoDatabase).await.unwrap();
+    let entry = LogEntry {
+        term: 1,
+        offset: 0,
+        ..LogEntry::default()
+    };
+    log.append(&entry).await.unwrap();
+    log.close().await.unwrap();
+}
+
+/// The commit offset of a log that has no database.
+struct NoDatabase;
+
+impl CommitOffsetProvider for NoDatabase {
+    fn commit_offset(&self) -> i64 {
+        INVALID_OFFSET
+    }
+
+    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+        Ok(())
+    }
+}
+
+/// Has `shard` lead the term 1 alone, and write an entry.
+async fn lead_with_an_entry(shard: &TestShard) {
+    let controller = shard.controller().unwrap();
+    let leader = controller
+        .get_or_create_leader(NAMESPACE, None)
+        .await
+        .unwrap();
+    leader.new_term(1, None).await.unwrap();
+    let leadership = Leadership {
+        term: 1,
+        replication_factor: 1,
+        ..Leadership::default()
+    };
+    leader.become_leader(&leadership, pending()).await.unwrap();
+    leader.write(puts(vec![put("k", "v")])).await.unwrap();
 }

@@ -203,6 +203,39 @@ fn test_grpc_server_start_serves_a_call_of_292_years() {
     });
 }
 
+/// A client can cancel any number of calls before the server takes them up, as
+/// one that gives up a scan of all the shards does: its other calls go on, as
+/// with grpc-go. The frames are in one write, which the server reads whole
+/// before it takes up a call.
+#[test]
+fn test_grpc_server_serve_goes_on_after_calls_cancelled_before_it_takes_them_up() {
+    simulate(|runtime| async move {
+        let service = Echo::new(&runtime);
+        let started = GrpcServer::start(
+            &runtime,
+            "test",
+            "127.0.0.1:0",
+            Rc::clone(&service),
+            None,
+            None,
+        );
+        let server = started.await.unwrap();
+        let address = format!("127.0.0.1:{}", server.port());
+        let mut stream = TcpStream::connect(&address).await.unwrap();
+        let mut frames = preface();
+        for call in 0..30 {
+            let id = 2 * call + 1;
+            frames.extend(headers(id, HANG, b"h:1"));
+            frames.extend(cancel(id));
+        }
+        frames.extend(headers(61, HEAD, b"h:1"));
+        stream.write_all(frames).await.0.unwrap();
+        until(&runtime, || !service.events().is_empty()).await;
+        drop(stream);
+        server.close().await;
+    });
+}
+
 /// The servers of the cores that accept on one port each serve the calls of
 /// the connections that their socket accepts.
 #[test]

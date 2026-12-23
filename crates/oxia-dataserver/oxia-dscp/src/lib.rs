@@ -32,6 +32,7 @@ pub mod handler;
 pub mod health;
 pub mod manifest;
 pub mod no_shard;
+pub mod slots;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

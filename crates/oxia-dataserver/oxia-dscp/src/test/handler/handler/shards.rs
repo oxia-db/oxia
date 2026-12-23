@@ -85,7 +85,7 @@ fn test_internal_delete_shard() {
         let (response, status) = env.call(&director, DELETE_SHARD, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        director.close_controller().await;
+        assert!(env.director.get(1).is_none());
     });
 }
 
