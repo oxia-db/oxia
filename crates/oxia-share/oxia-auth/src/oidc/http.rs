@@ -12,114 +12,103 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The HTTP client that fetches the documents of an OIDC issuer: the
-//! HTTP/1.1 client of `rpc::http1` over TCP and TLS on compio.
+//! The HTTP client that fetches the documents of an OIDC issuer: cyper, on
+//! compio.
 
+use std::error::Error;
 use std::sync::{Arc, OnceLock};
+#[cfg(not(compio_sim))]
 use std::time::Duration;
 
-use compio::net::TcpStream;
-use compio_tls::TlsConnector;
 use compio_tls::rustls::ClientConfig;
-use futures_io::{AsyncRead, AsyncWrite};
-use http::Uri;
 use oxia_rt::Runtime;
+use oxia_tls::ClientTlsConfig;
 use serde::de::DeserializeOwned;
 
-use oxia_http::http1;
-use oxia_http::tcp::{self, TcpIo, TlsIo};
-use oxia_tls::ClientTlsConfig;
-
-#[cfg(test)]
-#[path = "../test/oidc/http.rs"]
-mod tests;
-
 /// How long a fetch may take, as Go's provider gives its HTTP client.
-pub const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
-
-/// The largest document that a fetch reads.
-pub const MAX_BODY_SIZE: usize = 1 << 20;
+#[cfg(not(compio_sim))]
+const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The client that gets the JSON documents of an issuer, over `http` or
-/// `https`. It opens a connection for each document, and doesn't follow
-/// redirects.
+/// `https`. As Go's, it follows redirects, and takes the proxies of the
+/// environment. It opens its connections for each document: cyper's belong to
+/// the thread that opened them, and the provider that keeps this client moves
+/// to its core.
+///
+/// In a simulated build, each fetch fails: cyper runs on the real compio.
 #[derive(Debug, Clone)]
 pub struct HttpClient {
+    #[cfg_attr(compio_sim, expect(dead_code, reason = "no fetch in a simulation"))]
     tls: Arc<ClientConfig>,
-    timeout: Duration,
 }
 
 impl HttpClient {
-    /// The client that trusts the system's authorities, within
-    /// [`HTTP_TIMEOUT`].
+    /// The client that trusts the system's authorities.
     pub fn system() -> HttpClient {
         static CONFIG: OnceLock<Arc<ClientConfig>> = OnceLock::new();
         let tls = CONFIG.get_or_init(|| {
             let mut config = (*ClientTlsConfig::system().config).clone();
+            // cyper speaks HTTP/1.1 here
             config.alpn_protocols.clear();
             Arc::new(config)
         });
-        HttpClient::new(Arc::clone(tls), HTTP_TIMEOUT)
+        HttpClient {
+            tls: Arc::clone(tls),
+        }
     }
 
-    /// The client of the TLS configuration `tls`, whose fetches take at most
-    /// `timeout`. It speaks HTTP/1.1 alone, so `tls` must not offer HTTP/2
-    /// with ALPN.
-    #[must_use]
-    pub fn new(tls: Arc<ClientConfig>, timeout: Duration) -> HttpClient {
-        HttpClient { tls, timeout }
-    }
-
-    /// Gets the JSON document at `url`, and decodes it.
+    /// Gets the JSON document at `url`, within 30 s, and decodes it.
     ///
     /// # Errors
     ///
-    /// The reason, as text, when the URL is neither `http` nor `https`, the
-    /// server can't be reached, the fetch takes longer than the timeout, the
-    /// status isn't `200 OK`, the body is larger than [`MAX_BODY_SIZE`], or it
-    /// isn't the JSON of `T`.
+    /// The reason, as text, when the fetch fails or takes longer, the status
+    /// isn't `200 OK`, or the body isn't the JSON of `T`.
     pub async fn get_json<T: DeserializeOwned>(
         &self,
         runtime: &Runtime,
         url: &str,
     ) -> Result<T, String> {
-        let fetched = runtime.timeout(self.timeout, self.get(url)).await;
-        let body = fetched
-            .unwrap_or_else(|_| Err(format!("timed out after {:?}", self.timeout)))
-            .map_err(|error| format!("get {url}: {error}"))?;
+        let fetched = self.get(runtime, url).await;
+        let body = fetched.map_err(|error| format!("get {url}: {}", describe(&*error)))?;
         serde_json::from_slice(&body).map_err(|error| format!("decode {url}: {error}"))
     }
 
-    async fn get(&self, url: &str) -> Result<Vec<u8>, String> {
-        let uri: Uri = url.parse().map_err(|error| format!("{error}"))?;
-        let https = match uri.scheme_str() {
-            Some("https") => true,
-            Some("http") => false,
-            _ => return Err("the scheme is neither http nor https".to_owned()),
-        };
-        let host = uri.host().unwrap_or_default();
-        let host = host.trim_start_matches('[').trim_end_matches(']');
-        let port = uri.port_u16().unwrap_or(if https { 443 } else { 80 });
-        let stream = TcpStream::connect((host, port))
-            .await
-            .map_err(|error| format!("{error}"))?;
-        tcp::set_options(&stream);
-        if !https {
-            return request(TcpIo::new(stream), &uri).await;
-        }
-        let connector = TlsConnector::from(Arc::clone(&self.tls));
-        let stream = connector
-            .connect(host, stream)
-            .await
-            .map_err(|error| format!("{error}"))?;
-        request(TlsIo::new(stream), &uri).await
+    #[cfg_attr(
+        compio_sim,
+        expect(unused_variables, reason = "no fetch in a simulation")
+    )]
+    async fn get(&self, runtime: &Runtime, url: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+        #[cfg(compio_sim)]
+        return Err("a simulation has no HTTP client".into());
+        #[cfg(not(compio_sim))]
+        runtime
+            .timeout(HTTP_TIMEOUT, fetch(Arc::clone(&self.tls), url))
+            .await?
     }
 }
 
-async fn request<I: AsyncRead + AsyncWrite + Unpin>(io: I, uri: &Uri) -> Result<Vec<u8>, String> {
-    let authority = uri.authority().map_or("", |authority| authority.as_str());
-    let path = uri.path_and_query().map_or("/", |path| path.as_str());
-    http1::get(io, authority, path, "application/json", MAX_BODY_SIZE)
-        .await
-        .map_err(|error| format!("{error}"))
+#[cfg(not(compio_sim))]
+async fn fetch(tls: Arc<ClientConfig>, url: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    let client = cyper::Client::builder().use_rustls(tls).build()?;
+    let request = client.get(url)?;
+    let request = request.header(http::header::ACCEPT, "application/json")?;
+    let response = request.send().await?;
+    if response.status() != http::StatusCode::OK {
+        return Err(format!("unexpected status {}", response.status()).into());
+    }
+    Ok(response.bytes().await?.into())
+}
+
+/// `error` with its causes, which the text of hyper's errors leaves out.
+fn describe(error: &dyn Error) -> String {
+    let mut text = error.to_string();
+    let mut source = error.source();
+    while let Some(cause) = source {
+        let cause_text = cause.to_string();
+        if !text.contains(&cause_text) {
+            text = format!("{text}: {cause_text}");
+        }
+        source = cause.source();
+    }
+    text
 }
