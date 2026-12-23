@@ -25,14 +25,12 @@ use oxia_dsapi::messages::ToCtl;
 use oxia_dscp::slots::CtlMessage;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
-use oxia_rt::Runtime;
 use tokio::sync::oneshot;
 
-use super::fixtures::{are_free, run, start_panicking};
-use crate::router::service::tests::{answer, start};
-use crate::server::tests::fixtures::{
-    BECOME_LEADER, DataDir, HEALTH_CHECK, INSTANCE, Messages, NEW_TERM, PUSH_SHARD_ASSIGNMENTS,
-    WATCH, bind, connect, coordinate, health, new_term_request, options, ports,
+use super::fixtures::{
+    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free,
+    assert_ready, bind, connect, coordinate, health, new_term_request, options, ports, run, start,
+    start_panicking,
 };
 use crate::slots::Server;
 
@@ -46,35 +44,32 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
     run(async |runtime| {
         let server = Server::start(options(2, &dir)).await.unwrap();
         let ports = [server.public_port(), server.internal_port()];
-        let client = connect(&runtime, server.internal_port()).await;
+        let client = connect(server.internal_port());
         bind(&client).await;
         for shard in [1, 2] {
             let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 5)).await;
         }
-        let public = connect(&runtime, server.public_port()).await;
-        let (watch, _send) = start(&public, WATCH, &[], &[b""]).await;
-        let mut watch = Messages::of(watch).await;
+        let public = connect(server.public_port());
+        let watch = start(&public, WATCH, &[], &[b""]).await;
         assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
         // Assignments without a namespace, which make the server ready
-        let (pushed, _send) = start(&client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &[b""]).await;
-        assert_eq!(pushed.end().await, "0");
-        let readiness = b"\x0a\x0eoxia-readiness";
-        let (ready, _send) = start(&public, HEALTH_CHECK, &[], &[readiness]).await;
-        assert_eq!(answer(ready).await.1.0, "0");
+        let pushed = start(&client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &[b""]).await;
+        pushed.end().await.unwrap();
+        assert_ready(&public).await;
 
         let closed = runtime.spawn(server.close());
         assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
-        assert_eq!(watch.end().await, "0");
+        assert!(watch.end().await.unwrap().is_empty());
         closed.await.unwrap();
         assert!(are_free(ports));
 
         let server = Server::start(options(1, &dir)).await.unwrap();
-        let client = connect(&runtime, server.internal_port()).await;
+        let client = connect(server.internal_port());
         for shard in [1, 2] {
             // The shard knows the term that it had
             let former = new_term(shard, 4).encode_to_vec();
-            let (former, _send) = start(&client, NEW_TERM, &INSTANCE, &[&former]).await;
-            assert_ne!(answer(former).await.1.0, "0");
+            let former = start(&client, NEW_TERM, &INSTANCE, &[&former]).await;
+            former.end().await.unwrap_err();
             let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 6)).await;
         }
         server.close().await.unwrap();
@@ -103,11 +98,11 @@ fn test_server_stops_when_a_task_panics() {
     let _ports = ports();
     let panicked = "data-0 panicked: the call of follower:6649";
     let dir = DataDir::new("slots-task-heard");
-    run(async |runtime| {
+    run(async |_| {
         let mut server = start_panicking(options(2, &dir)).await;
         let ports = [server.public_port(), server.internal_port()];
         assert!(poll_now(pin!(server.wait_failed())).is_pending());
-        call_follower(&runtime, server.internal_port()).await;
+        call_follower(server.internal_port()).await;
         assert_eq!(server.wait_failed().await.to_string(), panicked);
         assert!(are_free(ports));
         // It has said so already
@@ -117,7 +112,7 @@ fn test_server_stops_when_a_task_panics() {
     let dir = DataDir::new("slots-task-kept");
     run(async |runtime| {
         let mut server = start_panicking(options(2, &dir)).await;
-        call_follower(&runtime, server.internal_port()).await;
+        call_follower(server.internal_port()).await;
         while server.stopped.is_none() {
             assert!(poll_now(pin!(server.wait_failed())).is_pending());
             runtime.sleep(Duration::from_millis(1)).await;
@@ -126,9 +121,9 @@ fn test_server_stops_when_a_task_panics() {
     });
     // Nor before
     let dir = DataDir::new("slots-task-closed");
-    run(async |runtime| {
+    run(async |_| {
         let server = start_panicking(options(2, &dir)).await;
-        call_follower(&runtime, server.internal_port()).await;
+        call_follower(server.internal_port()).await;
         assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
     });
 }
@@ -183,8 +178,8 @@ async fn fail_ctl_slot(server: &Server) {
 
 /// Has the shard 0 of the server on `port` lead with the follower
 /// `follower:6649`.
-async fn call_follower(runtime: &Runtime, port: u16) {
-    let client = connect(runtime, port).await;
+async fn call_follower(port: u16) {
+    let client = connect(port);
     bind(&client).await;
     let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(0, 1)).await;
     let no_entry = EntryId {
@@ -203,8 +198,8 @@ async fn call_follower(runtime: &Runtime, port: u16) {
         ..Default::default()
     };
     let request = request.encode_to_vec();
-    let (led, _send) = start(&client, BECOME_LEADER, &INSTANCE, &[&request]).await;
-    answer(led).await;
+    let led = start(&client, BECOME_LEADER, &INSTANCE, &[&request]).await;
+    let _ = led.end().await;
 }
 
 fn new_term(shard: i64, term: i64) -> NewTermRequest {

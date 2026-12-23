@@ -28,15 +28,17 @@ use grpc_compio::transport;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider};
 use oxia_config::MetricOptions;
+use oxia_db::kvstore::{self, StoreEnv};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::messages::LeadError;
 use oxia_dsapi::server::{build_server, resolve};
 use oxia_dscp::health::HealthService;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
+use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
-use oxia_metrics::PrometheusMetrics;
 use oxia_metrics::grpc::register;
+use oxia_metrics::{self as metric, PrometheusMetrics};
 use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::health::health_server::{self, HealthServer};
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
@@ -47,6 +49,7 @@ use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rt::Runtime;
 use oxia_tls::rustls::ServerConfig;
+use oxia_wal::{self as wal, TrimmerOptions};
 use roble::Fs;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
@@ -54,9 +57,8 @@ use tokio::sync::oneshot;
 use super::error::{SlotError, StartError};
 use super::server::Server;
 use crate::manifest::Manifest;
-use crate::option::{Options, PortOptions};
+use crate::option::{Options, PortOptions, StorageOptions};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::server::new_director;
 use crate::service::{
     AuthorityCheck, ClientService, CoordinationService, InstanceCheck, Placed, ReplicationService,
     route_call,
@@ -269,6 +271,54 @@ fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
         runtime.spawn(scheduler.run()).detach();
     }
     DataSlot::new(director, assignments, instance_id)
+}
+
+/// The director of the shards of a data slot on `runtime`, one of `slots`, with
+/// the `storage` options on `fs`, whose leaders call their followers through
+/// `rpc`.
+fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
+    runtime: &Runtime,
+    fs: &F,
+    storage: &StorageOptions,
+    slots: usize,
+    rpc: &Rc<R>,
+    assignments: &Rc<ShardAssignmentsDispatcher>,
+) -> Rc<ShardDirector<F, R>> {
+    let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
+    let kv_factory = kvstore::Factory::new(
+        StoreEnv::new(fs.clone(), runtime.clone()),
+        kvstore::FactoryOptions {
+            data_dir: storage.database.dir.clone(),
+            cache_size_mb: (cache_size_mb / slots).max(1),
+            // The log of the shard holds the writes
+            use_wal: false,
+            sync_data: false,
+        },
+    )
+    .notifications_retention(storage.notification.retention.to_duration())
+    .meter_provider(Arc::new(metric::meter_provider().clone()));
+    let wal_factory = wal::Factory::new(
+        fs.clone(),
+        runtime.clone(),
+        wal::FactoryOptions {
+            base_dir: storage.wal.dir.clone(),
+            log: wal::Options {
+                sync_data: storage.wal.is_sync_enabled(),
+                ..wal::Options::default()
+            },
+            trimmer: TrimmerOptions {
+                retention: storage.wal.retention.to_duration(),
+                ..TrimmerOptions::default()
+            },
+        },
+    );
+    ShardDirector::new(
+        runtime.clone(),
+        Rc::new(kv_factory),
+        wal_factory,
+        Rc::clone(rpc),
+        Rc::<ShardAssignmentsDispatcher>::clone(assignments),
+    )
 }
 
 /// The server of the public port on a data slot. In a standalone server, it

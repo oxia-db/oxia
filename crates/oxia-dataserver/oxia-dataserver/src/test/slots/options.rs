@@ -18,8 +18,7 @@ use oxia_rt::Runtime;
 use tokio::sync::watch;
 use tracing::Level;
 
-use super::fixtures::run;
-use crate::server::tests::fixtures::{DataDir, options, ports};
+use super::fixtures::{DataDir, options, ports, run};
 use crate::slots::Server;
 
 /// The level of the logs, which is the process's, follows the options while the

@@ -29,7 +29,7 @@ use super::public::{complain, decode_error, resolve_leader};
 use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsapi::stream::{Cancelled, ReplySink, RequestSource};
+use oxia_dsapi::stream::{Cancelled, Replies, Requests};
 
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
@@ -62,8 +62,8 @@ pub async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
 pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     shard: i64,
-    mut requests: impl RequestSource,
-    replies: impl ReplySink,
+    mut requests: Requests,
+    replies: Replies,
 ) -> Result<(), Status> {
     let leader = &resolve_leader(director, Some(shard))?;
     let (pending, mut written) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);

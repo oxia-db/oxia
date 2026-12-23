@@ -14,36 +14,33 @@
 
 use std::fs;
 use std::net::{Ipv4Addr, TcpListener};
+use std::path::Path;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Mutex;
 use std::sync::mpsc::{Sender, channel};
 use std::task::{Context, Poll};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_auth::{AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
-use oxia_config::DEFAULT_NAMESPACE;
-use oxia_error::Code;
+use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::replication::{
-    BecomeLeaderRequest, BecomeLeaderResponse, GetStatusRequest, GetStatusResponse, NewTermRequest,
-    NewTermResponse,
-};
+use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
-use oxia_wal::INVALID_OFFSET;
 use roble::FileFs;
 
-use super::fixtures::{are_free, run};
+use super::fixtures::{
+    DataDir, HEALTH_CHECK, NEW_TERM, READ, are_free, authenticate, bind_instance, connect,
+    coordinate, get_metrics, health, new_term_request, options, ports, run, run_alone, start,
+    value,
+};
 use crate::option::Options;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::server::tests::fixtures::{
-    BECOME_LEADER, DataDir, GET_STATUS, HEALTH_CHECK, NEW_TERM, bind_instance, connect, coordinate,
-    get_metrics, health, new_term_request, options, ports, seed_shard, value,
-};
-use crate::slots::{Server, StartError};
+use crate::slots::{Server, StandaloneShards, StartError};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
@@ -52,9 +49,9 @@ fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     let _ports = ports();
     let dir = DataDir::new("slots-manifest");
     bind_instance(&dir);
-    run(async |runtime| {
+    run(async |_| {
         let server = Server::start(options(2, &dir)).await.unwrap();
-        let client = connect(&runtime, server.internal_port()).await;
+        let client = connect(server.internal_port());
         for shard in [1, 2] {
             let request = NewTermRequest {
                 shard,
@@ -95,44 +92,6 @@ fn test_server_start_serves_the_metrics() {
     });
 }
 
-/// A leader sends its follower, on another server, a snapshot of the entries
-/// that its log no longer has, and then those of its log.
-#[test]
-fn test_servers_replicate_a_shard() {
-    let _ports = ports();
-    let leader_dir = DataDir::new("slots-leader");
-    let follower_dir = DataDir::new("slots-follower");
-    seed_shard(&leader_dir, DEFAULT_NAMESPACE, 10..=11, 9);
-    bind_instance(&follower_dir);
-    run(async |runtime| {
-        let leader = Server::start(options(1, &leader_dir)).await.unwrap();
-        let follower = Server::start(options(2, &follower_dir)).await.unwrap();
-        let address = format!("127.0.0.1:{}", follower.internal_port());
-        let to_leader = connect(&runtime, leader.internal_port()).await;
-        let to_follower = connect(&runtime, follower.internal_port()).await;
-        let request = new_term_request(2);
-        let head: NewTermResponse = coordinate(&to_follower, NEW_TERM, &request).await;
-        assert_eq!(head.head_entry_id.offset, INVALID_OFFSET);
-        let _: NewTermResponse = coordinate(&to_leader, NEW_TERM, &request).await;
-        let head = head.head_entry_id.into_option().unwrap();
-        let request = BecomeLeaderRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
-            shard: 0,
-            term: 2,
-            replication_factor: 2,
-            follower_maps: [(address, head)].into_iter().collect(),
-            ..Default::default()
-        };
-        // It leads once the follower has the entries
-        let _: BecomeLeaderResponse = coordinate(&to_leader, BECOME_LEADER, &request).await;
-        let request = GetStatusRequest::default();
-        let status: GetStatusResponse = coordinate(&to_follower, GET_STATUS, &request).await;
-        assert!(status.head_offset >= 11, "{status:?}");
-        leader.close().await.unwrap();
-        follower.close().await.unwrap();
-    });
-}
-
 /// A start that fails says why, and has ended what it started: its ports are
 /// free, and the next start opens the same directory.
 #[test]
@@ -145,7 +104,7 @@ fn test_server_start_releases_what_it_started_on_error() {
             ..TlsOptions::default()
         }
     }
-    let cases: [(Set, &str); 10] = [
+    let cases: [(Set, &str); 12] = [
         (
             |o, _| o.storage.wal.dir.clone_from(&o.storage.database.dir),
             "same directory",
@@ -170,12 +129,29 @@ fn test_server_start_releases_what_it_started_on_error() {
             "version",
         ),
         (
+            |o, _| {
+                o.replication.tls = TlsOptions {
+                    enabled: Some(true),
+                    trusted_ca_file: "/missing-ca.pem".to_owned(),
+                    ..TlsOptions::default()
+                }
+            },
+            "No such file",
+        ),
+        (
             |o, _| o.server.public.auth.provider = "ldap".to_owned(),
             "not implemented: authentication provider",
         ),
         (
             |o, _| o.server.internal.auth.enabled = Some(true),
             "not implemented: authentication provider",
+        ),
+        (
+            |o, _| {
+                o.server.public.auth.provider = PROVIDER_OIDC.to_owned();
+                o.server.public.auth.provider_params = "{}".to_owned();
+            },
+            "empty issuer URL",
         ),
         (
             |o, taken| o.observability.metric.bind_address = taken,
@@ -205,6 +181,74 @@ fn test_server_start_releases_what_it_started_on_error() {
             let server = Server::start(valid).await.unwrap();
             let served = [server.public_port(), server.internal_port()];
             assert_eq!(served, picked);
+            server.close().await.unwrap();
+        }
+    });
+}
+
+/// It writes nothing, the `MANIFEST` included, and starts no slot.
+#[test]
+fn test_server_start_rejects_same_wal_and_data_dir() {
+    let dir = DataDir::new("slots-same-dir");
+    let mut options = options(1, &dir);
+    options.storage.wal.dir.clone_from(&dir.0);
+    run(async |_| {
+        let rpc = |_: &Runtime, _: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
+            unreachable!("the options are refused")
+        };
+        let started = Server::start_with_rpc(options.clone(), FileFs, rpc).await;
+        let shards = StandaloneShards {
+            count: 1,
+            key_sorting: KeySortingType::HIERARCHICAL,
+            notifications_enabled: true,
+        };
+        let standalone = Server::start_standalone(options, shards).await;
+        for error in [started.err(), standalone.err()] {
+            let error = error.unwrap();
+            assert!(matches!(error, StartError::Options(_)), "{error}");
+            assert!(error.to_string().contains("are the same directory"));
+        }
+        assert!(!dir.0.exists());
+    });
+}
+
+/// The database goes in `./data/db`, as Go's `New` puts it.
+#[test]
+fn test_server_start_fills_the_defaults() {
+    let dir = DataDir::for_child("slots-defaults");
+    if run_alone(module_path!(), "test_server_start_fills_the_defaults", &dir) {
+        return;
+    }
+    let mut options = Options::default();
+    options.server.cores = 1;
+    options.server.public.bind_address = "127.0.0.1:0".to_owned();
+    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    run(async |_| {
+        let server = Server::start(options).await.unwrap();
+        server.close().await.unwrap();
+    });
+    assert!(Path::new("data/db/MANIFEST").exists());
+}
+
+/// The public port checks the authority of a call as the options say, and by
+/// default: before any assignments, the check refuses every call.
+#[test]
+fn test_server_start_checks_the_authority_as_its_options_say() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-authority");
+    run(async |_| {
+        for (validation, refused) in [
+            (None, ProtocolError::NotInitialized),
+            (Some(false), ProtocolError::NodeIsNotLeader),
+        ] {
+            let mut options = options(1, &dir);
+            options.feature_flags.authority_validation = validation;
+            let server = Server::start(options).await.unwrap();
+            let client = connect(server.public_port());
+            let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
+            let error = ProtocolError::from_status(&read.end().await.unwrap_err());
+            assert_eq!(error, Some(refused), "{validation:?}");
             server.close().await.unwrap();
         }
     });
@@ -301,27 +345,10 @@ fn test_server_start_serves_tls_and_checks_the_tokens() {
         key_file: write("key.pem", key.serialize_pem()),
         ..TlsOptions::default()
     };
-    let issuer = "https://issuer.example.com";
-    let signing = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
-    let key_file = write("token-key.pem", signing.public_key_pem());
-    let params = serde_json::json!({
-        "issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}},
-    });
-    let expiry = SystemTime::now() + Duration::from_secs(3600);
-    let expiry = expiry.duration_since(UNIX_EPOCH).unwrap().as_secs();
-    let claims = serde_json::json!({"iss": issuer, "aud": "oxia", "sub": "user", "exp": expiry});
-    let signing = signing.serialize_pem();
-    let signing = jsonwebtoken::EncodingKey::from_ed_pem(signing.as_bytes()).unwrap();
-    let header = jsonwebtoken::Header::new(jsonwebtoken::Algorithm::EdDSA);
-    let token = jsonwebtoken::encode(&header, &claims, &signing).unwrap();
     let mut options = options(2, &dir);
     options.server.public.tls = tls.clone();
     options.server.internal.tls = tls;
-    options.server.public.auth = AuthOptions {
-        provider: PROVIDER_OIDC.to_owned(),
-        provider_params: params.to_string(),
-        ..AuthOptions::default()
-    };
+    let token = authenticate(&mut options, &dir);
     run(async |_| {
         let server = Server::start(options).await.unwrap();
         let client = TlsOptions {
@@ -342,8 +369,7 @@ fn test_server_start_serves_tls_and_checks_the_tokens() {
             let client = Client::new(endpoint.connect_lazy());
             let mut metadata = HeaderMap::new();
             if let Some(token) = token {
-                let value = format!("{TOKEN_PREFIX}{token}").parse().unwrap();
-                metadata.insert(METADATA_AUTHORIZATION_KEY, value);
+                metadata.insert(METADATA_AUTHORIZATION_KEY, token.parse().unwrap());
             }
             let timeout = Some(Duration::from_secs(10));
             let checked = client.invoke(HEALTH_CHECK, Bytes::new(), metadata, timeout);

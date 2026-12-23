@@ -12,8 +12,48 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::fixtures::*;
-use super::*;
+use std::rc::Rc;
+use std::sync::{Mutex, mpsc};
+use std::time::Duration;
+
+use buffa::{Message, MessageView};
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_db::Db;
+use oxia_db::kvstore::{self, GetBuf, StoreEnv};
+use oxia_db::tests::put;
+use oxia_key::compare::Encoder;
+use oxia_key::hash::xxh332;
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequest, GetRequestView, GetResponse, Int32HashRange, ReadRequest, ReadResponse,
+    Status as GetStatus, WriteRequest, WriteResponse,
+};
+use oxia_proto::replication::{
+    AddFollowerRequest, AddFollowerResponse, BecomeLeaderRequest, BecomeLeaderResponse, EntryId,
+    Feature, FreezeShardRequest, FreezeShardResponse, GetStatusRequest, GetStatusResponse,
+    NewTermOptions, NewTermRequest, NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
+};
+use oxia_rpc::client::Client;
+use oxia_rt::Runtime;
+use oxia_wal::INVALID_OFFSET;
+use roble::FileFs;
+
+use super::fixtures::{
+    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, call, connect,
+    coordinate, get_metrics, new_term_request, open_shard, options, ports, run, seed_shard, start,
+    value,
+};
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::slots::Server;
+
+const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
+const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
+
+/// The features that the terms of a split pin, and that its servers support.
+const SPLIT_FEATURES: [Feature; 2] = [
+    Feature::FEATURE_DB_CHECKSUM,
+    Feature::FEATURE_SPLIT_DEFERRED_FILTER,
+];
 
 /// A leader whose log no longer starts at 0, as after a trimming, sends a
 /// snapshot of its database through the real `SendSnapshot` path to a
@@ -37,13 +77,13 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             0..=follower_head,
             follower_head,
         );
-        let leader = Server::try_new(options(1, &leader_dir)).unwrap();
-        let follower = Server::try_new(options(1, &follower_dir)).unwrap();
-        let follower_address = format!("127.0.0.1:{}", follower.internal_port());
-        let (leader_port, follower_port) = (leader.internal_port(), follower.internal_port());
-        Runtime::block_on_compio(|runtime| async move {
-            let leader = connect(&runtime, leader_port).await;
-            let follower = connect(&runtime, follower_port).await;
+        run(async |runtime| {
+            let servers = [
+                Server::start(options(1, &leader_dir)).await.unwrap(),
+                Server::start(options(2, &follower_dir)).await.unwrap(),
+            ];
+            let [leader, follower] = servers.each_ref().map(|s| connect(s.internal_port()));
+            let follower_address = format!("127.0.0.1:{}", servers[1].internal_port());
             let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(2)).await;
             assert_eq!(head.head_entry_id.offset, follower_head);
             let _: NewTermResponse = coordinate(&leader, NEW_TERM, &new_term_request(2)).await;
@@ -63,24 +103,14 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
                 shard: 0,
                 ..GetStatusRequest::default()
             };
-            for _ in 0..1000 {
-                let leader: GetStatusResponse = coordinate(&leader, GET_STATUS, &status).await;
-                if leader.commit_offset >= HEAD {
-                    break;
-                }
-                runtime.sleep(Duration::from_millis(10)).await;
-            }
-            let leader: GetStatusResponse = coordinate(&leader, GET_STATUS, &status).await;
-            assert!(leader.commit_offset >= HEAD, "the follower never caught up");
+            wait_status(&runtime, &leader, 0, |status| status.commit_offset >= HEAD).await;
             let follower: GetStatusResponse = coordinate(&follower, GET_STATUS, &status).await;
             assert!(follower.head_offset >= HEAD, "{follower:?}");
-        })
-        .unwrap();
-        leader.close().unwrap();
-        follower.close().unwrap();
+            for server in servers {
+                server.close().await.unwrap();
+            }
 
-        // The follower holds the records of the snapshot
-        Runtime::block_on_compio(|runtime| async move {
+            // The follower holds the records of the snapshot
             let (db, wal) = open_shard(
                 &runtime,
                 &follower_dir,
@@ -110,8 +140,7 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             }
             wal.close().await.unwrap();
             db.close().await.unwrap();
-        })
-        .unwrap();
+        });
     }
 }
 
@@ -135,14 +164,6 @@ fn test_server_split_as_the_coordinator_drives_it() {
     for dir in &dirs[1..] {
         bind_instance(dir);
     }
-    let servers = dirs.each_ref().map(|dir| {
-        let mut options = options(1, dir);
-        options.feature_flags.authority_validation = Some(false);
-        Server::try_new(options).unwrap()
-    });
-    let internal = servers.each_ref().map(Server::internal_port);
-    let public = servers.each_ref().map(Server::public_port);
-    let metrics_port = servers[0].metrics.as_ref().unwrap().port();
     let middle = u32::MAX / 2;
     let ranges = [(0, middle), (middle + 1, u32::MAX)];
     let records: Vec<String> = (0..10)
@@ -150,13 +171,18 @@ fn test_server_split_as_the_coordinator_drives_it() {
         .chain((0..10).map(|i| format!("written-{i}")))
         .collect();
 
-    let all_records = records.clone();
-    Runtime::block_on_compio(|runtime| async move {
-        let mut coordinators = Vec::new();
-        for port in internal {
-            coordinators.push(connect(&runtime, port).await);
+    run(async |runtime| {
+        let mut servers = Vec::new();
+        for dir in &dirs {
+            let mut options = options(1, dir);
+            options.feature_flags.authority_validation = Some(false);
+            servers.push(Server::start(options).await.unwrap());
         }
-        let writer = connect(&runtime, public[0]).await;
+        let internal: Vec<_> = servers.iter().map(Server::internal_port).collect();
+        let public: Vec<_> = servers.iter().map(Server::public_port).collect();
+        let metrics_port = servers[0].metrics_port().unwrap();
+        let coordinators: Vec<_> = internal.iter().map(|&port| connect(port)).collect();
+        let writer = connect(public[0]);
 
         let _: NewTermResponse =
             coordinate(&coordinators[0], NEW_TERM, &split_term(PARENT, 1)).await;
@@ -197,14 +223,12 @@ fn test_server_split_as_the_coordinator_drives_it() {
         }
 
         for key in &records[10..] {
-            let write = PbWriteRequest {
+            let write = WriteRequest {
                 shard: Some(PARENT),
                 puts: vec![put(key, format!("value-{key}"))],
-                ..PbWriteRequest::default()
+                ..WriteRequest::default()
             };
-            let (call, _send) = start(&writer, WRITE, &[], &[&write.encode_to_vec()]).await;
-            let (_, (code, message, _)) = answer(call).await;
-            assert_eq!(code, "0", "{message}");
+            let _: WriteResponse = call(&writer, WRITE, &[], &write).await.unwrap();
         }
 
         let freeze = FreezeShardRequest {
@@ -217,21 +241,8 @@ fn test_server_split_as_the_coordinator_drives_it() {
         let frozen: FreezeShardResponse = coordinate(&coordinators[0], FREEZE_SHARD, &freeze).await;
         assert!(frozen.head_offset >= 10, "{frozen:?}");
         for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
-            let status = GetStatusRequest {
-                shard: child,
-                ..GetStatusRequest::default()
-            };
-            let mut caught_up = false;
-            for _ in 0..1000 {
-                let response: GetStatusResponse =
-                    coordinate(coordinator, GET_STATUS, &status).await;
-                if response.commit_offset >= frozen.head_offset {
-                    caught_up = true;
-                    break;
-                }
-                runtime.sleep(Duration::from_millis(10)).await;
-            }
-            assert!(caught_up, "the child {child} never applied the last entry");
+            let applied = |status: &GetStatusResponse| status.commit_offset >= frozen.head_offset;
+            wait_status(&runtime, coordinator, child, applied).await;
         }
 
         let observed = |text: &str| {
@@ -257,8 +268,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
         };
         let mut text = String::new();
         for _ in 0..1000 {
-            let response = get_metrics(metrics_port);
-            text = response.split_once("\r\n\r\n").unwrap().1.to_owned();
+            text = get_metrics(metrics_port);
             if observed(&text) {
                 break;
             }
@@ -295,8 +305,8 @@ fn test_server_split_as_the_coordinator_drives_it() {
         }
 
         for ((child, port), (min, max)) in CHILDREN.into_iter().zip(&public[1..]).zip(ranges) {
-            let reader = connect(&runtime, *port).await;
-            let read = PbReadRequest {
+            let reader = connect(*port);
+            let read = ReadRequest {
                 shard: Some(child),
                 gets: records
                     .iter()
@@ -306,11 +316,10 @@ fn test_server_split_as_the_coordinator_drives_it() {
                         ..GetRequest::default()
                     })
                     .collect(),
-                ..PbReadRequest::default()
+                ..ReadRequest::default()
             };
-            let (call, _send) = start(&reader, READ, &[], &[&read.encode_to_vec()]).await;
-            let (messages, (code, message, _)) = answer(call).await;
-            assert_eq!(code, "0", "{message}");
+            let read = start(&reader, READ, &[], &[&read.encode_to_vec()]).await;
+            let messages = read.end().await.unwrap();
             let gets: Vec<GetResponse> = messages
                 .iter()
                 .flat_map(|message| ReadResponse::decode_from_slice(message).unwrap().gets)
@@ -319,7 +328,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
             for (key, get) in records.iter().zip(&gets) {
                 let in_range = (min..=max).contains(&xxh332(key.as_bytes()));
                 assert_eq!(
-                    get.status.as_known() == Some(PbStatus::OK),
+                    get.status.as_known() == Some(GetStatus::OK),
                     in_range,
                     "{child} {key}"
                 );
@@ -339,34 +348,17 @@ fn test_server_split_as_the_coordinator_drives_it() {
         }
 
         for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
-            let status = GetStatusRequest {
-                shard: child,
-                ..GetStatusRequest::default()
-            };
-            let mut deleted = false;
-            for _ in 0..1000 {
-                let response: GetStatusResponse =
-                    coordinate(coordinator, GET_STATUS, &status).await;
-                if !response.shard_stats.split_filter_pending {
-                    deleted = true;
-                    break;
-                }
-                runtime.sleep(Duration::from_millis(10)).await;
-            }
-            assert!(
-                deleted,
-                "the child {child} kept the records of the other child"
-            );
+            // The records of the other child go
+            let deleted = |status: &GetStatusResponse| !status.shard_stats.split_filter_pending;
+            wait_status(&runtime, coordinator, child, deleted).await;
         }
-    })
-    .unwrap();
-    for server in servers {
-        server.close().unwrap();
-    }
+        for server in servers {
+            server.close().await.unwrap();
+        }
+    });
 
     for ((dir, child), (min, max)) in dirs[1..].iter().zip(CHILDREN).zip(ranges) {
-        let records = all_records.clone();
-        Runtime::block_on_compio(|runtime| async move {
+        run(async |runtime| {
             let kv_factory = kvstore::Factory::new(
                 StoreEnv::new(FileFs, runtime.clone()),
                 kvstore::FactoryOptions {
@@ -408,57 +400,99 @@ fn test_server_split_as_the_coordinator_drives_it() {
                 assert_eq!(stored, in_range, "{child} {key}");
             }
             db.close().await.unwrap();
-        })
-        .unwrap();
+        });
     }
 }
 
 #[test]
-fn test_server_new_with_replication_rpc_calls_the_followers_through_it() {
+fn test_server_start_with_rpc_calls_the_followers_through_it() {
     let _ports = ports();
     let dir = DataDir::new("replication-rpc");
     let (events, received) = mpsc::channel();
-    let server = Server::try_new_with_replication_rpc(options(1, &dir), move |_, instance_id| {
-        let rpc = FakeReplicationRpc::default();
-        let opened = events.clone();
-        *rpc.get_replicate_stream.borrow_mut() = Box::new(move |follower| {
-            opened
-                .send(format!("open {follower} {}", instance_id()))
-                .unwrap();
-            Ok(())
-        });
-        let closed = events.clone();
-        *rpc.close.borrow_mut() = Box::new(move || closed.send("close".to_owned()).unwrap());
-        Rc::new(rpc)
-    })
-    .unwrap();
-    let port = server.internal_port();
-    Runtime::block_on_compio(|runtime| async move {
-        let client = connect(&runtime, port).await;
+    let new_rpc = {
+        let events = Mutex::new(events);
+        move |_: &Runtime, instance_id: Box<dyn Fn() -> String>| {
+            let rpc = FakeReplicationRpc::default();
+            let opened = events.lock().unwrap().clone();
+            let closed = opened.clone();
+            *rpc.get_replicate_stream.borrow_mut() = Box::new(move |follower| {
+                let id = instance_id();
+                opened.send(format!("open {follower} {id}")).unwrap();
+                Ok(())
+            });
+            *rpc.close.borrow_mut() = Box::new(move || closed.send("close".to_owned()).unwrap());
+            Rc::new(rpc)
+        }
+    };
+    run(async |_| {
+        let server = Server::start_with_rpc(options(1, &dir), FileFs, new_rpc).await;
+        let server = server.unwrap();
+        let client = connect(server.internal_port());
         bind(&client).await;
         let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term_request(1)).await;
+        let no_entry = EntryId {
+            term: -1,
+            offset: -1,
+            ..EntryId::default()
+        };
         let become_leader = BecomeLeaderRequest {
             namespace: DEFAULT_NAMESPACE.into(),
             shard: 0,
             term: 1,
             replication_factor: 2,
-            follower_maps: [(
-                "follower-1:6649".to_owned(),
-                EntryId {
-                    term: -1,
-                    offset: -1,
-                    ..EntryId::default()
-                },
-            )]
-            .into_iter()
-            .collect(),
+            follower_maps: [("follower-1:6649".to_owned(), no_entry)]
+                .into_iter()
+                .collect(),
             ..BecomeLeaderRequest::default()
         };
         let _: BecomeLeaderResponse = coordinate(&client, BECOME_LEADER, &become_leader).await;
-    })
-    .unwrap();
+        assert_eq!(received.recv().unwrap(), "open follower-1:6649 cluster-a");
+        server.close().await.unwrap();
+        assert_eq!(received.try_iter().last().unwrap(), "close");
+    });
+}
 
-    assert_eq!(received.recv().unwrap(), "open follower-1:6649 cluster-a");
-    server.close().unwrap();
-    assert_eq!(received.try_iter().last().unwrap(), "close");
+/// Waits until the status of `shard` on the server of `client` is as `expected`.
+async fn wait_status(
+    runtime: &Runtime,
+    client: &Client,
+    shard: i64,
+    expected: impl Fn(&GetStatusResponse) -> bool,
+) {
+    let request = GetStatusRequest {
+        shard,
+        ..GetStatusRequest::default()
+    };
+    let mut status = GetStatusResponse::default();
+    for _ in 0..1000 {
+        status = coordinate(client, GET_STATUS, &request).await;
+        if expected(&status) {
+            return;
+        }
+        runtime.sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the shard {shard} never got there: {status:?}");
+}
+
+/// The `NewTerm` of `shard` of the default namespace for `term`, which pins
+/// [`SPLIT_FEATURES`] and the notifications, as the coordinator's split does.
+fn split_term(shard: i64, term: i64) -> NewTermRequest {
+    NewTermRequest {
+        shard,
+        options: NewTermOptions {
+            enable_notifications: true,
+            features: SPLIT_FEATURES.map(Into::into).to_vec(),
+            ..NewTermOptions::default()
+        }
+        .into(),
+        ..new_term_request(term)
+    }
+}
+
+fn hash_range(min: u32, max: u32) -> Int32HashRange {
+    Int32HashRange {
+        min_hash_inclusive: min,
+        max_hash_inclusive: max,
+        ..Int32HashRange::default()
+    }
 }

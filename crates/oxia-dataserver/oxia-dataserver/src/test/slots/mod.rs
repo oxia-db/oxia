@@ -17,6 +17,8 @@
 
 mod close;
 mod fixtures;
+mod metrics;
 mod options;
+mod replication;
 mod standalone;
 mod start;

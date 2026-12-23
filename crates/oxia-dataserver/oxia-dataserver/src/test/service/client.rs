@@ -95,15 +95,21 @@ fn test_client_service_serves_the_shards_of_every_slot() {
             for shard in [1, 2] {
                 serve_shard(&client, shard, accepting).await;
             }
-            let read = ReadRequest {
-                shard: Some(3),
-                ..Default::default()
-            };
-            let refused = invoke(&client, READ, read.encode_to_vec()).await;
-            assert_eq!(
-                ProtocolError::from_status(&refused.unwrap_err()),
-                Some(ProtocolError::NodeIsNotLeader)
-            );
+            // The shard 3, which is the first field of each request
+            for path in [
+                READ,
+                GET_NOTIFICATIONS,
+                CREATE_SESSION,
+                KEEP_ALIVE,
+                CLOSE_SESSION,
+            ] {
+                let refused = invoke(&client, path, b"\x08\x03".to_vec()).await;
+                assert_eq!(
+                    ProtocolError::from_status(&refused.unwrap_err()),
+                    Some(ProtocolError::NodeIsNotLeader),
+                    "{path}"
+                );
+            }
         }
     });
 }
