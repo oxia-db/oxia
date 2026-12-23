@@ -11,7 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-use std::cell::{Cell, OnceCell};
+use std::cell::{Cell, OnceCell, RefCell};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -54,6 +55,12 @@ pub struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
     /// The instance that the ctl slot named with its answers: a slot can't
     /// have a shard before it has asked.
     instance_id: InstanceId,
+    /// The slots of the shards that the ctl slot said to be on others, which
+    /// saves the calls for them a question.
+    others: RefCell<BTreeMap<i64, SlotId>>,
+    /// How many shards the ctl slot said to have left their slots: an answer
+    /// that waited meanwhile may be old, and isn't kept.
+    left: Cell<u64>,
     /// The type of the ctl slot, which the bridge names.
     ctl: PhantomData<fn() -> C>,
 }
@@ -76,6 +83,8 @@ where
             director,
             assignments,
             instance_id,
+            others: RefCell::default(),
+            left: Cell::new(0),
             ctl: PhantomData,
         }
     }
@@ -100,6 +109,11 @@ where
         self.status.get()
     }
 
+    /// The other slot that has `shard`, if the slot has asked for it already.
+    pub fn recall_slot(&self, shard: i64) -> Option<SlotId> {
+        self.others.borrow().get(&shard).copied()
+    }
+
     /// Asks the ctl slot which slot has `shard`, for a call on the slot
     /// of `slot_ctx`. A call that opens the shard (`may_open`), of the
     /// instance `instance_id`, has the shard assigned to a slot, and made here
@@ -113,11 +127,15 @@ where
         may_open: bool,
         instance_id: Option<String>,
     ) -> Option<SlotId> {
-        let director = &slot_ctx.local().director;
+        let state = slot_ctx.local();
+        let director = &state.director;
         loop {
-            let deleted = director.deleted();
+            let (deleted, left) = (director.deleted(), state.left.get());
             let owner = Self::ask_ctl(slot_ctx, shard, may_open, instance_id.clone()).await?;
             if owner != slot_ctx.id() {
+                if state.left.get() == left {
+                    state.others.borrow_mut().insert(shard, owner);
+                }
                 return Some(owner);
             }
             // The answer waited for this task to run: look here again. From
@@ -220,6 +238,10 @@ where
     async fn on_message(&self, _: &SlotContext<Self>, message: ToData) {
         match message {
             ToData::Assignments(assignments) => self.assignments.update(Rc::new(*assignments)),
+            ToData::Left { shard } => {
+                self.left.set(self.left.get() + 1);
+                self.others.borrow_mut().remove(&shard);
+            }
             ToData::Lead {
                 shards,
                 key_sorting,

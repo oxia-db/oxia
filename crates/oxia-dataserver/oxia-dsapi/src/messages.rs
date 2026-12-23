@@ -81,6 +81,12 @@ pub enum Found {
 pub enum ToData {
     /// A new version of the assignments, whole, and the slot's own.
     Assignments(Box<Assignments>),
+    /// `shard` was deleted, and so left its slot: it may come back on another
+    /// one. It goes to every data slot, before the shard has a slot again.
+    Left {
+        /// The shard.
+        shard: i64,
+    },
     /// Lead `shards`. Only in a standalone server, until its coordinator is
     /// embedded in it (see [`LeadError`]).
     Lead {

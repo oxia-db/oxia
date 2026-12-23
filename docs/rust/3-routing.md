@@ -137,6 +137,7 @@ the data slots. A mailbox takes its messages in the order they went in, whoever 
 | To a data slot | |
 |---|---|
 | `Assignments` | A new version of the assignments, whole: a copy for each slot. |
+| `Left` | A shard was deleted: forget its slot. |
 | `Lead` | Lead these shards. Only in a standalone server, until it embeds a coordinator. |
 
 An answer comes back on a channel of its own, which a call awaits, never the handling of
@@ -149,11 +150,11 @@ first answer, and grpc-compio tells each slot of the shutdown.
 Which slot runs which shard. The Go server's equivalent is the shards director, a map
 by shard id behind a read-write lock.
 
-- **One owner.** The ctl slot owns the table. The data slots keep no copy: each knows
-  the shards that it runs, and asks for the others, at each call. A call for a shard of
-  the slot that accepted it asks nothing. The writes and the replication ask once per
-  stream; the reads of a client that doesn't know the slots ask for each call that lands
-  on another slot.
+- **One owner.** The ctl slot owns the table. A data slot knows the shards that it runs,
+  asks for each of the others once, and remembers where it is. A shard changes its slot
+  only through a deletion: the ctl slot then has every data slot forget it (`Left`),
+  before it can have a slot again, and a slot doesn't keep an answer that waited
+  meanwhile. A slot that hasn't read the message yet costs a call a detour, not an error.
 - **Placement.** A shard gets its slot on the first RPC that opens it (the last column of
   §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
   slot with the fewest shards, the first one of them, and calls that race for a new shard

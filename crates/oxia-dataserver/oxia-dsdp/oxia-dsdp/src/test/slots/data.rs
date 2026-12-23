@@ -28,9 +28,12 @@ use super::*;
 use crate::controller::shard_director::tests::{Env, simulate};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 
-/// A ctl slot that has every shard on the data slot 0, but for [`LOST`]. It
-/// answers once a test gives it a permit.
+/// A ctl slot that has every shard on the data slot 0, but for [`FAR`] and
+/// [`LOST`]. It answers once a test gives it a permit.
 struct Ctl(Arc<Semaphore>);
+
+/// A shard on the data slot 1.
+const FAR: i64 = 8;
 
 /// A shard whose question the ctl slot drops, as it does when it stops.
 const LOST: i64 = 9;
@@ -45,7 +48,7 @@ impl Mailbox for Ctl {
             && shard != LOST
         {
             let found = Found::Slot {
-                slot: SlotId::new(0),
+                slot: SlotId::new(u32::from(shard == FAR)),
                 instance_id: None,
             };
             self.0.acquire().await.unwrap().forget();
@@ -114,6 +117,27 @@ fn test_data_slot_find_slot_races() {
         answers.add_permits(1);
         assert_eq!(Slot::find_slot(&slot_ctx, 3, false, None).await, here);
         assert!(director.get(3).is_none());
+
+        // A shard on another slot: remembered until it leaves its slot
+        let far = Some(SlotId::new(1));
+        let state = slot_ctx.local();
+        answers.add_permits(1);
+        assert_eq!(state.recall_slot(FAR), None);
+        assert_eq!(find(FAR).await, far);
+        assert_eq!(state.recall_slot(FAR), far);
+        state
+            .on_message(&slot_ctx, ToData::Left { shard: FAR })
+            .await;
+        assert_eq!(state.recall_slot(FAR), None);
+        // It leaves while the answer is on its way: that isn't kept
+        let mut call = pin!(find(FAR));
+        assert!(poll_now(call.as_mut()).is_pending());
+        state
+            .on_message(&slot_ctx, ToData::Left { shard: FAR })
+            .await;
+        answers.add_permits(1);
+        assert_eq!(call.await, far);
+        assert_eq!(state.recall_slot(FAR), None);
 
         assert_eq!(find(LOST).await, None);
         assert_eq!(slot_ctx.local().status(), SlotStatus::Closing);

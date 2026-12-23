@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! How grpc-compio finds the slot of a call: from the shard that the call
-//! names, which this slot runs, or else the one that the ctl slot says. The
-//! slot remembers no answer: it asks again for the next call.
+//! names, which this slot runs, or else the one that the ctl slot says, which
+//! the slot remembers until the shard is deleted.
 //!
 //! A call that names no shard stays on the slot that accepted it, and so does
 //! one that names none though its method needs it: its handler refuses it.
@@ -65,10 +65,11 @@ pub(crate) struct Placed<C>(pub(crate) C);
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<SlotContext<Data<F, R>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
-        match self.0.local().director().get(key.get().cast_signed()) {
-            Some(_) => Lookup::Slot(self.0.id()),
-            None => Lookup::Miss,
+        let (slot, shard) = (self.0.local(), key.get().cast_signed());
+        if slot.director().get(shard).is_some() {
+            return Lookup::Slot(self.0.id());
         }
+        slot.recall_slot(shard).map_or(Lookup::Miss, Lookup::Slot)
     }
 
     fn resolve(

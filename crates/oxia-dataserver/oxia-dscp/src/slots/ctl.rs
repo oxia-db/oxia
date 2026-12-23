@@ -98,12 +98,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
 
     /// Mails `assignments` to every data slot.
     pub(super) async fn publish(&self, slot_ctx: &SlotContext<Self>, assignments: &Assignments) {
+        let message = || ToData::Assignments(Box::new(assignments.clone()));
+        self.mail_all(slot_ctx, message).await;
+    }
+
+    async fn mail_all(&self, slot_ctx: &SlotContext<Self>, message: impl Fn() -> ToData) {
         let data_slots = self.routes.borrow().slots();
         for data_slot in data_slots {
             let mailbox = slot_ctx.bridge().mailbox(data_slot);
-            let message = ToData::Assignments(Box::new(assignments.clone()));
             // Fails for a slot that has stopped, as the server closes
-            let _ = mailbox.mail(message).await;
+            let _ = mailbox.mail(message()).await;
         }
     }
 
@@ -163,6 +167,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for CtlSlot<F, R> {
             }
             CtlMessage::Data(ToCtl::Left { shard }) => {
                 self.routes.borrow_mut().remove(shard);
+                self.mail_all(slot_ctx, || ToData::Left { shard }).await;
             }
             CtlMessage::Assign { assignments, reply } => {
                 let _ = reply.send(self.assign(slot_ctx, *assignments).await);
