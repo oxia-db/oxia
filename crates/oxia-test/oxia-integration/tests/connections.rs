@@ -32,11 +32,11 @@ use compio_sim::process::{self, Process};
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use http::HeaderMap;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::RpcType;
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::connection::Connection;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
-use oxia_rpc::grpcmetrics::RpcType;
 use oxia_rt::Runtime;
 
 /// The port that the servers of the machines listen on.

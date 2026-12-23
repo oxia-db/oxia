@@ -24,8 +24,8 @@ use bytes::Bytes;
 use oxia_dsdp::public_rpc_server::not_leader;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::{self, RpcType};
 use oxia_rpc::grpc_server::{Call, Requests, Responses, Service};
-use oxia_rpc::grpcmetrics::{self, RpcType};
 
 use crate::router::inbox::{Inbox, Sender, ToCore};
 use crate::router::method::{self, Kind, Lookup, Method, Port};
@@ -197,7 +197,7 @@ fn register(port: Port) {
             (rpc_type_of(method.kind), name)
         })
         .collect();
-    grpcmetrics::register(
+    grpc::register(
         methods
             .iter()
             .map(|(rpc_type, name)| (*rpc_type, name.as_str())),

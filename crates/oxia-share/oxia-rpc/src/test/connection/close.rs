@@ -26,8 +26,8 @@ use http::HeaderMap;
 
 use super::fixtures::*;
 use crate::connection::{Connection, ConnectionFailureCallback};
-use crate::grpcmetrics::RpcType;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::RpcType;
 
 #[test]
 fn test_connection_drop_stops_the_health_checks() {

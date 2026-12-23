@@ -22,8 +22,8 @@ use http::uri::PathAndQuery;
 use http::{HeaderMap, request};
 use oxia_rt::Instant;
 
-use crate::grpcmetrics::RpcType;
 use oxia_error::Status;
+use oxia_metrics::grpc::RpcType;
 
 /// The calls that a server serves.
 pub trait Service: 'static {

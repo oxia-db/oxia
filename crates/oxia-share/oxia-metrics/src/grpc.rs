@@ -24,7 +24,8 @@ use std::collections::HashMap;
 use std::rc::Rc;
 
 use oxia_error::{Code, code_of};
-use oxia_metrics::{self as metric, Counter, KeyValue, Unit};
+
+use crate::{Counter, KeyValue, Unit, new_counter};
 
 /// How the messages of a method stream, as Go's `rpcType`, the `grpc_type`
 /// label.
@@ -123,7 +124,7 @@ impl MethodMetrics {
             KeyValue::new("grpc_service", service.to_owned()),
             KeyValue::new("grpc_method", method.to_owned()),
         ];
-        let counter = |name, help| metric::new_counter(name, help, Unit::NONE, &labels);
+        let counter = |name, help| new_counter(name, help, Unit::NONE, &labels);
         MethodMetrics {
             started: counter(names.started, names.started_help),
             received: counter(names.msg_received, names.received_help),
@@ -163,7 +164,7 @@ impl MethodMetrics {
             let mut labels = self.labels.to_vec();
             labels.push(KeyValue::new("grpc_code", code.to_string()));
             let names = self.names;
-            metric::new_counter(names.handled, names.handled_help, Unit::NONE, &labels)
+            new_counter(names.handled, names.handled_help, Unit::NONE, &labels)
         })
     }
 }
@@ -216,5 +217,5 @@ fn split_method_name(full_method: &str) -> (&str, &str) {
 }
 
 #[cfg(test)]
-#[path = "test/grpcmetrics.rs"]
+#[path = "test/grpc.rs"]
 mod tests;
