@@ -12,21 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
-
 use buffa::Message;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 
 use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
-use crate::router::shards::Shard;
 
 #[test]
 fn test_internal_get_status_follower_error() {
     simulate(async |env| {
         let director = env.shard(1);
-        Shard::close(Rc::clone(&director)).await;
+        director.close_controller().await;
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
@@ -56,7 +53,7 @@ fn test_internal_get_status_while_the_shard_becomes_a_follower() {
             .call_while_becoming_a_follower(&director, GET_STATUS, &request)
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }
 
@@ -74,7 +71,7 @@ fn test_internal_get_status_director_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotMember)
         );
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }
 
@@ -91,7 +88,7 @@ fn test_internal_get_status_of_the_leader() {
         let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.term, 1);
         assert_eq!(response.status.as_known(), Some(ServingStatus::LEADER));
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }
 
@@ -114,6 +111,6 @@ fn test_internal_get_status_of_a_closed_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceConflict)
         );
-        Shard::close(director).await;
+        director.close_controller().await;
     });
 }

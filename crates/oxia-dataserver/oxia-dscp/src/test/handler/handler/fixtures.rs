@@ -27,19 +27,19 @@ use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
-use crate::internal_rpc_server::serve;
-use crate::router::inbox::{Inbox, ToCore, inbox};
-use crate::router::method::{Port, find};
-use crate::router::shards::Shards;
-use crate::router::stream::{CallerEnd, CoreId, Open, ShardEnd, Streams, ToCaller};
-use crate::router::table::ToControl;
-use crate::router::table::Update;
-use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
+use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsdp::controller::shards_director::tests::NoTable;
 use oxia_dsdp::controller::shards_director::{ShardDirector, ShardsDirector};
 use oxia_dsdp::controller::term::Leadership;
+use oxia_dsdp::handler::public::ok;
+use oxia_dsdp::handler::replication;
+use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_stream::inbox::{Inbox, inbox};
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, ShardEnd, Streams, ToCaller};
 use oxia_wal as wal;
 use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
@@ -53,7 +53,6 @@ pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLead
 pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
-pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 pub(super) fn new_term(shard: i64, term: i64) -> NewTermRequest {
@@ -106,20 +105,34 @@ pub(super) type Sd<R = ReplicationRpcProvider> = ShardDirector<SimFs, R>;
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
-    shards: Rc<Shards<Sd<R>>>,
+    director: Rc<ShardsDirector<SimFs, R>>,
     pub(super) streams: Rc<Streams>,
-    _inbox: Inbox<ToCore>,
-    _control_inbox: Inbox<ToControl>,
+    _inbox: Inbox<Letter>,
+}
+
+/// Serves `stream`, a call to the shard of `director`, with the handler of its
+/// method, as the data server does.
+pub(super) async fn serve<R: ReplicationRpc + 'static>(director: &Sd<R>, stream: ShardEnd) {
+    let status = match stream.head().method.name {
+        "Replicate" => return replication::replicate(director, stream).await,
+        "SendSnapshot" => return replication::send_snapshot(director, stream).await,
+        "Truncate" => replication::truncate(director, &stream).await,
+        "NewTerm" => handler::new_term(director, &stream).await,
+        "BecomeLeader" => handler::become_leader(director, &stream).await,
+        "DeleteShard" => handler::delete_shard(director, &stream).await,
+        "AddFollower" => handler::add_follower(director, &stream).await,
+        "RemoveObserver" => handler::remove_observer(director, &stream).await,
+        "FreezeShard" => handler::freeze_shard(director, &stream).await,
+        "GetStatus" => handler::get_status(director, &stream).await,
+        name => unreachable!("{name} is not for a shard"),
+    };
+    stream.close(status.err().unwrap_or_else(ok));
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
     /// The director of `shard`, which the core runs.
     pub(super) fn shard(&self, shard: i64) -> Rc<Sd<R>> {
-        self.shards.take(Update::Added {
-            shard,
-            core: CoreId(0),
-        });
-        self.shards.running(shard).unwrap()
+        Rc::new(self.director.new_shard(shard, Box::new(NoTable)))
     }
 
     /// The director of `shard`, whose leader leads `term` alone.
@@ -305,19 +318,14 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         );
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let director = ShardsDirector::new(runtime.clone(), kv, wal, rpc, assignments);
-        let (control, _control_inbox) = inbox();
-        let shards = Shards::new(CoreId(0), control, move |shard, entry| {
-            director.new_shard(shard, Box::new(entry))
-        });
-        let (sender, core_inbox) = inbox();
+        let (sender, core_inbox) = inbox::<Letter>();
         let streams = Streams::new(CoreId(0), vec![sender]);
         Env {
             runtime,
             fs,
-            shards,
+            director,
             streams,
             _inbox: core_inbox,
-            _control_inbox,
         }
     }
 }

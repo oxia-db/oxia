@@ -23,12 +23,11 @@ use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
 
 use super::fixtures::{
-    Headers, NAMESPACE, NEW_TERM, REPLICATE, SEND_SNAPSHOT, TRUNCATE, new_term, simulate,
+    Headers, NAMESPACE, NEW_TERM, REPLICATE, SEND_SNAPSHOT, TRUNCATE, new_term, serve, simulate,
 };
 
-use crate::internal_rpc_server::serve;
-use crate::router::method::{Port, find};
-use crate::router::stream::{Open, ToCaller};
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{Open, ToCaller};
 
 #[test]
 fn test_internal_replication_invalid_split_metadata() {
