@@ -152,5 +152,5 @@ fn hash_range(view: &Int32HashRangeView<'_>) -> Int32HashRange {
 }
 
 #[cfg(test)]
-#[path = "../test/coordination_rpc_server/messages.rs"]
+#[path = "../test/handler/messages.rs"]
 mod tests;

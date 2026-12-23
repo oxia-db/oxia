@@ -23,12 +23,12 @@
 //! - A shard: `NewTerm`, `BecomeLeader`, `AddFollower`, `RemoveObserver`,
 //!   `FreezeShard`, `DeleteShard` and `GetStatus`, which move a shard of the
 //!   data plane (`oxia-dsdp`) between terms and roles
-//!   ([`coordination_rpc_server`]).
+//!   ([`handler`]).
 //!
 //! The data server (`oxia-dataserver`) passes it the calls, and serves those
 //! that change the whole server on its control thread, one at a time.
 
-pub mod coordination_rpc_server;
+pub mod handler;
 pub mod health;
 pub mod manifest;
 pub mod no_shard;
