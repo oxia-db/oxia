@@ -19,24 +19,24 @@ use roble::sim::SimFs;
 use super::{DataSlot, InstanceId};
 use crate::controller::shard_director::tests::simulate;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::slots::{SlotStatus, ToControl};
+use crate::slots::{SlotStatus, ToCtl};
 
-/// A control slot that nothing runs.
-struct Control;
+/// A ctl slot that nothing runs.
+struct Ctl;
 
-type Slot = DataSlot<SimFs, ReplicationRpcProvider, Control>;
+type Slot = DataSlot<SimFs, ReplicationRpcProvider, Ctl>;
 
-impl Mailbox for Control {
-    type Message = ToControl;
+impl Mailbox for Ctl {
+    type Message = ToCtl;
 
-    async fn on_message(&self, _: &SlotContext<Self>, _: ToControl) {}
+    async fn on_message(&self, _: &SlotContext<Self>, _: ToCtl) {}
 }
 
-impl Bridged for Control {
+impl Bridged for Ctl {
     type Peer = Slot;
 }
 
-/// A slot serves once it has heard from the control slot, which names an
+/// A slot serves once it has heard from the ctl slot, which names an
 /// instance unless the server is standalone, and the instance never changes.
 #[test]
 fn test_data_slot_learn_keeps_the_first_instance() {

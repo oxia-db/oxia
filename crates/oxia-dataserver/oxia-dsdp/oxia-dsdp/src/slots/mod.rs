@@ -13,14 +13,14 @@
 // limitations under the License.
 //! A data slot of the server ([routing](../../../../../../../docs/rust/3-routing.md)
 //! §6): a thread with a runtime of its own, which runs shards
-//! ([`DataSlot`]), and what it and the control slot tell each other
-//! ([`ToControl`], [`ToData`]), over a bridge of grpc-compio. Slots share
+//! ([`DataSlot`]), and what it and the ctl slot tell each other
+//! ([`ToCtl`], [`ToData`]), over a bridge of grpc-compio. Slots share
 //! nothing.
 
 mod data;
 mod messages;
 mod standalone;
 
-pub use self::data::{ControlPeer, DataSlot, InstanceId};
-pub use self::messages::{Found, SlotStatus, ToControl, ToData};
+pub use self::data::{CtlPeer, DataSlot, InstanceId};
+pub use self::messages::{Found, SlotStatus, ToCtl, ToData};
 pub use self::standalone::LeadError;

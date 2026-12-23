@@ -310,7 +310,7 @@ fn test_shards_director_delete_shard_leader_error() {
 }
 
 /// The shard leaves its slot once: a second deletion, which waited for the
-/// first, would have the control slot forget where the shard went since.
+/// first, would have the ctl slot forget where the shard went since.
 #[test]
 fn test_shards_director_delete_shard_twice_at_once() {
     simulate(async |env| {

@@ -31,7 +31,7 @@ use crate::health;
 use crate::manifest::ManifestError;
 use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 
-/// What the coordinator asks of the whole server, which the control slot of the
+/// What the coordinator asks of the whole server, which the ctl slot of the
 /// data server does, one change at a time.
 pub trait Coordinated {
     /// Applies the assignments of `message`, from `PushShardAssignments`, and
@@ -99,7 +99,7 @@ async fn get_shard_assignments(
 }
 
 /// Serves a call for no shard to `method`, of the internal port, whose request
-/// is `message` unless it is a stream, on the control slot, whose `server` does
+/// is `message` unless it is a stream, on the ctl slot, whose `server` does
 /// what the coordinator asks.
 pub async fn serve_internal(
     method: &Method,

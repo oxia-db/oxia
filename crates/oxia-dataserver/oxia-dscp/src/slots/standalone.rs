@@ -29,7 +29,7 @@ use oxia_proto::replication::KeySortingType;
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::ctr::ControlSlot;
+use super::ctl::CtlSlot;
 use crate::handler::key_sorting;
 use crate::sharding::generate_shards;
 
@@ -94,7 +94,7 @@ impl StandaloneShards {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
     /// Gives each data slot its part of the `shards`, evenly, has it lead them,
     /// and then gives the slots the assignments, which their public port waits
     /// for.
@@ -106,16 +106,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
         slot_ctx: &SlotContext<Self>,
         shards: StandaloneShards,
     ) -> Result<(), StandaloneError> {
-        let control = slot_ctx.local();
+        let ctl = slot_ctx.local();
         let config = TermConfig {
             notifications_enabled: shards.notifications_enabled,
             key_sorting: key_sorting(shards.key_sorting.into()),
             features: Vec::new(),
         };
-        let data_slots = control.routes.borrow().slots();
+        let data_slots = ctl.routes.borrow().slots();
         let mut assigned: Vec<_> = data_slots.map(|slot| (slot, Vec::new())).collect();
         for shard in 0..i64::from(shards.count) {
-            let owner = control.routes.borrow_mut().assign(shard);
+            let owner = ctl.routes.borrow_mut().assign(shard);
             assigned[owner.index()].1.push(shard);
         }
         let mut answers = Vec::with_capacity(assigned.len());
@@ -134,7 +134,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
         for answer in answers {
             answer.await.map_err(|_| StandaloneError::Stopped)??;
         }
-        control.publish(slot_ctx, &shards.assignments()).await;
+        ctl.publish(slot_ctx, &shards.assignments()).await;
         Ok(())
     }
 }

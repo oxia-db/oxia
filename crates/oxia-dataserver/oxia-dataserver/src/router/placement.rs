@@ -14,7 +14,7 @@
 //! The calls that a data server serves on the slot of their shard
 //! How grpc-compio finds the slot of a call: the router gives the shard of the
 //! call, from its headers or from its message, and [`Placed`] the slot of the
-//! shard: this one if it runs it, and else the one that the control slot
+//! shard: this one if it runs it, and else the one that the ctl slot
 //! names. The slot remembers no answer: it asks again for the next call.
 //!
 //! A call that the slot can answer without its shard stays on it, one that it
@@ -37,7 +37,7 @@ use roble::Fs;
 use super::{Route as Target, route_internal, route_public};
 
 /// The key of a call whose shard can't be told, on a slot that doesn't know
-/// yet which instance the server is bound to: it asks the control slot, and
+/// yet which instance the server is bound to: it asks the ctl slot, and
 /// refuses the call by what it hears.
 const NO_SHARD: i64 = i64::MIN;
 
@@ -75,7 +75,7 @@ pub(crate) fn route_public_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// Routes a call of the internal port: those for the whole server cross to
-/// the control slot.
+/// the ctl slot.
 pub(crate) fn route_internal_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot: &Data<F, R>,
     request: &RouteRequest<'_>,
@@ -86,7 +86,7 @@ pub(crate) fn route_internal_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
     if method.shard == ShardIn::None {
         return match method.service {
             method::HEALTH_SERVICE => Route::Here,
-            // The control slot closes too: the service refuses the call
+            // The ctl slot closes too: the service refuses the call
             _ if slot.status() == SlotStatus::Closing => Route::Here,
             _ => Route::Bridge,
         };
@@ -98,7 +98,7 @@ pub(crate) fn route_internal_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let metadata = request.metadata().clone().into_headers();
     match route_internal(method, &metadata, message, slot.instance_id()) {
         Ok(Target::Shard { shard, .. }) => key(shard),
-        // The control slot knows which instance the server is bound to
+        // The ctl slot knows which instance the server is bound to
         _ if slot.status() == SlotStatus::Pending => {
             let named = instance_of(request);
             match route_internal(method, &metadata, message, named) {
@@ -173,7 +173,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placed<F, R> {
             return false;
         }
         let headers = request.metadata().clone().into_headers();
-        // The control slot checks that the instance is the server's
+        // The ctl slot checks that the instance is the server's
         let named = instance_of(request);
         match method.shard {
             ShardIn::Header => route_internal(method, &headers, None, named).is_ok(),

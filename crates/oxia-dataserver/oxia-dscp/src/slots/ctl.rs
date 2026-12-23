@@ -21,28 +21,28 @@ use bytes::Bytes;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_dsdp::assignment::{Assignments, ShardAssignmentsDispatcher};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::slots::{DataSlot, Found, SlotStatus, ToControl, ToData};
+use oxia_dsdp::slots::{DataSlot, Found, SlotStatus, ToCtl, ToData};
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_stream::method::decode_status;
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::messages::{Bound, ControlMessage};
+use super::messages::{Bound, CtlMessage};
 use super::route_table::RouteTable;
 use crate::manifest::Manifest;
 use crate::no_shard::Coordinated;
 
 #[cfg(test)]
-#[path = "../test/slots/ctr.rs"]
+#[path = "../test/slots/ctl.rs"]
 mod tests;
 
 /// The data slot at the other side of the bridge.
-pub type Data<F, R> = DataSlot<F, R, ControlSlot<F, R>>;
+pub type Data<F, R> = DataSlot<F, R, CtlSlot<F, R>>;
 
-/// The control slot: which data slot has each shard, the instance that the
+/// The ctl slot: which data slot has each shard, the instance that the
 /// server is bound to, and the assignments that the data slots get.
-pub struct ControlSlot<F: Fs, R> {
+pub struct CtlSlot<F: Fs, R> {
     status: Cell<SlotStatus>,
     pub(super) routes: RefCell<RouteTable>,
     /// The instance that the server is bound to, which a standalone server has
@@ -56,8 +56,8 @@ pub struct ControlSlot<F: Fs, R> {
     rpc: PhantomData<fn() -> R>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
-    /// The control slot of a server of `data_slots`, with its `manifest`, if
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
+    /// The ctl slot of a server of `data_slots`, with its `manifest`, if
     /// it isn't standalone. The instance that the `MANIFEST` has counts as
     /// the handshake: a server that starts again serves at once.
     pub fn new(data_slots: usize, manifest: Option<Manifest<F>>) -> Self {
@@ -65,7 +65,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
             Some(manifest) if manifest.instance_id().is_none() => SlotStatus::Pending,
             _ => SlotStatus::Serving,
         };
-        ControlSlot {
+        CtlSlot {
             status: Cell::new(status),
             routes: RefCell::new(RouteTable::new(data_slots)),
             manifest,
@@ -160,17 +160,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlSlot<F, R> {
     }
 }
 
-/// What the coordinator asks of the server, which mails it to the control slot,
+/// What the coordinator asks of the server, which mails it to the ctl slot,
 /// where its calls run.
 #[derive(Debug)]
 pub struct Coordinator<'a, F: Fs + 'static, R: ReplicationRpc + 'static>(
-    pub &'a SlotContext<ControlSlot<F, R>>,
+    pub &'a SlotContext<CtlSlot<F, R>>,
 );
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Coordinator<'_, F, R> {
     async fn ask<T>(
         &self,
-        message: impl FnOnce(oneshot::Sender<Result<T, ProtocolError>>) -> ControlMessage,
+        message: impl FnOnce(oneshot::Sender<Result<T, ProtocolError>>) -> CtlMessage,
     ) -> Result<T, ProtocolError> {
         let (reply, answer) = oneshot::channel();
         // Fails, as the answer then does, if the slot has stopped
@@ -185,27 +185,27 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Coordinated for Coordinator<'
     async fn assign(&self, message: Bytes) -> Result<(), Status> {
         let message = ShardAssignments::decode_from_slice(&message).map_err(decode_status)?;
         let assignments = Box::new(Assignments::from(message));
-        let asked = self.ask(|reply| ControlMessage::Assign { assignments, reply });
+        let asked = self.ask(|reply| CtlMessage::Assign { assignments, reply });
         Ok(asked.await?)
     }
 
     async fn bind(&self, instance_id: &str) -> Result<Bound, ProtocolError> {
         let instance_id = instance_id.to_owned();
-        self.ask(|reply| ControlMessage::Bind { instance_id, reply })
+        self.ask(|reply| CtlMessage::Bind { instance_id, reply })
             .await
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for ControlSlot<F, R> {
-    type Message = ControlMessage;
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for CtlSlot<F, R> {
+    type Message = CtlMessage;
 
     /// The changes of the server wait here, for the disk or for the mailbox of
     /// a data slot, and so have one order. No data slot waits for this one as
     /// it handles a message.
-    async fn on_message(&self, slot_ctx: &SlotContext<Self>, message: ControlMessage) {
+    async fn on_message(&self, slot_ctx: &SlotContext<Self>, message: CtlMessage) {
         // Whoever asked may be gone, and no longer wait for the reply
         match message {
-            ControlMessage::Data(ToControl::Find {
+            CtlMessage::Data(ToCtl::Find {
                 shard,
                 may_open,
                 instance_id,
@@ -213,13 +213,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for ControlSlot<F, R>
             }) => {
                 let _ = reply.send(self.find(shard, may_open, instance_id.as_deref()));
             }
-            ControlMessage::Data(ToControl::Left { shard }) => {
+            CtlMessage::Data(ToCtl::Left { shard }) => {
                 self.routes.borrow_mut().remove(shard);
             }
-            ControlMessage::Assign { assignments, reply } => {
+            CtlMessage::Assign { assignments, reply } => {
                 let _ = reply.send(self.assign(slot_ctx, *assignments).await);
             }
-            ControlMessage::Bind { instance_id, reply } => {
+            CtlMessage::Bind { instance_id, reply } => {
                 let _ = reply.send(self.bind(&instance_id).await);
             }
         }
@@ -233,13 +233,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for ControlSlot<F, R>
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Bridged for ControlSlot<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Bridged for CtlSlot<F, R> {
     type Peer = DataSlot<F, R, Self>;
 }
 
-impl<F: Fs, R> fmt::Debug for ControlSlot<F, R> {
+impl<F: Fs, R> fmt::Debug for CtlSlot<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ControlSlot")
+        f.debug_struct("CtlSlot")
             .field("status", &self.status.get())
             .field("routes", &self.routes)
             .finish_non_exhaustive()

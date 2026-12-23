@@ -11,7 +11,7 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! What the control slot and the data slots tell each other.
+//! What the ctl slot and the data slots tell each other.
 
 use crate::assignment::Assignments;
 use crate::controller::term::TermConfig;
@@ -20,12 +20,12 @@ use tokio::sync::oneshot;
 
 use super::standalone::LeadError;
 
-/// What a slot does with the calls that it gets, the control slot and the
+/// What a slot does with the calls that it gets, the ctl slot and the
 /// data slots alike, each for itself.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotStatus {
     /// It knows no instance that the server is bound to: a data slot asks the
-    /// control slot, and the control slot waits for a handshake.
+    /// ctl slot, and the ctl slot waits for a handshake.
     Pending,
     /// It serves every call.
     Serving,
@@ -33,14 +33,14 @@ pub enum SlotStatus {
     Closing,
 }
 
-/// What a data slot tells the control slot.
+/// What a data slot tells the ctl slot.
 #[derive(Debug)]
-pub enum ToControl {
+pub enum ToCtl {
     /// Where is `shard`?
     Find {
         /// The shard of a call.
         shard: i64,
-        /// Whether the call opens the shard: if no slot has it, the control
+        /// Whether the call opens the shard: if no slot has it, the ctl
         /// slot assigns it one.
         may_open: bool,
         /// The instance that a call of the internal port names, which must be
@@ -77,7 +77,7 @@ pub enum Found {
     NotInitialized,
 }
 
-/// What the control slot tells a data slot.
+/// What the ctl slot tells a data slot.
 #[derive(Debug)]
 pub enum ToData {
     /// A new version of the assignments, whole, and the slot's own.
@@ -85,7 +85,7 @@ pub enum ToData {
     /// Lead `shards`. Only in a standalone server, until its coordinator is
     /// embedded in it (see [`LeadError`]).
     Lead {
-        /// The shards, which the control slot assigned to the slot.
+        /// The shards, which the ctl slot assigned to the slot.
         shards: Vec<i64>,
         /// The configuration of their terms.
         config: TermConfig,

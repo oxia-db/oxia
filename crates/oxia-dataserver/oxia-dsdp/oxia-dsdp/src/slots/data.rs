@@ -21,7 +21,7 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::messages::{Found, SlotStatus, ToControl, ToData};
+use super::messages::{Found, SlotStatus, ToCtl, ToData};
 use super::standalone;
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::controller::shard_director::ShardDirector;
@@ -31,11 +31,11 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 #[path = "../test/slots/data.rs"]
 mod tests;
 
-/// The control slot at the other side of the bridge of a [`DataSlot`]. It is in
+/// The ctl slot at the other side of the bridge of a [`DataSlot`]. It is in
 /// the control plane, which this crate doesn't know.
-pub trait ControlPeer: Mailbox<Message: From<ToControl>> {}
+pub trait CtlPeer: Mailbox<Message: From<ToCtl>> {}
 
-impl<C: Mailbox<Message: From<ToControl>>> ControlPeer for C {}
+impl<C: Mailbox<Message: From<ToCtl>>> CtlPeer for C {}
 
 /// The id of the instance that the server is bound to, as a data slot knows
 /// it, once it does.
@@ -47,18 +47,18 @@ pub struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
     director: Rc<ShardDirector<F, R>>,
     /// The slot's copy of the assignments.
     assignments: Rc<ShardAssignmentsDispatcher>,
-    /// The instance that the control slot named with its answers: a slot can't
+    /// The instance that the ctl slot named with its answers: a slot can't
     /// have a shard before it has asked.
     instance_id: InstanceId,
-    /// The type of the control slot, which the bridge names.
-    control: PhantomData<fn() -> C>,
+    /// The type of the ctl slot, which the bridge names.
+    ctl: PhantomData<fn() -> C>,
 }
 
 impl<F, R, C> DataSlot<F, R, C>
 where
     F: Fs + 'static,
     R: ReplicationRpc + 'static,
-    C: ControlPeer + Bridged<Peer = Self>,
+    C: CtlPeer + Bridged<Peer = Self>,
 {
     /// The data slot whose shards `director` runs. The slot keeps the
     /// `assignments` and the `instance_id` that they read up to date.
@@ -72,7 +72,7 @@ where
             director,
             assignments,
             instance_id,
-            control: PhantomData,
+            ctl: PhantomData,
         }
     }
 
@@ -96,7 +96,7 @@ where
         self.status.get()
     }
 
-    /// Asks the control slot which slot has `shard`, for a call on the slot
+    /// Asks the ctl slot which slot has `shard`, for a call on the slot
     /// of `slot_ctx`. A call that opens the shard (`may_open`), of the
     /// instance `instance_id`, has the shard assigned to a slot, and made here
     /// if it is this one.
@@ -122,7 +122,7 @@ where
                 return Some(owner);
             }
             if director.deleted() != deleted {
-                // The shard may have left since the control slot answered
+                // The shard may have left since the ctl slot answered
                 continue;
             }
             if may_open {
@@ -139,20 +139,20 @@ where
         instance_id: Option<String>,
     ) -> Option<SlotId> {
         let (reply, answer) = oneshot::channel();
-        let question = ToControl::Find {
+        let question = ToCtl::Find {
             shard,
             may_open,
             instance_id,
             reply,
         };
-        let control = slot_ctx.bridge().mailbox(SlotId::new(0));
-        let found = match control.mail(question.into()).await {
+        let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
+        let found = match ctl.mail(question.into()).await {
             Ok(()) => answer.await.ok(),
             Err(_) => None,
         };
         let state = slot_ctx.local();
         let Some(found) = found else {
-            // The control slot has stopped, and so the server stops
+            // The ctl slot has stopped, and so the server stops
             state.status.set(SlotStatus::Closing);
             return None;
         };
@@ -169,18 +169,18 @@ where
         }
     }
 
-    /// Takes `shard`, whose files are deleted, off its slot, once the control
+    /// Takes `shard`, whose files are deleted, off its slot, once the ctl
     /// slot has heard of it: a call that opens the shard again may go to
     /// another slot. Until then, the calls for it still find it here, and it
     /// refuses them.
     ///
-    /// The other way round, a call in between would ask the control slot,
-    /// hear that the shard is here, and make it again, while the control slot
+    /// The other way round, a call in between would ask the ctl slot,
+    /// hear that the shard is here, and make it again, while the ctl slot
     /// then gives it to another slot too.
     pub async fn leave(slot_ctx: &SlotContext<Self>, shard: i64) {
-        let control = slot_ctx.bridge().mailbox(SlotId::new(0));
-        // Fails only once the control slot has stopped, and so the server
-        let _ = control.mail(ToControl::Left { shard }.into()).await;
+        let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
+        // Fails only once the ctl slot has stopped, and so the server
+        let _ = ctl.mail(ToCtl::Left { shard }.into()).await;
         slot_ctx.local().director.remove(shard);
     }
 
@@ -200,7 +200,7 @@ impl<F, R, C> Mailbox for DataSlot<F, R, C>
 where
     F: Fs + 'static,
     R: ReplicationRpc + 'static,
-    C: ControlPeer + Bridged<Peer = Self>,
+    C: CtlPeer + Bridged<Peer = Self>,
 {
     type Message = ToData;
 
@@ -213,7 +213,7 @@ where
                 reply,
             } => {
                 let led = standalone::lead(&self.director, shards, &config).await;
-                // The control slot may have stopped
+                // The ctl slot may have stopped
                 let _ = reply.send(led);
             }
         }
@@ -241,7 +241,7 @@ impl<F, R, C> Bridged for DataSlot<F, R, C>
 where
     F: Fs + 'static,
     R: ReplicationRpc + 'static,
-    C: ControlPeer + Bridged<Peer = Self>,
+    C: CtlPeer + Bridged<Peer = Self>,
 {
     type Peer = C;
 }

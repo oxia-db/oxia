@@ -40,7 +40,7 @@ use tokio::sync::Notify;
 /// A version of the assignments: the message that the coordinator sent, and
 /// what the requests look up in it.
 ///
-/// The control slot makes it, and sends each data slot a copy of its own.
+/// The ctl slot makes it, and sends each data slot a copy of its own.
 /// Nothing changes it from then on.
 #[derive(Clone, Default)]
 pub struct Assignments {
@@ -109,7 +109,7 @@ impl fmt::Debug for Assignments {
 
 /// A core's copy of the shard assignments, as Go's `shardAssignmentDispatcher`.
 ///
-/// The core owns it: it applies each version that the control thread sends
+/// The core owns it: it applies each version that the ctl slot sends
 /// it, and closes it, or drops it, when the server shuts down. The stream of
 /// each client that asks for the assignments borrows what it shares through a
 /// [`ClientUpdates`]. The tasks of a core run one at a time, and none of them

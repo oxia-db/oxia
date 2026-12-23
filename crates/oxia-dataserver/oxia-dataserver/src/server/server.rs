@@ -13,14 +13,14 @@
 // limitations under the License.
 use std::future::poll_fn;
 use std::net::SocketAddr;
-use std::pin::{Pin, pin};
+use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
-use oxia_dscp::slots::{ControlSlot, Data, StandaloneError, StandaloneShards};
+use oxia_dscp::slots::{CtlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_logging::reconfigure_logger;
 use oxia_rt::{JoinHandle, Runtime};
 use roble::{FileFs, Fs};
@@ -31,18 +31,18 @@ use super::error::{SlotError, StartError};
 use crate::option::Options;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 
-/// A data server, which serves until it is closed: its data slots, its control
+/// A data server, which serves until it is closed: its data slots, its ctl
 /// slot, and the server of the metrics.
 ///
 /// Dropped, it closes, which nothing waits for.
 #[derive(Debug)]
 pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = ReplicationRpcProvider> {
-    pub(super) data: SlotsHandle<Data<F, R>>,
-    pub(super) control: SlotHandle<ControlSlot<F, R>>,
+    /// The data slots, until they end.
+    pub(super) data: Option<SlotsHandle<Data<F, R>>>,
+    /// The ctl slot, until it ends.
+    pub(super) ctl: Option<SlotHandle<CtlSlot<F, R>>>,
     /// What a slot says before it fails.
     pub(super) failures: UnboundedReceiver<Failure>,
-    /// Whether each set of slots has ended: its handle says so once.
-    pub(super) ended: Ended,
     /// Why the server stopped by itself, until someone hears it.
     pub(super) stopped: Option<SlotError>,
     pub(super) public_port: u16,
@@ -50,12 +50,6 @@ pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = Replic
     pub(super) metrics: Option<SlotHandle>,
     /// Applies the changes of the options.
     pub(super) options: Option<JoinHandle<()>>,
-}
-
-#[derive(Debug, Default)]
-pub(super) struct Ended {
-    data: bool,
-    control: bool,
 }
 
 #[derive(Debug)]
@@ -133,28 +127,6 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         Server::start_slots(options, fs, None, new_rpc).await
     }
 
-    /// Waits until every slot serves, or one fails: either set may fail while
-    /// the other waits for it.
-    pub(super) async fn ready(&self) -> Result<(), transport::Error> {
-        let (mut data, mut control) = (pin!(self.data.ready()), pin!(self.control.ready()));
-        let (mut data_ready, mut control_ready) = (false, false);
-        poll_fn(|cx| {
-            if !data_ready && let Poll::Ready(ready) = data.as_mut().poll(cx) {
-                ready?;
-                data_ready = true;
-            }
-            if !control_ready && let Poll::Ready(ready) = control.as_mut().poll(cx) {
-                ready?;
-                control_ready = true;
-            }
-            if data_ready && control_ready {
-                return Poll::Ready(Ok(()));
-            }
-            Poll::Pending
-        })
-        .await
-    }
-
     /// The port that the public port listens on, as Go's `PublicPort`.
     #[must_use]
     pub fn public_port(&self) -> u16 {
@@ -209,19 +181,20 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// Whether both sets of slots have ended, or the error that one ended
     /// with.
     fn poll_ended(&mut self, cx: &mut Context<'_>) -> Result<bool, transport::Error> {
-        if !self.ended.data
-            && let Poll::Ready(ended) = Pin::new(&mut self.data).poll(cx)
+        // A handle says once that its slots have ended, and goes then
+        if let Some(data) = &mut self.data
+            && let Poll::Ready(ended) = Pin::new(data).poll(cx)
         {
-            self.ended.data = true;
+            self.data = None;
             ended?;
         }
-        if !self.ended.control
-            && let Poll::Ready(ended) = Pin::new(&mut self.control).poll(cx)
+        if let Some(ctl) = &mut self.ctl
+            && let Poll::Ready(ended) = Pin::new(ctl).poll(cx)
         {
-            self.ended.control = true;
+            self.ctl = None;
             ended?;
         }
-        Ok(self.ended.data && self.ended.control)
+        Ok(self.data.is_none() && self.ctl.is_none())
     }
 
     /// Waits until both sets of slots have ended, and returns the first error.
@@ -243,7 +216,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
 
     /// Closes the server, as Go's `Close`, and waits until every slot has
     /// stopped. Each data slot closes its assignments and its shards, then the
-    /// public port and the internal one wait for the calls left. The control
+    /// public port and the internal one wait for the calls left. The ctl
     /// slot ends the streams of the coordinator, which hold the internal port,
     /// meanwhile.
     ///
@@ -252,8 +225,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// Why a slot stopped before the close, or in the middle of it.
     pub async fn close(mut self) -> Result<(), SlotError> {
         drop(self.options.take());
-        self.data.shutdown();
-        self.control.shutdown();
+        self.shut_down(None);
         let ended = self.ended().await.map_err(SlotError::from);
         self.stop_metrics().await;
         match (self.stopped.take(), self.failures.try_recv()) {
@@ -264,10 +236,25 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
 
     /// Stops every slot at once, and waits for them.
     pub(super) async fn stop(&mut self) {
-        self.data.shutdown_with_grace(Duration::ZERO);
-        self.control.shutdown_with_grace(Duration::ZERO);
+        self.shut_down(Some(Duration::ZERO));
         let _ = self.ended().await;
         self.stop_metrics().await;
+    }
+
+    /// Has the slots left stop, their calls after `grace` at most.
+    fn shut_down(&self, grace: Option<Duration>) {
+        if let Some(data) = &self.data {
+            match grace {
+                Some(grace) => data.shutdown_with_grace(grace),
+                None => data.shutdown(),
+            }
+        }
+        if let Some(ctl) = &self.ctl {
+            match grace {
+                Some(grace) => ctl.shutdown_with_grace(grace),
+                None => ctl.shutdown(),
+            }
+        }
     }
 
     /// Last, as they tell of the close too. They hold nothing: how they end

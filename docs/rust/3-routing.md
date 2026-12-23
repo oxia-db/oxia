@@ -10,7 +10,7 @@ What a hop costs was measured on two cores of a virtual machine, by a spike of p
 
 The crates ([implementation plan](implementation-plan.md) §2): the router (§2, §3, §7) and
 the start of the slots are in `oxia-dataserver`, the state of a data slot in `oxia-dsdp`,
-and the control slot, with the table of shards (§6), in `oxia-dscp`. What a call is as it
+and the ctl slot, with the table of shards (§6), in `oxia-dscp`. What a call is as it
 crosses cores, its method (§3), its headers, its stream (§4, §8) and the queues (§5), is in
 `oxia-stream`, which every side uses. A shard reads its calls through its end of the
 stream: those of the clients and of the leaders in `oxia-dsdp`, the data plane, and those
@@ -63,7 +63,7 @@ shard's core is an optimization on top (§12).
 
 In the code, a core is a *data slot* of grpc-compio's `Slots`: a thread with a compio
 runtime of its own, which accepts connections, with `SO_REUSEPORT`, and runs shards. One
-more slot, the *control slot*, places the shards (§6) and serves the coordinator's calls
+more slot, the *ctl slot*, places the shards (§6) and serves the coordinator's calls
 for the whole server (§9). Slots share nothing: they only send messages.
 
 ## 3. Finding the shard
@@ -122,14 +122,14 @@ a copy, and the accepting core's time goes to connections only.
 
 ## 5. The control path
 
-Each slot has a mailbox, and a `SlotBridge` joins that of the control slot to those of
+Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of
 the data slots. A mailbox takes its messages in the order they went in, whoever sent them.
 
-| To the control slot | |
+| To the ctl slot | |
 |---|---|
 | `Find` | Where is this shard? With whether the call may open it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
 | `Left` | The shard was deleted on its slot. |
-| `Assign` | From the coordinator, through the service of the control slot itself: a new version of the assignments, for every data slot. |
+| `Assign` | From the coordinator, through the service of the ctl slot itself: a new version of the assignments, for every data slot. |
 | `Bind` | The same: bind the server to an instance, from `Handshake`. |
 
 | To a data slot | |
@@ -147,35 +147,35 @@ first answer, and grpc-compio tells each slot of the shutdown.
 Which slot runs which shard. The Go server's equivalent is the shards director, a map
 by shard id behind a read-write lock.
 
-- **One owner.** The control slot owns the table. The data slots keep no copy: each knows
+- **One owner.** The ctl slot owns the table. The data slots keep no copy: each knows
   the shards that it runs, and asks for the others, at each call. A call for a shard of
   the slot that accepted it asks nothing. The writes and the replication ask once per
   stream; the reads of a client that doesn't know the slots ask for each call that lands
   on another slot.
 - **Placement.** A shard gets its slot on the first RPC that opens it (the last column of
-  §3), not at startup: a data server doesn't scan its disk. The control slot picks the
+  §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
   slot with the fewest shards, the first one of them, and calls that race for a new shard
   all get the one answer. The shard keeps its slot until it is deleted or the process
   stops (D11), through every change of role.
-- **Only a call of the server's own instance opens a shard**: the control slot checks it
+- **Only a call of the server's own instance opens a shard**: the ctl slot checks it
   before it assigns anything, and the token of the call is checked before that.
-- **Making.** The control slot tells no slot that a shard is its own. The slot that the
+- **Making.** The ctl slot tells no slot that a shard is its own. The slot that the
   call reaches doesn't have the shard, asks too, hears its own number, and makes it.
 - **Nothing persisted.** A shard's directories are its own, not a slot's, so placement
   starts afresh at every start, and the number of slots can change between two runs. The
   shard removes the snapshots that a previous run left of it before it opens anything.
 - **Closing.** Each data slot refuses the calls from the start of the shutdown, with
   `ErrResourceUnavailable` (§7), and closes its shards, one at a time, which ends their
-  calls. The control slot assigns nothing more.
+  calls. The ctl slot assigns nothing more.
 
 **A shard must never run on two slots.** Two races could have it do so:
 
 1. **A deletion.** The shard's files are deleted first, under its lock. If that fails, the
    shard stays on its slot, and the coordinator's retry comes to it. Then the slot mails
-   `Left`, and waits until the control slot's mailbox has it. Only then does the slot drop
+   `Left`, and waits until the ctl slot's mailbox has it. Only then does the slot drop
    the shard. It leaves once: a second deletion that waited for the first is refused, or its
-   `Left` would have the control slot forget where the shard went since. In the other order, a call in between would ask, hear "here", and make the
-   shard again, while the control slot gives it to another slot.
+   `Left` would have the ctl slot forget where the shard went since. In the other order, a call in between would ask, hear "here", and make the
+   shard again, while the ctl slot gives it to another slot.
 2. **An answer that is old.** After every answer, the slot looks again: another call may
    have made the shard, and if it deleted any shard since it asked, it asks again. Nothing
    waits between that look and the making of the shard.
@@ -196,7 +196,7 @@ They must be the ones the Go server gives, with the same codes and details
 | `WriteStream`, `Replicate` or `SendSnapshot` without their headers | The error of `ReadHeaderInt64` or `readHeader`. | The accepting core. |
 | Authority validation is on, and the assignments haven't arrived | `ErrNotInitialized` (`validateAuthority`). | The accepting core, from its copy of the assignments (§9). |
 | An authority that isn't allowed | `PermissionDenied`, "unexpected authority". | The accepting core. |
-| A public request for a shard this server doesn't lead | `ErrNodeIsNotLeader`, with the leader that the assignments name as a hint (`resolveLeader`). | The accepting core when no core runs the shard, after asking the control slot. The shard's core when the shard is here as a follower. |
+| A public request for a shard this server doesn't lead | `ErrNodeIsNotLeader`, with the leader that the assignments name as a hint (`resolveLeader`). | The accepting core when no core runs the shard, after asking the ctl slot. The shard's core when the shard is here as a follower. |
 | A coordination request for a shard that isn't here in the role it needs | `ErrNodeIsNotLeader` from `GetLeader`, `ErrShardNotMember` from `GetFollower`, `ErrNodeIsNotMember` from `GetStatus` when the shard is in neither role, `ErrInvalidTerm` when a late request would close a leader of another term (`GetOrCreateFollower`). | The same. |
 | The server is closing | `ErrResourceUnavailable`. | The accepting core. |
 
@@ -237,16 +237,16 @@ others of its connection.
 
 | RPC | Where it is served |
 |---|---|
-| `PushShardAssignments` | The control slot: the call crosses from the internal port over a `ServerBridge`. Each update goes to every data slot, a copy each. |
+| `PushShardAssignments` | The ctl slot: the call crosses from the internal port over a `ServerBridge`. Each update goes to every data slot, a copy each. |
 | `GetShardAssignments` | The accepting core, from its copy of the assignments, with a task per client stream that sends each new version. Nothing hops. |
 | The authority check, and the leader hint | The same copy. |
-| `Handshake` | The control slot, which owns the server's `MANIFEST`. |
-| `GetInfo` | The control slot, with the two others. |
+| `Handshake` | The ctl slot, which owns the server's `MANIFEST`. |
+| `GetInfo` | The ctl slot, with the two others. |
 | `grpc.health.v1` | The accepting core, from its copy of the assignments. |
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
 can push while the new one does, each through a slot of its own. The updates go
-through the control slot's mailbox, which it handles one message at a time: it mails each
+through the ctl slot's mailbox, which it handles one message at a time: it mails each
 to every data slot, so they all end up with the same assignments. In the Go server, the dispatcher's lock does it.
 
 **A core can be behind.** As in the Go server, no answer tells the coordinator that an
@@ -271,7 +271,7 @@ What health reports stays what the Go server reports
 Nothing keeps these statuses: a core tells them from its copy of the assignments, which
 learns of the first ones, and of the close. Nothing in the Go server makes it unhealthy
 from inside. With one loop per shard, a loop that is stuck stops every shard it owns
-while the other cores go on answering health checks, so §13 asks whether the control
+while the other cores go on answering health checks, so §13 asks whether the ctl
 slot should ping the cores.
 
 ## 10. Connections that a shard opens
@@ -406,7 +406,7 @@ the connection, which changes nothing on the wire at all.
 4. **Placing by count.** The core with the fewest shards is not the core with the least
    load. With no moves (D11), a bad placement lasts until a restart. Is the size of a
    shard on disk, known at startup, worth using?
-5. **A core that is stuck.** Should the control slot ping every core through the
+5. **A core that is stuck.** Should the ctl slot ping every core through the
    queues, and report the server as not serving when one stops answering? The Go
    server has no such check, so it is a change of behaviour, and the coordinator would
    start an election for every shard of that server, including those on healthy cores.

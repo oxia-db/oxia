@@ -14,19 +14,24 @@
 //! What a data server starts: its slots, the state of each data slot, and the
 //! gRPC servers of its ports.
 
+use std::future::poll_fn;
 use std::net::SocketAddr;
 use std::path::Path;
+use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::task::Poll;
 
 use grpc_compio::BoxError;
 use grpc_compio::routing::RouteRequest;
-use grpc_compio::server::{Router, ServerBridge, Slot, SlotBridge, SlotContext, Slots};
+use grpc_compio::server::{
+    Router, ServerBridge, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+};
 use grpc_compio::transport;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider};
 use oxia_db::kvstore::{self, StoreEnv};
-use oxia_dscp::slots::{ControlSlot, Data, StandaloneShards};
+use oxia_dscp::slots::{CtlSlot, Data, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::controller::shard_director::ShardDirector;
@@ -41,10 +46,10 @@ use roble::Fs;
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::error::{SlotError, StartError};
-use super::server::{Ended, Failure, Server};
+use super::server::{Failure, Server};
 use crate::manifest::Manifest;
 use crate::option::{Options, PortOptions};
-use crate::router::service::{ControlService, InternalService, PublicService};
+use crate::router::service::{CtlService, InternalService, PublicService};
 use crate::router::{Placed, route_internal_call, route_public_call};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
@@ -81,11 +86,11 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         let data_slots = options.server.cores().get();
 
         let (failed, failures) = unbounded_channel();
-        let mail = SlotBridge::<ControlSlot<F, R>, Data<F, R>>::new();
+        let mail = SlotBridge::<CtlSlot<F, R>, Data<F, R>>::new();
         // The calls of the coordinator for the whole server come to the
-        // internal port, and cross to the control slot, whose server has no
+        // internal port, and cross to the ctl slot, whose server has no
         // address
-        let calls = ServerBridge::new().label("data-to-control");
+        let calls = ServerBridge::new().label("data-to-ctl");
 
         let panicked = failed.clone();
         let link = standalone.map(|_| calls.clone());
@@ -111,12 +116,12 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
                 data.add_server(move |slot| internal_server(slot, internal.clone(), calls.clone()));
         }
         let data = data.serve();
-        let control = Slot::new("control")
-            .mailbox(move |_: SlotContext| ControlSlot::<F, R>::new(data_slots, manifest))
+        let ctl = Slot::new("ctl")
+            .mailbox(move |_: SlotContext| CtlSlot::<F, R>::new(data_slots, manifest))
             .bridge(&mail)
-            .add_server(move |slot_ctx: SlotContext<ControlSlot<F, R>>| async move {
+            .add_server(move |slot_ctx: SlotContext<CtlSlot<F, R>>| async move {
                 if let Some(shards) = standalone {
-                    let led = ControlSlot::init_standalone(&slot_ctx, shards).await;
+                    let led = CtlSlot::init_standalone(&slot_ctx, shards).await;
                     if let Err(error) = led {
                         let message = error.to_string();
                         let _ = failed.send(Failure::Standalone(error));
@@ -124,22 +129,24 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
                     }
                 }
                 let server = server(&Runtime::compio(), None, None).bridge(&calls);
-                Ok(into_router(server, Rc::new(ControlService::new(slot_ctx))))
+                Ok(into_router(server, Rc::new(CtlService::new(slot_ctx))))
             })
             .serve();
 
+        let ready = ready(&data, &ctl).await;
+        let ports = data.local_addrs();
+        let port = |server: usize| ports.get(server).map_or(0, SocketAddr::port);
         let mut server = Server {
-            data,
-            control,
+            data: Some(data),
+            ctl: Some(ctl),
             failures,
-            ended: Ended::default(),
             stopped: None,
-            public_port: 0,
-            internal_port: 0,
+            public_port: port(0),
+            internal_port: port(1),
             metrics: None,
             options: None,
         };
-        if let Err(error) = server.ready().await {
+        if let Err(error) = ready {
             server.stop().await;
             // The slot that failed may have said why
             return Err(match server.failures.try_recv() {
@@ -148,9 +155,6 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
                 Err(_) => SlotError::from(error).into(),
             });
         }
-        let ports = server.data.local_addrs();
-        let port = |server: usize| ports.get(server).map_or(0, SocketAddr::port);
-        (server.public_port, server.internal_port) = (port(0), port(1));
         if metric_options.is_enabled() {
             let started = async {
                 let tls = metric_options.tls.try_into_server_tls_conf()?;
@@ -167,6 +171,31 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         }
         Ok(server)
     }
+}
+
+/// Waits until every slot serves, or one fails: either set may fail while
+/// the other waits for it.
+async fn ready<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    data: &SlotsHandle<Data<F, R>>,
+    ctl: &SlotHandle<CtlSlot<F, R>>,
+) -> Result<(), transport::Error> {
+    let (mut data, mut ctl) = (pin!(data.ready()), pin!(ctl.ready()));
+    let (mut data_ready, mut ctl_ready) = (false, false);
+    poll_fn(|cx| {
+        if !data_ready && let Poll::Ready(ready) = data.as_mut().poll(cx) {
+            ready?;
+            data_ready = true;
+        }
+        if !ctl_ready && let Poll::Ready(ready) = ctl.as_mut().poll(cx) {
+            ready?;
+            ctl_ready = true;
+        }
+        if data_ready && ctl_ready {
+            return Poll::Ready(Ok(()));
+        }
+        Poll::Pending
+    })
+    .await
 }
 
 impl Port {
@@ -252,7 +281,7 @@ fn data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
 
 /// The server of the public port on a data slot. In a standalone server, it waits
 /// for the assignments, which come once the shards lead, and has the `link` of
-/// the control slot, which no call crosses.
+/// the ctl slot, which no call crosses.
 async fn public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     port: Port,

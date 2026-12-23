@@ -15,11 +15,11 @@
 //! The calls for no shard
 //! ([routing](../../../../../docs/rust/3-routing.md) §9), served from the slot's
 //! copy of the assignments: `GetShardAssignments` on the data slot that accepts
-//! it, and those of the coordinator on the control slot. Those of the health
+//! it, and those of the coordinator on the ctl slot. Those of the health
 //! service are in [`health`](super::health).
 //!
 //! `PushShardAssignments` and `Handshake` change the whole server. The
-//! control slot does what they ask ([`Coordinated`]), one thing at a time, as Go
+//! ctl slot does what they ask ([`Coordinated`]), one thing at a time, as Go
 //! does under the locks of its dispatcher and of its manifest.
 
 mod no_shard;

@@ -11,22 +11,22 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-//! What the control slot is told, one message at a time.
+//! What the ctl slot is told, one message at a time.
 
 use oxia_dsdp::assignment::Assignments;
-use oxia_dsdp::slots::ToControl;
+use oxia_dsdp::slots::ToCtl;
 use oxia_error::ProtocolError;
 use tokio::sync::oneshot;
 
 use crate::manifest::ManifestError;
 
-/// A message to the control slot. Its mailbox gives the changes of the server
+/// A message to the ctl slot. Its mailbox gives the changes of the server
 /// one order: two coordinators may call at once, as one takes over from the
 /// other.
 #[derive(Debug)]
-pub enum ControlMessage {
+pub enum CtlMessage {
     /// From a data slot.
-    Data(ToControl),
+    Data(ToCtl),
     /// Give `assignments` to every data slot, from `PushShardAssignments`.
     Assign {
         /// A new version, whole.
@@ -48,8 +48,8 @@ pub enum ControlMessage {
 /// says.
 pub type Bound = Result<bool, ManifestError>;
 
-impl From<ToControl> for ControlMessage {
-    fn from(message: ToControl) -> Self {
-        ControlMessage::Data(message)
+impl From<ToCtl> for CtlMessage {
+    fn from(message: ToCtl) -> Self {
+        CtlMessage::Data(message)
     }
 }

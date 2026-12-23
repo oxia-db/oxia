@@ -22,7 +22,7 @@
 //! (`service`) then check the call and pass it to its shard, or serve the
 //! calls for no shard: those of the health service
 //! ([`oxia_dscp::health`]), and `GetShardAssignments`. Those of the
-//! coordinator for the whole server cross to the service of the control slot.
+//! coordinator for the whole server cross to the service of the ctl slot.
 //!
 //! The call of a method whose request is one message is routed from that
 //! message, which the transport reads first, as grpc-go decodes it before the

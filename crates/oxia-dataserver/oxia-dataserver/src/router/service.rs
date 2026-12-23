@@ -15,7 +15,7 @@
 //! The services of the servers of a data server, as Go's `publicRpcServer`
 //! and `internalRpcServer` are
 //! ([routing](../../../../../docs/rust/3-routing.md) §2, §6, §7): those of the
-//! two ports, on each data slot, and that of the control slot, which gets the
+//! two ports, on each data slot, and that of the ctl slot, which gets the
 //! calls for the whole server from the internal port.
 
 use std::rc::Rc;
@@ -26,7 +26,7 @@ use oxia_dscp::handler::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
 use oxia_dscp::no_shard;
-use oxia_dscp::slots::{ControlSlot, Coordinator, Data};
+use oxia_dscp::slots::{Coordinator, CtlSlot, Data};
 use oxia_dsdp::controller::shard_director::ShardController;
 use oxia_dsdp::handler::public::{self, not_leader, ok};
 use oxia_dsdp::handler::replication::{replicate, send_snapshot, truncate};
@@ -141,7 +141,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for InternalService<F
                 };
                 pass(&self.slot_ctx, method, &target, message, call, missing).await
             }
-            // The router sends those of the coordinator to the control slot,
+            // The router sends those of the coordinator to the ctl slot,
             // until the server closes
             Ok((method, None, _)) if method.service != method::HEALTH_SERVICE => {
                 ProtocolError::ResourceUnavailable.into()
@@ -157,20 +157,20 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for InternalService<F
     }
 }
 
-/// The service of the control slot: the calls of the coordinator for the
+/// The service of the ctl slot: the calls of the coordinator for the
 /// whole server.
-pub(crate) struct ControlService<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    slot_ctx: SlotContext<ControlSlot<F, R>>,
+pub(crate) struct CtlService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    slot_ctx: SlotContext<CtlSlot<F, R>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlService<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlService<F, R> {
     /// The service of the slot.
-    pub(crate) fn new(slot_ctx: SlotContext<ControlSlot<F, R>>) -> Self {
-        ControlService { slot_ctx }
+    pub(crate) fn new(slot_ctx: SlotContext<CtlSlot<F, R>>) -> Self {
+        CtlService { slot_ctx }
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for ControlService<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for CtlService<F, R> {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
         rpc_type(Port::Internal, method)
     }
@@ -306,7 +306,7 @@ async fn pass<F: Fs + 'static, R: ReplicationRpc + 'static>(
     .await
 }
 
-/// The shard `shard`, for a call that opens it, if the control slot gives it
+/// The shard `shard`, for a call that opens it, if the ctl slot gives it
 /// to this slot once more.
 async fn reopen<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: &SlotContext<Data<F, R>>,

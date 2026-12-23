@@ -19,7 +19,7 @@ use grpc_compio::routing::SlotId;
 #[path = "../test/slots/route_table.rs"]
 mod tests;
 
-/// Which data slot has each shard. The control slot owns it.
+/// Which data slot has each shard. The ctl slot owns it.
 ///
 /// A shard keeps its slot until it is deleted, or the process ends: nothing
 /// is written to the disk.

@@ -37,7 +37,7 @@ use oxia_wal as wal;
 #[derive(Debug)]
 pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
     shards: RefCell<BTreeMap<i64, Rc<ShardController<F, R>>>>,
-    /// How many shards the slot has deleted: an answer of the control slot
+    /// How many shards the slot has deleted: an answer of the ctl slot
     /// that says that a shard is here is old if one was deleted since the
     /// question.
     deleted: Cell<u64>,
@@ -116,7 +116,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         self.shards.borrow().get(&shard).cloned()
     }
 
-    /// The shard `shard`, which the control slot assigned to the slot: made
+    /// The shard `shard`, which the ctl slot assigned to the slot: made
     /// now, if the slot doesn't run it. It opens its log and its database
     /// itself, as its calls ask. None once the server closes.
     pub fn get_or_create(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {

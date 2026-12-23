@@ -25,7 +25,7 @@
 //!   data plane (`oxia-dsdp`) between terms and roles
 //!   ([`handler`]).
 //!
-//! The control slot ([`slots`]) does what changes the whole server, one
+//! The ctl slot ([`slots`]) does what changes the whole server, one
 //! thing at a time, and assigns the shards to the data slots.
 
 pub mod handler;

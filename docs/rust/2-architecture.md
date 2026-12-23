@@ -14,7 +14,7 @@ it is in `main` at `a804a440`.
 |---|---|---|
 | Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http` |
 | Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver`, with the streams, queues and methods of `oxia-stream` |
-| Control thread | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
+| Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
 | Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
 | Log | The shard's write-ahead log (§4). | `oxia-wal` |
@@ -35,7 +35,7 @@ message in the data plane's crates.
 ## 2. Threads
 
 A data server runs one compio runtime per core, a data slot of grpc-compio's `Slots`, and
-one more for control, the control slot. State is `!Send` and owned by one slot, and slots
+one more, the ctl slot. State is `!Send` and owned by one slot, and slots
 talk only through the messages of [routing](3-routing.md) §5.
 
 - **Cores.** Each accepts connections and runs the shards placed on it. A core runs
@@ -49,7 +49,7 @@ talk only through the messages of [routing](3-routing.md) §5.
   file with the new option serves both implementations. A flag doesn't: the Go binary
   refuses one it doesn't know, so a node that may be downgraded sets the option in the
   file.
-- **The control slot** owns what the Go server keeps for the whole process:
+- **The ctl slot** owns what the Go server keeps for the whole process:
 
   | | In the Go server |
   |---|---|
@@ -66,7 +66,7 @@ talk only through the messages of [routing](3-routing.md) §5.
   start, which stops the others. The close goes in the Go server's order on
   each data slot: the dispatcher, which ends the health checks; the shards, which end
   their calls, while new ones are refused; then, once every slot has done it, the public
-  port, and the internal one. The control slot ends the coordinator's streams meanwhile. A
+  port, and the internal one. The ctl slot ends the coordinator's streams meanwhile. A
   slot that fails, such as when a task of it panics, stops the server: every slot stops at
   once, the binary logs why and exits with an error, and the close reports it.
 - **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
