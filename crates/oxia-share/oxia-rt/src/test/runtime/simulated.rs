@@ -120,8 +120,8 @@ fn test_runtime_does_not_allocate() {
     .expect("compio starts");
 }
 
-/// A task holds its future once: that of a call takes thousands of bytes, and
-/// compio copies it several times.
+/// A task holds its future once: those of a leader and of a follower take
+/// thousands of bytes, and compio copies them several times.
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_runtime_spawn_holds_the_future_once() {
