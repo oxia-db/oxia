@@ -93,6 +93,8 @@ compio-dst-tls = { version = "=0.10.0-dst.5", default-features = false, features
 # compio_sim` only. Each of its versions works with one compio-dst: the one
 # grpc-compio pins.
 compio-sim = { version = "0.4.12", default-features = false }
+# The trait of the streams that the handlers reply with.
+futures-core = "0.3"
 # The traits of the IO of compio's buffered stream.
 futures-io = "0.3"
 # The streams that the services of the tests reply with.
