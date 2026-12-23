@@ -21,17 +21,13 @@ use std::path::Path;
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
-use bytes::Bytes;
-use http::HeaderMap;
 use oxia_db::kvstore;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
+use oxia_dsapi::stream::LocalClient;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{Append, EntryId, TruncateRequest, TruncateRequestView};
 use oxia_rt::Runtime;
-use oxia_stream::inbox::inbox;
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CoreId, Letter, Open, Streams, ToCaller};
 use oxia_wal as wal;
 use oxia_wal::INVALID_OFFSET;
 use roble::Fs;
@@ -68,20 +64,11 @@ pub(super) async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> 
     .encode_to_vec();
     let truncate = TruncateRequestView::decode_view(&truncate).unwrap();
     follower.truncate(&truncate).await.unwrap();
-    let (sender, _inbox) = inbox::<Letter>();
-    let streams = Streams::new(CoreId(0), vec![sender]);
-    let head = Open {
-        method: find(Port::Internal, "/replication.OxiaLogReplication/Replicate").unwrap(),
-        shard: 1,
-        term: Some(1),
-        metadata: HeaderMap::new(),
-        deadline: None,
-    };
-    let (caller, end) = streams.open_here(head, None);
+    let (client, requests, replies) = LocalClient::open(1);
     let replicating = {
         let follower = Rc::clone(&follower);
         sd.runtime()
-            .spawn(async move { follower.append_entries(end, 1).await })
+            .spawn(async move { follower.append_entries(requests, replies, 1).await })
     };
     let mut entry = write_entry(0, puts(vec![put("k", "v")]));
     entry.term = 1;
@@ -91,10 +78,9 @@ pub(super) async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> 
         commit_offset: INVALID_OFFSET,
         ..Append::default()
     };
-    caller.credit().await;
-    caller.send(Bytes::from(append.encode_to_vec()));
-    assert!(matches!(caller.next().await, ToCaller::Message(_)));
-    drop(caller);
+    client.send(append.encode_to_vec()).await;
+    assert!(client.next().await.is_some());
+    drop(client);
     let _ = replicating.await;
     follower
 }

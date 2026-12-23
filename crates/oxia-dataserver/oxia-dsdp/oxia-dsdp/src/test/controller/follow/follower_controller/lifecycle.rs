@@ -40,6 +40,7 @@ use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
 use oxia_db::{DbError, INVALID_TERM, TermOptions};
+use oxia_dsapi::stream::LocalClient;
 use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
 #[test]
@@ -306,9 +307,10 @@ fn test_follower_controller_rejects_requests_once_closed() {
 
         let stream = env.append_entries(&fc, 1);
         assert!(matches!(stream.end().await, Err(FollowerError::Closed)));
-        let (err, status) = env.install_snapshot_with_status(&fc, &[]).await;
-        assert!(matches!(err, Err(FollowerError::Closed)), "{err:?}");
-        assert_eq!(status.code(), Code::FailedPrecondition);
+        let err = env.install_snapshot(&fc, &[]).await;
+        let err = err.unwrap_err();
+        assert!(matches!(err, FollowerError::Closed), "{err:?}");
+        assert_eq!(err.status().code(), Code::FailedPrecondition);
         assert!(matches!(get_status(&fc), Err(FollowerError::Closed)));
         assert!(matches!(delete(&fc, 1).await, Err(FollowerError::Closed)));
     });
@@ -323,14 +325,13 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
             let lock = fc.rw_mutex.read().await;
             let result = {
                 let fc = Rc::clone(&fc);
-                let (_caller, end) =
-                    env.open_stream(if call == 3 { SEND_SNAPSHOT } else { REPLICATE }, 1);
+                let (_caller, requests, replies) = LocalClient::open(AHEAD);
                 env.runtime.spawn(async move {
                     match call {
-                        0 => fc.append_entries(end, 1).await,
+                        0 => fc.append_entries(requests, replies, 1).await,
                         1 => new_term(&fc, 2).await.map(|_| ()),
                         2 => truncate(&fc, 1, 1, 0).await.map(|_| ()),
-                        _ => fc.install_snapshot(end).await,
+                        _ => fc.install_snapshot(requests, replies).await,
                     }
                 })
             };

@@ -16,8 +16,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use buffa::{Message, MessageView};
-use bytes::Bytes;
-use http::HeaderMap;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, KeyComparisonType, WriteResponse,
 };
@@ -29,7 +27,6 @@ use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
 
-use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{EntryId, SnapshotResponse, TruncateRequestView, TruncateResponse};
@@ -48,16 +45,14 @@ use oxia_db::tests::CapturedLogs;
 pub(super) use oxia_db::tests::logged_test;
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, TermOptions};
-use oxia_stream::inbox::{Inbox, inbox};
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::ShardEnd;
-use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller, credit_of};
+use oxia_dsapi::stream::{LocalClient, Replies, Requests};
 use oxia_wal::{self as wal, INVALID_OFFSET};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
-pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
-pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
+
+/// The messages that wait for either end of a call.
+pub(super) const AHEAD: usize = 16;
 
 pub(super) struct Env<F: Fs = DirFs> {
     pub(super) kv: Rc<Factory<F>>,
@@ -65,8 +60,6 @@ pub(super) struct Env<F: Fs = DirFs> {
     pub(super) wal: wal::Factory<F>,
     pub(super) runtime: Runtime,
     pub(super) fs: F,
-    pub(super) streams: Rc<Streams>,
-    pub(super) _inbox: Inbox<Letter>,
 }
 
 impl<F: Fs + 'static> Env<F> {
@@ -97,16 +90,12 @@ impl<F: Fs + 'static> Env<F> {
                 ..wal::FactoryOptions::default()
             },
         );
-        let (sender, inbox) = inbox();
-        let streams = Streams::new(CoreId(0), vec![sender]);
         Env {
             kv,
             leader_kv,
             wal,
             runtime,
             fs,
-            streams,
-            _inbox: inbox,
         }
     }
 
@@ -183,27 +172,16 @@ impl<F: Fs + 'static> Env<F> {
         fc
     }
 
-    pub(super) fn open_stream(&self, path: &str, term: i64) -> (CallerEnd, ShardEnd) {
-        let head = Open {
-            method: find(Port::Internal, path).unwrap(),
-            shard: SHARD,
-            term: Some(term),
-            metadata: HeaderMap::new(),
-            deadline: None,
-        };
-        self.streams.open_here(head, None)
-    }
-
     pub(super) fn append_entries(
         &self,
         fc: &Rc<FollowerController<F>>,
         term: i64,
     ) -> ReplicateStream {
-        let (caller, end) = self.open_stream(REPLICATE, term);
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
         let fc = Rc::clone(fc);
         let handler = self
             .runtime
-            .spawn(async move { fc.append_entries(end, term).await });
+            .spawn(async move { fc.append_entries(requests, replies, term).await });
         ReplicateStream { caller, handler }
     }
 
@@ -212,36 +190,19 @@ impl<F: Fs + 'static> Env<F> {
         fc: &Rc<FollowerController<F>>,
         chunks: &[SnapshotChunk],
     ) -> Result<(), FollowerError> {
-        let (result, status) = self.install_snapshot_with_status(fc, chunks).await;
-        if result.is_ok() {
-            assert_eq!(status.code(), Code::Ok);
-        }
-        result
-    }
-
-    pub(super) async fn install_snapshot_with_status(
-        &self,
-        fc: &Rc<FollowerController<F>>,
-        chunks: &[SnapshotChunk],
-    ) -> (Result<(), FollowerError>, Status) {
-        let (caller, end, sender) = self.send_snapshot(chunks);
+        let (caller, (requests, replies), sender) = self.send_snapshot(chunks);
         let handler = {
             let fc = Rc::clone(fc);
             self.runtime
-                .spawn(async move { fc.install_snapshot(end).await })
+                .spawn(async move { fc.install_snapshot(requests, replies).await })
         };
         let result = handler.await;
         drop(sender);
-        loop {
-            match caller.next().await {
-                ToCaller::Message(message) => {
-                    let response = SnapshotResponse::decode_from_slice(&message).unwrap();
-                    assert_eq!(response.ack_offset, fc.commit_offset());
-                }
-                ToCaller::Close(status) => return (result, status),
-                ToCaller::NotHere(_) => unreachable!("one core"),
-            }
+        while let Some(message) = caller.next().await {
+            let response = SnapshotResponse::decode_from_slice(&message).unwrap();
+            assert_eq!(response.ack_offset, fc.commit_offset());
         }
+        result
     }
 
     /// The stream on which a leader sends `chunks`, and the task that sends
@@ -249,21 +210,20 @@ impl<F: Fs + 'static> Env<F> {
     pub(super) fn send_snapshot(
         &self,
         chunks: &[SnapshotChunk],
-    ) -> (Rc<CallerEnd>, ShardEnd, JoinHandle<()>) {
-        let (caller, end) = self.open_stream(SEND_SNAPSHOT, 1);
+    ) -> (Rc<LocalClient>, (Requests, Replies), JoinHandle<()>) {
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
         let caller = Rc::new(caller);
         let sender = {
             let caller = Rc::clone(&caller);
             let chunks = chunks.to_vec();
             self.runtime.spawn(async move {
                 for chunk in chunks {
-                    caller.credit().await;
-                    caller.send(Bytes::from(chunk.encode_to_vec()));
+                    caller.send(chunk.encode_to_vec()).await;
                 }
-                caller.half_close();
+                caller.finish().await;
             })
         };
-        (caller, end, sender)
+        (caller, (requests, replies), sender)
     }
 
     pub(super) async fn snapshot_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
@@ -368,24 +328,18 @@ impl<F: Fs + 'static> Env<F> {
 }
 
 pub(super) struct ReplicateStream {
-    pub(super) caller: CallerEnd,
+    pub(super) caller: LocalClient,
     pub(super) handler: JoinHandle<Result<(), FollowerError>>,
 }
 
 impl ReplicateStream {
     pub(super) async fn add_request(&self, append: Append) {
-        self.caller.credit().await;
-        self.caller.send(Bytes::from(append.encode_to_vec()));
+        self.caller.send(append.encode_to_vec()).await;
     }
 
     pub(super) async fn get_response(&self) -> i64 {
-        match self.caller.next().await {
-            ToCaller::Message(message) => {
-                self.caller.grant(credit_of(&message));
-                Ack::decode_from_slice(&message).unwrap().offset
-            }
-            other => panic!("no ack: {other:?}"),
-        }
+        let message = self.caller.next().await.expect("an ack");
+        Ack::decode_from_slice(&message).unwrap().offset
     }
 
     pub(super) async fn join(self) -> Result<(), FollowerError> {
@@ -393,17 +347,8 @@ impl ReplicateStream {
     }
 
     pub(super) async fn end(self) -> Result<(), FollowerError> {
-        self.end_with_status().await.0
-    }
-
-    pub(super) async fn end_with_status(self) -> (Result<(), FollowerError>, Status) {
-        self.caller.half_close();
-        let result = self.handler.await;
-        loop {
-            if let ToCaller::Close(status) = self.caller.next().await {
-                return (result, status);
-            }
-        }
+        self.caller.finish().await;
+        self.handler.await
     }
 
     pub(super) async fn cancel(self) -> Result<(), FollowerError> {
