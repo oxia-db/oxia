@@ -13,3 +13,5 @@ coverage.out
 
 # Rust
 /target
+# The coverage profiles that the tests of a `cargo llvm-cov` build write
+*.profraw

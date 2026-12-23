@@ -161,7 +161,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     let _ = std::fs::remove_dir_all(&dir);
     let db = dir.join("db");
     oxia_rt::Runtime::block_on_compio(|_| async {
-        let mut manifest = Manifest::open(FileFs, &db).await.unwrap();
+        let manifest = Manifest::open(FileFs, &db).await.unwrap();
         manifest.set_instance_id("maelstrom").await.unwrap();
     })
     .expect("compio starts");

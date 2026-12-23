@@ -287,7 +287,7 @@ impl<W: io::Write + Send + 'static> ReplicateClient for MaelstromReplicateClient
     async fn recv(&self) -> Result<Option<pb::Ack>, Status> {
         let ack = self.acks.lock().await.recv().await;
         let ack =
-            ack.unwrap_or_else(|| Err(Status::new(Code::Canceled, "replicate stream closed")));
+            ack.unwrap_or_else(|| Err(Status::new(Code::Cancelled, "replicate stream closed")));
         ack.map(|ack| Some(convert(&ack)))
     }
 }

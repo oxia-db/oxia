@@ -119,11 +119,9 @@ impl ProtocolError {
     /// of the first `ErrorInfo` of Oxia's in its details. None if it has none,
     /// or if that one's reason is none of these errors', as `UNKNOWN` is.
     pub fn from_status(status: &Status) -> Option<ProtocolError> {
-        let info = status
-            .details()
-            .iter()
-            .filter_map(error_info)
-            .find(|info| info.domain == DOMAIN)?;
+        let details = read_details(status);
+        let mut infos = details.iter().filter_map(error_info);
+        let info = infos.find(|info| info.domain == DOMAIN)?;
         ProtocolError::ALL
             .into_iter()
             .find(|error| error.reason() == info.reason)
@@ -198,6 +196,10 @@ pub fn with_unknown_reason(status: Status) -> Status {
 /// `status` with an `ErrorInfo` of Oxia's after its details, as Go's
 /// `withErrorInfoDetails` adds it: `reason`, and the leader's hint, if any.
 fn with_error_info(status: Status, reason: &str, leader_hint: Option<LeaderHint<'_>>) -> Status {
+    // grpc-go's WithDetails refuses to detail one
+    if status.code() == Code::Ok {
+        return status;
+    }
     let mut info = ErrorInfo {
         reason: reason.to_owned(),
         domain: DOMAIN.to_owned(),
@@ -209,11 +211,58 @@ fn with_error_info(status: Status, reason: &str, leader_hint: Option<LeaderHint<
         info.metadata.insert("shard".to_owned(), shard.to_string());
         info.metadata.insert("leader".to_owned(), leader.to_owned());
     }
-    status.with_detail(Any {
+    let mut details = read_details(&status);
+    details.push(Any {
         type_url: ErrorInfo::TYPE_URL.to_owned(),
         value: info.encode_to_bytes(),
         ..Default::default()
-    })
+    });
+    write_details(status.code(), status.message(), details)
+}
+
+/// The details of `status`, from the `google.rpc.Status` of the same code that
+/// carries them. Others are left out, as grpc-go leaves them out.
+fn read_details(status: &Status) -> Vec<Any> {
+    match oxia_proto::google::rpc::Status::decode_from_slice(status.details()) {
+        Ok(proto) if proto.code == status.code() as i32 => proto.details,
+        _ => Vec::new(),
+    }
+}
+
+/// The status of `code` and `message` with `details`, in a `google.rpc.Status`,
+/// as grpc-go writes them in its trailers.
+fn write_details(code: Code, message: &str, details: Vec<Any>) -> Status {
+    let proto = oxia_proto::google::rpc::Status {
+        code: code as i32,
+        message: message.to_owned(),
+        details,
+        ..Default::default()
+    };
+    Status::with_details(code, message, proto.encode_to_bytes())
+}
+
+/// The name of `code`, as grpc-go writes it, such as in its metrics.
+#[must_use]
+pub fn code_name(code: Code) -> &'static str {
+    match code {
+        Code::Ok => "OK",
+        Code::Cancelled => "Canceled",
+        Code::Unknown => "Unknown",
+        Code::InvalidArgument => "InvalidArgument",
+        Code::DeadlineExceeded => "DeadlineExceeded",
+        Code::NotFound => "NotFound",
+        Code::AlreadyExists => "AlreadyExists",
+        Code::PermissionDenied => "PermissionDenied",
+        Code::ResourceExhausted => "ResourceExhausted",
+        Code::FailedPrecondition => "FailedPrecondition",
+        Code::Aborted => "Aborted",
+        Code::OutOfRange => "OutOfRange",
+        Code::Unimplemented => "Unimplemented",
+        Code::Internal => "Internal",
+        Code::Unavailable => "Unavailable",
+        Code::DataLoss => "DataLoss",
+        Code::Unauthenticated => "Unauthenticated",
+    }
 }
 
 /// The `ErrorInfo` in `detail`, which grpc-go recognizes by the name after the

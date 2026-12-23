@@ -74,7 +74,7 @@ pub enum ToShard {
 
 /// A frame that the router reads. The credit for its requests isn't one: the
 /// router's end counts it.
-#[derive(Debug, PartialEq)]
+#[derive(Debug)]
 pub enum ToCaller {
     /// A response message.
     Message(Bytes),

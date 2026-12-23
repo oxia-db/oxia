@@ -17,8 +17,8 @@ use std::io;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_error::Status;
+use oxia_metrics::grpc::RpcType;
 use oxia_rpc::connection::GenericClientStream;
-use oxia_rpc::grpcmetrics::RpcType;
 
 use super::grpc_provider::{GrpcProvider, READ, WRITE, status_text};
 use crate::maelstrom::messages::{

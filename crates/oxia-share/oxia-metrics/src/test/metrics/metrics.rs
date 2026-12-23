@@ -404,18 +404,14 @@ fn test_accept_loop_serves_metrics() {
         let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap();
-        let metrics = head(TcpIo::new(stream)).await;
+        let metrics = head(TcpIo::new(stream), "/metrics").await;
         let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
             .await
             .unwrap();
-        let other = http1::get(TcpIo::new(stream), "localhost", "/other", "*/*", 64).await;
+        let other = head(TcpIo::new(stream), "/other").await;
 
         assert_metrics_head(&metrics);
-        let other = other.unwrap_err();
-        assert!(
-            matches!(other, http1::Error::UnexpectedStatus(StatusCode::NOT_FOUND)),
-            "{other}"
-        );
+        assert!(other.starts_with("HTTP/1.1 404 Not Found\r\n"), "{other}");
         drop(stop);
         serving.await;
     })
@@ -450,7 +446,7 @@ fn test_accept_loop_serves_metrics_over_tls() {
             .await
             .unwrap();
 
-        let metrics = head(TlsIo::new(stream)).await;
+        let metrics = head(TlsIo::new(stream), "/metrics").await;
 
         assert_metrics_head(&metrics);
         drop(stop);
@@ -459,11 +455,14 @@ fn test_accept_loop_serves_metrics_over_tls() {
     .expect("compio starts");
 }
 
-/// The head of the answer to `HEAD /metrics` on `io`.
-async fn head<I: futures_io::AsyncRead + futures_io::AsyncWrite + Unpin>(io: I) -> String {
+/// The head of the answer to a `HEAD` of `path` on `io`.
+async fn head<I: futures_io::AsyncRead + futures_io::AsyncWrite + Unpin>(
+    io: I,
+    path: &str,
+) -> String {
     let mut connection = http1::Connection::new(io);
-    let request = b"HEAD /metrics HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
-    connection.write_all(request).await.unwrap();
+    let request = format!("HEAD {path} HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n");
+    connection.write_all(request.as_bytes()).await.unwrap();
     while connection.fill().await.unwrap() {}
     String::from_utf8(connection.buffered().to_vec()).unwrap()
 }

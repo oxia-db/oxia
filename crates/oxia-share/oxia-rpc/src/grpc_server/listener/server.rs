@@ -144,7 +144,7 @@ impl GrpcServer {
         let server_name = name.to_owned();
         let accepting = runtime.spawn(async move {
             let closed = async { waiter.closed().await };
-            if let Err(error) = router.serve_with_listener(listener, closed).await {
+            if let Err(error) = router.listener(listener).serve_with_shutdown(closed).await {
                 tracing::error!(target: LOG_TARGET,
                     grpc_server = %server_name,
                     bind_address = %address,

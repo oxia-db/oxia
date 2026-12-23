@@ -26,8 +26,8 @@ use http::HeaderMap;
 
 use super::fixtures::*;
 use crate::connection::{Connection, ConnectionFailureCallback};
-use crate::grpcmetrics::RpcType;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::RpcType;
 
 #[test]
 fn test_connection_drop_stops_the_health_checks() {
@@ -135,9 +135,12 @@ fn test_connection_close_fails_the_calls() {
         connection.close();
         // The code: grpc-compio's message isn't grpc-go's
         let status = stream.recv_msg().await.unwrap_err();
-        assert_eq!(status.code(), Code::Canceled, "{status}");
-        let closing = Status::new(Code::Canceled, "grpc: the client connection is closing");
-        assert_eq!(invoke(&connection, UNARY).await, Err(closing));
+        assert_eq!(status.code(), Code::Cancelled, "{status}");
+        let closing = Status::new(Code::Cancelled, "grpc: the client connection is closing");
+        assert_eq!(
+            format!("{:?}", invoke(&connection, UNARY).await.unwrap_err()),
+            format!("{closing:?}")
+        );
         server.close().await;
     });
 }
@@ -151,7 +154,7 @@ fn test_connection_close_while_dialing_fails_the_call() {
         assert!(poll_once(invoked.as_mut()).await.is_pending());
         connection.close();
         let status = invoked.await.unwrap_err();
-        assert_eq!(status.code(), Code::Canceled, "{status}");
+        assert_eq!(status.code(), Code::Cancelled, "{status}");
         server.close().await;
     });
 }
@@ -191,7 +194,7 @@ fn test_connection_health_check_stops_when_the_server_does_not_implement_it() {
         .await;
 
         assert!(!failed.get());
-        assert_eq!(invoke(&connection, UNARY).await, Ok(Bytes::new()));
+        assert_eq!(invoke(&connection, UNARY).await.unwrap(), Bytes::new());
         connection.close();
         server.close().await;
     });

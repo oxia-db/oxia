@@ -236,7 +236,10 @@ fn test_new_standalone_fails_when_shard_is_at_last_term() {
     let StartError::Lead { shard: 0, source } = &error else {
         panic!("{error:?}");
     };
-    assert_eq!(*source, status(ProtocolError::InvalidTerm));
+    assert_eq!(
+        format!("{source:?}"),
+        format!("{:?}", status(ProtocolError::InvalidTerm))
+    );
 }
 
 #[test]

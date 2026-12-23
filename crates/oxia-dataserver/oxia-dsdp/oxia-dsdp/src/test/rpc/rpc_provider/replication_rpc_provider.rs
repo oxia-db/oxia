@@ -135,7 +135,7 @@ fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_and_th
                 offset
             );
         }
-        assert_eq!(ReplicateClient::recv(&stream).await, Ok(None));
+        assert_eq!(ReplicateClient::recv(&stream).await.unwrap(), None);
         assert_eq!(
             fake.events(),
             [

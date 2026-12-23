@@ -38,7 +38,7 @@ pub mod table;
 // The calls that the router passes, and the health service, which it serves
 // for no shard
 pub use oxia_dscp::health;
-pub use oxia_stream::{metadata, method, stream};
+pub use oxia_stream::{method, stream};
 
 pub use self::router::{Route, route_internal, route_public, validate_authority};
 

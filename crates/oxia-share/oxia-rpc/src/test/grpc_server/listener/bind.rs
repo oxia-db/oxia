@@ -187,7 +187,7 @@ fn retries_temporary_errors() {
             // served: both stay open, with their descriptors
             let channel = client(address.port());
             let answered = unary(&channel, b"accepted").await;
-            assert_eq!(answered, Ok(vec![bytes::Bytes::from("accepted")]));
+            assert_eq!(answered.unwrap(), vec![bytes::Bytes::from("accepted")]);
 
             // The next accept that fails waits 5 ms again
             let before = logs.retries().len();

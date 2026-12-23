@@ -17,7 +17,7 @@
 
 use std::sync::Arc;
 
-use oxia_dscp::assignment::Assignments;
+use oxia_dsapi::assignment::Assignments;
 use oxia_stream::stream::Letter;
 use tokio::sync::oneshot;
 

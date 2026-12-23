@@ -147,7 +147,7 @@ const WRITE_FAILED: &str = "failed to write db/MANIFEST: ";
 /// The two cores of a server that was bound before it started.
 async fn serve_bound(runtime: &Runtime) -> Vec<Core> {
     let fs = SimFs::new();
-    let mut manifest = Manifest::open(fs.clone(), Path::new("db")).await.unwrap();
+    let manifest = Manifest::open(fs.clone(), Path::new("db")).await.unwrap();
     assert!(manifest.set_instance_id("cluster-a").await.unwrap());
     let cores = serve(runtime, &fs, 2);
     for core in &cores {

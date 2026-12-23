@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-stream"
-description = "The calls that the router of an Oxia data server passes to a shard: the methods of its ports, the headers of a call, and the stream between the router and the shard"
+description = "The calls that the router of an Oxia data server passes to a shard: the methods of its ports, and the stream between the router and the shard"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -31,7 +31,6 @@ oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
 slotmap.workspace = true
-thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]

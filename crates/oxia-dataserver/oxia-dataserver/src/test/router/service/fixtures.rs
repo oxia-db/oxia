@@ -43,7 +43,7 @@ use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbo
 use crate::router::shards::{Entry, Shard, Shards};
 use crate::router::stream::{Cancelled, CoreId, ShardEnd, Streams, ToShard};
 use crate::router::table::{ShardTable, ToControl};
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 
 pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
 pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
@@ -473,7 +473,7 @@ fn endpoint(port: u16, authority: &str) -> Endpoint {
 
 /// The response of a call: its stream, or the status that it failed to open
 /// with.
-pub(crate) struct Response(Result<Rc<ClientStream>, grpc_compio::Status>);
+pub(crate) struct Response(Result<Rc<ClientStream>, Status>);
 
 impl Response {
     /// The next response message, or None once the call has ended.
@@ -638,11 +638,11 @@ pub(crate) fn expected(messages: &[&[u8]], status: &Status) -> Answer {
         .iter()
         .map(|message| Bytes::copy_from_slice(message))
         .collect();
-    (messages, status_of(&status.clone().into_compio()))
+    (messages, status_of(status))
 }
 
 /// The code, the message and the details of `status`.
-fn status_of(status: &grpc_compio::Status) -> (String, String, Option<Details>) {
+fn status_of(status: &Status) -> (String, String, Option<Details>) {
     let code = (status.code() as i32).to_string();
     let details = (!status.details().is_empty()).then(|| decode_details(status.details()));
     (code, status.message().to_owned(), details)

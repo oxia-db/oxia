@@ -126,8 +126,7 @@ shares one cache between its goroutines. An OIDC ID token is verified with
   a key id that they don't have, at most once every 30 s; go-oidc fetches them again
   whenever a signature fails, without a limit. A key that can't be parsed is skipped.
 - A user name claim must be a string: go-oidc's `null` as an empty name is refused.
-- The documents are fetched over HTTP/1.1, one connection each, without following
-  redirects, and at most 1 MiB of each is read.
+- The documents are fetched over HTTP/1.1, one connection each.
 - The texts of the errors are `jsonwebtoken`'s, after `oidc:`; a forbidden audience
   keeps Go's text.
 
@@ -198,11 +197,11 @@ the assignments name a leader ([routing](3-routing.md) §7).
 **The checks of a call.** Before a call reaches its shard, it is checked in the order of
 grpc-go and of the Go handlers: the method; the request message, which grpc-go decodes
 first; the instance id, on the internal port; the headers, or the shard of the request;
-then the authority, on the public port. An integer in a header is read as Go's
-`fmt.Sscan` reads one: past spaces, with a sign, a base prefix and underscores, up to
-the first character that isn't a digit of its base. So `shard-id: 0789` is shard 7.
-Where it differs:
+then the authority, on the public port. Where it differs:
 
+- An integer in a header is its decimal digits, as every client and server sends it,
+  and anything else is refused. Go reads it with `fmt.Sscan`, which also takes spaces
+  before it, a base prefix, underscores, and anything after it, and `010` for 8.
 - A `host` header that isn't UTF-8 is refused as an invalid authority,
   `INVALID_ARGUMENT`, where Go refuses it as another server's, `PERMISSION_DENIED`.
 - A message that quotes a header's value quotes it as Rust's `{:?}` does, which is Go's

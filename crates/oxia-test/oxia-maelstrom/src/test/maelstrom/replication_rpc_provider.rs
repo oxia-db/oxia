@@ -77,7 +77,7 @@ fn test_maelstrom_replication_rpc_provider_handle_stream_error_fails_stream() {
         let status = client.recv().await.unwrap_err();
         assert_eq!(status.code(), Code::Unavailable);
         assert_eq!(status.message(), "replicate stream reset by peer");
-        assert_eq!(client.recv().await.unwrap_err().code(), Code::Canceled);
+        assert_eq!(client.recv().await.unwrap_err().code(), Code::Cancelled);
     });
 }
 
