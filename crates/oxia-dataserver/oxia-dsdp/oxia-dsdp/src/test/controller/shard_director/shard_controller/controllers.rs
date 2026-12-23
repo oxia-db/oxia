@@ -32,7 +32,7 @@ use super::fixtures::{
 };
 use crate::controller::follow::follower_controller::FollowerError;
 use crate::controller::lead::leader_controller::LeaderError;
-use crate::controller::shards_director::director_error::DirectorError;
+use crate::controller::shard_director::director_error::DirectorError;
 use crate::controller::term::{Leadership, Role};
 
 #[test]
@@ -253,7 +253,7 @@ fn test_shards_director_debug() {
         assert_eq!(sd.shard(), 1);
         assert_eq!(
             format!("{sd:?}"),
-            "ShardDirector { shard: 1, closed: false, .. }"
+            "ShardController { shard: 1, closed: false, .. }"
         );
         sd.close_controller().await;
     });

@@ -22,7 +22,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 
 use super::fixtures::{Calls, finish, lead, lead_with, message, settle, within, write_on};
-use crate::controller::shards_director::tests::{simulate, simulate_once};
+use crate::controller::shard_director::tests::{simulate, simulate_once};
 use crate::handler::public::serve;
 use crate::handler::public::writes::MAX_WRITE_STREAM_PENDING_WRITES;
 use oxia_db::tests::{poll_now, put, puts};

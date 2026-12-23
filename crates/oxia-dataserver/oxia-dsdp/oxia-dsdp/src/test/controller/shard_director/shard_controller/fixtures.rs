@@ -38,9 +38,9 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::controller::follow::follower_controller::FollowerController;
-use crate::controller::shards_director::shard_director::ShardDirector;
-use crate::controller::shards_director::shards_director::ShardsDirector;
-use crate::controller::shards_director::{LeaderLookup, TableEntry};
+use crate::controller::shard_director::shard_controller::ShardController;
+use crate::controller::shard_director::shard_director::ShardDirector;
+use crate::controller::shard_director::{LeaderLookup, TableEntry};
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
@@ -120,11 +120,11 @@ pub(super) async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<E
     sd
 }
 
-pub type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
+pub type Sd = ShardController<SimFs, ReplicationRpcProvider>;
 
 pub struct Env {
     pub fs: SimFs,
-    pub director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
+    pub director: Rc<ShardDirector<SimFs, ReplicationRpcProvider>>,
     pub assignments: Rc<Leaders>,
 }
 
@@ -171,7 +171,7 @@ pub(super) fn new_director<F: Fs + Clone + 'static>(
     runtime: Runtime,
     dir: &Path,
     assignments: Rc<Leaders>,
-) -> Rc<ShardsDirector<F, ReplicationRpcProvider>> {
+) -> Rc<ShardDirector<F, ReplicationRpcProvider>> {
     let kv = Rc::new(kvstore::Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
         FactoryOptions {
@@ -190,7 +190,7 @@ pub(super) fn new_director<F: Fs + Clone + 'static>(
         },
     );
     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-    ShardsDirector::new(runtime, kv, wal, rpc, assignments)
+    ShardDirector::new(runtime, kv, wal, rpc, assignments)
 }
 
 /// The leaders that the clients are told of, which a test sets.

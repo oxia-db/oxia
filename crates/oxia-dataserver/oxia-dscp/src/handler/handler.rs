@@ -16,7 +16,7 @@
 //! `internal_rpc_server.go`.
 
 use buffa::{Message, MessageView};
-use oxia_dsdp::controller::shards_director::{DirectorError, ShardDirector};
+use oxia_dsdp::controller::shard_director::{DirectorError, ShardController};
 use oxia_dsdp::handler::public::{decode_error, request, respond};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_error::{ProtocolError, Status};
@@ -43,7 +43,7 @@ mod tests;
 ///
 /// The status that the call ends with.
 pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -86,7 +86,7 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -117,7 +117,7 @@ pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -136,7 +136,7 @@ pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -161,7 +161,7 @@ pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -195,7 +195,7 @@ pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -231,7 +231,7 @@ pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {

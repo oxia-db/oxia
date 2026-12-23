@@ -28,7 +28,7 @@ use oxia_proto::replication::Feature;
 
 use crate::controller::term::Leadership;
 
-use crate::controller::shards_director::tests::{Env, Sd};
+use crate::controller::shard_director::tests::{Env, Sd};
 use crate::handler::public::serve;
 use oxia_db::tests::Logs;
 use oxia_stream::inbox::{Inbox, inbox};
