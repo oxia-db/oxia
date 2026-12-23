@@ -20,10 +20,14 @@
 //! the ctl slot, which does one at a time, as Go does under the locks of its
 //! manifest and of its dispatcher.
 //!
+//! What they log names the client (`peer`), as in Go. At info the logger leaves
+//! out the spans of the calls, which name it too.
+//!
 //! Nothing uses them yet: the data server serves these calls with
 //! [`no_shard`](crate::no_shard).
 
 use std::future::poll_fn;
+use std::net::SocketAddr;
 use std::pin::pin;
 use std::task::Poll;
 
@@ -45,6 +49,7 @@ use oxia_proto::replication::{
 };
 use roble::Fs;
 use tokio::sync::oneshot;
+use tracing::field::display;
 
 use crate::manifest::ManifestError;
 use crate::slots::{CtlMessage, Data};
@@ -80,9 +85,12 @@ async fn ask_ctl<F: Fs + 'static, R: ReplicationRpc + 'static, T>(
 pub async fn handshake<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: &SlotContext<Data<F, R>>,
     message: &[u8],
+    peer: Option<SocketAddr>,
 ) -> Result<Bytes, Status> {
     let request = HandshakeRequest::decode_from_slice(message).map_err(decode_error)?;
+    let peer = peer.map(display);
     tracing::info!(
+        peer,
         instance_id = %request.instance_id.escape_ascii(),
         "Received Handshake request"
     );
@@ -97,7 +105,7 @@ pub async fn handshake<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return Err(Status::invalid_argument(error.to_string()));
         }
         Err(error) => {
-            tracing::warn!(%error, "Failed to bind instance id");
+            tracing::warn!(peer, %error, "Failed to bind instance id");
             // As grpc-go answers an error that is no status
             return Err(Status::new(Code::Unknown, error.to_string()));
         }
@@ -116,9 +124,9 @@ pub async fn handshake<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// # Errors
 ///
 /// The status that the call ends with.
-pub fn get_info(message: &[u8]) -> Result<Bytes, Status> {
+pub fn get_info(message: &[u8], peer: Option<SocketAddr>) -> Result<Bytes, Status> {
     GetInfoRequest::decode_from_slice(message).map_err(decode_error)?;
-    tracing::info!("Received GetInfo request");
+    tracing::info!(peer = peer.map(display), "Received GetInfo request");
     let response = GetInfoResponse {
         features_supported: list_features(),
         ..Default::default()
@@ -148,8 +156,10 @@ fn list_features() -> Vec<EnumValue<Feature>> {
 pub async fn push_shard_assignments<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: &SlotContext<Data<F, R>>,
     mut requests: Streaming<Bytes>,
+    peer: Option<SocketAddr>,
 ) -> Result<Bytes, Status> {
-    tracing::info!("Received shard assignment request from coordinator");
+    let peer = peer.map(display);
+    tracing::info!(peer, "Received shard assignment request from coordinator");
     let mut closed = pin!(slot_ctx.local().assignments().closed());
     let mut pushed = pin!(async {
         while let Some(message) = requests.message().await? {
@@ -165,14 +175,14 @@ pub async fn push_shard_assignments<F: Fs + 'static, R: ReplicationRpc + 'static
     })
     .await
     .inspect_err(|error: &Status| {
-        tracing::warn!(%error, "Failed to provide shards assignments updates");
+        tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
     })?;
     Ok(CoordinationShardAssignmentsResponse::default().encode_to_bytes())
 }
 
-/// Serves `GetShardAssignments`: sends the client that asks with `message`, on
-/// `authority`, the `assignments` of its namespace, then each new version of
-/// them, until the server closes.
+/// Serves `GetShardAssignments`: sends the client `peer`, which asks with
+/// `message` on `authority`, the `assignments` of its namespace, then each new
+/// version of them, until the server closes.
 ///
 /// # Errors
 ///
@@ -180,17 +190,21 @@ pub async fn push_shard_assignments<F: Fs + 'static, R: ReplicationRpc + 'static
 pub async fn get_shard_assignments(
     assignments: &ShardAssignmentsDispatcher,
     authority: Option<&str>,
+    peer: Option<SocketAddr>,
     message: &[u8],
     replies: &Replies,
 ) -> Result<(), Status> {
     let request = ShardAssignmentsRequest::decode_from_slice(message).map_err(decode_error)?;
+    let peer = peer.map(display);
     tracing::debug!(
+        peer,
         namespace = %request.namespace.escape_ascii(),
         "Shard assignments requests"
     );
     let updates = assignments.register_for_updates(&request.namespace, authority);
     let mut updates = updates.inspect_err(|error| {
         tracing::warn!(
+            peer,
             %error,
             "Failed to add client for shards assignments notifications"
         );

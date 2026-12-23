@@ -68,7 +68,7 @@ fn test_handshake() {
         let again = server.shake("cluster-a").await;
         assert_eq!(again.unwrap(), shaken(ALREADY_BOUND));
         let logs = server.logs();
-        let expected = "INFO Received Handshake request instance_id=cluster-a";
+        let expected = "INFO Received Handshake request peer=127.0.0.1 instance_id=cluster-a";
         assert_eq!(logs[0], expected);
         assert_eq!(logs.len(), 5, "{logs:?}");
         server.stop().await;
@@ -101,8 +101,8 @@ fn test_handshake_refuses_an_invalid_id() {
         assert_eq!(
             logs,
             [
-                "INFO Received Handshake request instance_id=",
-                r"INFO Received Handshake request instance_id=\xff",
+                "INFO Received Handshake request peer=127.0.0.1 instance_id=",
+                r"INFO Received Handshake request peer=127.0.0.1 instance_id=\xff",
             ]
         );
         assert_eq!(server.shake("cluster-a").await.unwrap(), shaken(BOUND));
@@ -122,7 +122,7 @@ fn test_handshake_fails_to_write_the_manifest() {
         assert!(status.message().starts_with(failed), "{status:?}");
         assert!(status.details().is_empty());
         let logs = server.logs();
-        let logged = format!("WARN Failed to bind instance id error={failed}");
+        let logged = format!("WARN Failed to bind instance id peer=127.0.0.1 error={failed}");
         assert!(logs[1].starts_with(&logged), "{logs:?}");
         assert_eq!(server.shake("cluster-b").await.unwrap(), shaken(BOUND));
         server.stop().await;
@@ -136,7 +136,10 @@ fn test_get_info() {
         let response = server.call("GetInfo", &b""[..]).await;
         assert_eq!(response.unwrap(), [&b"\x0a\x0d"[..], &FEATURES].concat());
         assert_refused(server.call("GetInfo", &b"\xff"[..]).await, &not_decoded());
-        assert_eq!(server.logs(), ["INFO Received GetInfo request"]);
+        assert_eq!(
+            server.logs(),
+            ["INFO Received GetInfo request peer=127.0.0.1"]
+        );
         server.stop().await;
     });
 }
@@ -156,7 +159,7 @@ fn test_push_shard_assignments() {
         assert!(server.wait_for_leader("server3").await.is_empty());
         assert_eq!(
             server.logs(),
-            ["INFO Received shard assignment request from coordinator"]
+            ["INFO Received shard assignment request from coordinator peer=127.0.0.1"]
         );
         server.stop().await;
     });
@@ -176,9 +179,9 @@ fn test_push_shard_assignments_error() {
         assert_refused(push.answer().await, &not_decoded());
         assert!(server.wait_for_leader("server1").await.is_empty());
         let logs = server.logs();
-        let warning = "WARN Failed to provide shards assignments updates error=status Internal \
-                       (internal error): error decoding the request message: \
-                       unexpected end of buffer";
+        let warning = "WARN Failed to provide shards assignments updates peer=127.0.0.1 \
+                       error=status Internal (internal error): \
+                       error decoding the request message: unexpected end of buffer";
         assert_eq!(logs[1..], [warning]);
 
         let gone = server.push();
