@@ -17,13 +17,13 @@ use std::time::Duration;
 use std::{mem, str};
 
 use bytes::Bytes;
+use grpc_compio::service::CallType;
 use http::header::HOST;
 use http::uri::PathAndQuery;
 use http::{HeaderMap, request};
 use oxia_rt::Instant;
 
 use oxia_error::Status;
-use oxia_metrics::grpc::RpcType;
 
 /// The calls that a server serves.
 pub trait Service: 'static {
@@ -38,7 +38,7 @@ pub trait Service: 'static {
     /// metrics of its calls, which go-grpc-prometheus counts: None, by default,
     /// for a method that the service doesn't have, whose calls aren't counted, as
     /// grpc-go's interceptors don't see them.
-    fn rpc_type(&self, method: &str) -> Option<RpcType> {
+    fn call_type(&self, method: &str) -> Option<CallType> {
         let _ = method;
         None
     }

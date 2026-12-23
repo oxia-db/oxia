@@ -32,7 +32,6 @@ use compio_sim::process::{self, Process};
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use http::HeaderMap;
 use oxia_error::{Code, Status};
-use oxia_metrics::grpc::RpcType;
 use oxia_rpc::client::{Client, ClientPool};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
@@ -120,10 +119,7 @@ fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
             let _process = serve_on(server);
             let (_pool, client) = connect(&target_of(server));
             until_answered(&runtime, &client).await;
-            let stream = client
-                .open(HANG, RpcType::BidiStream, HeaderMap::new(), None)
-                .await
-                .unwrap();
+            let stream = client.open(HANG, HeaderMap::new(), None).await.unwrap();
             let started = runtime.now();
             net::partition(Group::outside(), server);
 
@@ -149,10 +145,7 @@ fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
             let _process = serve_on(server);
             let (_pool, client) = connect(&target_of(server));
             until_answered(&runtime, &client).await;
-            let stream = client
-                .open(HANG, RpcType::BidiStream, HeaderMap::new(), None)
-                .await
-                .unwrap();
+            let stream = client.open(HANG, HeaderMap::new(), None).await.unwrap();
             let received = runtime.timeout(Duration::from_secs(120), stream.message());
             assert!(received.await.is_err(), "the call ended");
             drop(stream);

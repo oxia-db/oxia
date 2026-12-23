@@ -25,7 +25,6 @@ use buffa::Message as _;
 use http::{HeaderMap, HeaderValue};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
-use oxia_metrics::grpc::RpcType;
 use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 
@@ -123,7 +122,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
             HeaderValue::from_static(DEFAULT_NAMESPACE),
         );
         headers.insert(METADATA_TERM, HeaderValue::from(stream.term));
-        let call = client.open(REPLICATE, RpcType::BidiStream, headers, None);
+        let call = client.open(REPLICATE, headers, None);
         let call = call.await.map_err(status_text)?;
         let mut done = stream
             .done

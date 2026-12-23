@@ -22,7 +22,6 @@ use oxia_dsapi::headers::{
     METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
 };
 use oxia_error::{Code, Status};
-use oxia_metrics::grpc::RpcType;
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
@@ -234,7 +233,6 @@ impl ReplicationRpcProvider {
     async fn open<Req: Message, Res: Message>(
         &self,
         method: &str,
-        rpc_type: RpcType,
         follower: &str,
         shard_headers: [(&'static str, String); 3],
         metadata: &[(&'static str, String)],
@@ -247,7 +245,7 @@ impl ReplicationRpcProvider {
                 .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
             headers.append(HeaderName::from_static(name), value);
         }
-        let stream = client.open(method, rpc_type, headers, None).await?;
+        let stream = client.open(method, headers, None).await?;
         Ok(TypedStream::new(stream))
     }
 }
@@ -288,8 +286,7 @@ impl ReplicateStreamProvider for ReplicationRpcProvider {
         metadata: &[(&'static str, String)],
     ) -> Result<Self::Replicate, Status> {
         let headers = shard_headers(namespace, shard, term);
-        self.open(REPLICATE, RpcType::BidiStream, follower, headers, metadata)
-            .await
+        self.open(REPLICATE, follower, headers, metadata).await
     }
 
     async fn send_snapshot(
@@ -301,13 +298,6 @@ impl ReplicateStreamProvider for ReplicationRpcProvider {
         metadata: &[(&'static str, String)],
     ) -> Result<Self::Snapshot, Status> {
         let headers = shard_headers(namespace, shard, term);
-        self.open(
-            SEND_SNAPSHOT,
-            RpcType::ClientStream,
-            follower,
-            headers,
-            metadata,
-        )
-        .await
+        self.open(SEND_SNAPSHOT, follower, headers, metadata).await
     }
 }

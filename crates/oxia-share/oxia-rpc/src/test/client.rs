@@ -13,12 +13,15 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
+use std::pin::pin;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use buffa::Message;
+use grpc_compio::service::CallType;
 use oxia_metrics::gather;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::services::find_call_type;
 use oxia_rt::Runtime;
 
 use super::*;
@@ -58,12 +61,16 @@ impl Fake {
         self.seen.borrow_mut().extend(header);
         match name_of(&method) {
             "Hang" => std::future::pending().await,
+            "List" | "KeepAlive" => {
+                call.requests.single().await?;
+                std::future::pending().await
+            }
             "Nothing" => call.requests.single().await.map(drop),
-            "Refuse" => {
+            "Write" => {
                 call.requests.single().await?;
                 Err(Status::new(Code::InvalidArgument, "refused"))
             }
-            "Twice" => {
+            "Twice" | "RangeScan" => {
                 let message = call.requests.single().await?;
                 call.responses.send(message.clone()).await?;
                 call.responses.send(message).await
@@ -102,13 +109,8 @@ impl Service for Fake {
         served.err().unwrap_or_else(|| Status::new(Code::Ok, ""))
     }
 
-    fn rpc_type(&self, method: &str) -> Option<RpcType> {
-        match name_of(method) {
-            "Nothing" | "Refuse" => Some(RpcType::Unary),
-            "Twice" => Some(RpcType::ServerStream),
-            "Echo" | "Dropped" => Some(RpcType::BidiStream),
-            _ => None,
-        }
+    fn call_type(&self, method: &str) -> Option<CallType> {
+        find_call_type(method)
     }
 }
 
@@ -201,7 +203,7 @@ fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
         let server = start(&runtime, &Fake::new(&runtime)).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
-        let stream = client.open(HANG, RpcType::BidiStream, HeaderMap::new(), None);
+        let stream = client.open(HANG, HeaderMap::new(), None);
         let stream = stream.await.unwrap();
         let mut sent = 0;
         let message = Bytes::from(vec![0; 16 * 1024]);
@@ -320,7 +322,7 @@ fn test_client_pool_close_ends_the_calls() {
         let server = start(&runtime, &Fake::new(&runtime)).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
-        let stream = client.open(HANG, RpcType::BidiStream, HeaderMap::new(), None);
+        let stream = client.open(HANG, HeaderMap::new(), None);
         let stream = stream.await.unwrap();
         pool.close();
         assert_eq!(stream.message().await.unwrap_err().code(), Code::Cancelled);
@@ -331,25 +333,32 @@ fn test_client_pool_close_ends_the_calls() {
     });
 }
 
-/// Both sides count the calls, under Go's names.
+/// Both sides count the calls of Oxia's methods, under Go's names.
 #[test]
 fn test_calls_are_counted() {
+    let _ports = ports();
     run(|runtime| async move {
         let server = start(&runtime, &Fake::new(&runtime)).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
-        for method in ["/test.Counted/Nothing", "/test.Counted/Refuse"] {
-            call(&client, method).await.unwrap_err();
+        // None of Oxia's: neither side counts it
+        call(&client, ECHO).await.unwrap();
+        call(&client, WRITE).await.unwrap_err();
+        call(&client, CLOSE_SESSION).await.unwrap();
+        // The client that waits for the answer goes away
+        {
+            let mut abandoned = pin!(call(&client, KEEP_ALIVE));
+            while count("server_msg_received", "KeepAlive", "unary", "") == 0 {
+                let waited = runtime.timeout(Duration::from_millis(1), abandoned.as_mut());
+                assert!(waited.await.is_err());
+            }
         }
-        let open = |method, rpc_type| client.open(method, rpc_type, HeaderMap::new(), None);
-        let stream = open("/test.Counted/Twice", RpcType::ServerStream)
-            .await
-            .unwrap();
+
+        let open = |method| client.open(method, HeaderMap::new(), None);
+        let stream = open(RANGE_SCAN).await.unwrap();
         stream.send_last_message(Bytes::from("a")).await.unwrap();
         while stream.message().await.unwrap().is_some() {}
-        let stream = open("/test.Counted/Echo", RpcType::BidiStream)
-            .await
-            .unwrap();
+        let stream = open(WRITE_STREAM).await.unwrap();
         for _ in 0..2 {
             stream.send_message(Bytes::from("a")).await.unwrap();
             stream.message().await.unwrap().unwrap();
@@ -357,53 +366,43 @@ fn test_calls_are_counted() {
         stream.close_send();
         assert!(stream.message().await.unwrap().is_none());
 
-        let stream = open("/test.Counted/Dropped", RpcType::BidiStream)
-            .await
-            .unwrap();
+        let stream = open(REPLICATE).await.unwrap();
         stream.send_message(Bytes::from("a")).await.unwrap();
         stream.message().await.unwrap().unwrap();
         drop(stream);
-        while count("server_handled", "Dropped", "bidi_stream", "Canceled") == 0 {
-            runtime.sleep(Duration::from_millis(1)).await;
+        for (method, rpc_type) in [("KeepAlive", "unary"), ("Replicate", "bidi_stream")] {
+            until_counted(&runtime, "server_handled", method, rpc_type, "Canceled").await;
         }
+
+        // Closed, the pool ends the call before it is read
+        let stream = open(LIST).await.unwrap();
+        stream.send_last_message(Bytes::from("a")).await.unwrap();
+        until_counted(&runtime, "server_msg_received", "List", "server_stream", "").await;
+        pool.close();
+        assert_eq!(stream.message().await.unwrap_err().code(), Code::Cancelled);
+        until_counted(
+            &runtime,
+            "server_handled",
+            "List",
+            "server_stream",
+            "Canceled",
+        )
+        .await;
         server.close().await;
 
-        let unopened = client.open(
-            "/test.Counted/Unopened",
-            RpcType::ClientStream,
-            HeaderMap::new(),
-            Some(Duration::ZERO),
-        );
+        // The calls that reach no server
+        let free = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = free.local_addr().unwrap().to_string();
+        drop(free);
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target).unwrap();
+        assert_eq!(call(&client, TRUNCATE).await, Err(Code::Unavailable));
+        let timeout = Some(Duration::ZERO);
+        let unopened = client.open(SEND_SNAPSHOT, HeaderMap::new(), timeout);
         assert_eq!(unopened.await.unwrap_err().code(), Code::DeadlineExceeded);
     });
     // Each side's: started, messages of the request, of the response, handled
-    for (method, rpc_type, code, server, client) in [
-        (
-            "Refuse",
-            "unary",
-            "InvalidArgument",
-            [1, 1, 0, 1],
-            [1, 1, 0, 1],
-        ),
-        ("Nothing", "unary", "OK", [1, 1, 0, 1], [1, 1, 0, 0]),
-        ("Nothing", "unary", "Internal", [1, 1, 0, 0], [1, 1, 0, 1]),
-        ("Twice", "server_stream", "OK", [1, 1, 2, 1], [1, 1, 2, 1]),
-        ("Echo", "bidi_stream", "OK", [1, 2, 2, 1], [1, 2, 2, 1]),
-        (
-            "Dropped",
-            "bidi_stream",
-            "Canceled",
-            [1, 1, 1, 1],
-            [1, 1, 1, 0],
-        ),
-        (
-            "Unopened",
-            "client_stream",
-            "DeadlineExceeded",
-            [0, 0, 0, 0],
-            [1, 0, 0, 1],
-        ),
-    ] {
+    for (method, rpc_type, code, server, client) in COUNTED {
         let of = |counter: &str, code: &str| count(counter, method, rpc_type, code);
         let counted = [
             of("server_started", ""),
@@ -420,12 +419,53 @@ fn test_calls_are_counted() {
         ];
         assert_eq!(counted, client, "{method} {code}, by the client");
     }
+    // Nor the client the health that its channels watch
+    assert_eq!(count("client_started", "Watch", "server_stream", ""), 0);
+    assert!(!gather().contains("test.Fake"));
 }
 
-/// The value of a counter of the calls to `method` of `test.Counted`, 0 without one.
+const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+const CLOSE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CloseSession";
+const KEEP_ALIVE: &str = "/io.oxia.proto.v1.OxiaClient/KeepAlive";
+const RANGE_SCAN: &str = "/io.oxia.proto.v1.OxiaClient/RangeScan";
+const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+const LIST: &str = "/io.oxia.proto.v1.OxiaClient/List";
+const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
+const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
+
+/// The counts of a side: the calls started, the messages of their requests and
+/// of their responses, and the calls that ended with the code.
+type Counts = [u64; 4];
+
+/// The method and the type of the calls that `test_calls_are_counted` makes,
+/// the code of their end, and the counts of the server and of the client.
+#[rustfmt::skip]
+const COUNTED: [(&str, &str, &str, Counts, Counts); 9] = [
+    ("Write", "unary", "InvalidArgument", [1, 1, 0, 1], [1, 1, 0, 1]),
+    ("CloseSession", "unary", "OK", [1, 1, 1, 1], [1, 1, 1, 1]),
+    ("RangeScan", "server_stream", "OK", [1, 1, 2, 1], [1, 1, 2, 1]),
+    ("WriteStream", "bidi_stream", "OK", [1, 2, 2, 1], [1, 2, 2, 1]),
+    // A client that drops a call doesn't count its end
+    ("KeepAlive", "unary", "Canceled", [1, 1, 0, 1], [1, 1, 0, 0]),
+    ("Replicate", "bidi_stream", "Canceled", [1, 1, 1, 1], [1, 1, 1, 0]),
+    ("List", "server_stream", "Canceled", [1, 1, 0, 1], [1, 1, 0, 1]),
+    ("SendSnapshot", "client_stream", "DeadlineExceeded", [0, 0, 0, 0], [1, 0, 0, 1]),
+    // The request of a unary call counts as sent, even if it isn't
+    ("Truncate", "unary", "Unavailable", [0, 0, 0, 0], [1, 1, 0, 1]),
+];
+
+/// Waits until a counter of the calls to `method` isn't 0.
+async fn until_counted(runtime: &Runtime, counter: &str, method: &str, rpc_type: &str, code: &str) {
+    while count(counter, method, rpc_type, code) == 0 {
+        runtime.sleep(Duration::from_millis(1)).await;
+    }
+}
+
+/// The value of a counter of the calls to `method`, 0 without one.
 fn count(counter: &str, method: &str, rpc_type: &str, code: &str) -> u64 {
     let name = format!("grpc_{counter}_total{{");
-    let method = format!("grpc_method=\"{method}\",grpc_service=\"test.Counted\"");
+    let method = format!("grpc_method=\"{method}\"");
     let rpc_type = format!("grpc_type=\"{rpc_type}\"");
     let code = match code {
         "" => String::new(),
