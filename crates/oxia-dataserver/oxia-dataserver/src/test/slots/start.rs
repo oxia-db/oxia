@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::fs;
+use std::fs::{self, File};
+use std::iter;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
 use std::pin::Pin;
@@ -32,6 +33,7 @@ use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
+use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::fixtures::{
     DataDir, HEALTH_CHECK, NEW_TERM, READ, are_free, authenticate, bind_instance, connect,
@@ -265,6 +267,38 @@ fn test_server_start_fails_without_its_manifest() {
     run(async |_| {
         let error = Server::start(options).await.unwrap_err();
         assert!(matches!(error, StartError::Manifest(_)), "{error}");
+    });
+}
+
+/// The start fails with an error wherever the process may open no more files, a
+/// slot's included, and starts once it may open enough. It runs in a process of
+/// its own, whose limit of files it lowers.
+#[test]
+fn test_server_start_fails_without_files_to_open() {
+    let dir = DataDir::for_child("slots-files");
+    if run_alone(
+        module_path!(),
+        "test_server_start_fails_without_files_to_open",
+        &dir,
+    ) {
+        return;
+    }
+    run(async |_| {
+        let limit = getrlimit(Resource::Nofile);
+        let current = Some(256);
+        setrlimit(Resource::Nofile, Rlimit { current, ..limit }).unwrap();
+        let mut held: Vec<_> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
+        let mut failed_slots = 0;
+        let server = loop {
+            match Server::start(options(1, &dir)).await {
+                Ok(server) => break server,
+                Err(StartError::Slot(_)) => failed_slots += 1,
+                Err(_) => {}
+            }
+            held.pop().expect("the server starts with 256 files");
+        };
+        assert!(failed_slots > 0);
+        server.close().await.unwrap();
     });
 }
 

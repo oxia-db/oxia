@@ -494,11 +494,11 @@ TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side,
 
 ["oxiad/common/rpc"]
 TestGetAuthority = { ported = "oxia_dsapi::authority::tests::test_get_authority" }
-TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_rpc::grpc_server::listener::tests::close::test_grpc_server_close_before_serve_starts" }
-TestGrpcServerCloseReleasesPort = { ported = "oxia_rpc::grpc_server::listener::tests::close::test_grpc_server_close_releases_port" }
-TestGrpcServerStartReturnsListenError = { ported = "oxia_rpc::grpc_server::listener::tests::bind::test_grpc_server_start_returns_listen_error" }
+TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_dataserver::slots::tests::close::test_server_close_as_soon_as_it_starts" }
+TestGrpcServerCloseReleasesPort = { ported = "oxia_dataserver::slots::tests::close::test_server_close_as_soon_as_it_starts" }
+TestGrpcServerStartReturnsListenError = { ported = "oxia_dsapi::server::tests::test_resolve_returns_listen_error" }
 TestGrpcServerStartRejectsUnsupportedAuthProvider = { ported = "oxia_dataserver::slots::tests::start::test_server_start_releases_what_it_started_on_error" }
-TestGrpcServerServeLogsFailure = { ported = "oxia_rpc::grpc_server::listener::tests::close::test_grpc_server_serve_stops_when_its_socket_fails" }
+TestGrpcServerServeLogsFailure = { ported = "oxia_dsapi::server::tests::test_build_server_fails_when_its_socket_fails" }
 TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_dsapi::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
 TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_dsapi::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
 TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "oxia_dsapi::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server" }
@@ -507,8 +507,8 @@ TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "
 TestOptionsIsEnabled = { ported = "oxia_auth::auth::tests::test_auth_options_is_enabled" }
 TestNewAuthenticationProviderRejectsUnsupportedProvider = { ported = "oxia_auth::auth::tests::test_new_authentication_provider_rejects_unsupported_provider" }
 TestTokenCache = { ported = "oxia_auth::token_cache::tests::test_token_cache" }
-TestGrpcAuthenticationDelegatorGetUnaryInterceptorCallsHandlerWithValidToken = { ported = "oxia_rpc::grpc_server::listener::tests::serve::test_grpc_authentication_delegator_get_unary_interceptor_calls_handler_with_valid_token" }
-TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken = { ported = "oxia_rpc::grpc_server::listener::tests::serve::test_grpc_authentication_delegator_get_unary_interceptor_rejects_missing_token" }
+TestGrpcAuthenticationDelegatorGetUnaryInterceptorCallsHandlerWithValidToken = { ported = "oxia_dsapi::server::tests::test_build_server_checks_the_token" }
+TestGrpcAuthenticationDelegatorGetUnaryInterceptorRejectsMissingToken = { ported = "oxia_dsapi::server::tests::test_build_server_checks_the_token" }
 TestValidateTokenWithContext = { ported = "oxia_auth::interceptor::tests::test_validate_token_with_context" }
 TestValidateTokenWithContextRejectsMissingPeer = { ported = "oxia_auth::interceptor::tests::test_validate_token_with_context_rejects_missing_peer" }
 TestRedactToken = { ported = "oxia_auth::interceptor::tests::test_redact_token" }

@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! gRPC, for the clients and the servers, as `common/rpc` and
-//! `oxiad/common/rpc` are in Go.
-//!
-//! Only the options of the authentication, gRPC's wire format, the server's
-//! side of a connection, and the clients, over TCP or TLS, with their pool, are
-//! ported yet. The checks of the authority and of the instance id of a call are
-//! in `oxia-dsapi`.
+//! The gRPC clients of Oxia, as `common/rpc` is in Go: over TCP or TLS, with
+//! their pool, and the limits of gRPC's messages and metadata that both sides
+//! keep. The servers, and the checks of the authority and of the instance id of a
+//! call, are in `oxia-dsapi`.
 
 pub mod client;
 pub mod grpc;
-pub mod grpc_server;
 mod proxy;
+
+#[cfg(any(test, feature = "test-util"))]
+#[path = "test/lib.rs"]
+pub mod tests;

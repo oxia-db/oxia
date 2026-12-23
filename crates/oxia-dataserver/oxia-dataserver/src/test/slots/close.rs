@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
 use std::task::{Context, Wake, Waker};
@@ -25,6 +26,7 @@ use oxia_dsapi::messages::ToCtl;
 use oxia_dscp::slots::CtlMessage;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
+use roble::FileFs;
 use tokio::sync::oneshot;
 
 use super::fixtures::{
@@ -32,6 +34,7 @@ use super::fixtures::{
     assert_ready, bind, connect, coordinate, health, new_term_request, options, ports, run, start,
     start_panicking,
 };
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::slots::Server;
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
@@ -73,6 +76,22 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
             let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 6)).await;
         }
         server.close().await.unwrap();
+    });
+}
+
+/// As Go's `TestGrpcServerCloseReleasesPort`: the close waits for no call, and is
+/// no failure.
+#[test]
+fn test_server_close_as_soon_as_it_starts() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-close-at-once");
+    run(async |_| {
+        for _ in 0..20 {
+            let server = Server::start(options(2, &dir)).await.unwrap();
+            let ports = [server.public_port(), server.internal_port()];
+            server.close().await.unwrap();
+            assert!(are_free(ports));
+        }
     });
 }
 
@@ -125,6 +144,29 @@ fn test_server_stops_when_a_task_panics() {
         let server = start_panicking(options(2, &dir)).await;
         call_follower(server.internal_port()).await;
         assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
+    });
+}
+
+/// A slot that panics in the middle of the close ends it too, and the close says
+/// why: here as it closes its calls to the followers, once its shards are closed.
+#[test]
+fn test_server_close_reports_a_slot_that_panics_meanwhile() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-close-panic");
+    run(async |_| {
+        let options = options(2, &dir);
+        let started = Server::start_with_rpc(options, FileFs, |_, _| {
+            let rpc = FakeReplicationRpc::default();
+            *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
+            Rc::new(rpc)
+        });
+        let server = started.await.unwrap();
+        let ports = [server.public_port(), server.internal_port()];
+        let error = server.close().await.unwrap_err().to_string();
+        // Either of them first
+        let error = error.replace("data-1", "data-0");
+        assert!(error.contains("slot data-0 panicked"), "{error}");
+        assert!(are_free(ports));
     });
 }
 

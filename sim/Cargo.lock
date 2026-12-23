@@ -2260,6 +2260,7 @@ dependencies = [
  "bytes",
  "clap",
  "clap_complete",
+ "grpc-compio",
  "http",
  "oxia-config",
  "oxia-dataserver",
@@ -2395,6 +2396,7 @@ dependencies = [
  "oxia-rt",
  "oxia-tls",
  "protox",
+ "socket2",
  "thiserror",
  "tokio",
 ]
@@ -2545,6 +2547,7 @@ dependencies = [
  "buffa-build",
  "buffa-types",
  "bytes",
+ "grpc-compio",
  "http",
  "oxia-config",
  "oxia-dataserver",
@@ -2617,25 +2620,15 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
- "compio",
- "compio-dst",
- "compio-dst-tls",
- "compio-tls",
  "grpc-compio",
  "http",
- "libc",
- "oxia-auth",
  "oxia-error",
  "oxia-http",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
- "rcgen",
- "rustix",
- "socket2",
- "tracing",
- "tracing-subscriber",
+ "tokio",
 ]
 
 [[package]]
@@ -2650,24 +2643,6 @@ dependencies = [
  "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
-]
-
-[[package]]
-name = "oxia-stream"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "http",
- "oxia-error",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "protox",
- "slotmap",
- "tokio",
 ]
 
 [[package]]
