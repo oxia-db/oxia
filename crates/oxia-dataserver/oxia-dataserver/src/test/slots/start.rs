@@ -204,6 +204,21 @@ fn test_server_start_fails_when_a_slot_panics() {
     });
 }
 
+/// So does a task of a slot that panics as the slot starts.
+#[test]
+fn test_server_start_fails_when_a_task_panics() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-panic-task");
+    run(async |_| {
+        let started = Server::start_with_rpc(options(1, &dir), FileFs, |runtime, _| {
+            runtime.spawn(async { panic!("a task") }).detach();
+            Rc::new(FakeReplicationRpc::default())
+        });
+        let error = started.await.err().unwrap();
+        assert_eq!(error.to_string(), "data-0 panicked: a task");
+    });
+}
+
 /// The ports serve TLS with the options of each, and the public one checks the
 /// token of each call with the provider of its own.
 #[test]

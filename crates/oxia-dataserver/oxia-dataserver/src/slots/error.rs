@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use grpc_compio::transport;
+use oxia_dsapi::messages::LeadError;
 use oxia_dsapi::server::BindError;
 use oxia_tls::TlsError;
 
@@ -34,6 +35,10 @@ pub enum StartError {
     /// A port can't be bound.
     #[error(transparent)]
     Bind(#[from] BindError),
+    /// A standalone server failed to lead one of its shards, as Go's
+    /// `NewStandalone` fails when a shard refuses its term or its leadership.
+    #[error(transparent)]
+    Lead(#[from] LeadError),
     /// A slot failed as it started, such as when the authentication of a port
     /// can't be configured.
     #[error(transparent)]

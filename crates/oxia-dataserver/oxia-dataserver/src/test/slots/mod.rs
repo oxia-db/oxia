@@ -17,4 +17,6 @@
 
 mod close;
 mod fixtures;
+mod options;
+mod standalone;
 mod start;
