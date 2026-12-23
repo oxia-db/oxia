@@ -18,6 +18,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::{Rc, Weak};
 
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
@@ -108,5 +109,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
             lock: Mutex::new(()),
             closed: Cell::new(false),
         }
+    }
+}
+
+impl LeaderLookup for ShardAssignmentsDispatcher {
+    fn leader(&self, shard: i64) -> Option<Vec<u8>> {
+        ShardAssignmentsDispatcher::leader(self, shard)
     }
 }

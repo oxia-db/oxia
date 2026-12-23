@@ -26,7 +26,7 @@ use crate::option::StorageOptions;
 use crate::router::shards::Entry;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::kvstore::{self, StoreEnv};
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::controller::shards_director::{ShardDirector, ShardsDirector};
 use oxia_wal::{self as wal, TrimmerOptions};

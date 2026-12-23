@@ -35,7 +35,7 @@ use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbo
 use crate::router::shards::{Place, Shard, Shards};
 use crate::router::stream::{CoreId, Streams};
 use crate::router::table::ToControl;
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 
 use super::control::{Event, Step};
 use super::core_parts::{CloseShared, Factory, Lead, NewShards};

@@ -1977,6 +1977,7 @@ dependencies = [
  "oxia-auth",
  "oxia-config",
  "oxia-db",
+ "oxia-dsapi",
  "oxia-dscp",
  "oxia-dsdp",
  "oxia-error",
@@ -2031,6 +2032,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-dsapi"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "oxia-config",
+ "oxia-db",
+ "oxia-error",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oxia-dscp"
 version = "0.0.0-dev"
 dependencies = [
@@ -2038,12 +2055,10 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
- "oxia-config",
- "oxia-db",
+ "oxia-dsapi",
  "oxia-dsdp",
  "oxia-error",
  "oxia-key",
- "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
@@ -2071,6 +2086,7 @@ dependencies = [
  "oxia-checksum",
  "oxia-config",
  "oxia-db",
+ "oxia-dsapi",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",

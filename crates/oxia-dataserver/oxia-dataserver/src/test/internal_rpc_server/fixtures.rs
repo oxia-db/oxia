@@ -37,7 +37,7 @@ use crate::router::table::Update;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::controller::shards_director::{ShardDirector, ShardsDirector};
 use oxia_dsdp::controller::term::Leadership;
 use oxia_wal as wal;

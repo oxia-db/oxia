@@ -18,7 +18,7 @@
 use std::sync::Arc;
 
 use buffa::Message;
-use oxia_dscp::assignment::Assignments;
+use oxia_dsapi::assignment::Assignments;
 use oxia_dscp::manifest::{Manifest, ManifestError};
 use oxia_dscp::no_shard::CoordinatorRequest;
 use oxia_error::Status;

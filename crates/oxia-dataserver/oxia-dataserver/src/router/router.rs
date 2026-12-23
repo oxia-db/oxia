@@ -23,7 +23,7 @@ use oxia_rpc::{authority, instance_id};
 
 use super::method::{Method, ShardIn, decode_status};
 use super::{health, metadata};
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 
 /// Where a call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
