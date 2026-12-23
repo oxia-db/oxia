@@ -12,217 +12,241 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::fixtures::*;
-use super::*;
+use std::pin::pin;
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::mpsc::{Sender, channel};
+use std::task::{Context, Wake, Waker};
+use std::time::Duration;
 
-/// The close goes in Go's order, each step on every core before the next one:
-/// the health checks say NOT_SERVING and end; the table closes, and the ports,
-/// which still serve, refuse the calls; each core closes its shards, which
-/// ends the calls that they hold; and the ports close, which frees them.
+use buffa::Message;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_db::tests::poll_now;
+use oxia_dsapi::messages::ToCtl;
+use oxia_dscp::slots::CtlMessage;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
+use roble::FileFs;
+use tokio::sync::oneshot;
+
+use super::fixtures::{
+    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free,
+    assert_ready, bind, connect, coordinate, health, new_term_request, options, ports, run, start,
+    start_panicking,
+};
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::server::Server;
+
+/// The close ends the health checks, which say `NOT_SERVING` first, and the
+/// stream of the coordinator, closes the shards, and frees the ports. A server
+/// that starts again opens the shards, on whichever slots.
 #[test]
-fn test_server_close_closes_in_go_order() {
+fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let _ports = ports();
-    let dir = DataDir::new("close");
-    // The close of each of the two shards, and the test
-    let barrier = Arc::new(Barrier::new(3));
-    let (held, mut holding) = unbounded_channel();
-    let new_shards = {
-        let barrier = Arc::clone(&barrier);
-        move |_: &Runtime| holding_calls(held.clone(), Arc::clone(&barrier))
-    };
-    let server = Server::start(options(2, &dir), new_shards).unwrap();
-    let (public_port, internal_port) = (server.public_port(), server.internal_port());
-    let closed = Runtime::block_on_compio(|runtime| async move {
-        let client = connect(&runtime, internal_port).await;
+    let dir = DataDir::new("slots-close");
+    run(async |runtime| {
+        let server = Server::start(options(2, &dir)).await.unwrap();
+        let ports = [server.public_port(), server.internal_port()];
+        let client = connect(server.internal_port());
         bind(&client).await;
-        let (watch, _send) = start(&client, WATCH, &[], &[b""]).await;
-        let mut watch = Messages::of(watch).await;
-        assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
-        // The table places the first shard on the first core, the next on
-        // the other
-        let mut calls = Vec::new();
         for shard in [1, 2] {
-            let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(shard)]).await;
-            assert_eq!(holding.recv().await, Some(i64::from(shard)));
-            calls.push(call);
+            let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 5)).await;
         }
-        let closed = thread::spawn(move || server.close());
+        let public = connect(server.public_port());
+        let watch = start(&public, WATCH, &[], &[b""]).await;
+        assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
+        // Assignments without a namespace, which make the server ready
+        let pushed = start(&client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE, &[b""]).await;
+        pushed.end().await.unwrap();
+        assert_ready(&public).await;
+
+        let closed = runtime.spawn(server.close());
         assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
-        assert_eq!(watch.end().await, "0");
-        // Both shards close
-        barrier.wait().await;
-        let (refused, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(3)]).await;
-        let unavailable = Status::from(ProtocolError::ResourceUnavailable);
-        assert_eq!(answer(refused).await, expected(&[], &unavailable));
-        barrier.wait().await;
-        for call in calls {
-            assert_eq!(answer(call).await, expected(&[], &closed_calls()));
+        assert!(watch.end().await.unwrap().is_empty());
+        closed.await.unwrap();
+        assert!(are_free(ports));
+
+        let server = Server::start(options(1, &dir)).await.unwrap();
+        let client = connect(server.internal_port());
+        for shard in [1, 2] {
+            // The shard knows the term that it had
+            let former = new_term(shard, 4).encode_to_vec();
+            let former = start(&client, NEW_TERM, &INSTANCE, &[&former]).await;
+            former.end().await.unwrap_err();
+            let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 6)).await;
         }
-        closed
+        server.close().await.unwrap();
     });
-    closed.unwrap().join().unwrap().unwrap();
-    for port in [public_port, internal_port] {
-        StdListener::bind((Ipv4Addr::LOCALHOST, port)).unwrap();
-    }
 }
 
-/// The ports close as Go's do, the public one first, and each waits for the
-/// calls left, as `GracefulStop` does: here a call that its shard keeps past
-/// its close.
+/// As Go's `TestGrpcServerCloseReleasesPort`: the close waits for no call, and is
+/// no failure.
 #[test]
-fn test_server_close_waits_for_the_calls_left() {
+fn test_server_close_as_soon_as_it_starts() {
     let _ports = ports();
-    let dir = DataDir::new("left");
-    let (held, mut holding) = unbounded_channel();
-    let release = Arc::new(Semaphore::new(0));
-    let new_shards = {
-        let release = Arc::clone(&release);
-        move |_: &Runtime| keeping_calls(held.clone(), Arc::clone(&release))
-    };
-    let server = Server::start(options(1, &dir), new_shards).unwrap();
-    let (public_port, internal_port) = (server.public_port(), server.internal_port());
-    let closed = Runtime::block_on_compio(|runtime| async move {
-        let client = connect(&runtime, internal_port).await;
-        bind(&client).await;
-        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
-        holding.recv().await.unwrap();
-        let closed = thread::spawn(move || server.close());
-        // Once the shards have closed
-        while TcpStream::connect((Ipv4Addr::LOCALHOST, public_port))
-            .await
-            .is_ok()
-        {
+    let dir = DataDir::new("slots-close-at-once");
+    run(async |_| {
+        for _ in 0..20 {
+            let server = Server::start(options(2, &dir)).await.unwrap();
+            let ports = [server.public_port(), server.internal_port()];
+            server.close().await.unwrap();
+            assert!(are_free(ports));
+        }
+    });
+}
+
+/// A server that is dropped closes too, which nothing waits for.
+#[test]
+fn test_server_drop_closes() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-drop");
+    run(async |runtime| {
+        let server = Server::start(options(1, &dir)).await.unwrap();
+        let ports = [server.public_port(), server.internal_port()];
+        drop(server);
+        while !are_free(ports) {
             runtime.sleep(Duration::from_millis(1)).await;
         }
-        release.add_permits(1);
-        assert_eq!(answer(call).await, expected(&[], &closed_calls()));
-        closed
-    })
-    .unwrap();
-    closed.join().unwrap().unwrap();
+    });
 }
 
-/// What the shards of a core share closes once its ports have closed, as Go's
-/// `Close` closes the `ReplicationRpcProvider` last.
+/// A task of a slot that panics, here a leader that calls its follower, stops
+/// every slot of the server that is waited for, and the server says why.
 #[test]
-fn test_server_close_closes_what_the_shards_share_after_the_ports() {
+fn test_server_stops_when_a_task_panics() {
     let _ports = ports();
-    let dir = DataDir::new("shared");
-    let port = Arc::new(Mutex::new(None));
-    let (closed, mut closes) = unbounded_channel();
-    let new_shards = {
-        let port = Arc::clone(&port);
-        move |_: &Runtime, _: &InstanceId, _: &Assignments| {
-            let port = Arc::clone(&port);
-            let closed = closed.clone();
-            let close: CloseShared = Box::new(move || {
-                Box::pin(async move {
-                    let port = port.lock().unwrap().expect("the server started");
-                    let free = StdListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok();
-                    closed.send(free).unwrap();
-                })
-            });
-            (serving(drop_call), Some(close))
+    let panicked = "data-0 panicked: the call of follower:6649";
+    let dir = DataDir::new("slots-task-heard");
+    run(async |_| {
+        let mut server = start_panicking(options(2, &dir)).await;
+        let ports = [server.public_port(), server.internal_port()];
+        assert!(poll_now(pin!(server.wait_failed())).is_pending());
+        call_follower(server.internal_port()).await;
+        assert_eq!(server.wait_failed().await.to_string(), panicked);
+        assert!(are_free(ports));
+        // It has said so already
+        server.close().await.unwrap();
+    });
+    // No one waits for it any more once it stops
+    let dir = DataDir::new("slots-task-kept");
+    run(async |runtime| {
+        let mut server = start_panicking(options(2, &dir)).await;
+        call_follower(server.internal_port()).await;
+        while server.stopped.is_none() {
+            assert!(poll_now(pin!(server.wait_failed())).is_pending());
+            runtime.sleep(Duration::from_millis(1)).await;
         }
+        assert_eq!(server.wait_failed().await.to_string(), panicked);
+    });
+    // Nor before
+    let dir = DataDir::new("slots-task-closed");
+    run(async |_| {
+        let server = start_panicking(options(2, &dir)).await;
+        call_follower(server.internal_port()).await;
+        assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
+    });
+}
+
+/// A slot that panics in the middle of the close ends it too, and the close says
+/// why: here as it closes its calls to the followers, once its shards are closed.
+#[test]
+fn test_server_close_reports_a_slot_that_panics_meanwhile() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-close-panic");
+    run(async |_| {
+        let options = options(2, &dir);
+        let started = Server::start_with_rpc(options, FileFs, |_, _| {
+            let rpc = FakeReplicationRpc::default();
+            *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
+            Rc::new(rpc)
+        });
+        let server = started.await.unwrap();
+        let ports = [server.public_port(), server.internal_port()];
+        let error = server.close().await.unwrap_err().to_string();
+        // Either of them first
+        let error = error.replace("data-1", "data-0");
+        assert!(error.contains("slot data-0 panicked"), "{error}");
+        assert!(are_free(ports));
+    });
+}
+
+/// A set of slots that fails, here the ctl slot, stops the server.
+#[test]
+fn test_server_stops_when_a_slot_fails() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-failed");
+    run(async |_| {
+        let mut server = Server::start(options(1, &dir)).await.unwrap();
+        let ports = [server.public_port(), server.internal_port()];
+        fail_ctl_slot(&server).await;
+        let error = server.wait_failed().await.to_string();
+        assert!(error.contains("slot ctl panicked"), "{error}");
+        assert!(are_free(ports));
+
+        let server = Server::start(options(1, &dir)).await.unwrap();
+        fail_ctl_slot(&server).await;
+        let error = server.close().await.unwrap_err().to_string();
+        assert!(error.contains("slot ctl panicked"), "{error}");
+    });
+}
+
+/// Has the ctl slot of `server` panic: the one that waits for the answer to a
+/// message panics as it gets it.
+async fn fail_ctl_slot(server: &Server) {
+    struct Panicking(Sender<()>);
+
+    impl Wake for Panicking {
+        fn wake(self: Arc<Self>) {
+            self.0.send(()).unwrap();
+            panic!("the answer");
+        }
+    }
+
+    let (reply, mut answer) = oneshot::channel();
+    let (panics, panicking) = channel();
+    let waker = Waker::from(Arc::new(Panicking(panics)));
+    let waiting = pin!(&mut answer).poll(&mut Context::from_waker(&waker));
+    assert!(waiting.is_pending());
+    let find = ToCtl::Find {
+        shard: 0,
+        may_open: false,
+        instance_id: None,
+        reply,
     };
-    let server = start_cores(options(1, &dir), new_shards).unwrap();
-    *port.lock().unwrap() = Some(server.public_port());
-    assert!(closes.try_recv().is_err());
-    server.close().unwrap();
-    assert_eq!(closes.try_recv(), Ok(true));
-    assert!(closes.try_recv().is_err());
+    let ctl = server.ctl.as_ref().unwrap().mailbox();
+    ctl.mail(CtlMessage::Data(find)).await.unwrap();
+    panicking.recv().unwrap();
 }
 
-/// A core that stops in the middle of the close stops the others, in the
-/// middle of a step too: the close of the shard of the first core never ends,
-/// and that of the other core panics.
-#[test]
-fn test_server_close_stops_every_core_once_one_stops() {
-    let _ports = ports();
-    let dir = DataDir::new("stop");
-    let new_shards = |_: &Runtime| {
-        serving_and_closing(drop_call, |shard| -> Task {
-            if shard.id == 2 {
-                panic!("the close of shard 2");
-            }
-            Box::pin(pending())
-        })
+/// Has the shard 0 of the server on `port` lead with the follower
+/// `follower:6649`.
+async fn call_follower(port: u16) {
+    let client = connect(port);
+    bind(&client).await;
+    let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(0, 1)).await;
+    let no_entry = EntryId {
+        term: -1,
+        offset: -1,
+        ..Default::default()
     };
-    let server = Server::start(options(2, &dir), new_shards).unwrap();
-    let internal_port = server.internal_port();
-    Runtime::block_on_compio(|runtime| async move {
-        let client = connect(&runtime, internal_port).await;
-        bind(&client).await;
-        for shard in [1, 2] {
-            let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(shard)]).await;
-            answer(call).await;
-        }
-    })
-    .unwrap();
-    let stopped = server.close().unwrap_err();
-    assert_eq!(
-        stopped.to_string(),
-        "oxia-core-1 panicked: the close of shard 2"
-    );
-}
-
-/// A task of a core that panics stops the server, which reports the panic:
-/// that of the call of a shard, which opens the shard in its task, as the
-/// server has one core.
-#[test]
-fn test_server_close_reports_the_panic_of_a_task() {
-    let _ports = ports();
-    let dir = DataDir::new("task");
-    let new_shards = |_: &Runtime| serving(|shard, _| panic!("the call of shard {}", shard.id));
-    let server = Server::start(options(1, &dir), new_shards).unwrap();
-    let internal_port = server.internal_port();
-    Runtime::block_on_compio(|runtime| async move {
-        let client = connect(&runtime, internal_port).await;
-        bind(&client).await;
-        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
-        // The call ends UNKNOWN, then the core stops (grpc-compio's
-        // HandlerPanics::Propagate): a client never sees it succeed
-        let (messages, (status, _, _)) = answer(call).await;
-        assert!(messages.is_empty());
-        assert_eq!(status, "2");
-    })
-    .unwrap();
-    let stopped = server.close().unwrap_err();
-    assert_eq!(
-        stopped.to_string(),
-        "oxia-core-0 panicked: the call of shard 1"
-    );
-}
-
-/// A core that panics stops the server, which reports the panic: that of the
-/// core that makes a shard, as its inbox tells it to. The other core stops
-/// then too, before the close.
-#[test]
-fn test_server_close_reports_the_panic_of_a_core() {
-    let _ports = ports();
-    let dir = DataDir::new("core");
-    let (dropped, mut drops) = unbounded_channel();
-    let new_shards = move |_: &Runtime| {
-        // Dropped with the shards of its core, once the core has stopped
-        let dropped = Dropped(dropped.clone());
-        move |shard: i64, _: Entry<FakeShard>| -> FakeShard {
-            let _dropped = &dropped;
-            panic!("the shard {shard}")
-        }
+    let request = BecomeLeaderRequest {
+        namespace: DEFAULT_NAMESPACE.into(),
+        shard: 0,
+        term: 1,
+        replication_factor: 2,
+        follower_maps: [("follower:6649".to_owned(), no_entry)]
+            .into_iter()
+            .collect(),
+        ..Default::default()
     };
-    let server = Server::start(options(2, &dir), new_shards).unwrap();
-    let internal_port = server.internal_port();
-    Runtime::block_on_compio(|runtime| async move {
-        let client = connect(&runtime, internal_port).await;
-        bind(&client).await;
-        let (call, _send) = start(&client, NEW_TERM, &INSTANCE, &[&new_term(1)]).await;
-        let (_, (code, ..)) = answer(call).await;
-        assert_ne!(code, "0");
-        for _ in 0..2 {
-            drops.recv().await.unwrap();
-        }
-    })
-    .unwrap();
-    let stopped = server.close().unwrap_err();
-    assert_eq!(stopped.to_string(), "oxia-core-0 panicked: the shard 1");
+    let request = request.encode_to_vec();
+    let led = start(&client, BECOME_LEADER, &INSTANCE, &[&request]).await;
+    let _ = led.end().await;
+}
+
+fn new_term(shard: i64, term: i64) -> NewTermRequest {
+    NewTermRequest {
+        shard,
+        ..new_term_request(term)
+    }
 }

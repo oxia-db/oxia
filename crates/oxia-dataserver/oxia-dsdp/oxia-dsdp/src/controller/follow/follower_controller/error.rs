@@ -146,7 +146,7 @@ pub enum FollowerError {
 }
 
 impl FollowerError {
-    pub(super) fn status(&self) -> Status {
+    pub(crate) fn status(&self) -> Status {
         let protocol = match self {
             FollowerError::Closed
             | FollowerError::Replicating

@@ -12,9 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The backoffs, built with [backon]: that of the retries, from `backoff.go`,
-//! Go's `NewBackOff`, an exponential backoff that never stops, and that of the
-//! accepts that fail, grpc-go's.
+//! The backoff of the retries, from `backoff.go`, built with [backon]: Go's
+//! `NewBackOff`, an exponential backoff that never stops.
 
 use std::time::Duration;
 
@@ -30,8 +29,6 @@ pub const SLOW_INITIAL_INTERVAL: Duration = Duration::from_secs(10);
 
 const MULTIPLIER: f32 = 1.5;
 const MAX_INTERVAL: Duration = Duration::from_secs(60);
-const ACCEPT_FIRST_DELAY: Duration = Duration::from_millis(5);
-const ACCEPT_MAX_DELAY: Duration = Duration::from_secs(1);
 
 /// The waits before each retry, from [`DEFAULT_INITIAL_INTERVAL`], as Go's
 /// `NewBackOff`. See [`new_back_off_with_initial_interval`].
@@ -59,22 +56,6 @@ pub fn new_back_off_with_initial_interval(
         .without_max_times()
         .with_jitter()
         .with_jitter_seed(runtime.random_u64())
-        .build()
-}
-
-/// The delays after the accepts of a server that fail in a row, as grpc-go's
-/// `Serve` waits: 5 ms after the first, twice as long after each one that
-/// follows, up to a second, without jitter, and never ending. An accept that succeeds starts a new one.
-#[must_use]
-pub fn new_accept_back_off() -> ExponentialBackoff {
-    ExponentialBuilder::new()
-        .with_min_delay(ACCEPT_FIRST_DELAY)
-        .with_factor(2.0)
-        .with_max_delay(ACCEPT_MAX_DELAY)
-        .without_max_times()
-        // Unused without jitter: given, backon doesn't draw a seed from
-        // fastrand's generator of the thread, which a simulation replays
-        .with_jitter_seed(0)
         .build()
 }
 

@@ -17,15 +17,18 @@
 //! coordinator yet (docs/rust/5-testing.md §3): the others each run a Rust
 //! data server.
 
+use std::future::poll_fn;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::pin::pin;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::task::Poll;
 use std::thread;
 
 use oxia_dataserver::manifest::{Manifest, ManifestError};
 use oxia_dataserver::option::Options;
-use oxia_dataserver::server::{Server, StartError, ThreadError};
+use oxia_dataserver::server::{Server, SlotError, StartError};
 use oxia_rt::Runtime;
 use roble::FileFs;
 use tokio::sync::mpsc;
@@ -35,7 +38,7 @@ use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::messages::{
     BaseMessageBody, EmptyResponse, Message, MessageError, MsgType, Output, Parsed, parse_request,
 };
-use crate::maelstrom::replication_rpc_provider::ReplicationRpcProvider;
+use crate::maelstrom::replication_rpc_provider::{CoreReplicationRpc, ReplicationRpcProvider};
 
 #[cfg(test)]
 #[path = "../test/maelstrom/node.rs"]
@@ -74,7 +77,7 @@ pub enum NodeError {
     Start(#[from] StartError),
     /// The data server stopped with an error.
     #[error("the dataserver failed: {0}")]
-    Close(#[from] ThreadError),
+    Close(#[from] SlotError),
 }
 
 /// Runs the node on the messages of `input` until it ends, as Go's `run`,
@@ -123,13 +126,13 @@ pub fn run<W: Write + Send + 'static>(
     output.send_response(&init_ok)?;
 
     let replication = ReplicationRpcProvider::new(Arc::clone(&output));
-    let server = start_data_server(&data_dir.join(&init.body.node_id), &replication)?;
-    let (internal, public) = (server.internal_port(), server.public_port());
+    let dir = data_dir.join(&init.body.node_id);
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
-    let served = Runtime::block_on_compio(|runtime| async move {
-        let internal = format!("127.0.0.1:{internal}");
-        let public = format!("127.0.0.1:{public}");
+    Runtime::block_on_compio(|runtime| async move {
+        let mut server = start_data_server(&dir, &replication).await?;
+        let internal = format!("127.0.0.1:{}", server.internal_port());
+        let public = format!("127.0.0.1:{}", server.public_port());
         let grpc_provider = GrpcProvider::new(
             &runtime,
             Arc::clone(&output),
@@ -138,24 +141,35 @@ pub fn run<W: Write + Send + 'static>(
             INSTANCE_ID,
         );
         let dispatcher = Dispatcher::new(&runtime, output, grpc_provider, replication);
-        while let Some(line) = received.recv().await {
-            let (msg_type, msg, proto) = parse_request(&line?)?;
-            dispatcher.received_message(msg_type, msg, proto)?;
-        }
-        Ok::<_, NodeError>(())
-    });
-    let closed = server.close();
-    served??;
-    Ok(closed?)
+        let served = {
+            let mut dispatching = pin!(async {
+                while let Some(line) = received.recv().await {
+                    let (msg_type, msg, proto) = parse_request(&line?)?;
+                    dispatcher.received_message(msg_type, msg, proto)?;
+                }
+                Ok(())
+            });
+            let mut failing = pin!(server.wait_failed());
+            poll_fn(|cx| {
+                if let Poll::Ready(error) = failing.as_mut().poll(cx) {
+                    return Poll::Ready(Err(NodeError::from(error)));
+                }
+                dispatching.as_mut().poll(cx)
+            })
+            .await
+        };
+        let closed = server.close().await;
+        served.and(closed.map_err(NodeError::from))
+    })?
 }
 
 /// Starts the data server of a node, with its data in `dir`, bound to
 /// [`INSTANCE_ID`], whose leaders reach their followers through
 /// `replication`.
-fn start_data_server<W: Write + Send + 'static>(
+async fn start_data_server<W: Write + Send + 'static>(
     dir: &Path,
     replication: &Arc<ReplicationRpcProvider<W>>,
-) -> Result<Server, NodeError> {
+) -> Result<Server<FileFs, CoreReplicationRpc<W>>, NodeError> {
     let mut options = Options::default();
     options.server.cores = 1;
     options.server.public.bind_address = "127.0.0.1:0".to_owned();
@@ -164,17 +178,13 @@ fn start_data_server<W: Write + Send + 'static>(
     options.storage.wal.dir = dir.join("wal");
     options.feature_flags.authority_validation = Some(false);
     options.observability.metric.enabled = Some(false);
-    let db = options.storage.database.dir.clone();
-    Runtime::block_on_compio(|_| async move {
-        let manifest = Manifest::open(FileFs, &db).await?;
-        manifest.set_instance_id(INSTANCE_ID).await?;
-        Ok::<_, NodeError>(())
-    })??;
+    let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
+    manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let server = Server::try_new_with_replication_rpc(options, move |runtime, _| {
+    let started = Server::start_with_rpc(options, FileFs, move |runtime, _| {
         replication.for_core(runtime)
-    })?;
-    Ok(server)
+    });
+    Ok(started.await?)
 }
 
 /// Runs `coordinator`, Go's node, on `init` and the rest of the input, and

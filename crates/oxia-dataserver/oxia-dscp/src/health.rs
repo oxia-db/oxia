@@ -26,20 +26,15 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
-use oxia_dsapi::stream::{ReplyStream, stream_replies};
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::stream::{ReplySink, ReplyStream, stream_replies};
+use oxia_dsdp::handler::public::decode_error;
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
     HealthCheckRequest, HealthCheckResponse, HealthListRequest, HealthListResponse,
 };
 use oxia_proto::services::health::health_server::Health;
-use oxia_rpc::grpc_server::Call;
-use oxia_stream::method::{Method, decode_status};
-
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-
-/// The full name of the health service.
-pub use oxia_stream::method::HEALTH_SERVICE as SERVICE;
 
 /// The service whose status says whether the server is ready for the clients,
 /// as Go's `ReadinessProbeService`.
@@ -50,7 +45,6 @@ pub const READINESS: &str = "oxia-readiness";
 mod tests;
 
 /// The health service of a data slot, told from its copy of the assignments.
-/// Nothing uses it yet: the data server serves the health with [`serve`].
 #[derive(Debug)]
 pub struct HealthService {
     assignments: Rc<ShardAssignmentsDispatcher>,
@@ -87,26 +81,6 @@ impl Health for HealthService {
     }
 }
 
-/// Serves a call to `method` of the health service, whose request is
-/// `message`, from the core's copy of the `assignments`.
-pub async fn serve(
-    method: &Method,
-    message: &[u8],
-    assignments: &ShardAssignmentsDispatcher,
-    mut call: Call,
-) -> Result<(), Status> {
-    let response = match method.name {
-        "Watch" => {
-            let send = async |status| call.responses.send(status).await;
-            return watch(&decode_service(message)?, assignments, send).await;
-        }
-        "List" => list(message, assignments)?.encode_to_vec(),
-        // `Check`, the last one
-        _ => check(message, assignments)?.encode_to_vec(),
-    };
-    call.responses.send(response.into()).await
-}
-
 /// Serves `Check`: answers with the status of the service that `message`
 /// names.
 fn check(
@@ -124,7 +98,7 @@ fn list(
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
 ) -> Result<HealthListResponse, Status> {
-    HealthListRequest::decode_from_slice(message).map_err(decode_status)?;
+    HealthListRequest::decode_from_slice(message).map_err(decode_error)?;
     let statuses = ["", READINESS].into_iter().filter_map(|service| {
         let status = serving_status(service, assignments)?;
         Some((service.to_owned(), response(status)))
@@ -137,7 +111,7 @@ fn list(
 
 /// The service that `message`, the request of `Check` or `Watch`, names.
 fn decode_service(message: &[u8]) -> Result<String, Status> {
-    let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_status)?;
+    let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_error)?;
     Ok(request.service)
 }
 

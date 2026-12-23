@@ -20,7 +20,6 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_error::Code;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 
@@ -461,9 +460,7 @@ fn test_follower_controller_new_term_reports_the_advertised_commit_offset() {
         stream.add_request(advertisement(1)).await;
         env.eventually(|| fc.advertised_commit_offset.get() == 1)
             .await;
-        let (result, status) = stream.end_with_status().await;
-        result.unwrap();
-        assert_eq!(status.code(), Code::Ok);
+        stream.end().await.unwrap();
 
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(res.commit_offset, 1);

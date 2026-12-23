@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
-
 #[cfg(not(target_env = "msvc"))]
 use http::HeaderMap;
 use oxia_error::Code;
@@ -127,6 +125,6 @@ fn assignments_allowing(authorities: &[&str]) -> ShardAssignmentsDispatcher {
         ..Default::default()
     };
     let assignments = ShardAssignmentsDispatcher::new();
-    assignments.update(Arc::new(message.into()));
+    assignments.update(Rc::new(message.into()));
     assignments
 }

@@ -95,9 +95,17 @@ fn test_check_messages() {
     }
 }
 
+/// As in Go, whose interceptors leave out the other methods of the health service
+/// only: `List` needs the id.
 #[test]
 fn test_check_skips_health_watch() {
-    check("grpc.health.v1.Health", "Watch", None, &HeaderMap::new()).unwrap();
+    let health = |method, bound| {
+        let checked = check("grpc.health.v1.Health", method, bound, &HeaderMap::new());
+        checked.map_err(|status| status.code())
+    };
+    assert_eq!(health("Watch", None), Ok(()));
+    assert_eq!(health("List", None), Err(Code::Unavailable));
+    assert_eq!(health("List", Some("a")), Err(Code::Unauthenticated));
 }
 
 #[test]

@@ -21,12 +21,13 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
 use oxia_config::Duration;
 use oxia_dataserver::option::Options;
-use oxia_dataserver::standalone::{Standalone, StandaloneConfig};
+use oxia_dataserver::server::{Server, StandaloneShards};
 use oxia_proto::replication::KeySortingType;
+use oxia_rt::Runtime;
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
-use crate::server::catch_signals;
+use crate::server::{catch_signals, serve};
 
 #[derive(Debug, Args)]
 #[command(
@@ -80,25 +81,34 @@ impl Cmd {
     /// Runs the standalone server until SIGINT or SIGTERM, once it has printed
     /// its banner to the output that `banner` opens, if any.
     pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
-        let config = self.config();
+        let (options, shards) = (self.options(), self.shards());
         if let Some(out) = banner {
-            print_banner(&mut out(), &config.data_server_options);
+            print_banner(&mut out(), &options);
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let standalone = Standalone::try_new(config).map_err(io::Error::other)?;
-        tracing::info!(
-            public_port = standalone.public_port(),
-            wal_dir = %self.wal_dir.display(),
-            data_dir = %self.data_dir.display(),
-            "Started the standalone server"
-        );
-        let _ = signals.recv();
-        tracing::info!("Shutting down the standalone server");
-        standalone.close().map_err(io::Error::other)
+        Runtime::block_on_compio(|_| async move {
+            let started = Server::start_standalone(options, shards).await;
+            let server = started.map_err(io::Error::other)?;
+            tracing::info!(
+                public_port = server.public_port(),
+                wal_dir = %self.wal_dir.display(),
+                data_dir = %self.data_dir.display(),
+                "Started the standalone server"
+            );
+            serve(server, "standalone server", signals).await
+        })?
     }
 
-    fn config(&self) -> StandaloneConfig {
+    fn shards(&self) -> StandaloneShards {
+        StandaloneShards {
+            count: self.shards,
+            key_sorting: self.key_sorting,
+            notifications_enabled: self.notifications_enabled,
+        }
+    }
+
+    fn options(&self) -> Options {
         let mut options = Options::default();
         options
             .server
@@ -116,12 +126,7 @@ impl Cmd {
         options.storage.notification.retention = self.notifications_retention_time;
         options.storage.database.dir.clone_from(&self.data_dir);
         options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
-        StandaloneConfig {
-            data_server_options: options,
-            num_shards: self.shards,
-            notifications_enabled: self.notifications_enabled,
-            key_sorting: self.key_sorting,
-        }
+        options
     }
 }
 

@@ -19,9 +19,6 @@
 //! `PushShardAssignments` change the whole server: the slot mails the change to
 //! the ctl slot, which does one at a time, as Go does under the locks of its
 //! manifest and of its dispatcher.
-//!
-//! Nothing uses them yet: the data server serves these calls with
-//! [`no_shard`](crate::no_shard).
 
 use std::future::poll_fn;
 use std::pin::pin;
@@ -33,7 +30,7 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use oxia_dsapi::assignment::{Assignments, ShardAssignmentsDispatcher};
-use oxia_dsapi::stream::Replies;
+use oxia_dsapi::stream::ReplySink;
 use oxia_dsdp::feature;
 use oxia_dsdp::handler::public::decode_error;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
@@ -181,7 +178,7 @@ pub async fn get_shard_assignments(
     assignments: &ShardAssignmentsDispatcher,
     authority: Option<&str>,
     message: &[u8],
-    replies: &Replies,
+    replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let request = ShardAssignmentsRequest::decode_from_slice(message).map_err(decode_error)?;
     tracing::debug!(

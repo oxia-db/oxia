@@ -13,8 +13,11 @@
 // limitations under the License.
 
 //! The routing and the checks of the two ports of a server on real slots,
-//! whose service says where each call came.
+//! whose service says where each call came, and the services of the two ports
+//! ([`client`], [`internal`]).
 
+mod client;
 mod fixtures;
+mod internal;
 mod refusals;
 mod routing;

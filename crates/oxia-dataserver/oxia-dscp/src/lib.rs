@@ -19,19 +19,18 @@
 //!   instance ([`manifest`]), and the assignments of the shards that
 //!   `PushShardAssignments` gives it ([`oxia_dsapi::assignment`]), which the
 //!   clients get with `GetShardAssignments`, and the health service tells
-//!   from ([`no_shard`], [`health`]).
+//!   from ([`handler`], [`health`]). The ctl slot makes the changes, one at a
+//!   time, and has the table of the shards ([`slots`]).
 //! - A shard: `NewTerm`, `BecomeLeader`, `AddFollower`, `RemoveObserver`,
 //!   `FreezeShard`, `DeleteShard` and `GetStatus`, which move a shard of the
 //!   data plane (`oxia-dsdp`) between terms and roles
 //!   ([`handler`]).
 //!
-//! The data server (`oxia-dataserver`) passes it the calls, and serves those
-//! that change the whole server on its control thread, one at a time.
+//! The data server (`oxia-dataserver`) passes it the calls.
 
 pub mod handler;
 pub mod health;
 pub mod manifest;
-pub mod no_shard;
 pub mod slots;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

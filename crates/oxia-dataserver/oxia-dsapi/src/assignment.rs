@@ -17,7 +17,7 @@
 //! them. Each core keeps a copy of the latest, which it sends to the clients
 //! that ask for them, checks the authority of the requests against, and names
 //! the leader of a shard from (`docs/rust/3-routing.md` §9). The calls that
-//! push them and ask for them are in `oxia_dscp::no_shard`.
+//! push them and ask for them are in `oxia_dscp::handler`.
 //! The health of the server is told from them too, in
 //! `oxia_dscp::health`.
 
@@ -26,7 +26,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::future::poll_fn;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::{Poll, Waker};
 
 use crate::authority;
@@ -44,7 +43,7 @@ use tokio::sync::Notify;
 /// A version of the assignments: the message that the coordinator sent, and
 /// what the requests look up in it.
 ///
-/// The control thread makes it, once for all the cores, which share it.
+/// The ctl slot makes it, and sends each data slot a copy of its own.
 /// Nothing changes it from then on.
 #[derive(Clone, Default)]
 pub struct Assignments {
@@ -145,7 +144,7 @@ impl fmt::Debug for Assignments {
 
 /// A core's copy of the shard assignments, as Go's `shardAssignmentDispatcher`.
 ///
-/// The core owns it: it applies each version that the control thread sends
+/// The core owns it: it applies each version that the ctl slot sends
 /// it, and closes it, or drops it, when the server shuts down. The stream of
 /// each client that asks for the assignments borrows what it shares through a
 /// [`ClientUpdates`]. The tasks of a core run one at a time, and none of them
@@ -193,7 +192,7 @@ impl Default for ActiveClients {
 struct Current {
     /// The number of the versions so far: 0 until the first arrives.
     version: u64,
-    assignments: Arc<Assignments>,
+    assignments: Rc<Assignments>,
 }
 
 impl Shared {
@@ -227,13 +226,13 @@ impl ShardAssignmentsDispatcher {
     pub fn standalone(num_shards: u32, key_sorting: KeySortingType) -> Self {
         let dispatcher = Self::new();
         let assignments = Assignments::standalone(num_shards, key_sorting);
-        dispatcher.update(Arc::new(assignments));
+        dispatcher.update(Rc::new(assignments));
         dispatcher
     }
 
     /// Applies a new version of the assignments, and wakes the streams of the
     /// clients to send it, as Go's `updateShardAssignment`.
-    pub fn update(&self, assignments: Arc<Assignments>) {
+    pub fn update(&self, assignments: Rc<Assignments>) {
         let mut current = self.shared.current.borrow_mut();
         current.version += 1;
         current.assignments = assignments;

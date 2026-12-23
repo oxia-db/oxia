@@ -34,11 +34,13 @@ use grpc_compio::metadata::MetadataMap;
 use http::uri::Authority;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, Status};
-use oxia_http::tcp;
 use oxia_metrics::grpc::GoMetrics;
 use oxia_tls::ClientTlsConfig;
 
-use crate::grpc::{MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE};
+use crate::grpc::{
+    MAX_GRPC_FRAME_SIZE, MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL,
+    TCP_KEEPALIVE_RETRIES,
+};
 use crate::proxy;
 
 #[cfg(test)]
@@ -340,7 +342,10 @@ pub fn build_endpoint(target: &str, tls: Option<ClientTlsConfig>) -> Result<Endp
                 Status::new(Code::Unavailable, message)
             })?;
     }
-    let endpoint = tcp::dial_with_go_keepalive(proxy::connect_as_go(endpoint))
+    let endpoint = proxy::connect_as_go(endpoint)
+        .tcp_keepalive(TCP_KEEPALIVE_IDLE)
+        .tcp_keepalive_interval(TCP_KEEPALIVE_INTERVAL)
+        .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
         .http2_keep_alive_interval(KEEP_ALIVE_TIME)
         .keep_alive_timeout(KEEP_ALIVE_TIMEOUT)
         .keep_alive_while_idle(true)

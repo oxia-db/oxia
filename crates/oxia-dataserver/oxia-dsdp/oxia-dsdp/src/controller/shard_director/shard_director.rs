@@ -104,9 +104,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         })
     }
 
+    /// The runtime of the core.
+    pub fn runtime(&self) -> &Runtime {
+        &self.shared.runtime
+    }
+
     /// What the leaders call their followers through.
     pub fn rpc(&self) -> &R {
         &self.shared.rpc
+    }
+
+    /// Where the clients find the leader of a shard that the core doesn't lead.
+    pub fn assignments(&self) -> &dyn LeaderLookup {
+        &*self.shared.assignments
     }
 
     /// The shard `shard`, if the director keeps it.

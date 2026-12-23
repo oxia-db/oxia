@@ -29,14 +29,16 @@ use std::time::Duration;
 
 use compio::net::ToSocketAddrsAsync;
 use compio_tls::rustls::ServerConfig;
-use grpc_compio::server::{FromInterceptor, HandlerPanics, Listener, ListenerOptions};
-use grpc_compio::transport::{Server, ServerTlsConfig};
+use grpc_compio::server::{HandlerPanics, Listener, ListenerOptions, Server};
+use grpc_compio::service::InterceptorLayer;
+use grpc_compio::transport::ServerTlsConfig;
 use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
-use oxia_http::maps_ipv4;
-use oxia_http::tcp::accept_with_go_keepalive;
 use oxia_metrics::grpc::GoMetrics;
-use oxia_rpc::grpc::MAX_HEADER_LIST_SIZE;
+use oxia_rpc::grpc::{
+    MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
+};
 use oxia_rt::Runtime;
+use socket2::{Domain, Protocol, Socket, Type};
 
 #[cfg(test)]
 #[path = "test/server.rs"]
@@ -73,20 +75,21 @@ pub fn build_server(
         .initial_connection_window_size(65_535)
         .handshake_timeout(HANDSHAKE_TIMEOUT)
         // The pings that Go's EnforcementPolicy allows
-        .http2_keepalive_min_time(KEEP_ALIVE_MIN_TIME)
-        .http2_keepalive_permit_without_stream(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+        .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
+        .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
         .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
         // A panic stops the slot, as that of any of its tasks does: the
         // shards of the call may be half-updated
         .handler_panics(HandlerPanics::Propagate)
+        .tcp_keepalive(TCP_KEEPALIVE_IDLE)
+        .tcp_keepalive_interval(TCP_KEEPALIVE_INTERVAL)
+        .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
         .observer(GoMetrics::Server);
-    let server = accept_with_go_keepalive(server);
     let mut server = match authentication {
-        Some(provider) => server.authenticate(FromInterceptor(GrpcAuthenticationDelegator::new(
-            runtime.clone(),
-            provider,
-        ))),
+        Some(provider) => server.authenticate(InterceptorLayer::new(
+            GrpcAuthenticationDelegator::new(runtime.clone(), provider),
+        )),
         None => server,
     };
     if let Some(tls) = tls {
@@ -162,6 +165,18 @@ async fn lookup(bind_address: &str) -> io::Result<SocketAddr> {
     // As Go does: 0.0.0.0 takes IPv6's clients too
     let ip = if ip.is_unspecified() { any() } else { ip };
     Ok(SocketAddr::new(ip, port))
+}
+
+/// Whether the system maps IPv4 into IPv6, so that a socket of IPv6's takes
+/// IPv4's clients too: as Go probes it, by binding a socket of IPv6's, with
+/// IPv4's clients, to IPv4's loopback.
+fn maps_ipv4() -> bool {
+    let probe = || -> io::Result<()> {
+        let socket = Socket::new(Domain::IPV6, Type::STREAM, Some(Protocol::TCP))?;
+        socket.set_only_v6(false)?;
+        socket.bind(&SocketAddr::new(Ipv4Addr::LOCALHOST.to_ipv6_mapped().into(), 0).into())
+    };
+    probe().is_ok()
 }
 
 /// Every address of the host, of IPv4 too: [`maps_ipv4`].

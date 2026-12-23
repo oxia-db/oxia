@@ -1518,9 +1518,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3c6089d055f0c14644f192fc049d502c95c7d3ee235dcce87d63b99b47f78ae"
+checksum = "59e9963d28054ef01227f3d9062ce5c629d52972e2b6fea4d4476d70ae827019"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1534,6 +1534,8 @@ dependencies = [
  "futures-io",
  "h2",
  "http",
+ "http-body",
+ "hyper",
  "libc",
  "nix",
  "percent-encoding",
@@ -1552,9 +1554,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio-build"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3262c76d9f0bda7db3c3168d2551c038a193da2bf7aa4172cf1267d925cbae11"
+checksum = "36d0f871b2b2c78187a6a80b586eee71249693c685ec9e967f0fb9badd468a96"
 dependencies = [
  "prettyplease 0.3.0",
  "proc-macro2",
@@ -1661,6 +1663,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
 
 [[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
+
+[[package]]
 name = "hybrid-array"
 version = "0.4.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1683,6 +1691,7 @@ dependencies = [
  "http",
  "http-body",
  "httparse",
+ "httpdate",
  "itoa",
  "pin-project-lite",
  "smallvec",
@@ -2387,6 +2396,7 @@ dependencies = [
  "bytes",
  "clap",
  "clap_complete",
+ "grpc-compio",
  "http",
  "oxia-config",
  "oxia-dataserver",
@@ -2449,14 +2459,12 @@ dependencies = [
  "oxia-dscp",
  "oxia-dsdp",
  "oxia-error",
- "oxia-http",
  "oxia-key",
  "oxia-logging",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-stream",
  "oxia-tls",
  "oxia-wal",
  "oxia-yaml",
@@ -2517,7 +2525,6 @@ dependencies = [
  "oxia-config",
  "oxia-db",
  "oxia-error",
- "oxia-http",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",
@@ -2525,6 +2532,7 @@ dependencies = [
  "oxia-rt",
  "oxia-tls",
  "protox",
+ "socket2",
  "thiserror",
  "tokio",
 ]
@@ -2546,9 +2554,7 @@ dependencies = [
  "oxia-error",
  "oxia-key",
  "oxia-proto",
- "oxia-rpc",
  "oxia-rt",
- "oxia-stream",
  "oxia-wal",
  "roble",
  "serde",
@@ -2582,7 +2588,6 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-stream",
  "oxia-tls",
  "oxia-wal",
  "roble",
@@ -2601,27 +2606,6 @@ dependencies = [
  "buffa-types",
  "grpc-compio",
  "oxia-proto",
- "thiserror",
-]
-
-[[package]]
-name = "oxia-http"
-version = "0.0.0-dev"
-dependencies = [
- "compio",
- "compio-dst",
- "compio-dst-io",
- "compio-dst-tls",
- "compio-io",
- "compio-tls",
- "futures-io",
- "grpc-compio",
- "http",
- "httparse",
- "libc",
- "oxia-rt",
- "oxia-tls",
- "socket2",
  "thiserror",
 ]
 
@@ -2678,6 +2662,7 @@ dependencies = [
  "buffa-build",
  "buffa-types",
  "bytes",
+ "grpc-compio",
  "http",
  "oxia-config",
  "oxia-dataserver",
@@ -2700,11 +2685,8 @@ dependencies = [
 name = "oxia-metrics"
 version = "0.0.0-dev"
 dependencies = [
- "compio",
- "compio-dst",
  "compio-dst-tls",
  "compio-tls",
- "futures-io",
  "grpc-compio",
  "http",
  "libc",
@@ -2712,9 +2694,7 @@ dependencies = [
  "opentelemetry",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
- "oxia-backoff",
  "oxia-error",
- "oxia-http",
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
@@ -2722,7 +2702,6 @@ dependencies = [
  "rustix",
  "socket2",
  "thiserror",
- "tokio",
  "tracing",
  "tracing-subscriber",
 ]
@@ -2750,25 +2729,14 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
- "compio",
- "compio-dst",
- "compio-dst-tls",
- "compio-tls",
  "grpc-compio",
  "http",
- "libc",
- "oxia-auth",
  "oxia-error",
- "oxia-http",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rt",
  "oxia-tls",
- "rcgen",
- "rustix",
- "socket2",
- "tracing",
- "tracing-subscriber",
+ "tokio",
 ]
 
 [[package]]
@@ -2784,24 +2752,6 @@ dependencies = [
  "thiserror",
  "tikv-jemalloc-ctl",
  "tikv-jemallocator",
-]
-
-[[package]]
-name = "oxia-stream"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "compio",
- "compio-dst",
- "http",
- "oxia-error",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "protox",
- "slotmap",
- "tokio",
 ]
 
 [[package]]

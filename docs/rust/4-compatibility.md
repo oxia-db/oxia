@@ -202,6 +202,9 @@ grpc-go and of the Go handlers: the method; the request message, which grpc-go d
 first; the instance id, on the internal port; the headers, or the shard of the request;
 then the authority, on the public port. Where it differs:
 
+- The request message is decoded last, by the handler: a call that also names another
+  instance, or an authority that isn't allowed, gets that refusal, where Go answers
+  `INTERNAL`.
 - An integer in a header is its decimal digits, as every client and server sends it,
   and anything else is refused. Go reads it with `fmt.Sscan`, which also takes spaces
   before it, a base prefix, underscores, and anything after it, and `010` for 8.
@@ -595,12 +598,12 @@ What the ported tests define (D5). The parts that no file or message shows:
   `otel_scope_schema_url`, which are empty. They are served on
   `observability.metric.bindAddress`, over HTTP or TLS, as Go's `PrometheusMetrics`
   serves them, with a 404 for any other path, and an accept that fails for a while is
-  retried as Go's `http.Server` retries it. Where the endpoint differs, because it is
-  a small HTTP/1.1 server of Oxia's own: it speaks HTTP/1.1 alone, where Go's offers
+  retried as Go's `http.Server` retries it. Where the endpoint differs, because it
+  is grpc-compio's HTTP/1.1 server: it speaks HTTP/1.1 alone, where Go's offers
   HTTP/2 over TLS too; it doesn't compress, where promhttp compresses for a scraper
-  that asks for it; it sends no `Date` header, reads no request body (a request with
-  one is answered, then its connection closed), and refuses a head over 64 KiB, where
-  Go takes 1 MiB; and it gives a request's head no deadline, where Go gives it 1 s.
+  that asks for it; it sends no `Date` header, and refuses a head over 64 KiB, where
+  Go takes 1 MiB; and it gives a request's head 120 s, where Go gives it 1 s, and
+  closes a connection that is idle for as long, which Go keeps.
   These change, with the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
