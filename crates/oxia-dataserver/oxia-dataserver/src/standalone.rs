@@ -23,40 +23,15 @@
 //! `MANIFEST`. Its shards lead before the public port serves: once a client
 //! connects, the server is ready, which its health service says too.
 
-use std::future::pending;
-use std::rc::Rc;
-
-use oxia_config::DEFAULT_NAMESPACE;
-use oxia_dscp::coordination_rpc_server::key_sorting;
-use oxia_dsdp::controller::term::{Leadership, TermConfig};
-use oxia_proto::replication::{Feature, KeySortingType};
-use roble::FileFs;
+use oxia_dscp::control_slot::StandaloneShards;
+use oxia_proto::replication::KeySortingType;
 
 use crate::option::Options;
-use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::server::{Server, StartError, ThreadError};
-use crate::slots::{Lead, StandaloneShards};
-use oxia_dsdp::controller::shard_director::{DirectorError, ShardController};
+use crate::server::{Server, SlotError, StartError};
 
 #[cfg(test)]
 #[path = "test/standalone.rs"]
 mod tests;
-
-/// The features that a standalone server enables on its shards, as Go's: those
-/// that are safe on one node, without those of a cluster, such as the
-/// checksums of the databases.
-const FEATURES: [Feature; 10] = [
-    Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION,
-    Feature::FEATURE_ORDERED_WRITES,
-    Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP,
-    Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR,
-    Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING,
-    Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS,
-    Feature::FEATURE_SEQUENCE_KEY_VALIDATION,
-    Feature::FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED,
-    Feature::FEATURE_RANGE_END_INCLUSIVE,
-    Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
-];
 
 /// The configuration of a standalone server, as Go's `StandaloneConfig`.
 #[derive(Debug, Clone)]
@@ -92,7 +67,7 @@ impl Default for StandaloneConfig {
 
 /// A standalone server, which serves until it is closed.
 ///
-/// Dropped, it closes on its threads, which nothing waits for.
+/// Dropped, it closes, which nothing waits for.
 #[derive(Debug)]
 pub struct Standalone {
     server: Server,
@@ -105,23 +80,19 @@ impl Standalone {
     ///
     /// # Errors
     ///
-    /// Those of [`Server::try_new`]; and [`StartError::Lead`] when a shard can't
+    /// Those of [`Server::start`]; and [`StartError::Standalone`] when a shard can't
     /// be opened or refuses to lead, such as one whose log is corrupted, one
     /// that has enabled a feature that this binary doesn't support, or one
     /// at the last term. What the server started has then ended, and its
     /// ports are free.
-    pub fn try_new(config: StandaloneConfig) -> Result<Standalone, StartError> {
+    pub async fn start(config: StandaloneConfig) -> Result<Standalone, StartError> {
         let shards = StandaloneShards {
             count: config.num_shards.max(1),
             key_sorting: config.key_sorting,
+            notifications_enabled: config.notifications_enabled,
         };
         tracing::info!(?config, "Starting Oxia standalone");
-        let term_config = TermConfig {
-            notifications_enabled: config.notifications_enabled,
-            key_sorting: key_sorting(config.key_sorting.into()),
-            features: Vec::new(),
-        };
-        let server = Server::try_new_standalone(config.data_server_options, shards, term_config)?;
+        let server = Server::start_standalone(config.data_server_options, shards).await?;
         Ok(Standalone { server })
     }
 
@@ -138,52 +109,17 @@ impl Standalone {
         format!("localhost:{}", self.public_port())
     }
 
-    /// Has `hook` called once the server stops by itself, as
-    /// [`Server::on_failure`].
-    pub fn on_failure(&self, hook: impl FnOnce() + Send + 'static) {
-        self.server.on_failure(hook);
+    /// Waits until the server stops by itself, as [`Server::failed`].
+    pub async fn failed(&mut self) -> SlotError {
+        self.server.failed().await
     }
 
-    /// Closes the server, as Go's `Close`, and waits for its threads to end.
+    /// Closes the server, as Go's `Close`, and waits until it has.
     ///
     /// # Errors
     ///
     /// Those of [`Server::close`].
-    pub fn close(self) -> Result<(), ThreadError> {
-        self.server.close()
+    pub async fn close(self) -> Result<(), SlotError> {
+        self.server.close().await
     }
-}
-
-/// The shard of a standalone server.
-pub(crate) type StandaloneShard = ShardController<FileFs, ReplicationRpcProvider>;
-
-/// What leads the shards of a data slot.
-pub(crate) fn lead() -> Lead<StandaloneShard> {
-    Box::new(|shard, config| Box::pin(lead_shard(shard, config)))
-}
-
-/// Leads `shard` in a new term with `config`, as Go's `initializeShards`
-/// does for each shard: the term after the shard's, with a replication
-/// factor of one and the features of [`FEATURES`].
-async fn lead_shard(shard: Rc<StandaloneShard>, config: TermConfig) -> Result<(), StartError> {
-    let id = shard.shard();
-    let led = async {
-        let leader = shard
-            .get_or_create_leader(DEFAULT_NAMESPACE, config.key_sorting)
-            .await?;
-        let term = leader.term().wrapping_add(1);
-        leader.new_term(term, Some(&config)).await?;
-        let leadership = Leadership {
-            term,
-            replication_factor: 1,
-            followers: Vec::new(),
-            features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
-        };
-        leader.become_leader(&leadership, pending()).await?;
-        Ok::<_, DirectorError>(())
-    };
-    led.await.map_err(|error| StartError::Lead {
-        shard: id,
-        source: error.into(),
-    })
 }

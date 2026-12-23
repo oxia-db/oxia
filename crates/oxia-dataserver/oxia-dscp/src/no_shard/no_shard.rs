@@ -27,7 +27,7 @@ use oxia_proto::replication::{
 use oxia_rpc::grpc_server::{Call, Requests};
 use oxia_stream::method::{Method, decode_status};
 
-use crate::assignment::ShardAssignmentsDispatcher;
+use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 use crate::health;
 use crate::manifest::ManifestError;
 

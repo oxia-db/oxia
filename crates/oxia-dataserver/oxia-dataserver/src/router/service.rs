@@ -18,38 +18,44 @@
 //! two ports, on each data slot, and that of the control slot, which gets the
 //! calls for the whole server from the internal port.
 
-use std::fmt;
 use std::rc::Rc;
 
 use bytes::Bytes;
 use grpc_compio::server::SlotContext;
+use oxia_dscp::control_slot::{ControlSlot, Coordinator, Data};
+use oxia_dscp::handler::{
+    add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
+};
 use oxia_dscp::no_shard;
-use oxia_dsdp::public_rpc_server::not_leader;
+use oxia_dsdp::controller::shard_director::ShardController;
+use oxia_dsdp::handler::public::{self, not_leader, ok};
+use oxia_dsdp::handler::replication::{replicate, send_snapshot, truncate};
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::slot::{DataSlot, SlotStatus};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::grpc_server::{Call, Requests, Service};
 use oxia_rpc::grpcmetrics::{self, RpcType};
 use oxia_stream::method::{self, Kind, Lookup, Method, Port};
-use oxia_stream::stream::{self, Open};
+use oxia_stream::stream::{self, Open, ShardEnd};
 use roble::Fs;
 
 use super::{Route, refusal, route_internal, route_public};
-use crate::slots::{Control, CpSlot, DpSlot, Shard};
 
 #[cfg(test)]
 #[path = "../test/router/service/mod.rs"]
 mod tests;
 
 /// The service of the public port on a data slot.
-pub(crate) struct PublicService<S: Shard, F: Fs + 'static> {
-    slot: SlotContext<DpSlot<S, F>>,
+pub(crate) struct PublicService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    slot: SlotContext<Data<F, R>>,
     /// Whether a call must be sent to an authority that the assignments
     /// allow, as Go's option `validateAuthority`.
     validate_authority: bool,
 }
 
-impl<S: Shard, F: Fs + 'static> PublicService<S, F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> PublicService<F, R> {
     /// The service of the calls that `slot` runs.
-    pub(crate) fn new(slot: SlotContext<DpSlot<S, F>>, validate_authority: bool) -> Self {
+    pub(crate) fn new(slot: SlotContext<Data<F, R>>, validate_authority: bool) -> Self {
         register(Port::Public);
         PublicService {
             slot,
@@ -58,7 +64,7 @@ impl<S: Shard, F: Fs + 'static> PublicService<S, F> {
     }
 }
 
-impl<S: Shard, F: Fs + 'static> Service for PublicService<S, F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for PublicService<F, R> {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
         rpc_type(Port::Public, method)
     }
@@ -95,19 +101,19 @@ impl<S: Shard, F: Fs + 'static> Service for PublicService<S, F> {
 }
 
 /// The service of the internal port on a data slot.
-pub(crate) struct InternalService<S: Shard, F: Fs + 'static> {
-    slot: SlotContext<DpSlot<S, F>>,
+pub(crate) struct InternalService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    slot: SlotContext<Data<F, R>>,
 }
 
-impl<S: Shard, F: Fs + 'static> InternalService<S, F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> InternalService<F, R> {
     /// The service of the calls that `slot` runs.
-    pub(crate) fn new(slot: SlotContext<DpSlot<S, F>>) -> Self {
+    pub(crate) fn new(slot: SlotContext<Data<F, R>>) -> Self {
         register(Port::Internal);
         InternalService { slot }
     }
 }
 
-impl<S: Shard, F: Fs + 'static> Service for InternalService<S, F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for InternalService<F, R> {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
         rpc_type(Port::Internal, method)
     }
@@ -153,18 +159,18 @@ impl<S: Shard, F: Fs + 'static> Service for InternalService<S, F> {
 
 /// The service of the control slot: the calls of the coordinator for the
 /// whole server.
-pub(crate) struct ControlService<S: Shard, F: Fs + 'static> {
-    slot: SlotContext<CpSlot<S, F>>,
+pub(crate) struct ControlService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    slot: SlotContext<ControlSlot<F, R>>,
 }
 
-impl<S: Shard, F: Fs + 'static> ControlService<S, F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ControlService<F, R> {
     /// The service of `slot`.
-    pub(crate) fn new(slot: SlotContext<CpSlot<S, F>>) -> Self {
+    pub(crate) fn new(slot: SlotContext<ControlSlot<F, R>>) -> Self {
         ControlService { slot }
     }
 }
 
-impl<S: Shard, F: Fs + 'static> Service for ControlService<S, F> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for ControlService<F, R> {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
         rpc_type(Port::Internal, method)
     }
@@ -182,7 +188,7 @@ impl<S: Shard, F: Fs + 'static> Service for ControlService<S, F> {
                 bound.as_deref(),
             )?;
             let message = message.unwrap_or_default();
-            let server = Control(&self.slot);
+            let server = Coordinator(&self.slot);
             no_shard::serve_internal(method, &message, slot.assignments(), &server, call).await
         };
         status_of(served.await)
@@ -264,24 +270,25 @@ async fn request_message(
 /// took the call to the slot of the shard: if the shard isn't here, no slot
 /// has it, and the status is Go's, `missing`, or nothing can say, as the
 /// server closes.
-async fn pass<S: Shard, F: Fs + 'static>(
-    slot: &SlotContext<DpSlot<S, F>>,
+async fn pass<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    slot: &SlotContext<Data<F, R>>,
     method: &'static Method,
     target: &Target,
     message: Option<Bytes>,
     mut call: Call,
     missing: impl FnOnce() -> Status,
 ) -> Status {
-    let state = slot.local();
-    let found = match state.shards().get(target.shard) {
+    let director = slot.local().director();
+    let found = match director.get(target.shard) {
         // Another call deleted the shard since this one came to its slot: it
         // opens the shard again
         None if method.lookup == Lookup::Open => reopen(slot, target.shard).await,
         found => found,
     };
-    let Some(shard) = found else {
-        // One that moved to another slot has the caller try again
-        let status = if method.lookup == Lookup::Open || state.is_unavailable() {
+    let Some(controller) = found else {
+        // A call that opens a shard which moved to another slot tries again
+        let closing = slot.local().status() == SlotStatus::Closing;
+        let status = if method.lookup == Lookup::Open || closing {
             ProtocolError::ResourceUnavailable.into()
         } else {
             missing()
@@ -296,29 +303,54 @@ async fn pass<S: Shard, F: Fs + 'static>(
         deadline: call.deadline(),
     };
     stream::serve(head, message, call.requests, call.responses, |end| {
-        state.runtime().watch(|| Rc::clone(&shard).open(end));
+        // On a task of its own, which outlives the call: a client that goes
+        // away doesn't stop a change of the shard halfway
+        let handled = handle(slot.clone(), controller, end);
+        director.runtime().spawn(handled).detach();
     })
     .await
 }
 
 /// The shard `shard`, for a call that opens it, if the control slot gives it
 /// to `slot` once more.
-async fn reopen<S: Shard, F: Fs + 'static>(
-    slot: &SlotContext<DpSlot<S, F>>,
+async fn reopen<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    slot: &SlotContext<Data<F, R>>,
     shard: i64,
-) -> Option<Rc<S>> {
+) -> Option<Rc<ShardController<F, R>>> {
     let state = slot.local();
     // The service has checked that the call is of this instance
     let instance_id = state.instance_id().map(str::to_owned);
-    let found = state.find(slot.id(), shard, true, instance_id).await?;
-    if found != slot.id() {
-        return None;
-    }
-    state.shards().get(shard)
+    DataSlot::find(slot, shard, true, instance_id).await?;
+    state.director().get(shard)
 }
 
-impl<S: Shard, F: Fs + 'static> fmt::Debug for PublicService<S, F> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PublicService").finish_non_exhaustive()
+/// Runs the handler of `stream`, a call to the shard of `controller`.
+async fn handle<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    slot: SlotContext<Data<F, R>>,
+    controller: Rc<ShardController<F, R>>,
+    stream: ShardEnd,
+) {
+    let (slot, controller) = (&slot, &*controller);
+    let Method { service, name, .. } = stream.head().method;
+    if !service.starts_with("replication.") {
+        return public::serve(controller, stream).await;
     }
+    let handled = match *name {
+        // They end the call themselves
+        "Replicate" => return replicate(controller, stream).await,
+        "SendSnapshot" => return send_snapshot(controller, stream).await,
+        "Truncate" => truncate(controller, &stream).await,
+        "NewTerm" => new_term(controller, &stream).await,
+        "BecomeLeader" => become_leader(controller, &stream).await,
+        "AddFollower" => add_follower(controller, &stream).await,
+        "RemoveObserver" => remove_observer(controller, &stream).await,
+        "FreezeShard" => freeze_shard(controller, &stream).await,
+        "GetStatus" => get_status(controller, &stream).await,
+        "DeleteShard" => delete_shard(slot, controller, &stream).await,
+        name => Err(Status::new(
+            Code::Unimplemented,
+            format!("method {name} not implemented"),
+        )),
+    };
+    stream.close(handled.err().unwrap_or_else(ok));
 }

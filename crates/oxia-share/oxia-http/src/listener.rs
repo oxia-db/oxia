@@ -44,6 +44,32 @@ pub async fn bind(
         .map_err(|source| StartError::new(name, bind_address, source))
 }
 
+/// The address that `bind_address` names, as [`bind`] takes it, for a server
+/// that binds it itself, on several sockets that share its port.
+///
+/// # Errors
+///
+/// If it isn't an address, or if the port is taken, as Go's bind fails then:
+/// sockets that share a port let another server share it too.
+pub async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, StartError> {
+    let resolved = async {
+        let (host, port) = split_host_port(bind_address)?;
+        let ip = match host {
+            "" => None,
+            host => Some(lookup(host, port).await?),
+        };
+        let (address, dual_stack) = socket_address(ip, port, maps_ipv4());
+        if port != 0 {
+            let probe = socket(address, dual_stack)?;
+            probe.bind(&address.into())?;
+            probe.listen(1)?;
+        }
+        Ok(address)
+    };
+    let resolved = resolved.await;
+    resolved.map_err(|source| StartError::new(name, bind_address, source))
+}
+
 /// Binds `address` with `count` sockets that listen on it, as [`bind`]
 /// describes: the first as Go's `net.Listen("tcp", address)` does.
 async fn listen(address: &str, count: NonZeroUsize) -> io::Result<Vec<std::net::TcpListener>> {

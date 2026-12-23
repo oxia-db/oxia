@@ -15,7 +15,6 @@
 use std::ffi::OsStr;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::process;
 
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
@@ -24,10 +23,11 @@ use oxia_config::Duration;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::standalone::{Standalone, StandaloneConfig};
 use oxia_proto::replication::KeySortingType;
+use oxia_rt::Runtime;
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
-use crate::server::catch_signals;
+use crate::server::{catch_signals, signal_or};
 
 #[derive(Debug, Args)]
 #[command(
@@ -85,20 +85,23 @@ impl Cmd {
         if let Some(out) = banner {
             print_banner(&mut out(), &config.data_server_options);
         }
-        let signals = catch_signals()?;
+        let mut signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let standalone = Standalone::try_new(config).map_err(io::Error::other)?;
-        // It has logged why, and every slot has stopped
-        standalone.on_failure(|| process::exit(1));
-        tracing::info!(
-            public_port = standalone.public_port(),
-            wal_dir = %self.wal_dir.display(),
-            data_dir = %self.data_dir.display(),
-            "Started the standalone server"
-        );
-        let _ = signals.recv();
-        tracing::info!("Shutting down the standalone server");
-        standalone.close().map_err(io::Error::other)
+        Runtime::block_on_compio(|_| async {
+            let started = Standalone::start(config).await;
+            let mut standalone = started.map_err(io::Error::other)?;
+            tracing::info!(
+                public_port = standalone.public_port(),
+                wal_dir = %self.wal_dir.display(),
+                data_dir = %self.data_dir.display(),
+                "Started the standalone server"
+            );
+            signal_or(&mut signals, standalone.failed())
+                .await
+                .map_err(io::Error::other)?;
+            tracing::info!("Shutting down the standalone server");
+            standalone.close().await.map_err(io::Error::other)
+        })?
     }
 
     fn config(&self) -> StandaloneConfig {

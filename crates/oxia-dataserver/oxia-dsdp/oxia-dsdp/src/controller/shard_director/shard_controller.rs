@@ -25,8 +25,8 @@ use roble::Fs;
 use tokio::sync::Mutex;
 
 use super::director_error::DirectorError;
-use super::shard_director::ShardDirector;
-use super::{LeaderLookup, TableEntry};
+use super::LeaderLookup;
+use super::shard_director::Shared;
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::term::TermConfig;
@@ -35,19 +35,17 @@ use oxia_db::Checkpoint;
 
 /// A shard of the server, and the controller that serves it.
 pub struct ShardController<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    pub(super) director: Rc<ShardDirector<F, R>>,
-    pub(super) shard: i64,
-    /// What the shard leaves the table by, once it is deleted.
-    pub(super) entry: Cell<Option<Box<dyn TableEntry>>>,
-    pub(super) controller: RefCell<Controller<F, R>>,
+    shared: Rc<Shared<F, R>>,
+    shard: i64,
+    controller: RefCell<Controller<F, R>>,
     /// The turn of the changes of the controller, as Go's director's lock.
-    pub(super) lock: Mutex<()>,
+    lock: Mutex<()>,
     /// Whether the server shut down, or the shard was deleted: it refuses every
     /// call.
-    pub(super) closed: Cell<bool>,
+    closed: Cell<bool>,
     /// Whether the shard has removed the snapshots of a previous run, which it
     /// does before it opens anything.
-    pub(super) cleaned: Cell<bool>,
+    cleaned: Cell<bool>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardController<F, R> {
@@ -67,6 +65,19 @@ pub(super) enum Controller<F: Fs + 'static, R: ReplicationRpc + 'static> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
+    /// The shard `shard` of a slot, whose shards share `shared`, which hasn't
+    /// opened anything yet.
+    pub(super) fn new(shared: Rc<Shared<F, R>>, shard: i64) -> Self {
+        ShardController {
+            shared,
+            shard,
+            controller: RefCell::new(Controller::None),
+            lock: Mutex::new(()),
+            closed: Cell::new(false),
+            cleaned: Cell::new(false),
+        }
+    }
+
     /// The id of the shard.
     pub fn shard(&self) -> i64 {
         self.shard
@@ -74,12 +85,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
 
     /// The runtime of the shard's core.
     pub fn runtime(&self) -> &Runtime {
-        &self.director.runtime
+        &self.shared.runtime
     }
 
     /// Where the clients find the leader of a shard that the core doesn't lead.
     pub fn assignments(&self) -> &dyn LeaderLookup {
-        &*self.director.assignments
+        &*self.shared.assignments
     }
 
     /// The leader of the shard, as Go's `GetLeader`.
@@ -217,10 +228,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         }
         self.cleanup_snapshots().await?;
         let leader = LeaderController::open(
-            &self.director.kv_factory,
-            &self.director.wal_factory,
-            self.director.runtime.clone(),
-            Rc::clone(&self.director.rpc),
+            &self.shared.kv_factory,
+            &self.shared.wal_factory,
+            self.shared.runtime.clone(),
+            Rc::clone(&self.shared.rpc),
             namespace,
             self.shard,
             key_sorting,
@@ -274,7 +285,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
     /// Deletes the shard of `namespace` in `term`, as Go's `DeleteShard`: its
     /// leader's, its follower's, or, if it has neither, those of a follower
     /// opened to delete them. The
-    /// shard then leaves the table of the shards.
+    /// shard refuses every call from then on, and leaves its slot.
     ///
     /// # Errors
     ///
@@ -302,9 +313,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
             return Err(error);
         }
         self.closed.set(true);
-        if let Some(entry) = self.entry.take() {
-            entry.leave().await;
-        }
         Ok(())
     }
 
@@ -312,7 +320,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
     /// the lock of the controller.
     async fn cleanup_snapshots(&self) -> Result<(), DirectorError> {
         if !self.cleaned.get() {
-            let cleaned = self.director.kv_factory.cleanup_snapshots(self.shard).await;
+            let cleaned = self.shared.kv_factory.cleanup_snapshots(self.shard).await;
             cleaned.map_err(DirectorError::Snapshots)?;
             self.cleaned.set(true);
         }
@@ -320,25 +328,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
     }
 
     fn set_controller(&self, controller: Controller<F, R>) -> Controller<F, R> {
-        let director = &*self.director;
-        let mut leaders = director.leaders.borrow_mut();
+        let shared = &*self.shared;
         match &controller {
-            Controller::Leader(leader) => {
-                leaders.insert(self.shard, Rc::downgrade(leader));
-                director.leaders_count.inc();
-            }
-            Controller::Follower(_) => {
-                leaders.remove(&self.shard);
-                director.followers_count.inc();
-            }
-            Controller::None => {
-                leaders.remove(&self.shard);
-            }
+            Controller::Leader(_) => shared.leaders_count.inc(),
+            Controller::Follower(_) => shared.followers_count.inc(),
+            Controller::None => {}
         }
         let replaced = self.controller.replace(controller);
         match &replaced {
-            Controller::Leader(_) => director.leaders_count.dec(),
-            Controller::Follower(_) => director.followers_count.dec(),
+            Controller::Leader(_) => shared.leaders_count.dec(),
+            Controller::Follower(_) => shared.followers_count.dec(),
             Controller::None => {}
         }
         replaced
@@ -351,9 +350,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
     ) -> Result<Rc<FollowerController<F>>, DirectorError> {
         self.cleanup_snapshots().await?;
         Ok(FollowerController::new(
-            Rc::clone(&self.director.kv_factory),
-            &self.director.wal_factory,
-            self.director.runtime.clone(),
+            Rc::clone(&self.shared.kv_factory),
+            &self.shared.wal_factory,
+            self.shared.runtime.clone(),
             namespace,
             self.shard,
             config,
@@ -382,7 +381,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
             }
             Controller::None => {}
         }
-        drop(self.entry.take());
     }
 }
 

@@ -18,11 +18,9 @@
 //! the shards, the router of the two gRPC ports, and the standalone mode, and
 //! it starts and closes the server ([`server::Server`]).
 
-mod internal_rpc_server;
 pub mod option;
 pub mod router;
 pub mod server;
-mod slots;
 pub mod standalone;
 
 // What the binaries name the planes by

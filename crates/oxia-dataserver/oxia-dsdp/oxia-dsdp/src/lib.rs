@@ -17,20 +17,21 @@
 //! ([`controller::shard_director`]), whose controller leads the shard or
 //! follows its leader ([`controller::lead`], [`controller::follow`]), with its
 //! log and its database; the calls of the clients to a shard
-//! ([`public_rpc_server`]), and those of its leader to its followers
-//! ([`replication_rpc_server`], [`rpc`]).
+//! and those of its leader to its followers ([`handler`], [`rpc`]).
 //!
-//! It knows nothing of the coordinator and of the cores: the control plane
-//! (`oxia-dscp`) moves a shard between terms and roles, and the data server
-//! (`oxia-dataserver`) places the shards on the cores and passes each call
-//! to its shard, through an [`oxia_stream::stream::ShardEnd`].
+//! A data slot of the server, a thread with a runtime of its own, runs its
+//! shards ([`slot`]). It knows nothing of the coordinator: the control plane
+//! (`oxia-dscp`) assigns the shards to the slots and moves them between terms
+//! and roles, and the data server (`oxia-dataserver`) opens the ports and
+//! passes each call to its shard, through an [`oxia_stream::stream::ShardEnd`].
 
 mod checksum_scheduler;
+pub mod assignment;
 pub mod controller;
-pub mod public_rpc_server;
+pub mod handler;
 pub mod quorum;
-pub mod replication_rpc_server;
 pub mod rpc;
+pub mod slot;
 
 pub use self::checksum_scheduler::ChecksumScheduler;
 /// The features that the data plane supports, which the server announces to

@@ -20,4 +20,4 @@ pub mod http1;
 mod listener;
 pub mod tcp;
 
-pub use self::listener::{StartError, bind, is_temporary, maps_ipv4};
+pub use self::listener::{StartError, bind, is_temporary, maps_ipv4, resolve};

@@ -14,7 +14,7 @@
 use super::{Crash, DpParts, DpSlot, InstanceId};
 use crate::slots::messages::SlotStatus;
 use crate::slots::tests::fixtures::{FakeShard, drop_call, run, serving};
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 use roble::FileFs;
 use std::rc::Rc;
 

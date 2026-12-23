@@ -16,33 +16,46 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
-use tokio::sync::Mutex;
 
-use super::shard_controller::{Controller, ShardController};
-use super::{LeaderLookup, TableEntry};
+use super::shard_controller::ShardController;
+use super::LeaderLookup;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::kvstore;
 use oxia_wal as wal;
 
-/// What the shards of a core share: the factories of their databases and of
-/// their logs, on the core's runtime, and the calls of their leaders to their
+/// The shards that a data slot runs, by their id, as Go's director keeps its
+/// controllers.
+///
+/// The slot owns it. Its tasks run one at a time, and none holds a borrow of
+/// it across a wait.
+#[derive(Debug)]
+pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    shards: RefCell<BTreeMap<i64, Rc<ShardController<F, R>>>>,
+    /// How many shards the slot has deleted: an answer of the control slot
+    /// that says that a shard is here is old if one was deleted since the
+    /// question.
+    deleted: Cell<u64>,
+    /// Whether the server closes: the slot makes no more shards.
+    closed: Cell<bool>,
+    shared: Rc<Shared<F, R>>,
+}
+
+/// What the shards of a slot share: the factories of their databases and of
+/// their logs, on the slot's runtime, and the calls of their leaders to their
 /// followers.
 #[derive(Debug)]
-pub struct ShardDirector<F: Fs, R> {
+pub(super) struct Shared<F: Fs, R> {
     pub(super) runtime: Runtime,
     pub(super) kv_factory: Rc<kvstore::Factory<F>>,
     pub(super) wal_factory: wal::Factory<F>,
     pub(super) rpc: Rc<R>,
     pub(super) assignments: Rc<dyn LeaderLookup>,
-    /// The leaders of the core's shards, by shard, as Go's director's
-    /// `leaders`: each shard's slot keeps its own entry.
-    pub(super) leaders: RefCell<BTreeMap<i64, Weak<LeaderController<F, R>>>>,
     /// The leaders and the followers of the core's shards, which the cores add
     /// up, as Go's director counts those of the server.
     pub(super) leaders_count: UpDownCounter,
@@ -61,13 +74,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         rpc: Rc<R>,
         assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {
-        Rc::new(ShardDirector {
+        let shared = Shared {
             runtime,
             kv_factory,
             wal_factory,
             rpc,
             assignments,
-            leaders: RefCell::default(),
             leaders_count: new_up_down_counter(
                 "oxia_server_leaders_count",
                 "The number of leader controller in a dataserver",
@@ -80,34 +92,68 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
                 Unit::NONE,
                 &[],
             ),
+        };
+        Rc::new(ShardDirector {
+            shards: RefCell::default(),
+            deleted: Cell::new(0),
+            closed: Cell::new(false),
+            shared: Rc::new(shared),
         })
     }
 
-    /// The leaders of the core's shards, in the order of the shards, as Go's
-    /// `GetAllLeaders`.
-    pub fn all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
-        self.leaders
-            .borrow()
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect()
+    /// The runtime of the slot.
+    pub fn runtime(&self) -> &Runtime {
+        &self.shared.runtime
     }
 
-    /// The shard `shard`, which the data server places on the core, and which
-    /// leaves the table by `entry`.
-    pub fn new_shard(
-        self: &Rc<Self>,
-        shard: i64,
-        entry: Box<dyn TableEntry>,
-    ) -> ShardController<F, R> {
-        ShardController {
-            director: Rc::clone(self),
-            shard,
-            entry: Cell::new(Some(entry)),
-            controller: RefCell::new(Controller::None),
-            lock: Mutex::new(()),
-            closed: Cell::new(false),
-            cleaned: Cell::new(false),
+    /// What the leaders call their followers through.
+    pub fn rpc(&self) -> &R {
+        &self.shared.rpc
+    }
+
+    /// The shard `shard`, if the slot runs it.
+    pub fn get(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {
+        self.shards.borrow().get(&shard).cloned()
+    }
+
+    /// The shard `shard`, which the control slot assigned to the slot: made
+    /// now, if the slot doesn't run it. It opens its log and its database
+    /// itself, as its calls ask. None once the server closes.
+    pub fn get_or_create(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {
+        if self.closed.get() {
+            return None;
+        }
+        let mut shards = self.shards.borrow_mut();
+        let controller = shards.entry(shard).or_insert_with(|| {
+            Rc::new(ShardController::new(Rc::clone(&self.shared), shard))
+        });
+        Some(Rc::clone(controller))
+    }
+
+    /// Forgets `shard`, which was deleted.
+    pub fn remove(&self, shard: i64) {
+        self.shards.borrow_mut().remove(&shard);
+        self.deleted.set(self.deleted.get() + 1);
+    }
+
+    /// How many shards the slot has deleted.
+    pub fn deleted(&self) -> u64 {
+        self.deleted.get()
+    }
+
+    /// The leaders of the slot's shards, in the order of the shards, as Go's
+    /// `GetAllLeaders`.
+    pub fn all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
+        let shards = self.shards.borrow();
+        shards.values().filter_map(|shard| shard.leader().ok()).collect()
+    }
+
+    /// Closes the shards, one at a time, in the order of their ids, as Go's
+    /// `Close`. The slot makes none after.
+    pub async fn close(&self) {
+        self.closed.set(true);
+        for shard in self.shards.take().into_values() {
+            shard.close_controller().await;
         }
     }
 }

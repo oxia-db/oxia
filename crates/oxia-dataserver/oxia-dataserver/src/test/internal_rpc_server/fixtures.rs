@@ -32,7 +32,7 @@ use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use crate::slots::Shards;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
 use oxia_dsdp::controller::term::Leadership;
 use oxia_stream::method::{Port, find};
@@ -89,8 +89,8 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     logs.text()
         .lines()
         .filter(|line| {
-            line.contains(" oxia_dscp::coordination_rpc_server::")
-                || line.contains(" oxia_dsdp::replication_rpc_server::")
+            line.contains(" oxia_dscp::handler::")
+                || line.contains(" oxia_dsdp::handler::replication::")
         })
         .map(str::to_owned)
         .collect()

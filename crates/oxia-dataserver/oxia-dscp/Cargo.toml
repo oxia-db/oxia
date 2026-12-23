@@ -25,6 +25,8 @@ publish.workspace = true
 [dependencies]
 buffa.workspace = true
 bytes.workspace = true
+# The mailbox of the control slot
+grpc-compio.workspace = true
 oxia-config.workspace = true
 oxia-dsdp.workspace = true
 oxia-error.workspace = true

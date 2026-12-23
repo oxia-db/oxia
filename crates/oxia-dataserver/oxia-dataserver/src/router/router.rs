@@ -21,8 +21,8 @@ use oxia_error::{Code, Status};
 use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID};
 use oxia_rpc::{authority, instance_id};
 
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
 use oxia_dscp::health;
+use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
 use oxia_stream::metadata;
 use oxia_stream::method::{Method, ShardIn, decode_status};
 

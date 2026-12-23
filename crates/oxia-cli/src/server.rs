@@ -12,19 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::poll_fn;
 use std::io::{self, Write};
 use std::path::PathBuf;
+use std::pin::pin;
+use std::task::Poll;
 use std::time::Duration;
-use std::{fs, process, thread};
+use std::{fs, thread};
 
 use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
 use oxia_dataserver::option::{Options, OptionsError};
-use oxia_dataserver::server::Server;
+use oxia_dataserver::server::{Server, SlotError};
+use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::watch;
 
 use crate::common::banner::{self, Field};
@@ -155,25 +160,28 @@ impl Cmd {
         if let Some(out) = banner {
             print_banner(&mut out(), &options);
         }
-        let (publish, options_watch) = watch::channel(options);
+        let (publish, options_watch) = watch::channel(options.clone());
         if let Some(path) = &self.sconfig {
             watch_config(path.clone(), publish)?;
         }
-        let signals = catch_signals()?;
+        let mut signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let server = Server::try_new_with_options_watch(options_watch).map_err(io::Error::other)?;
-        // It has logged why, and every slot has stopped
-        server.on_failure(|| process::exit(1));
-        tracing::info!(
-            public_port = server.public_port(),
-            internal_port = server.internal_port(),
-            "Started the data server"
-        );
-        // A signal while it closes is caught too, and ignored, as Go's
-        // NotifyContext until the process returns
-        let _ = signals.recv();
-        tracing::info!("Shutting down the data server");
-        server.close().map_err(io::Error::other)
+        Runtime::block_on_compio(|_| async {
+            let mut server = Server::start(options).await.map_err(io::Error::other)?;
+            server.watch_options(options_watch);
+            tracing::info!(
+                public_port = server.public_port(),
+                internal_port = server.internal_port(),
+                "Started the data server"
+            );
+            // A signal while it closes is caught too, and ignored, as Go's
+            // NotifyContext until the process returns
+            signal_or(&mut signals, server.failed())
+                .await
+                .map_err(io::Error::other)?;
+            tracing::info!("Shutting down the data server");
+            server.close().await.map_err(io::Error::other)
+        })?
     }
 
     /// The options of the flags and of the configuration file, which Go reads
@@ -363,9 +371,9 @@ fn watch_config(path: PathBuf, publish: watch::Sender<Options>) -> io::Result<()
 /// of its own: each one sends on the returned channel. The handlers are
 /// installed before it returns, and only write to a pipe, which is safe
 /// whatever the thread that the signal interrupts is doing.
-pub(crate) fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
+pub(crate) fn catch_signals() -> io::Result<UnboundedReceiver<()>> {
     let mut caught = Signals::new([SIGINT, SIGTERM])?;
-    let (sender, signals) = std::sync::mpsc::channel();
+    let (sender, signals) = unbounded_channel();
     thread::Builder::new()
         .name("oxia-signals".to_owned())
         .spawn(move || {
@@ -374,6 +382,22 @@ pub(crate) fn catch_signals() -> io::Result<std::sync::mpsc::Receiver<()>> {
             }
         })?;
     Ok(signals)
+}
+
+/// Waits for a signal of [`catch_signals`], or for a server to fail, and
+/// returns why it did.
+pub(crate) async fn signal_or(
+    signals: &mut UnboundedReceiver<()>,
+    failed: impl Future<Output = SlotError>,
+) -> Result<(), SlotError> {
+    let mut failed = pin!(failed);
+    poll_fn(|cx| {
+        if let Poll::Ready(error) = failed.as_mut().poll(cx) {
+            return Poll::Ready(Err(error));
+        }
+        signals.poll_recv(cx).map(|_| Ok(()))
+    })
+    .await
 }
 
 #[cfg(test)]

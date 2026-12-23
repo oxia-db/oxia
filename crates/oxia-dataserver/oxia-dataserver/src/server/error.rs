@@ -11,16 +11,15 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
 use std::io;
 
-use oxia_auth::ProviderError;
-use oxia_error::Status;
+use oxia_dscp::control_slot::StandaloneError;
 use oxia_metrics as metric;
 use oxia_tls::TlsError;
 
 use crate::manifest::ManifestError;
 use crate::option::OptionsError;
+
 /// Why a server couldn't start.
 #[derive(Debug, thiserror::Error)]
 pub enum StartError {
@@ -30,61 +29,40 @@ pub enum StartError {
     /// The TLS of a port, or of the replication, can't be configured.
     #[error(transparent)]
     Tls(#[from] TlsError),
-    /// The authentication of a port can't be configured, as Go's
-    /// `NewAuthenticationProvider` refuses its options.
-    #[error(transparent)]
-    Auth(#[from] ProviderError),
     /// The `MANIFEST` couldn't be opened.
     #[error(transparent)]
     Manifest(#[from] ManifestError),
-    /// A port couldn't be bound.
+    /// A port can't be bound.
     #[error(transparent)]
     Bind(#[from] oxia_http::StartError),
     /// The port of the metrics couldn't be bound.
     #[error(transparent)]
     Metrics(#[from] metric::StartError),
-    /// A thread stopped as it started.
+    /// The shards of a standalone server don't lead, as Go's `NewStandalone`
+    /// fails when a shard refuses its term or its leadership.
     #[error(transparent)]
-    Thread(#[from] ThreadError),
-    /// The options ask for what the [`Host`](super::Host) of
-    /// [`Server::start_on`](super::Server::start_on) doesn't serve.
-    #[error("a host doesn't serve {0}")]
-    Unsupported(&'static str),
-    /// A slot stopped as the server started.
-    #[error("a slot stopped")]
-    Stopped,
-    /// A standalone server failed to lead one of its shards, as Go's
-    /// `NewStandalone` fails when a shard refuses its term or its leadership.
-    #[error("failed to lead shard {shard}: {source}")]
-    Lead {
-        /// The shard.
-        shard: i64,
-        /// Why: the status that the error of the shard is to the clients.
-        source: Status,
-    },
+    Standalone(#[from] StandaloneError),
+    /// A slot failed as it started, such as when the authentication of a port
+    /// can't be configured.
+    #[error(transparent)]
+    Slot(#[from] SlotError),
+    /// compio couldn't start, such as when the process may open no more files.
+    #[error("failed to start compio: {0}")]
+    Runtime(#[from] io::Error),
 }
 
-/// Why a thread of a server stopped before the server closed.
+/// Why a server that served stopped by itself: every slot has stopped then.
 #[derive(Debug, thiserror::Error)]
-pub enum ThreadError {
-    /// compio couldn't start on it, such as when the process may open no
-    /// more files.
-    #[error("failed to start compio on {thread}: {source}")]
-    Runtime {
-        /// The name of the thread.
-        thread: String,
-        /// Why.
-        source: io::Error,
-    },
-    /// It panicked, or a task of its own did.
-    #[error("{thread} panicked: {message}")]
+pub enum SlotError {
+    /// A task of a slot panicked: a shard may be half-updated.
+    #[error("{slot} panicked: {message}")]
     Panicked {
-        /// The name of the thread.
-        thread: String,
+        /// The name of the slot.
+        slot: String,
         /// The message of the panic.
         message: String,
     },
-    /// A slot failed, which stopped them all.
+    /// A slot failed.
     #[error(transparent)]
-    Slots(grpc_compio::transport::Error),
+    Failed(#[from] grpc_compio::transport::Error),
 }

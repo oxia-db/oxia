@@ -178,18 +178,6 @@ impl Runtime {
         )))
     }
 
-    /// Runs `f`, whose panic counts as that of a task of the runtime, and goes
-    /// on.
-    pub fn watch<T>(&self, f: impl FnOnce() -> T) -> T {
-        self.panics.watch(f)
-    }
-
-    /// `future`, whose panic counts as that of a task of the runtime, and goes
-    /// on: for the work that another's task runs.
-    pub fn watched<F: Future>(&self, future: F) -> impl Future<Output = F::Output> + use<F> {
-        recorded(Rc::clone(&self.panics), future)
-    }
-
     /// A random number.
     #[must_use]
     pub fn random_u64(&self) -> u64 {
@@ -222,10 +210,11 @@ async fn recorded<F: Future>(panics: Rc<Panics>, future: F) -> F::Output {
     poll_fn(|cx| panics.watch(|| future.as_mut().poll(cx))).await
 }
 
-/// The first panic of the tasks of a runtime of compio's, which its executor
-/// keeps from the thread, for [`Runtime::block_on_compio`] to end on.
 /// What takes the message of a panic.
 type Report = Box<dyn FnOnce(String)>;
+
+/// The first panic of the tasks of a runtime of compio's, which its executor
+/// keeps from the thread, for [`Runtime::block_on_compio`] to end on.
 
 #[derive(Default)]
 struct Panics {

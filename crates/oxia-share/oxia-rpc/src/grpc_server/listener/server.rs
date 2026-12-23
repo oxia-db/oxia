@@ -105,8 +105,9 @@ impl GrpcServer {
         authentication: Option<Rc<dyn AuthenticationProvider>>,
     ) -> GrpcServer {
         let address = socket.local_addr().expect("a bound socket has an address");
+        let listener = Listener::from_std(socket).expect("a socket that listens");
         let server = server(runtime, tls, authentication);
-        let router = into_router(listen(server, socket), service);
+        let router = into_router(server.listener(listener), service);
         let closing = Rc::<Closing>::default();
         let waiter = Closing::waiter(&closing);
         let server_name = name.to_owned();
@@ -194,19 +195,8 @@ pub fn server(
             .tls_config(tls)
             .expect("a rustls configuration of its own is a valid one");
     }
-    server
-}
-
-/// Has `server` accept its connections on `socket`, which listens, as [`bind`]
-/// returns it, with Go's keep-alive.
-///
-/// # Panics
-///
-/// If the socket doesn't listen.
-#[must_use]
-pub fn listen(server: Server, socket: std::net::TcpListener) -> Server {
-    let listener = Listener::from_std(socket).expect("a socket that listens");
-    oxia_http::tcp::accept_with_go_keepalive(server).listener(listener)
+    // Go's, on the connections that it accepts
+    oxia_http::tcp::accept_with_go_keepalive(server)
 }
 
 /// Has `server` serve every call with `service`.

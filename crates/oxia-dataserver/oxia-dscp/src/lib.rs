@@ -17,19 +17,19 @@
 //!
 //! - The whole server: the `MANIFEST` that a `Handshake` binds to an
 //!   instance ([`manifest`]), and the assignments of the shards that
-//!   `PushShardAssignments` gives it ([`assignment`]), which the clients get
+//!   `PushShardAssignments` gives it, which the clients get
 //!   with `GetShardAssignments`, and the health service tells from
 //!   ([`no_shard`], [`health`]).
 //! - A shard: `NewTerm`, `BecomeLeader`, `AddFollower`, `RemoveObserver`,
 //!   `FreezeShard`, `DeleteShard` and `GetStatus`, which move a shard of the
 //!   data plane (`oxia-dsdp`) between terms and roles
-//!   ([`coordination_rpc_server`]).
+//!   ([`handler`]).
 //!
-//! The data server (`oxia-dataserver`) passes it the calls, and serves those
-//! that change the whole server on its control thread, one at a time.
+//! The control slot ([`control_slot`]) does what changes the whole server, one
+//! thing at a time, and assigns the shards to the data slots.
 
-pub mod assignment;
-pub mod coordination_rpc_server;
+pub mod control_slot;
+pub mod handler;
 pub mod health;
 pub mod manifest;
 pub mod no_shard;

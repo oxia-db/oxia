@@ -32,4 +32,4 @@ mod server;
 #[path = "../../test/grpc_server/listener/mod.rs"]
 mod tests;
 
-pub use self::server::{GrpcServer, into_router, listen, server};
+pub use self::server::{GrpcServer, into_router, server};

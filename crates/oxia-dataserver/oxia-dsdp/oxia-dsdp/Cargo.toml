@@ -26,9 +26,12 @@ publish.workspace = true
 backon.workspace = true
 buffa.workspace = true
 bytes.workspace = true
+# The mailbox of a data slot
+grpc-compio.workspace = true
 http.workspace = true
 oxia-backoff.workspace = true
 oxia-checksum.workspace = true
+oxia-config.workspace = true
 oxia-db.workspace = true
 oxia-error.workspace = true
 oxia-key.workspace = true
@@ -43,11 +46,9 @@ roble.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
-oxia-config = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
-oxia-config.workspace = true
 oxia-stream = { workspace = true, features = ["test-util"] }
 oxia-wal = { workspace = true, features = ["test-util"] }
 oxia-db = { workspace = true, features = ["test-util"] }
@@ -71,4 +72,4 @@ compio-sim.workspace = true
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["dep:oxia-config", "dep:tracing-subscriber", "oxia-db/test-util", "oxia-wal/test-util", "oxia-rt/test-util", "oxia-stream/test-util", "roble/sim"]
+test-util = ["dep:tracing-subscriber", "oxia-db/test-util", "oxia-wal/test-util", "oxia-rt/test-util", "oxia-stream/test-util", "roble/sim"]
