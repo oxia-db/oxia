@@ -13,10 +13,12 @@
 // limitations under the License.
 
 //! What the control plane, the data plane and the server that joins them
-//! share: the assignments of the shards ([`assignment`]), and the ranges of
-//! the hashes that the shards hold ([`sharding`]).
+//! share: the assignments of the shards ([`assignment`]), the ranges of the
+//! hashes that the shards hold ([`sharding`]), and the headers that a call
+//! carries ([`headers`]).
 
 pub mod assignment;
+pub mod headers;
 pub mod sharding;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

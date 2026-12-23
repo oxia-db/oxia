@@ -17,9 +17,9 @@ use std::pin::pin;
 use std::task::Poll;
 
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{EntryId, SnapshotChunk, SnapshotResponse, TruncateRequest};
-use oxia_rpc::grpc::METADATA_SPLIT_HASH_RANGE_MIN;
 
 use super::fixtures::*;
 use crate::rpc::rpc_provider::rpc_provider::*;

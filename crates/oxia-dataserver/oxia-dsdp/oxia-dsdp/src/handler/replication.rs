@@ -16,10 +16,11 @@
 //! from `internal_rpc_server.go`.
 
 use buffa::{Message, MessageView};
+use oxia_dsapi::headers::{
+    METADATA_NAMESPACE, read_split_hash_range, read_split_parent_hash_range,
+};
 use oxia_error::{Code, Status};
 use oxia_proto::replication::TruncateRequestView;
-use oxia_rpc::grpc::METADATA_NAMESPACE;
-use oxia_stream::metadata::{read_split_hash_range, read_split_parent_hash_range};
 use oxia_stream::stream::ShardEnd;
 use roble::Fs;
 

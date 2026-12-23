@@ -1909,6 +1909,7 @@ name = "oxia-dsapi"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
+ "http",
  "oxia-config",
  "oxia-db",
  "oxia-error",
@@ -2065,6 +2066,7 @@ dependencies = [
  "http",
  "oxia-config",
  "oxia-dataserver",
+ "oxia-dsapi",
  "oxia-error",
  "oxia-metrics",
  "oxia-proto",
@@ -2176,7 +2178,6 @@ dependencies = [
  "oxia-rt",
  "protox",
  "slotmap",
- "thiserror",
  "tokio",
 ]
 

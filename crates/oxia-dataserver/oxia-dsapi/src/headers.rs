@@ -26,10 +26,27 @@ use std::str::FromStr;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_rpc::grpc::{
-    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
-    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
-};
+
+/// The header of the term of a replication stream.
+pub const METADATA_TERM: &str = "term";
+
+/// The header of the namespace of a stream.
+pub const METADATA_NAMESPACE: &str = "namespace";
+
+/// The header of the shard of a stream.
+pub const METADATA_SHARD_ID: &str = "shard-id";
+
+/// The header of the lowest hash that a split child keeps.
+pub const METADATA_SPLIT_HASH_RANGE_MIN: &str = "split-hash-range-min";
+
+/// The header of the highest hash that a split child keeps.
+pub const METADATA_SPLIT_HASH_RANGE_MAX: &str = "split-hash-range-max";
+
+/// The header of the lowest hash of the parent of a split child.
+pub const METADATA_SPLIT_PARENT_HASH_RANGE_MIN: &str = "split-parent-hash-range-min";
+
+/// The header of the highest hash of the parent of a split child.
+pub const METADATA_SPLIT_PARENT_HASH_RANGE_MAX: &str = "split-parent-hash-range-max";
 
 /// The value of the header `key`, which `metadata` must have once, as Go's
 /// `readHeader`.
@@ -178,5 +195,5 @@ fn parse<T: FromStr<Err = ParseIntError>>(value: &[u8]) -> Result<T, ParseIntErr
 }
 
 #[cfg(test)]
-#[path = "test/metadata.rs"]
+#[path = "test/headers.rs"]
 mod tests;

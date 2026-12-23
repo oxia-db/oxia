@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-dsapi"
-description = "What the planes of an Oxia data server and their assembly share: the assignments of the shards"
+description = "What the planes of an Oxia data server and their assembly share: the assignments of the shards, and the headers of a call"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,6 +23,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+http.workspace = true
 oxia-config.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
