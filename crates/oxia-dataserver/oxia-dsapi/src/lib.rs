@@ -16,13 +16,15 @@
 //! share: the assignments of the shards ([`assignment`]), the ranges of the
 //! hashes that the shards hold ([`sharding`]), the headers that a call
 //! carries ([`headers`]), where it says which shard it is for ([`method`]),
-//! its checks ([`authority`], [`instance_id`]), and how its handler runs
-//! ([`stream`]).
+//! its checks ([`authority`], [`instance_id`]), how its handler runs
+//! ([`stream`]), and what the ctl slot and the data slots tell each other
+//! ([`messages`]).
 
 pub mod assignment;
 pub mod authority;
 pub mod headers;
 pub mod instance_id;
+pub mod messages;
 pub mod method;
 pub mod sharding;
 pub mod stream;

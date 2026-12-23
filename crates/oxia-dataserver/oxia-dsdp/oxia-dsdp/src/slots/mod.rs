@@ -12,17 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the connection: its calls, its TLS, its health checks and
-//! its close, on grpc-compio's channel. What needs machines of their own (a
-//! name that moves to another address, the keep-alive of a server that stops
-//! answering) is in oxia-integration's `tests/connections.rs`.
+//! A data slot of the server: a thread with a runtime of its own, which runs
+//! shards
+//! ([`DataSlot`]), and what it and the ctl slot tell each other
+//! ([`ToCtl`](oxia_dsapi::messages::ToCtl),
+//! [`ToData`](oxia_dsapi::messages::ToData)), over a bridge of
+//! grpc-compio. Slots share nothing. The data server doesn't run on them yet.
 
-mod calls;
-mod close;
-mod fixtures;
-mod metrics;
-mod reset;
-mod tls;
-mod wire;
+mod data;
+mod standalone;
 
-pub(crate) use self::fixtures::{Fake, Health, UNARY, logging, ports, run, start, until};
+pub use self::data::{CtlPeer, DataSlot, InstanceId};

@@ -22,7 +22,7 @@ use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, PutRequest, PutResponse, ReadRequest, ReadResponse,
     Status as KvStatus, WriteRequest, WriteResponse,
 };
-use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::client::ClientPool;
 
 use super::cluster::Cluster;
 use super::coordinator::SHARD;
@@ -41,7 +41,7 @@ impl<'c> Client<'c> {
     /// A client of `cluster`, outside its machines.
     #[must_use]
     pub fn new(cluster: &'c Cluster) -> Self {
-        let pool = ClientPool::new(cluster.runtime(), None, None);
+        let pool = ClientPool::new(None, None);
         Client { cluster, pool }
     }
 
@@ -126,14 +126,13 @@ impl<'c> Client<'c> {
         rpc_type: RpcType,
         request: &impl Message,
     ) -> Result<bytes::Bytes, Status> {
-        let connection = self.pool.replication_rpc(&self.cluster.public_address(i))?;
+        let client = self.pool.connect(&self.cluster.public_address(i))?;
         let method = format!("/io.oxia.proto.v1.OxiaClient/{method}");
-        let stream = connection
-            .new_stream(&method, rpc_type, HeaderMap::new(), Some(REQUEST_TIMEOUT))
-            .await?;
-        stream.send_msg(request.encode_to_bytes()).await?;
-        stream.close_send();
-        let response = stream.recv_msg().await?;
+        let timeout = Some(REQUEST_TIMEOUT);
+        let stream = client.open(&method, rpc_type, HeaderMap::new(), timeout);
+        let stream = stream.await?;
+        stream.send_last_message(request.encode_to_bytes()).await?;
+        let response = stream.message().await?;
         response.ok_or_else(|| Status::new(Code::Internal, "no response"))
     }
 }

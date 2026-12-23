@@ -32,7 +32,7 @@ use oxia_proto::io::oxia::proto::v1::{
     SecondaryIndex, SessionHeartbeat, Status as PbStatus, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, ControlRequestView, FeatureEnableRequest};
-use oxia_rpc::client_pool::ClientPool;
+use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
@@ -539,13 +539,12 @@ fn write(port: u16, shard: i64, puts: Vec<PutRequest>) -> Result<WriteResponse, 
 
 fn call(port: u16, method: &str, request: &[u8], metadata: HeaderMap) -> Result<Bytes, Status> {
     let request = Bytes::copy_from_slice(request);
-    Runtime::block_on_compio(|runtime| async move {
-        let pool = ClientPool::new(&runtime, None, None);
-        let connection = pool.health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+    Runtime::block_on_compio(|_| async move {
+        // Not from a pool, whose watch of the health has no token
+        let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+        let client = Client::new(endpoint.connect_lazy());
         let timeout = Some(Duration::from_secs(10));
-        let response = connection.invoke(method, request, metadata, timeout).await;
-        pool.close();
-        response
+        client.invoke(method, request, metadata, timeout).await
     })
     .unwrap()
 }

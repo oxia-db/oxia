@@ -153,7 +153,7 @@ pub fn simulate_once(test: impl AsyncFnOnce(Env)) {
 
 impl Env {
     /// The director of a core, on a new simulated filesystem.
-    fn new(runtime: Runtime) -> Self {
+    pub fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();
         let assignments = Rc::new(Leaders::default());
         let director = new_director(fs.clone(), runtime, Path::new(""), assignments.clone());
@@ -189,7 +189,7 @@ pub(super) fn new_director<F: Fs + Clone + 'static>(
             ..wal::FactoryOptions::default()
         },
     );
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+    let rpc = ReplicationRpcProvider::new(None, String::new);
     ShardDirector::new(runtime, kv, wal, rpc, assignments)
 }
 

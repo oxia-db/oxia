@@ -24,7 +24,7 @@ mod rpc_provider;
 
 pub use rpc_provider::{
     ReplicateClient, ReplicateStreamProvider, ReplicationRpc, ReplicationRpcProvider,
-    SendSnapshotClient,
+    SendSnapshotClient, TypedStream,
 };
 
 #[cfg(any(test, feature = "test-util"))]

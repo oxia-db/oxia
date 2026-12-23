@@ -14,11 +14,11 @@
 
 use std::io;
 
+use buffa::Message as _;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_error::Status;
+use oxia_error::{Code, Status};
 use oxia_metrics::grpc::RpcType;
-use oxia_rpc::connection::GenericClientStream;
 
 use super::grpc_provider::{GrpcProvider, READ, WRITE, status_text};
 use crate::maelstrom::messages::{
@@ -128,15 +128,14 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
     }
 
     async fn read_call(&self, request: &ReadRequest) -> Result<PbReadResponse, Status> {
-        let connection = self.pool.replication_rpc(&self.public)?;
-        let stream = connection
-            .new_stream(READ, RpcType::ServerStream, HeaderMap::new(), None)
-            .await?;
-        let stream = GenericClientStream::<ReadRequest, PbReadResponse>::new(stream);
-        stream.send(request).await?;
-        stream.close_send();
-        let response = stream.recv().await?;
-        response.ok_or_else(|| Status::new(oxia_error::Code::Internal, "no response"))
+        let client = self.pool.connect(&self.public)?;
+        let stream = client.open(READ, RpcType::ServerStream, HeaderMap::new(), None);
+        let stream = stream.await?;
+        stream.send_last_message(request.encode_to_bytes()).await?;
+        let response = stream.message().await?;
+        let response = response.ok_or_else(|| Status::new(Code::Internal, "no response"))?;
+        let decoded = PbReadResponse::decode_from_slice(&response);
+        decoded.map_err(|error| Status::new(Code::Internal, error.to_string()))
     }
 
     pub(super) async fn call<Res: buffa::Message + Default>(
@@ -145,9 +144,9 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         method: &str,
         request: &impl buffa::Message,
     ) -> Result<Res, String> {
-        let connection = self.pool.replication_rpc(target).map_err(status_text)?;
+        let client = self.pool.connect(target).map_err(status_text)?;
         let request = Bytes::from(request.encode_to_vec());
-        let response = connection.invoke(method, request, HeaderMap::new(), None);
+        let response = client.invoke(method, request, HeaderMap::new(), None);
         let response = response.await.map_err(status_text)?;
         Res::decode_from_slice(&response).map_err(|error| error.to_string())
     }

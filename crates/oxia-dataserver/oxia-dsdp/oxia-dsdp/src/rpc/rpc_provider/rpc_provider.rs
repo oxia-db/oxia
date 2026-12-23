@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::collections::HashMap;
+use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
+use buffa::Message;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_dsapi::headers::{
     METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
@@ -25,10 +26,7 @@ use oxia_metrics::grpc::RpcType;
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
-use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::connection::GenericClientStream;
-use oxia_rpc::metadata::MetadataValueSupplier;
-use oxia_rt::Runtime;
+use oxia_rpc::client::{ClientPool, ClientStream};
 use oxia_tls::ClientTlsConfig;
 
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
@@ -139,23 +137,54 @@ pub trait SendSnapshotClient {
     fn close_and_recv(self) -> impl Future<Output = Result<SnapshotResponse, Status>>;
 }
 
-impl ReplicateClient for GenericClientStream<Append, Ack> {
-    async fn send(&self, append: &Append) -> Result<(), Status> {
-        GenericClientStream::send(self, append).await
+/// The stream of a call whose requests are `Req`, and its responses `Res`.
+#[derive(Debug)]
+pub struct TypedStream<Req, Res> {
+    stream: ClientStream,
+    messages: PhantomData<fn(&Req) -> Res>,
+}
+
+impl<Req: Message, Res: Message> TypedStream<Req, Res> {
+    fn new(stream: ClientStream) -> Self {
+        TypedStream {
+            stream,
+            messages: PhantomData,
+        }
     }
 
-    async fn recv(&self) -> Result<Option<Ack>, Status> {
-        GenericClientStream::recv(self).await
+    async fn send_message(&self, request: &Req) -> Result<(), Status> {
+        self.stream.send_message(request.encode_to_bytes()).await
     }
 }
 
-impl SendSnapshotClient for GenericClientStream<SnapshotChunk, SnapshotResponse> {
+/// The message in `bytes`, or `Internal`, as grpc-go fails a message that
+/// doesn't decode.
+fn decode<M: Message>(bytes: &[u8]) -> Result<M, Status> {
+    M::decode_from_slice(bytes).map_err(|error| {
+        let message = format!("grpc: failed to unmarshal the received message: {error}");
+        Status::new(Code::Internal, message)
+    })
+}
+
+impl ReplicateClient for TypedStream<Append, Ack> {
+    async fn send(&self, append: &Append) -> Result<(), Status> {
+        self.send_message(append).await
+    }
+
+    async fn recv(&self) -> Result<Option<Ack>, Status> {
+        let message = self.stream.message().await?;
+        message.map(|message| decode(&message)).transpose()
+    }
+}
+
+impl SendSnapshotClient for TypedStream<SnapshotChunk, SnapshotResponse> {
     async fn send(&self, chunk: &SnapshotChunk) -> Result<(), Status> {
-        GenericClientStream::send(self, chunk).await
+        self.send_message(chunk).await
     }
 
     async fn close_and_recv(self) -> Result<SnapshotResponse, Status> {
-        GenericClientStream::close_and_recv(&self).await
+        self.stream.close_send();
+        decode(&self.stream.single().await?)
     }
 }
 
@@ -168,20 +197,17 @@ pub struct ReplicationRpcProvider {
 }
 
 impl ReplicationRpcProvider {
-    /// A provider whose calls run on `runtime`, over the
-    /// TLS of `tls` if any, each with the header `instance-id` of
-    /// `instance_id`, which it asks for each call, as Go's
-    /// `NewReplicationRpcProvider` asks the manifest. The server makes `tls`
-    /// once, from the options of the replication, for all its cores.
+    /// A provider whose calls go over the TLS of `tls` if any, each with the
+    /// header `instance-id` of `instance_id`, which it asks for each call, as
+    /// Go's `NewReplicationRpcProvider` asks the manifest. The server makes
+    /// `tls` once, from the options of the replication, for all its cores.
     pub fn new(
-        runtime: Runtime,
         tls: Option<ClientTlsConfig>,
         instance_id: impl Fn() -> String + 'static,
     ) -> Rc<Self> {
-        let supplier: MetadataValueSupplier =
-            Rc::new(move || HashMap::from([(METADATA_INSTANCE_ID.to_owned(), instance_id())]));
+        let headers = Rc::new(move || vec![(METADATA_INSTANCE_ID, instance_id())]);
         Rc::new(ReplicationRpcProvider {
-            pool: ClientPool::new(&runtime, tls, Some(supplier)),
+            pool: ClientPool::new(tls, Some(headers)),
         })
     }
 
@@ -197,30 +223,23 @@ impl ReplicationRpcProvider {
         follower: &str,
         request: &TruncateRequest,
     ) -> Result<TruncateResponse, Status> {
-        let connection = self.pool.replication_rpc(follower)?;
-        let stream = connection
-            .new_stream(
-                TRUNCATE,
-                RpcType::Unary,
-                HeaderMap::new(),
-                Some(RPC_TIMEOUT),
-            )
-            .await?;
-        let stream = GenericClientStream::<TruncateRequest, TruncateResponse>::new(stream);
-        stream.send(request).await?;
-        stream.close_and_recv().await
+        let client = self.pool.connect(follower)?;
+        let request = request.encode_to_bytes();
+        let timeout = Some(RPC_TIMEOUT);
+        let response = client.invoke(TRUNCATE, request, HeaderMap::new(), timeout);
+        decode(&response.await?)
     }
 
     /// Opens a stream of `method` to `follower`, with the headers of a shard.
-    async fn open<Req: buffa::Message, Res: buffa::Message>(
+    async fn open<Req: Message, Res: Message>(
         &self,
         method: &str,
         rpc_type: RpcType,
         follower: &str,
         shard_headers: [(&'static str, String); 3],
         metadata: &[(&'static str, String)],
-    ) -> Result<GenericClientStream<Req, Res>, Status> {
-        let connection = self.pool.replication_rpc(follower)?;
+    ) -> Result<TypedStream<Req, Res>, Status> {
+        let client = self.pool.connect(follower)?;
         let mut headers = HeaderMap::new();
         let fields = metadata.iter().cloned().chain(shard_headers);
         for (name, value) in fields {
@@ -228,10 +247,8 @@ impl ReplicationRpcProvider {
                 .map_err(|_| Status::new(Code::Internal, format!("malformed metadata {name:?}")))?;
             headers.append(HeaderName::from_static(name), value);
         }
-        let stream = connection
-            .new_stream(method, rpc_type, headers, None)
-            .await?;
-        Ok(GenericClientStream::new(stream))
+        let stream = client.open(method, rpc_type, headers, None).await?;
+        Ok(TypedStream::new(stream))
     }
 }
 
@@ -259,8 +276,8 @@ impl ReplicationRpc for ReplicationRpcProvider {
 }
 
 impl ReplicateStreamProvider for ReplicationRpcProvider {
-    type Replicate = GenericClientStream<Append, Ack>;
-    type Snapshot = GenericClientStream<SnapshotChunk, SnapshotResponse>;
+    type Replicate = TypedStream<Append, Ack>;
+    type Snapshot = TypedStream<SnapshotChunk, SnapshotResponse>;
 
     async fn get_replicate_stream(
         &self,

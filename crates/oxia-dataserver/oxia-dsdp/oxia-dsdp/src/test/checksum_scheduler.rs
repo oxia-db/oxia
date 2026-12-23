@@ -135,7 +135,7 @@ fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>) {
             ..wal::FactoryOptions::default()
         },
     );
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+    let rpc = ReplicationRpcProvider::new(None, String::new);
     let director = ShardDirector::new(
         runtime.clone(),
         Rc::new(kv),
