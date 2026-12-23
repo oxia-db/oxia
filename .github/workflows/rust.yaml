@@ -244,10 +244,6 @@ jobs:
         with:
           name: sim-tests
           path: target/sim
-      # The tests that run a binary of the workspace, such as oxia-rs, find it
-      # at the path it was built at (`env!("CARGO_BIN_EXE_..")`), in
-      # target/sim, where nextest's own extraction doesn't put it
-      - run: tar --zstd -xf target/sim/sim-tests.tar.zst -C target/sim --strip-components=1
       - run: >
           just sim-nextest "$SEEDS" "$CHECKED"
           --archive-file target/sim/sim-tests.tar.zst --workspace-remap .
