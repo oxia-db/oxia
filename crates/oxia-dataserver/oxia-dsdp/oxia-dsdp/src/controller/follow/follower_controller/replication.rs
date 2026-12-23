@@ -15,14 +15,13 @@
 use std::rc::Rc;
 
 use crate::controller::term::Role;
-use oxia_error::{Code, Status};
 use roble::Fs;
 
 use super::error::FollowerError;
 use super::follower_controller::FollowerController;
 use crate::controller::follow::log_synchronizer::{LogSynchronizer, LogSynchronizerParams};
 use oxia_db::INVALID_TERM;
-use oxia_stream::stream::ShardEnd;
+use oxia_dsapi::stream::{Replies, Requests};
 
 impl<F: Fs + 'static> FollowerController<F> {
     /// Serves the replication stream `stream` of the leader of `term`, or of a
@@ -44,49 +43,40 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// - [`FollowerError::Canceled`]: the stream was replaced, or the follower
     ///   fenced or closed, or the leader is gone.
     /// - Those of the log.
-    pub async fn append_entries(&self, stream: ShardEnd, term: i64) -> Result<(), FollowerError> {
-        let synchronizer = match self.new_log_synchronizer(stream, term).await {
-            Ok(synchronizer) => synchronizer,
-            Err(rejected) => {
-                let (error, stream) = *rejected;
-                stream.close(error.status());
-                return Err(error);
-            }
-        };
-        let (result, stream) = synchronizer.sync_and_close().await;
-        stream.close(match &result {
-            Ok(()) => Status::new(Code::Ok, ""),
-            Err(error) => error.status(),
-        });
-        result
+    pub async fn append_entries(
+        &self,
+        requests: Requests,
+        replies: Replies,
+        term: i64,
+    ) -> Result<(), FollowerError> {
+        let synchronizer = self.new_log_synchronizer(requests, replies, term).await?;
+        synchronizer.sync_and_close().await
     }
 
     async fn new_log_synchronizer(
         &self,
-        stream: ShardEnd,
+        requests: Requests,
+        replies: Replies,
         term: i64,
-    ) -> Result<Rc<LogSynchronizer<F>>, Box<(FollowerError, ShardEnd)>> {
+    ) -> Result<Rc<LogSynchronizer<F>>, FollowerError> {
         if self.closed.get() {
-            return Err(Box::new((FollowerError::Closed, stream)));
+            return Err(FollowerError::Closed);
         }
         let _lock = self.rw_mutex.write().await;
         if self.closed.get() {
-            return Err(Box::new((FollowerError::Closed, stream)));
+            return Err(FollowerError::Closed);
         }
         if self.role.get() == Role::NotMember {
-            return Err(Box::new((FollowerError::NotMember, stream)));
+            return Err(FollowerError::NotMember);
         }
         if term != INVALID_TERM && term != self.term.get() {
             let current = self.term.get();
-            return Err(Box::new((
-                FollowerError::InvalidTerm { term, current },
-                stream,
-            )));
+            return Err(FollowerError::InvalidTerm { term, current });
         }
         let old = self.log_synchronizer.borrow().clone();
         if let Some(old) = old.filter(|old| old.is_valid()) {
             if term == INVALID_TERM {
-                return Err(Box::new((FollowerError::Replicating, stream)));
+                return Err(FollowerError::Replicating);
             }
             tracing::warn!(
                 namespace = self.namespace,
@@ -106,7 +96,8 @@ impl<F: Fs + 'static> FollowerController<F> {
             advertised_commit_offset: Rc::clone(&self.advertised_commit_offset),
             last_appended_offset: Rc::clone(&self.last_appended_offset),
             state_applier_cond: Rc::clone(&self.state_applier_cond),
-            stream,
+            requests,
+            replies,
             on_append: Box::new(move || role.set(Role::Follower)),
             write_latency: Rc::clone(&self.metrics.write_latency),
         });

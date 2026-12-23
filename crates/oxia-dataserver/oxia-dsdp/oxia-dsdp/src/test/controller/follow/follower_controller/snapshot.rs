@@ -26,7 +26,7 @@ use super::fixtures::*;
 use crate::controller::term::Role;
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::{DirFs, Op};
-use oxia_stream::stream::ToCaller;
+use oxia_dsapi::stream::LocalClient;
 use oxia_wal::{self as wal, INVALID_OFFSET};
 
 #[test]
@@ -115,14 +115,13 @@ fn test_follower_failed_snapshot_install() {
         let status = get_status(&fc).unwrap();
         assert_eq!((status.head_offset, status.commit_offset), (99, 99));
 
-        let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
         let install = {
             let fc = Rc::clone(&fc);
             env.runtime
-                .spawn(async move { fc.install_snapshot(end).await })
+                .spawn(async move { fc.install_snapshot(requests, replies).await })
         };
-        caller.credit().await;
-        caller.send(Bytes::from(chunks[0].encode_to_vec()));
+        caller.send(chunks[0].encode_to_vec()).await;
         env.eventually(|| {
             let status = get_status(&fc).unwrap();
             status.head_offset == INVALID_OFFSET && status.commit_offset == INVALID_OFFSET
@@ -164,7 +163,7 @@ fn test_follower_handle_snapshot_with_wrong_term() {
         stream.end().await.unwrap();
 
         let chunks = env.snapshot_chunks(2).await;
-        let (err, status) = env.install_snapshot_with_status(&fc, &chunks).await;
+        let err = env.install_snapshot(&fc, &chunks).await;
         let err = err.unwrap_err();
         assert!(
             matches!(
@@ -176,7 +175,7 @@ fn test_follower_handle_snapshot_with_wrong_term() {
             ),
             "{err}"
         );
-        assert_eq!(status.code(), Code::FailedPrecondition);
+        assert_eq!(err.status().code(), Code::FailedPrecondition);
 
         let config = TermConfig {
             notifications_enabled: true,
@@ -195,9 +194,8 @@ fn test_follower_controller_install_snapshot_ends_on_empty_stream() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        let (result, status) = env.install_snapshot_with_status(&fc, &[]).await;
+        let result = env.install_snapshot(&fc, &[]).await;
         result.unwrap();
-        assert_eq!(status.code(), Code::Ok);
         assert_eq!(fc.role(), Role::Fenced);
         assert_eq!(fc.term(), 1);
         fc.close().await.unwrap();
@@ -209,19 +207,17 @@ fn test_follower_controller_install_snapshot_rejects_an_invalid_chunk() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
         let install = {
             let fc = Rc::clone(&fc);
             env.runtime
-                .spawn(async move { fc.install_snapshot(end).await })
+                .spawn(async move { fc.install_snapshot(requests, replies).await })
         };
-        caller.credit().await;
-        caller.send(Bytes::from_static(&[0xff]));
+        caller.send(Bytes::from_static(&[0xff])).await;
         let err = install.await.unwrap_err();
         assert!(matches!(err, FollowerError::InvalidMessage(_)), "{err}");
-        assert!(
-            matches!(caller.next().await, ToCaller::Close(status) if status.code() == Code::Internal)
-        );
+        assert_eq!(err.status().code(), Code::Internal);
+        assert!(caller.next().await.is_none());
         assert_eq!(fc.role(), Role::Fenced);
         fc.close().await.unwrap();
     });
@@ -333,8 +329,11 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
         let fs = DirFs::default();
         run_on(fs.clone(), base_dir, async |env| {
             let fc = env.follower_with_records().await;
-            let (_caller, end, _sender) = env.send_snapshot(&chunks);
-            let install = env.fs.stop_at(n, fc.install_snapshot(end)).await;
+            let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
+            let install = env
+                .fs
+                .stop_at(n, fc.install_snapshot(requests, replies))
+                .await;
             acknowledged = install.map(Result::unwrap).is_some();
             env.crash(fc);
         });
@@ -396,8 +395,11 @@ fn test_follower_controller_install_snapshot_killed_follower_catches_up() {
             env.wal = small_segments(&env);
             let fc = env.follower_with_records().await;
             append(&fc, 1, 2..10).await;
-            let (_caller, end, _sender) = env.send_snapshot(&chunks);
-            let install = env.fs.stop_at(n, fc.install_snapshot(end)).await;
+            let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
+            let install = env
+                .fs
+                .stop_at(n, fc.install_snapshot(requests, replies))
+                .await;
             install.map(Result::unwrap).is_some()
         });
 
@@ -409,6 +411,8 @@ fn test_follower_controller_install_snapshot_killed_follower_catches_up() {
             for offset in head + 1..=100 {
                 let kvs = [("b", &*offset.to_string())];
                 stream.add_request(add_request(2, offset, &kvs, 100)).await;
+                // The first ack of an empty log is that of offset 0
+                while stream.get_response().await < offset {}
             }
             env.eventually(|| fc.commit_offset() == 100).await;
             assert_eq!(read_value(&fc, "b").await.as_deref(), Some("100"), "{n}");
@@ -452,9 +456,9 @@ fn test_follower_controller_install_snapshot_fails_when_first_chunk_fails() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        let (caller, end) = env.open_stream(SEND_SNAPSHOT, 1);
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
         drop(caller);
-        let err = fc.install_snapshot(end).await.unwrap_err();
+        let err = fc.install_snapshot(requests, replies).await.unwrap_err();
         assert!(
             matches!(
                 &err,

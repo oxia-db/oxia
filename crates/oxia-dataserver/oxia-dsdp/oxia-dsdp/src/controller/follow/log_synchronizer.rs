@@ -20,7 +20,6 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use buffa::{Message, MessageView};
-use bytes::Bytes;
 use oxia_metrics::LatencyHistogram;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use oxia_rt::{JoinHandle, Runtime};
@@ -30,12 +29,8 @@ use tokio::sync::{Notify, watch};
 use super::appended_entries::AppendedEntries;
 use super::follower_controller::FollowerError;
 use oxia_db::INVALID_TERM;
-use oxia_stream::stream::{ShardEnd, ToShard};
+use oxia_dsapi::stream::{Replies, Requests};
 use oxia_wal::Wal;
-
-/// The request messages that a replication stream has in flight, which the
-/// router reads ahead of the appends.
-const REPLICATE_CREDIT: u32 = 64;
 
 pub(super) struct LogSynchronizerParams<F: Fs> {
     pub(super) namespace: String,
@@ -46,7 +41,8 @@ pub(super) struct LogSynchronizerParams<F: Fs> {
     pub(super) advertised_commit_offset: Rc<Cell<i64>>,
     pub(super) last_appended_offset: Rc<Cell<i64>>,
     pub(super) state_applier_cond: Rc<Notify>,
-    pub(super) stream: ShardEnd,
+    pub(super) requests: Requests,
+    pub(super) replies: Replies,
     pub(super) on_append: Box<dyn Fn()>,
     pub(super) write_latency: Rc<LatencyHistogram>,
 }
@@ -61,7 +57,6 @@ pub(super) struct LogSynchronizer<F: Fs> {
     state_applier_cond: Rc<Notify>,
     on_append: Box<dyn Fn()>,
     write_latency: Rc<LatencyHistogram>,
-    stream: RefCell<Option<Rc<ShardEnd>>>,
     sync_cond: Notify,
     cancel: watch::Sender<bool>,
     closed: Cell<bool>,
@@ -76,8 +71,6 @@ pub(super) struct LogSynchronizer<F: Fs> {
 
 impl<F: Fs + 'static> LogSynchronizer<F> {
     pub(super) fn new(params: LogSynchronizerParams<F>) -> Rc<Self> {
-        let stream = Rc::new(params.stream);
-        stream.grant(REPLICATE_CREDIT);
         let ls = Rc::new(LogSynchronizer {
             namespace: params.namespace,
             shard: params.shard,
@@ -88,7 +81,6 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             state_applier_cond: params.state_applier_cond,
             on_append: params.on_append,
             write_latency: params.write_latency,
-            stream: RefCell::new(Some(Rc::clone(&stream))),
             sync_cond: Notify::new(),
             cancel: watch::Sender::new(false),
             closed: Cell::new(false),
@@ -101,16 +93,16 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             appended: RefCell::new(AppendedEntries::new()),
         });
         let appender = {
-            let (ls, stream) = (Rc::clone(&ls), Rc::clone(&stream));
+            let (ls, requests) = (Rc::clone(&ls), params.requests);
             params.runtime.spawn(async move {
-                let result = ls.bg_appender(&stream).await;
+                let result = ls.bg_appender(requests).await;
                 ls.push_finish(result);
             })
         };
         let syncer = {
-            let ls = Rc::clone(&ls);
+            let (ls, replies) = (Rc::clone(&ls), params.replies);
             params.runtime.spawn(async move {
-                let result = ls.bg_syncer(&stream).await;
+                let result = ls.bg_syncer(&replies).await;
                 ls.push_finish(result);
             })
         };
@@ -127,18 +119,11 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
         }
     }
 
-    /// Waits for the end of the stream, then closes it, and returns the
-    /// stream, for its status.
-    pub(super) async fn sync_and_close(&self) -> (Result<(), FollowerError>, ShardEnd) {
+    /// Waits for the end of the stream, then closes it.
+    pub(super) async fn sync_and_close(&self) -> Result<(), FollowerError> {
         let result = self.sync().await;
         self.close().await;
-        let stream = self
-            .stream
-            .borrow_mut()
-            .take()
-            .and_then(Rc::into_inner)
-            .expect("the tasks of the stream ended");
-        (result, stream)
+        result
     }
 
     pub(super) fn is_valid(&self) -> bool {
@@ -171,18 +156,16 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
         }
     }
 
-    async fn bg_appender(&self, stream: &ShardEnd) -> Result<(), FollowerError> {
+    async fn bg_appender(&self, mut requests: Requests) -> Result<(), FollowerError> {
         loop {
-            match unless_canceled(&self.cancel, stream.next()).await {
-                None | Some(ToShard::Cancel) => return Err(FollowerError::Canceled),
-                Some(ToShard::HalfClose) => return Ok(()),
-                Some(ToShard::Message(message)) => {
-                    let request =
-                        AppendView::decode_view(&message).map_err(FollowerError::InvalidMessage)?;
-                    self.append0(&request).await?;
-                    stream.grant(1);
-                }
-            }
+            let message = match unless_canceled(&self.cancel, requests.next()).await {
+                None | Some(Err(_)) => return Err(FollowerError::Canceled),
+                Some(Ok(None)) => return Ok(()),
+                Some(Ok(Some(message))) => message,
+            };
+            let request =
+                AppendView::decode_view(&message).map_err(FollowerError::InvalidMessage)?;
+            self.append0(&request).await?;
         }
     }
 
@@ -267,7 +250,7 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
         Ok(())
     }
 
-    async fn bg_syncer(&self, stream: &ShardEnd) -> Result<(), FollowerError> {
+    async fn bg_syncer(&self, replies: &Replies) -> Result<(), FollowerError> {
         loop {
             if unless_canceled(&self.cancel, self.sync_cond.notified())
                 .await
@@ -278,7 +261,7 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             let old_head_offset = self.wal.last_offset();
             self.wal.sync().await?;
             let new_head_offset = self.wal.last_offset();
-            self.send_acks(stream, old_head_offset, new_head_offset)
+            self.send_acks(replies, old_head_offset, new_head_offset)
                 .await?;
             self.state_applier_cond.notify_one();
         }
@@ -286,7 +269,7 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
 
     async fn send_acks(
         &self,
-        stream: &ShardEnd,
+        replies: &Replies,
         old_head_offset: i64,
         new_head_offset: i64,
     ) -> Result<(), FollowerError> {
@@ -296,25 +279,24 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             if re_acks.is_empty() && new_head_offset <= old_head_offset {
                 return Ok(());
             }
-            return self.send_ack(stream, new_head_offset).await;
+            return self.send_ack(replies, new_head_offset).await;
         }
 
         for offset in re_acks {
-            self.send_ack(stream, offset).await?;
+            self.send_ack(replies, offset).await?;
         }
         for offset in old_head_offset + 1..=new_head_offset {
-            self.send_ack(stream, offset).await?;
+            self.send_ack(replies, offset).await?;
         }
         Ok(())
     }
 
-    async fn send_ack(&self, stream: &ShardEnd, offset: i64) -> Result<(), FollowerError> {
+    async fn send_ack(&self, replies: &Replies, offset: i64) -> Result<(), FollowerError> {
         let ack = Ack {
             offset,
             ..Ack::default()
         };
-        let message = Bytes::from(ack.encode_to_vec());
-        match unless_canceled(&self.cancel, stream.send(message)).await {
+        match unless_canceled(&self.cancel, replies.send(ack.encode_to_vec())).await {
             Some(Ok(())) => Ok(()),
             Some(Err(_)) | None => Err(FollowerError::Canceled),
         }

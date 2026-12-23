@@ -14,16 +14,12 @@
 
 use std::time::Duration;
 
-use http::HeaderMap;
-use oxia_error::{Code, Status};
 use oxia_proto::replication::Append;
 use roble::sim::SimFs;
 
 use super::*;
 use oxia_db::tests::{CapturedLogs, logged_test};
-use oxia_stream::inbox::{Inbox, inbox};
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller, credit_of};
+use oxia_dsapi::stream::LocalClient;
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, WalError};
 
 #[test]
@@ -56,14 +52,14 @@ fn test_log_synchronizer_duplicate_ack_only_synced() {
         .await;
         assert_eq!(env.get_response().await, 4);
         assert_eq!(env.wal.last_offset(), 4);
-        env.close(&ls).await;
+        ls.close().await;
     });
 }
 
-/// The acks of a sync that takes more than the credit of the stream wait for
-/// more: the close of the synchronizer ends them.
+/// The acks of a sync that takes more than the call has room for wait for it:
+/// the close of the synchronizer ends them.
 #[test]
-fn test_log_synchronizer_close_ends_the_acks_that_wait_for_credit() {
+fn test_log_synchronizer_close_ends_the_acks_that_wait_for_room() {
     simulate(async |env| {
         let count = 10_000;
         for offset in 0..count {
@@ -80,7 +76,7 @@ fn test_log_synchronizer_close_ends_the_acks_that_wait_for_credit() {
         env.runtime.sleep(Duration::from_secs(1)).await;
         assert_eq!(env.wal.last_offset(), count - 1);
 
-        env.close(&ls).await;
+        ls.close().await;
         let acks = env.responses().await;
         assert!(!acks.is_empty());
         assert!(acks.len() < count as usize, "{}", acks.len());
@@ -110,7 +106,7 @@ fn test_log_synchronizer_reject_gap_on_empty_wal() {
             ),
             "{err}"
         );
-        env.close(&ls).await;
+        ls.close().await;
         assert_eq!(env.wal.last_offset(), INVALID_OFFSET);
         assert_eq!(env.last_appended_offset.get(), INVALID_OFFSET);
         assert!(env.responses().await.is_empty());
@@ -132,7 +128,7 @@ fn test_log_synchronizer_commit_offset_advertisement() {
         env.state_applier_cond.notified().await;
         assert_eq!(env.advertised_commit_offset.get(), 0);
         assert_eq!(env.last_appended_offset.get(), 0);
-        env.close(&ls).await;
+        ls.close().await;
         assert!(env.responses().await.is_empty());
     });
 }
@@ -163,7 +159,7 @@ fn test_log_synchronizer_keeps_the_wal_crc_of_the_entries() {
             let kept = kept.unwrap_or_else(|| panic!("take of offset {offset}"));
             assert_eq!(kept.entry_crc, record.payload_crc, "offset {offset}");
         }
-        env.close(&ls).await;
+        ls.close().await;
     });
 }
 
@@ -171,9 +167,9 @@ fn test_log_synchronizer_keeps_the_wal_crc_of_the_entries() {
 fn test_log_synchronizer_sync_ends_on_nil_request() {
     simulate(async |env| {
         let ls = env.log_synchronizer(INVALID_OFFSET);
-        env.caller.half_close();
+        env.caller.finish().await;
         ls.sync().await.unwrap();
-        env.close(&ls).await;
+        ls.close().await;
     });
 }
 
@@ -211,7 +207,7 @@ fn test_log_synchronizer_sync_fails_when_append_fails() {
         .await;
         let err = ls.sync().await.unwrap_err();
         assert!(matches!(err, FollowerError::Wal(WalError::Closed)), "{err}");
-        env.close(&ls).await;
+        ls.close().await;
         assert_eq!(env.wal.last_offset(), INVALID_OFFSET);
         assert!(env.responses().await.is_empty());
     });
@@ -241,7 +237,7 @@ fn test_log_synchronizer_logs_requests_at_debug_level() {
         while env.advertised_commit_offset.get() != 0 {
             env.runtime.sleep(Duration::from_millis(1)).await;
         }
-        env.close(&ls).await;
+        ls.close().await;
         let logs = logs.lines("log_synchronizer");
         for message in [
             "Add entry",
@@ -273,17 +269,19 @@ fn test_log_synchronizer_rejects_another_term_and_undecodable_messages() {
             ),
             "{err}"
         );
-        env.close(&ls).await;
+        ls.close().await;
     });
     simulate(async |env| {
         let ls = env.log_synchronizer(INVALID_OFFSET);
-        env.caller.credit().await;
-        env.caller.send(Bytes::from_static(&[0xff]));
+        env.caller.send(&[0xff][..]).await;
         let err = ls.sync().await.unwrap_err();
         assert!(matches!(err, FollowerError::InvalidMessage(_)), "{err}");
-        env.close(&ls).await;
+        ls.close().await;
     });
 }
+
+/// The messages that wait for either end of the call.
+const AHEAD: usize = 16;
 
 struct Env {
     runtime: Runtime,
@@ -291,15 +289,14 @@ struct Env {
     advertised_commit_offset: Rc<Cell<i64>>,
     last_appended_offset: Rc<Cell<i64>>,
     state_applier_cond: Rc<Notify>,
-    streams: Rc<Streams>,
-    caller: CallerEnd,
-    end: RefCell<Option<ShardEnd>>,
-    _inbox: Inbox<Letter>,
+    caller: LocalClient,
+    end: RefCell<Option<(Requests, Replies)>>,
 }
 
 impl Env {
     fn log_synchronizer(&self, last_appended_offset: i64) -> Rc<LogSynchronizer<SimFs>> {
         self.last_appended_offset.set(last_appended_offset);
+        let (requests, replies) = self.end.borrow_mut().take().unwrap();
         LogSynchronizer::new(LogSynchronizerParams {
             namespace: "test".into(),
             shard: 0,
@@ -309,7 +306,8 @@ impl Env {
             advertised_commit_offset: Rc::clone(&self.advertised_commit_offset),
             last_appended_offset: Rc::clone(&self.last_appended_offset),
             state_applier_cond: Rc::clone(&self.state_applier_cond),
-            stream: self.end.borrow_mut().take().unwrap(),
+            requests,
+            replies,
             on_append: Box::new(|| {}),
             write_latency: Rc::new(oxia_metrics::new_latency_histogram(
                 "oxia_test_log_synchronizer",
@@ -326,58 +324,25 @@ impl Env {
     }
 
     async fn add_request(&self, append: Append) {
-        self.caller.credit().await;
-        self.caller.send(Bytes::from(append.encode_to_vec()));
+        self.caller.send(append.encode_to_vec()).await;
     }
 
     async fn get_response(&self) -> i64 {
-        match self.caller.next().await {
-            ToCaller::Message(message) => {
-                self.caller.grant(credit_of(&message));
-                Ack::decode_from_slice(&message).unwrap().offset
-            }
-            other => panic!("no ack: {other:?}"),
-        }
+        let message = self.caller.next().await.expect("an ack");
+        Ack::decode_from_slice(&message).unwrap().offset
     }
 
     /// The acks that the stream sent, once it ended.
     async fn responses(&self) -> Vec<i64> {
         let mut acks = Vec::new();
-        loop {
-            match self.caller.next().await {
-                ToCaller::Message(message) => {
-                    acks.push(Ack::decode_from_slice(&message).unwrap().offset);
-                }
-                _ => return acks,
-            }
+        while let Some(message) = self.caller.next().await {
+            acks.push(Ack::decode_from_slice(&message).unwrap().offset);
         }
+        acks
     }
 
     fn drop_caller(&mut self) {
-        let (caller, end) = self.streams.open_here(head(), None);
-        drop(end);
-        drop(std::mem::replace(&mut self.caller, caller));
-    }
-
-    async fn close(&self, ls: &LogSynchronizer<SimFs>) {
-        ls.close().await;
-        let stream = ls
-            .stream
-            .borrow_mut()
-            .take()
-            .and_then(Rc::into_inner)
-            .unwrap();
-        stream.close(Status::new(Code::Ok, ""));
-    }
-}
-
-fn head() -> Open {
-    Open {
-        method: find(Port::Internal, "/replication.OxiaLogReplication/Replicate").unwrap(),
-        shard: 0,
-        term: Some(1),
-        metadata: HeaderMap::new(),
-        deadline: None,
+        self.caller = LocalClient::open(AHEAD).0;
     }
 }
 
@@ -418,9 +383,7 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
                     ..wal::FactoryOptions::default()
                 },
             );
-            let (sender, inbox) = inbox();
-            let streams = Streams::new(CoreId(0), vec![sender]);
-            let (caller, end) = streams.open_here(head(), None);
+            let (caller, requests, replies) = LocalClient::open(AHEAD);
             let wal = factory.new_wal("test", 0, NoProvider).await.unwrap();
             let env = Env {
                 runtime,
@@ -428,10 +391,8 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
                 advertised_commit_offset: Rc::new(Cell::new(INVALID_OFFSET)),
                 last_appended_offset: Rc::new(Cell::new(INVALID_OFFSET)),
                 state_applier_cond: Rc::new(Notify::new()),
-                streams,
                 caller,
-                end: RefCell::new(Some(end)),
-                _inbox: inbox,
+                end: RefCell::new(Some((requests, replies))),
             };
             test(env).await;
             let _ = wal.close().await;
