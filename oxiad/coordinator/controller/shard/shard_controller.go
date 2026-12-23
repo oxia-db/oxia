@@ -43,7 +43,8 @@ import (
 // When it starts, the controller deletes a shard marked Deleting, waits for
 // the split of a child shard to complete, elects a leader if the shard has no
 // healthy one, or verifies the ensemble of the current leader. It retries the
-// start until it is closed.
+// start until it is closed. It stops if the shard is gone: the abort of a split
+// deletes the child shards before their controllers are closed.
 //
 // The methods queue their work for the event loop, and don't wait for it. A
 // request that arrives while the controller is closing, or after the shard is
