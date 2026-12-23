@@ -403,5 +403,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../../test/controller/shards_director/shard_director.rs"]
+#[path = "../../test/controller/shards_director/shard_director/mod.rs"]
 pub mod tests;
