@@ -26,6 +26,7 @@ pub mod headers;
 pub mod instance_id;
 pub mod messages;
 pub mod method;
+pub mod server;
 pub mod sharding;
 pub mod stream;
 
