@@ -42,7 +42,7 @@ use crate::router::no_shard::{CoordinatorRequest, serve_coordinator};
 use crate::router::service::{CoreState, InternalRouter, PublicRouter, serve_inbox};
 use crate::router::shards::{Entry, Shard, Shards};
 use crate::router::stream::{Cancelled, CoreId, ShardEnd, Streams, ToShard};
-use crate::router::table::{ShardTable, ToControl};
+use crate::router::table::{RouteTable, ToControl};
 use oxia_dscp::assignment::ShardAssignmentsDispatcher;
 
 pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -248,7 +248,7 @@ pub(in crate::router) fn server_on(
 /// Serves the inbox of the control thread with the `questions` of the cores,
 /// whose inboxes have the `senders`.
 async fn control_task(senders: Vec<Sender<ToCore>>, questions: Inbox<ToControl>) {
-    let mut table = ShardTable::new(senders);
+    let mut table = RouteTable::new(senders);
     questions.run(|letter| table.take(letter)).await;
 }
 

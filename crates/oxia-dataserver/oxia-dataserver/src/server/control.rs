@@ -33,7 +33,7 @@ use crate::router::inbox::{Inbox, Sender, ToCore, inbox};
 use crate::router::no_shard::serve_coordinator;
 use crate::router::shards::Shard;
 use crate::router::stream::CoreId;
-use crate::router::table::{ShardTable, ToControl};
+use crate::router::table::{RouteTable, ToControl};
 use oxia_db::kvstore;
 
 use super::core_parts::{Factory, NewShards};
@@ -426,7 +426,7 @@ async fn providers(
 /// inboxes are `inboxes`, until no core can ask one. The table first places
 /// the `placed` shards from shard 0, those of a standalone server.
 async fn serve_table(inboxes: Vec<Sender<ToCore>>, questions: Inbox<ToControl>, placed: u32) {
-    let mut table = ShardTable::new(inboxes);
+    let mut table = RouteTable::new(inboxes);
     for shard in 0..i64::from(placed) {
         table.open(shard);
     }

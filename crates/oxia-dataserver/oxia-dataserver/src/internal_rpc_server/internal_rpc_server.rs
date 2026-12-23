@@ -17,7 +17,7 @@
 use oxia_dscp::coordination_rpc_server::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
-use oxia_dsdp::controller::shards_director::ShardDirector;
+use oxia_dsdp::controller::shard_director::ShardController;
 use oxia_dsdp::public_rpc_server::ok;
 use oxia_dsdp::replication_rpc_server::{replicate, send_snapshot, truncate};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
@@ -25,22 +25,22 @@ use oxia_error::{Code, Status};
 use oxia_stream::stream::ShardEnd;
 use roble::Fs;
 
-/// Serves `stream`, a call of the internal port to the shard of `director`.
+/// Serves `stream`, a call of the internal port to the shard of `controller`.
 pub(crate) async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: ShardEnd,
 ) {
     let status = match stream.head().method.name {
-        "Replicate" => return replicate(director, stream).await,
-        "SendSnapshot" => return send_snapshot(director, stream).await,
-        "NewTerm" => new_term(director, &stream).await,
-        "Truncate" => truncate(director, &stream).await,
-        "DeleteShard" => delete_shard(director, &stream).await,
-        "BecomeLeader" => become_leader(director, &stream).await,
-        "AddFollower" => add_follower(director, &stream).await,
-        "GetStatus" => get_status(director, &stream).await,
-        "RemoveObserver" => remove_observer(director, &stream).await,
-        "FreezeShard" => freeze_shard(director, &stream).await,
+        "Replicate" => return replicate(controller, stream).await,
+        "SendSnapshot" => return send_snapshot(controller, stream).await,
+        "NewTerm" => new_term(controller, &stream).await,
+        "Truncate" => truncate(controller, &stream).await,
+        "DeleteShard" => delete_shard(controller, &stream).await,
+        "BecomeLeader" => become_leader(controller, &stream).await,
+        "AddFollower" => add_follower(controller, &stream).await,
+        "GetStatus" => get_status(controller, &stream).await,
+        "RemoveObserver" => remove_observer(controller, &stream).await,
+        "FreezeShard" => freeze_shard(controller, &stream).await,
         name => Err(Status::new(
             Code::Unimplemented,
             format!("method {name} not implemented"),

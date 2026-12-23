@@ -23,8 +23,8 @@ use std::future::pending;
 
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
-use crate::controller::shards_director::ShardDirector;
-use crate::controller::shards_director::tests::{Leaders, NoTable};
+use crate::controller::shard_director::ShardController;
+use crate::controller::shard_director::tests::{Leaders, NoTable};
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
@@ -33,7 +33,7 @@ use oxia_wal as wal;
 const NAMESPACE: &str = "default";
 const INTERVAL: Duration = Duration::from_millis(20);
 
-type Director = ShardsDirector<SimFs, ReplicationRpcProvider>;
+type Director = ShardDirector<SimFs, ReplicationRpcProvider>;
 type Leader = LeaderController<SimFs, ReplicationRpcProvider>;
 
 /// Each tick proposes a record of the checksum to the leaders whose database
@@ -136,7 +136,7 @@ fn director(runtime: &Runtime) -> (Rc<Director>, Rc<Shards>) {
         },
     );
     let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-    let director = ShardsDirector::new(
+    let director = ShardDirector::new(
         runtime.clone(),
         Rc::new(kv),
         wal,
@@ -185,17 +185,17 @@ async fn close(shards: &Rc<Shards>, ids: &[i64]) {
 /// The shards of the core, by id.
 struct Shards {
     director: Rc<Director>,
-    running: RefCell<HashMap<i64, Rc<ShardDirector<SimFs, ReplicationRpcProvider>>>>,
+    running: RefCell<HashMap<i64, Rc<ShardController<SimFs, ReplicationRpcProvider>>>>,
 }
 
 impl Shards {
-    fn add(&self, shard: i64) -> Rc<ShardDirector<SimFs, ReplicationRpcProvider>> {
+    fn add(&self, shard: i64) -> Rc<ShardController<SimFs, ReplicationRpcProvider>> {
         let added = Rc::new(self.director.new_shard(shard, Box::new(NoTable)));
         self.running.borrow_mut().insert(shard, Rc::clone(&added));
         added
     }
 
-    fn running(&self, shard: i64) -> Option<Rc<ShardDirector<SimFs, ReplicationRpcProvider>>> {
+    fn running(&self, shard: i64) -> Option<Rc<ShardController<SimFs, ReplicationRpcProvider>>> {
         self.running.borrow().get(&shard).cloned()
     }
 }

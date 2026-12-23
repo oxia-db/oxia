@@ -31,7 +31,7 @@ use std::task::{Poll, Waker};
 
 use crate::sharding::generate_shards;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_dsdp::controller::shards_director::LeaderLookup;
+use oxia_dsdp::controller::shard_director::LeaderLookup;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};

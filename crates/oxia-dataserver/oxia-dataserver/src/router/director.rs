@@ -13,14 +13,14 @@
 // limitations under the License.
 
 //! The shard that the router passes the calls to: the slot of the data plane
-//! ([`ShardDirector`]), which serves the calls of the clients, while the
+//! ([`ShardController`]), which serves the calls of the clients, while the
 //! internal port's go to the control plane or to the data plane by their
 //! method ([`internal_rpc_server`](crate::internal_rpc_server)); and the entry that
 //! it leaves the table by.
 
 use std::rc::Rc;
 
-use oxia_dsdp::controller::shards_director::{ShardDirector, TableEntry};
+use oxia_dsdp::controller::shard_director::{ShardController, TableEntry};
 use oxia_dsdp::public_rpc_server;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_stream::stream::ShardEnd;
@@ -33,7 +33,7 @@ use crate::internal_rpc_server;
 #[path = "../test/router/director.rs"]
 mod tests;
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardDirector<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardController<F, R> {
     fn open(self: Rc<Self>, stream: ShardEnd) {
         let runtime = self.runtime().clone();
         runtime

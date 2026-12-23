@@ -17,7 +17,7 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_dsdp::controller::shards_director::tests::{NAMESPACE, simulate};
+use oxia_dsdp::controller::shard_director::tests::{NAMESPACE, simulate};
 use oxia_error::ProtocolError;
 use oxia_proto::replication::NewTermRequest;
 use oxia_stream::method::{Port, find};
@@ -27,7 +27,7 @@ use super::*;
 use crate::router::inbox::inbox;
 
 #[test]
-fn test_shard_director_open_routes_each_port_to_its_server() {
+fn test_shard_controller_open_routes_each_port_to_its_server() {
     simulate(async |env| {
         let sd = env.shard(1);
         let (sender, _inbox) = inbox::<Letter>();

@@ -25,7 +25,7 @@ use roble::Fs;
 use tokio::sync::Mutex;
 
 use super::director_error::DirectorError;
-use super::shards_director::ShardsDirector;
+use super::shard_director::ShardDirector;
 use super::{LeaderLookup, TableEntry};
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::LeaderController;
@@ -34,8 +34,8 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::Checkpoint;
 
 /// A shard of the server, and the controller that serves it.
-pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    pub(super) director: Rc<ShardsDirector<F, R>>,
+pub struct ShardController<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    pub(super) director: Rc<ShardDirector<F, R>>,
     pub(super) shard: i64,
     /// What the shard leaves the table by, once it is deleted.
     pub(super) entry: Cell<Option<Box<dyn TableEntry>>>,
@@ -46,9 +46,9 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
     pub(super) closed: Cell<bool>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardDirector<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardController<F, R> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("ShardDirector")
+        f.debug_struct("ShardController")
             .field("shard", &self.shard)
             .field("closed", &self.closed.get())
             .finish_non_exhaustive()
@@ -62,7 +62,7 @@ pub(super) enum Controller<F: Fs + 'static, R: ReplicationRpc + 'static> {
     Follower(Rc<FollowerController<F>>),
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
     /// The id of the shard.
     pub fn shard(&self) -> i64 {
         self.shard
@@ -383,5 +383,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../../test/controller/shards_director/shard_director.rs"]
+#[path = "../../test/controller/shard_director/shard_controller.rs"]
 pub mod tests;

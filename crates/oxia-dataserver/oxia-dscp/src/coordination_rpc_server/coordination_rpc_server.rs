@@ -16,7 +16,7 @@
 //! `internal_rpc_server.go`.
 
 use buffa::{Message, MessageView};
-use oxia_dsdp::controller::shards_director::{DirectorError, ShardDirector};
+use oxia_dsdp::controller::shard_director::{DirectorError, ShardController};
 use oxia_dsdp::public_rpc_server::{decode_error, request, respond};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_error::{ProtocolError, Status};
@@ -39,7 +39,7 @@ use super::messages::{
 ///
 /// The status that the call ends with.
 pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -49,8 +49,8 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard = request.shard, term = request.term, "Received NewTerm request");
     let config = request.options.as_option().map(term_config);
-    director.settle().await;
-    match director.follower() {
+    controller.settle().await;
+    match controller.follower() {
         Ok(follower) => {
             let head = follower
                 .new_term(request.term, config.as_ref())
@@ -63,7 +63,7 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Err(DirectorError::ShardNotMember { .. }) => {}
         Err(error) => return Err(error.into()),
     }
-    let leader = director
+    let leader = controller
         .get_or_create_leader(&namespace, config.as_ref().and_then(|c| c.key_sorting))
         .await?;
     let head = leader
@@ -82,7 +82,7 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -95,7 +95,7 @@ pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
         term = request.term,
         "Received BecomeLeader request"
     );
-    let leader = director.get_or_create_leader(&namespace, None).await?;
+    let leader = controller.get_or_create_leader(&namespace, None).await?;
     // Go's leader waits for its followers with the context of the call
     let cancel = async { while !matches!(stream.next().await, ToShard::Cancel) {} };
     leader
@@ -113,7 +113,7 @@ pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -121,7 +121,7 @@ pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let request = DeleteShardRequestView::decode_view(&message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
-    director.delete_shard(&namespace, request.term).await?;
+    controller.delete_shard(&namespace, request.term).await?;
     respond(stream, DeleteShardResponse::default().encode_to_vec()).await
 }
 
@@ -132,7 +132,7 @@ pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -141,7 +141,7 @@ pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = AddFollowerRequestView::decode_view(&message).map_err(decode_error)?;
     let follower = String::from_utf8_lossy(request.follower_name);
     tracing::info!(shard = request.shard, term = request.term, %follower, "Received AddFollower request");
-    let leader = director.leader().inspect_err(|error| {
+    let leader = controller.leader().inspect_err(|error| {
         tracing::warn!(shard = request.shard, %follower, %error, "AddFollower failed: could not get leader controller");
     })?;
     leader.add_follower(&new_follower(&request)).await.inspect_err(|error| {
@@ -157,7 +157,7 @@ pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -172,7 +172,7 @@ pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
         target_shard = request.target_shard,
         "Received RemoveObserver request"
     );
-    let leader = director.leader().inspect_err(|error| {
+    let leader = controller.leader().inspect_err(|error| {
         tracing::warn!(shard = request.shard, %follower, %error, "RemoveObserver failed: could not get leader controller");
     })?;
     leader
@@ -191,7 +191,7 @@ pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -204,7 +204,7 @@ pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
         frozen = request.frozen,
         "Received FreezeShard request"
     );
-    let leader = director.leader().inspect_err(|error| {
+    let leader = controller.leader().inspect_err(|error| {
         tracing::warn!(shard = request.shard, %error, "FreezeShard failed: could not get leader controller");
     })?;
     let head_offset = leader
@@ -227,15 +227,15 @@ pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ///
 /// The status that the call ends with.
 pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
         return Ok(());
     };
     GetStatusRequestView::decode_view(&message).map_err(decode_error)?;
-    director.settle().await;
-    match director.follower() {
+    controller.settle().await;
+    match controller.follower() {
         Ok(follower) => {
             let status = get_status_response(follower.get_status()?);
             return respond(stream, status.encode_to_vec()).await;
@@ -243,7 +243,7 @@ pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Err(DirectorError::ShardNotMember { .. }) => {}
         Err(error) => return Err(error.into()),
     }
-    let leader = director
+    let leader = controller
         .leader()
         .map_err(|_| ProtocolError::NodeIsNotMember)?;
     let status = get_status_response(leader.get_status().await);

@@ -104,7 +104,7 @@ pub enum Update {
 /// The table of the shards. The control thread owns it, and the cores reach
 /// it only through the letters that its inbox hands to [`take`](Self::take).
 #[derive(Debug)]
-pub struct ShardTable {
+pub struct RouteTable {
     /// The core of each shard that runs.
     cores: HashMap<i64, CoreId>,
     /// How many shards each core runs.
@@ -114,12 +114,12 @@ pub struct ShardTable {
     closed: bool,
 }
 
-impl ShardTable {
+impl RouteTable {
     /// A table with no shards, with the senders to the `inboxes` of all the
     /// cores, in order.
     #[must_use]
     pub fn new(inboxes: Vec<Sender<ToCore>>) -> Self {
-        ShardTable {
+        RouteTable {
             cores: HashMap::new(),
             loads: vec![0; inboxes.len()],
             inboxes,

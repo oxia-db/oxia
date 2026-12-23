@@ -33,7 +33,7 @@ use oxia_proto::replication::{Feature, KeySortingType};
 
 use crate::option::Options;
 use crate::server::{Server, StandaloneShard, StandaloneShards, StartError, ThreadError};
-use oxia_dsdp::controller::shards_director::DirectorError;
+use oxia_dsdp::controller::shard_director::DirectorError;
 
 #[cfg(test)]
 #[path = "test/standalone.rs"]

@@ -34,7 +34,7 @@ use std::collections::HashMap;
 use std::future::pending;
 
 use super::*;
-use crate::controller::shards_director::{director_error::*, shards_director::*};
+use crate::controller::shard_director::{director_error::*, shard_director::*};
 use crate::controller::statemachine::tests::write_entry;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
@@ -488,7 +488,7 @@ fn test_shards_director_debug() {
         assert_eq!(sd.shard(), 1);
         assert_eq!(
             format!("{sd:?}"),
-            "ShardDirector { shard: 1, closed: false, .. }"
+            "ShardController { shard: 1, closed: false, .. }"
         );
         sd.close_controller().await;
     });
@@ -596,11 +596,11 @@ async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<Encoder>) ->
     sd
 }
 
-pub type Sd = ShardDirector<SimFs, ReplicationRpcProvider>;
+pub type Sd = ShardController<SimFs, ReplicationRpcProvider>;
 
 pub struct Env {
     pub fs: SimFs,
-    pub director: Rc<ShardsDirector<SimFs, ReplicationRpcProvider>>,
+    pub director: Rc<ShardDirector<SimFs, ReplicationRpcProvider>>,
     pub assignments: Rc<Leaders>,
 }
 
@@ -650,7 +650,7 @@ impl Env {
         );
         let assignments = Rc::new(Leaders::default());
         let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
-        let director = ShardsDirector::new(runtime, kv, wal, rpc, assignments.clone());
+        let director = ShardDirector::new(runtime, kv, wal, rpc, assignments.clone());
         Env {
             fs,
             director,

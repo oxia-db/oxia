@@ -28,19 +28,20 @@ use super::reads::{list, range_scan, read};
 use super::sessions::{close_session, create_session, keep_alive};
 use super::writes::{write, write_stream};
 use crate::controller::lead::leader_controller::LeaderError;
-use crate::controller::shards_director::{LeaderLookup, ShardDirector};
+use crate::controller::shard_director::{LeaderLookup, ShardController};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_stream::stream::{ShardEnd, ToShard};
 
-/// Serves `stream`, a call of the public port to the shard of `director`.
+/// Serves `stream`, a call of the public port to the shard of `controller`.
 pub async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: ShardEnd,
 ) {
-    let status = match director.leader() {
-        Err(ProtocolError::NodeIsNotLeader) => {
-            Err(not_leader(director.shard(), Some(director.assignments())))
-        }
+    let status = match controller.leader() {
+        Err(ProtocolError::NodeIsNotLeader) => Err(not_leader(
+            controller.shard(),
+            Some(controller.assignments()),
+        )),
         Err(error) => Err(Status::from(error)),
         Ok(leader) => match stream.head().method.name {
             "Write" => write(&leader, &stream).await,

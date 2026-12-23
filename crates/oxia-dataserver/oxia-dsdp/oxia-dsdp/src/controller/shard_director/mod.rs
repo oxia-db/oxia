@@ -22,12 +22,12 @@
 //! `GetOrCreateFollower` do, one at a time, as Go's director's lock has them.
 
 mod director_error;
+mod shard_controller;
 mod shard_director;
-mod shards_director;
 
 pub use self::director_error::DirectorError;
+pub use self::shard_controller::ShardController;
 pub use self::shard_director::ShardDirector;
-pub use self::shards_director::ShardsDirector;
 
 /// The entry of a shard in the table of the shards, which the data server keeps,
 /// and gives the shard when it places it on a core.
@@ -44,6 +44,6 @@ pub trait LeaderLookup: std::fmt::Debug {
     fn leader(&self, shard: i64) -> Option<Vec<u8>>;
 }
 
-// The tests of `shard_director`, whose helpers the tests of other modules use
+// The tests of `shard_controller`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
-pub use self::shard_director::tests;
+pub use self::shard_controller::tests;

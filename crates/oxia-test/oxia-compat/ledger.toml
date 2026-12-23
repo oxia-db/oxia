@@ -682,20 +682,20 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dataserver::router::shards::tests::test_shards_take_close_refuses_every_call" }
-TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_after_close" }
-TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_commit_offset_fails_when_closed" }
-TestShardsDirector_DeleteShardLeader = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_leader" }
-TestShardsDirector_GetOrCreateFollower = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower" }
-TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_invalid_namespace" }
-TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_leader_error" }
-TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_follower_error" }
-TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_not_hosted" }
-TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
-TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_checkpoint_fails_when_closed" }
-TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_with_database_fails_when_closed" }
-TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller" }
-TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_leader_follower_close_error" }
-TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { ported = "oxia_dsdp::controller::shards_director::shard_director::tests::test_shards_director_get_or_create_follower_leader_close_error" }
+TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_get_or_create_follower_after_close" }
+TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_commit_offset_fails_when_closed" }
+TestShardsDirector_DeleteShardLeader = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_delete_shard_leader" }
+TestShardsDirector_GetOrCreateFollower = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_get_or_create_follower" }
+TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_get_or_create_follower_invalid_namespace" }
+TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_delete_shard_leader_error" }
+TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_delete_shard_follower_error" }
+TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_delete_shard_not_hosted" }
+TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
+TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_checkpoint_fails_when_closed" }
+TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_with_database_fails_when_closed" }
+TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller" }
+TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_get_or_create_leader_follower_close_error" }
+TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { ported = "oxia_dsdp::controller::shard_director::shard_controller::tests::test_shards_director_get_or_create_follower_leader_close_error" }
 
 ["oxiad/dataserver/controller/follow"]
 TestAppendedEntries_Take = { ported = "oxia_dsdp::controller::follow::appended_entries::tests::test_appended_entries_take" }

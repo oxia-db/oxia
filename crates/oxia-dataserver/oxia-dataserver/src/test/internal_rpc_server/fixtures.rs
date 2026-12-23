@@ -38,7 +38,7 @@ use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dscp::assignment::ShardAssignmentsDispatcher;
-use oxia_dsdp::controller::shards_director::{ShardDirector, ShardsDirector};
+use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
 use oxia_dsdp::controller::term::Leadership;
 use oxia_wal as wal;
 use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
@@ -101,7 +101,7 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
 
 pub(super) type Headers = &'static [(&'static str, &'static str)];
 
-pub(super) type Sd<R = ReplicationRpcProvider> = ShardDirector<SimFs, R>;
+pub(super) type Sd<R = ReplicationRpcProvider> = ShardController<SimFs, R>;
 
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
@@ -304,7 +304,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             },
         );
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-        let director = ShardsDirector::new(runtime.clone(), kv, wal, rpc, assignments);
+        let director = ShardDirector::new(runtime.clone(), kv, wal, rpc, assignments);
         let (control, _control_inbox) = inbox();
         let shards = Shards::new(CoreId(0), control, move |shard, entry| {
             director.new_shard(shard, Box::new(entry))

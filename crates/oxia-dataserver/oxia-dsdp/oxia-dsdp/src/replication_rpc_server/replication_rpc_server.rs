@@ -24,7 +24,7 @@ use oxia_stream::stream::ShardEnd;
 use roble::Fs;
 
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
-use crate::controller::shards_director::ShardDirector;
+use crate::controller::shard_director::ShardController;
 use crate::public_rpc_server::{decode_error, request, respond};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
@@ -35,7 +35,7 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 ///
 /// The status that the call ends with.
 pub async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -44,7 +44,7 @@ pub async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = TruncateRequestView::decode_view(&message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard = request.shard, term = request.term, "Received Truncate request");
-    let follower = director
+    let follower = controller
         .get_or_create_follower(&namespace, request.term, None)
         .await
         .inspect_err(|error| {
@@ -59,17 +59,17 @@ pub async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// Serves `Replicate`: the follower answers the stream and closes it. The
 /// split headers of an observer make the follower a member of a split child.
 pub async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: ShardEnd,
 ) {
-    let shard = director.shard();
+    let shard = controller.shard();
     let term = stream.head().term.unwrap_or(-1);
     let namespace = match header(&stream, METADATA_NAMESPACE) {
         Ok(namespace) => namespace,
         Err(status) => return stream.close(status),
     };
     tracing::info!(%namespace, shard, "Received Replicate request");
-    let follower = match director
+    let follower = match controller
         .get_or_create_follower(&namespace, term, None)
         .await
     {
@@ -91,17 +91,17 @@ pub async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Serves `SendSnapshot`: the follower answers the stream and closes it.
 pub async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    controller: &ShardController<F, R>,
     stream: ShardEnd,
 ) {
-    let shard = director.shard();
+    let shard = controller.shard();
     let term = stream.head().term.unwrap_or(-1);
     let namespace = match header(&stream, METADATA_NAMESPACE) {
         Ok(namespace) => namespace,
         Err(status) => return stream.close(status),
     };
     tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
-    let follower = match director
+    let follower = match controller
         .get_or_create_follower(&namespace, term, None)
         .await
     {

@@ -25,7 +25,7 @@ use crate::router::inbox::{Inbox, inbox};
 /// A new shard goes to the core with the fewest shards, the first of them,
 /// and one that leaves makes room on its core.
 #[test]
-fn test_shard_table_open_picks_the_core_with_the_fewest_shards() {
+fn test_route_table_open_picks_the_core_with_the_fewest_shards() {
     let mut server = Server::new(3);
     let placed: Vec<_> = (1..=5).map(|shard| server.open(shard)).collect();
     assert_eq!(placed, [0, 1, 2, 0, 1]);
@@ -38,7 +38,7 @@ fn test_shard_table_open_picks_the_core_with_the_fewest_shards() {
 /// Two calls that race for a new shard get the same core: every core learns
 /// of it once, and each call has its answer after its core has.
 #[test]
-fn test_shard_table_find_opens_a_shard_once() {
+fn test_route_table_find_opens_a_shard_once() {
     let mut server = Server::new(2);
     server.find(0, 5, true);
     server.find(1, 5, true);
@@ -51,7 +51,7 @@ fn test_shard_table_find_opens_a_shard_once() {
 /// A call that doesn't open its shard changes nothing, and only its core gets
 /// an answer.
 #[test]
-fn test_shard_table_find_opens_nothing_unless_asked() {
+fn test_route_table_find_opens_nothing_unless_asked() {
     let mut server = Server::new(2);
     server.find(1, 5, false);
     assert_eq!(server.letters(), [vec![], vec!["answer"]]);
@@ -63,7 +63,7 @@ fn test_shard_table_find_opens_nothing_unless_asked() {
 
 /// The answer goes back to its core as it came, for the call that waits.
 #[test]
-fn test_shard_table_find_sends_the_answer_back() {
+fn test_route_table_find_sends_the_answer_back() {
     let mut server = Server::new(2);
     let (answer, mut answered) = oneshot::channel();
     server.table.take(ToControl::Find {
@@ -86,7 +86,7 @@ fn test_shard_table_find_sends_the_answer_back() {
 /// The core of a new shard hears of it before the others do, which may send
 /// it a call at once.
 #[test]
-fn test_shard_table_open_tells_the_core_of_the_shard_first() {
+fn test_route_table_open_tells_the_core_of_the_shard_first() {
     let mut server = Server::new(3);
     server.open(1);
     server.open(2);
@@ -100,7 +100,7 @@ fn test_shard_table_open_tells_the_core_of_the_shard_first() {
 
 /// The other cores learn that a shard has left its core, which knows.
 #[test]
-fn test_shard_table_remove_tells_the_other_cores() {
+fn test_route_table_remove_tells_the_other_cores() {
     let mut server = Server::new(3);
     server.open(1);
     server.open(2);
@@ -116,7 +116,7 @@ fn test_shard_table_remove_tells_the_other_cores() {
 /// The close of the server closes the copy of each core, which answers with
 /// its own sender.
 #[test]
-fn test_shard_table_close_closes_the_copy_of_each_core() {
+fn test_route_table_close_closes_the_copy_of_each_core() {
     let mut server = Server::new(2);
     server.open(1);
     server.letters();
@@ -135,7 +135,7 @@ fn test_shard_table_close_closes_the_copy_of_each_core() {
 /// Once closed, the table places no more shards. A call gets its answer after
 /// the close of its core's copy, which refuses it.
 #[test]
-fn test_shard_table_find_opens_nothing_once_closed() {
+fn test_route_table_find_opens_nothing_once_closed() {
     let mut server = Server::new(2);
     server.open(1);
     let closed = iter::repeat_with(|| oneshot::channel().0).take(2);
@@ -153,7 +153,7 @@ fn test_shard_table_find_opens_nothing_once_closed() {
 
 /// A table, and the inboxes of its cores.
 struct Server {
-    table: ShardTable,
+    table: RouteTable,
     cores: Vec<Letters>,
 }
 
@@ -161,7 +161,7 @@ impl Server {
     fn new(cores: usize) -> Self {
         let (senders, inboxes): (Vec<_>, Vec<_>) = iter::repeat_with(inbox).take(cores).unzip();
         Server {
-            table: ShardTable::new(senders),
+            table: RouteTable::new(senders),
             cores: inboxes.into_iter().map(Letters::new).collect(),
         }
     }
