@@ -177,7 +177,8 @@ jobs:
   coverage:
     name: Go Coverage
     needs: build
-    runs-on: cncf-ubuntu-4-16-x86
+    # As Changes: it reads one file, and pull requests wait on it
+    runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:

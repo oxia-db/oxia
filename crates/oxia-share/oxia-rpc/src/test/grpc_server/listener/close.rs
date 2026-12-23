@@ -45,9 +45,11 @@ fn test_grpc_server_close_before_serve_starts() {
 /// As Go's `TestGrpcServerCloseReleasesPort`: the port is free once a server
 /// is closed, whether the server closes before its task runs, or while an
 /// accept waits. The test holds the port, so that no other socket takes it
-/// once it is freed.
+/// once it is freed, and [`ports`], so that no child process of another test
+/// keeps it.
 #[test]
 fn test_grpc_server_close_releases_port() {
+    let _ports = ports();
     simulate(|runtime| async move {
         for accepting in [false, true] {
             for _ in 0..100 {

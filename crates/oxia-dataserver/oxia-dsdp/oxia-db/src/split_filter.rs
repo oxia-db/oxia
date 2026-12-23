@@ -19,13 +19,13 @@
 use buffa::{Message, MessageView};
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::hash::xxh332;
-use oxia_proto::io::oxia::proto::v1::{HashRange, NotificationBatch, WriteRequestView};
+use oxia_proto::io::oxia::proto::v1::{HashRange, WriteRequestView};
 use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 use serde::{Deserialize, Serialize};
 
 use super::kvstore::{IteratorOpts, Kv, WriteBatch};
-use super::notifications::NOTIFICATIONS_PREFIX;
+use super::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};
 use super::term::{TERM_KEY, TERM_OPTIONS_KEY};
 use super::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY};
 use crate::index_keys::delete_entries;
@@ -235,11 +235,10 @@ fn filter_notification_key<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     hash_range: &HashRange,
 ) -> Result<SplitAction, DbError> {
-    let mut nb =
-        NotificationBatch::decode_from_slice(value).map_err(|source| DbError::CorruptedRecord {
-            key: key.to_vec(),
-            source,
-        })?;
+    let mut nb = decode_notification_batch(value).map_err(|source| DbError::CorruptedRecord {
+        key: key.to_vec(),
+        source,
+    })?;
     let original = nb.notifications.len();
     nb.notifications.retain(|entry| {
         is_hash_in_range(xxh332(entry.key.as_deref().unwrap_or_default()), hash_range)

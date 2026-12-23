@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::rc::Rc;
+use std::task::{Context, Waker};
 
 use ring::signature::RSA_PKCS1_SHA256;
 use serde_json::{Value, json};
@@ -103,6 +104,31 @@ fn test_remote_key_set_verify_limits_the_fetches() {
         assert!(failed.to_string().starts_with(&expected), "{failed}");
         assert_eq!(limited.to_string(), "oidc: no key able to verify the token");
         assert!(matches!(malformed, AuthError::Verify(_)), "{malformed}");
+        assert_eq!(server.hits("/keys"), 1);
+    });
+}
+
+/// A fetch of the keys goes on when the call that started it goes away, as a
+/// call whose client resets it does: the calls after it verify with the keys
+/// that it fetched, as go-oidc's fetch runs apart from its callers. Not in the
+/// Go tests.
+#[test]
+fn test_remote_key_set_fetch_outlives_its_call() {
+    run(|runtime| async move {
+        let key = SigningKey::new(RSA_1);
+        let server = HttpServer::start(&runtime, None).await;
+        server.issue(&[key.jwk("key")]);
+        let key_set = key_set(&runtime, &server).await;
+        let token = sign(&key, &server.url, Some("key"));
+
+        // The call starts the fetch, and goes away before its answer
+        let mut gone = Box::pin(key_set.verify(&runtime, &token));
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(gone.as_mut().poll(&mut cx).is_pending());
+        drop(gone);
+
+        let token = key_set.verify(&runtime, &token).await.unwrap();
+        assert_eq!(token.claims["sub"], "user");
         assert_eq!(server.hits("/keys"), 1);
     });
 }

@@ -16,6 +16,7 @@ use std::cell::{Cell, RefCell};
 use std::future::{Future, pending};
 use std::io;
 use std::rc::Rc;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use buffa::Message;
@@ -223,6 +224,14 @@ pub(crate) fn logging<T>(run: impl FnOnce() -> T) -> T {
         .with_writer(io::sink)
         .finish();
     tracing::subscriber::with_default(subscriber, run)
+}
+
+/// Held by the tests that need a port that they free to stay free, and by those
+/// that spawn a process: until the child runs its program, it has copies of this
+/// process's sockets, so that a port that is freed meanwhile stays bound.
+pub(crate) fn ports() -> MutexGuard<'static, ()> {
+    static PORTS: Mutex<()> = Mutex::new(());
+    PORTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Starts a server of `fake` on a port of 127.0.0.1.

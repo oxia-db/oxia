@@ -19,10 +19,10 @@
 use std::error::Error as _;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener as StdListener};
-use std::sync::PoisonError;
 use std::time::Duration;
 
 use compio::net::TcpStream;
+use http::HeaderMap;
 use oxia_rt::Runtime;
 use socket2::{Domain, Socket, Type};
 
@@ -48,10 +48,23 @@ fn test_grpc_server_start_binds_as_go() {
             ("localhost:0", loopback),
             ("[::ffff:127.0.0.1]:0", loopback),
         ] {
-            let server = start(&runtime, bind_address).await;
-            assert_eq!(server.address.ip(), ip, "{bind_address}");
-            let answered = unary(&client(server.port()), b"hi").await;
-            assert!(answered.is_ok(), "{bind_address}");
+            let server = loop {
+                let server = start(&runtime, bind_address).await;
+                assert_eq!(server.address.ip(), ip, "{bind_address}");
+                let address = SocketAddr::from((Ipv4Addr::LOCALHOST, server.port()));
+                let channel = client(address.port());
+                let timeout = Some(Duration::from_secs(10));
+                let answered = call(&channel, UNARY, HeaderMap::new(), timeout, b"hi").await;
+                if answered.is_ok() {
+                    break server;
+                }
+                // The port that macOS picks for IPv6's wildcard can be one that a
+                // socket of IPv4 listens on, such as another program's, which
+                // then takes IPv4's clients: the test tries another port
+                server.close().await;
+                let taken = TcpStream::connect(address).await.is_ok();
+                assert!(taken, "{bind_address}: {answered:?}");
+            };
             let other = Socket::new(Domain::for_address(server.address), Type::STREAM, None);
             let other = other.unwrap();
             other.set_reuse_port(true).unwrap();
@@ -129,7 +142,7 @@ fn test_grpc_server_serve_retries_temporary_errors() {
     }
     let (_, module) = module_path!().split_once("::").unwrap();
     let name = format!("{module}::test_grpc_server_serve_retries_temporary_errors");
-    let _ports = PORTS.lock().unwrap_or_else(PoisonError::into_inner);
+    let _ports = ports();
     let output = std::process::Command::new(std::env::current_exe().unwrap())
         .args([name.as_str(), "--exact"])
         .env(CHILD, "1")
