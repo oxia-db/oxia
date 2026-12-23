@@ -33,3 +33,4 @@ mod generated {
 pub use generated::*;
 
 mod metadata_ext;
+pub mod services;
