@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-dsapi"
-description = "What the planes of an Oxia data server and their assembly share: the assignments of the shards, the headers of a call, where it says which shard it is for, its checks, how its handler runs, and the messages of the slots"
+description = "What the planes of an Oxia data server and their assembly share: the assignments of the shards, the headers of a call, where it says which shard it is for, its checks, how its handler runs, the messages of the slots, and the settings of the gRPC servers"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

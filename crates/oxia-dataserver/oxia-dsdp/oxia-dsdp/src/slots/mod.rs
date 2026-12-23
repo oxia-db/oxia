@@ -17,7 +17,7 @@
 //! ([`DataSlot`]), and what it and the ctl slot tell each other
 //! ([`ToCtl`](oxia_dsapi::messages::ToCtl),
 //! [`ToData`](oxia_dsapi::messages::ToData)), over a bridge of
-//! grpc-compio. Slots share nothing. The data server doesn't run on them yet.
+//! grpc-compio. Slots share nothing.
 
 mod data;
 mod standalone;

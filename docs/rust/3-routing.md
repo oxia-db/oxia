@@ -8,13 +8,15 @@ back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44 and D4
 What a hop costs was measured on two cores of a virtual machine, by a spike of phase 0
 (§13).
 
-The crates ([implementation plan](implementation-plan.md) §2): the router (§2, §3, §7), the
-table of shards (§6) and the control thread are in `oxia-dataserver`. What a call is as it
-crosses cores, its method (§3), its stream (§4, §8) and the queues (§5), is in
-`oxia-stream`, and its headers are in `oxia-dsapi`; every side uses both. A shard reads its calls through its end of the
-stream: those of the clients and of the leaders in `oxia-dsdp`, the data plane, and those
-of the coordinator in `oxia-dscp`, the control plane, which also serves the requests with
-no shard (§9).
+The crates ([implementation plan](implementation-plan.md) §2): the services of the two
+ports, with the routing of their calls (§2, §3, §7), and the start of the slots are in
+`oxia-dataserver`, the state of a data slot in `oxia-dsdp`, and the ctl slot, with the
+table of shards (§6), in `oxia-dscp`. What they share is in `oxia-dsapi`: the methods (§3)
+and the headers of the calls, the messages between the slots (§5), how a handler runs
+(§8), the assignments, the checks of a call, and grpc-compio's servers with Oxia's
+settings. The handlers of the calls of the clients and of the leaders are in `oxia-dsdp`,
+the data plane, and those of the coordinator in `oxia-dscp`, the control plane, which also
+serves the requests with no shard (§9).
 
 ## 1. The problem
 
@@ -43,27 +45,28 @@ shard's core is an optimization on top (§12).
 │ transport                         │         │ shard                         │
 │  TLS, HTTP/2, gRPC framing        │ frames  │  protobuf decode              │
 │  authentication, authority check  │ ──────▶ │  leader or follower logic     │
-│ router                            │ ◀────── │  log, database, sessions      │
+│ routing                           │ ◀────── │  log, database, sessions      │
 │  find the shard, find its core    │ frames  │  protobuf encode              │
 └───────────────────────────────────┘         └───────────────────────────────┘
 ```
 
-- **Transport**, on the core that accepted the connection: TLS, HTTP/2 with `h2` used
-  directly (D44), gRPC's message framing, authentication, and the authority check that
-  `validateAuthority` does today. It never decodes a request beyond finding its shard.
+- **Transport**, on the core that accepted the connection: grpc-compio, which has TLS,
+  HTTP/2, gRPC's message framing and the authentication.
   It sets `TCP_NODELAY` and TCP keep-alive on every connection, as Go's sockets have by
   default: without `TCP_NODELAY`, a small answer waits for the client's delayed
   acknowledgement, about 40 ms on Linux.
-- **Router**, on the same core: finds the shard of a stream when it opens (§3), finds
-  the core that owns it (§6), and passes the stream's frames (§4).
-- **Shard**, on its own core: decodes the request, executes it, encodes the response.
-  Its entry takes frames, and knows nothing of HTTP/2 or gRPC, which is what lets a
-  caller in the same process use it directly (§11).
+- **Routing**, on the same core: finds the shard of a call when it opens (§3) and the
+  core that runs it (§6). grpc-compio then hands the call over to that core (§4).
+- **Shard**, on its own core: a service that grpc-compio's generator makes from the
+  protobuf definitions gets the call, checks its authority or its instance (§3), and
+  passes its message to a handler, a function that decodes the request, executes it and
+  encodes the response. It knows nothing of HTTP/2, which is what lets a caller in the
+  same process use it directly (§11).
 
-Every core does both jobs: it accepts connections, with `SO_REUSEPORT`, and it runs
-shards. When a stream's shard is on the core that accepted its connection, which
-happens one time in as many as there are cores, the frames are pushed to a local queue
-by the same code, and nothing crosses threads.
+In the code, a core is a *data slot* of grpc-compio's `Slots`: a thread with a compio
+runtime of its own, which accepts connections, with `SO_REUSEPORT`, and runs shards. One
+more slot, the *ctl slot*, places the shards (§6) and makes the changes of the whole
+server (§9). It listens on no port. Slots share nothing: they only send messages.
 
 ## 3. Finding the shard
 
@@ -85,184 +88,108 @@ The shard is found without decoding the request. Where it is, in `main` today:
 | `OxiaLogReplication` | `Truncate` | unary | field 2 | yes |
 | | `Replicate`, `SendSnapshot` | streams | the `shard-id` header | yes |
 
-- **From a header**, the router has the shard as soon as the stream opens.
+- **From a header**, the routing has the shard as soon as the stream opens.
 - **From a field**, it has to wait for the request message, which for these RPCs is the
   only one. It scans the top-level tags of the message for the field, skipping the
   others by their length, and decodes nothing else. A missing optional field is
   answered as Go answers it (§7).
-- **The shard's core checks again.** After decoding the request, it compares the shard
-  in it with its own. Protobuf doesn't promise that a writer emits fields in order, and
-  a scan that stopped at the first match must not be what routes a write.
+- **The handler reads the shard again**, from the request that it decodes, and finds that
+  shard on its slot, or refuses the call. Protobuf doesn't promise that a writer emits
+  fields in order, and a scan that stopped at the first match must not be what a write
+  goes by.
 
 The public port serves `OxiaClient` under two names, `io.oxia.proto.v1.OxiaClient` and
-the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers: the table of
-methods has both. An unknown method, or a request message larger than the limit
-(256 MiB, `MaxGrpcFrameSize`), is answered on the accepting core, as gRPC-go would.
-gRPC-go decodes the request message before the handler: the router decodes the message
-of a call that it refuses, and answers one that doesn't decode with `Internal` instead.
+the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers. An unknown
+method, or a request message larger than the limit (256 MiB, `MaxGrpcFrameSize`), is
+answered by grpc-compio, on the accepting core.
 
 On the internal port, every call except `Handshake`, and `Check` and `Watch` of the health
 service, carries the `instance-id` header, which is checked against the server's
-`MANIFEST` before anything else but the request message. That check is the transport's
-too, on the accepting core.
+`MANIFEST` first, on the core that serves the call. gRPC-go decodes the request message
+before that check, and so answers a call that fails both with `Internal`, where this
+server refuses its instance. The check of the authority on the public port is the same.
 
 ## 4. What crosses cores
 
-Frames of a stream, in both directions:
+**A call**, once: grpc-compio hands its head and its stream to the slot of its shard. The
+connection stays on the slot that accepted it, which passes the bytes of the call on in
+both directions. The call then runs on the shard's slot as one that arrived there: its
+service, its deadline, its metrics and its flow control.
 
-| To the shard's core | |
+**Requests are decoded on the shard's core**, and responses are encoded there: a value
+goes from the buffer the network filled into the log entry and the database batch without
+a copy, and the accepting core's time goes to connections only.
+
+**The messages of the control path** (§5).
+
+## 5. The control path
+
+Each slot has a mailbox, and a `SlotBridge` joins that of the ctl slot to those of
+the data slots. A mailbox takes its messages in the order they went in, whoever sent them.
+
+| To the ctl slot | |
 |---|---|
-| `Open` | The method, the request's metadata (term, namespace, the split headers), the deadline, and the caller's identity from authentication. |
-| `Message` | One gRPC message, as the bytes that arrived. |
-| `HalfClose` | The client finished sending. |
-| `Cancel` | The client reset the stream, disconnected, or its deadline passed. |
-| `Credit` | Room for more responses (§8). |
+| `Find` | Where is this shard? With whether the call may open it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
+| `Left` | The shard was deleted on its slot. |
+| `Assign` | From `PushShardAssignments`: a new version of the assignments, for every data slot. |
+| `Bind` | From `Handshake`: bind the server to an instance. |
 
-| To the accepting core | |
+| To a data slot | |
 |---|---|
-| `Message` | One response, already encoded. |
-| `Close` | The status, its details and trailers. |
-| `NotHere` | The core doesn't run the shard: the call comes back whole, its `Open` and its request (§6). |
-| `Credit` | Room for more requests (§8). |
+| `Assignments` | A new version of the assignments, whole: a copy for each slot. |
+| `Left` | A shard was deleted: forget its slot. |
+| `Lead` | Lead these shards. Only in a standalone server, until it embeds a coordinator. |
 
-**Requests are decoded on the shard's core.** A message crosses as one reference-counted
-buffer. The shard's core decodes it in place, so a value goes from the buffer the
-network filled into the log entry and the database batch without a copy, on the core
-that uses it, and the accepting core's time goes to connections only. Responses are
-encoded on the shard's core for the same reason.
-
-A stream's frames stay in order: in each direction they have one sender and go to one
-core's inbox, which keeps each sender's order (§5).
-
-The accepting core names the stream, with an id that it never uses again for that core.
-Either side can end a stream while frames of the other are on their way: they find no
-stream of that id, and are dropped.
-
-## 5. The queues between cores
-
-Each core has one inbox, a queue with many senders and one receiver. Every other core
-and the control thread send to it, and one task on the core drains it and hands each
-frame to the stream it belongs to, which is local state of that core. Only the answers
-to the coordinator's calls don't come through it (§9). The spike of phase 0 measured it,
-with two cores and with up to five senders
-([implementation plan](implementation-plan.md) §5).
-
-- **One wake for a burst.** A sender wakes the receiving core only when its drain task
-  is parked. Under load the task rarely parks, so a batch of frames costs one wake or
-  none. compio has no `MSG_RING`: one runtime wakes another through its eventfd. In the
-  spike, a hop between idle cores cost a park and a wake on each side, 22–24 µs more
-  CPU than a request served on its own core, where with 64 requests in flight it cost
-  0.5–0.6 µs more, and a core parked once in a hundred requests.
-- **No spin before parking.** A core that spins a while before it parks is quicker
-  only for a frame that arrives during the spin. In the spike, a spin of 10 or 50 µs
-  shortened a hop between requests 100 µs or 1 ms apart by 11% at most, and the longer
-  one took about four times the CPU.
-- **Not one queue per stream.** With one waker per stream, every response to a
-  different stream could be a wake of its own.
-- **Not one queue per pair of cores.** A queue for each ordered pair has one sender, so
-  two senders never touch the same memory, which is how Seastar does it. An inbox has
-  its senders meet at the queue's tail: a few atomic operations per frame, on cache lines
-  that the sending cores pass around. With the two cores of the benchmark's data
-  servers ([goals](1-goals.md) §2), the two designs are the same queue. With five cores
-  sending to one, in the spike, the receiver's CPU per request rose about as much with a
-  queue per sender as with the inbox. And the inbox is simpler: one queue and one waker
-  per core, where the pairs grow with the square of the cores, and nothing to keep fair
-  between senders. It also gives one order to what different threads send: a frame comes
-  behind every one that led to it, whichever thread sent that. The table of shards
-  counts on it (§6).
-- **Not the HTTP/2 library's own handles.** A shard's core could be handed a stream's
-  body and read it directly, if the library's handles can cross threads. But `h2` keeps
-  the state of all the streams of a connection behind one mutex (`Arc<Mutex<Inner>>` in
-  its `Streams`), which every shard core would take on every message, against the core
-  that reads the socket. That is a contended lock on the data path, which this design
-  exists to remove.
-- **Bounded by credit, not by the queue.** A queue never refuses a frame. What bounds
-  the frames in flight is each stream's credit (§8).
-- **The queue is tokio's unbounded channel**, which needs none of tokio's runtime. It
-  keeps the frames in blocks of 32 and gives the blocks read back to the senders, so a
-  queue of up to 64 frames doesn't allocate once it is warm, and a longer one allocates
-  a block for each 32 frames at most (D39). On a Mac, with 16 or 64 requests in flight
-  from each of five cores to a sixth, a request and its answer took 95–162 ns through
-  it, 181–255 ns through a vector behind a mutex, and 387–426 ns through the channel of
-  `futures`, which allocates for each frame. From one core to another, with 64 in
-  flight, the mutex was ahead, at 109–115 ns to 139–142 ns. But a core that the system
-  stops while it holds the mutex stops every core that sends to the same inbox.
-
-**A frame waits for the loop.** The drain task runs when the receiving core's loop comes
-to it: compio takes the wakes from other threads once per round of its loop, and queues
-them behind the tasks that are already waiting. The task takes at most 256 frames in a
-row, and then leaves the core to the others. Under load, in the spike, a frame waited
-26–31 µs in each inbox at the median, which fits that wait, though no run varied the
-loop. Whether a core should drain its inbox more often is for phase 4.
+An answer comes back on a channel of its own, which a call awaits, never the handling of
+a message. No message says that the server starts, is bound or closes: each side has a
+status of its own (pending, serving, closing), a data slot hears of the instance with its
+first answer, and grpc-compio tells each slot of the shutdown.
 
 ## 6. The table of shards
 
-Which core owns which shard. The Go server's equivalent is the shards director, a map
+Which slot runs which shard. The Go server's equivalent is the shards director, a map
 by shard id behind a read-write lock.
 
-- **One owner.** The control thread owns the table. It is the only one that adds or
-  removes an entry.
-- **Copies.** Each core keeps its own copy, which the control thread updates with a
-  message when an entry is added or removed. A lookup that hits the copy costs nothing
-  shared. The core of a new shard hears of it before the others, so it runs the shard by
-  the time one of them sends it a call.
-- **Placement.** A shard gets its core when it is first opened in the process. As in
-  the Go server, that is on the first RPC that opens it (the last column of §3), not at
-  startup: a data server doesn't scan its disk, and learns its shards from the
-  coordinator's calls. A standalone server opens its own at startup. The control thread
-  picks the core with the fewest shards, the first one of them, and two requests that
-  race for a new shard both get the one answer. The shard keeps that core until the
-  process stops (D11), through every change of role: where the Go server closes a
-  follower controller and builds a leader controller, the shard does the same on the core
-  it already has ([architecture](2-architecture.md) §3.3).
-- **Leaving.** A shard that was deleted, or that failed to open, leaves the table once it
-  has closed its log and its database. Its core drops it, and tells the control thread,
-  which removes the entry and tells the other cores. From then on, a call that opens the
-  shard opens a new one, on any core.
-- **Nothing persisted.** A shard's directories are its own, not a core's, so placement
-  starts afresh at every start, and the number of cores can change between two runs.
-- **Closing.** The shutdown of the server closes the table, as the Go server closes its
-  director: it places no more shards, and closes the copy of each core, through its
-  inbox, behind every shard that it placed there. From then on a call for any shard is
-  refused with `ErrResourceUnavailable` (§7), and each core closes the shards that it
-  runs, one at a time, which ends their calls.
+- **One owner.** The ctl slot owns the table. A data slot knows the shards that it runs,
+  asks for each of the others once, and remembers where it is. A shard changes its slot
+  only through a deletion: the ctl slot then has every data slot forget it (`Left`),
+  before it can have a slot again, and a slot doesn't keep an answer that waited
+  meanwhile. A slot that hasn't read the message yet costs a call a detour, not an error.
+- **Placement.** A shard gets its slot on the first RPC that opens it (the last column of
+  §3), not at startup: a data server doesn't scan its disk. The ctl slot picks the
+  slot with the fewest shards, the first one of them, and calls that race for a new shard
+  all get the one answer. The shard keeps its slot until it is deleted or the process
+  stops (D11), through every change of role. The ctl slot of a standalone server spreads
+  its shards evenly as it starts.
+- **Only a call of the server's own instance opens a shard**: the ctl slot checks it
+  before it assigns anything, and the token of the call is checked before that.
+- **Making.** The ctl slot tells no slot that a shard is its own. The slot that the
+  call reaches doesn't have the shard, asks too, hears its own number, and makes it.
+- **Nothing persisted.** A shard's directories are its own, not a slot's, so placement
+  starts afresh at every start, and the number of slots can change between two runs. The
+  shard removes the snapshots that a previous run left of it before it opens anything.
+- **Closing.** Each data slot refuses the calls from the start of the shutdown, with
+  `ErrResourceUnavailable` (§7), and closes its shards, one at a time, which ends their
+  calls. The ctl slot assigns nothing more.
 
-**A copy can be behind, and that must never show.** The Go server deletes a shard's
-controller on `DeleteShard`, and a later `NewTerm`, `BecomeLeader`, `Truncate` or
-`Replicate` opens the same shard id again. Here the second opening may place it on
-another core, while some core's copy still names the first. So:
+**A shard must never run on two slots.** Two races could have it do so:
 
-1. **A hit is a hint.** The router sends the stream to the core its copy names.
-2. **Only the control thread says no.** A core that receives a stream for a shard it
-   doesn't run answers the router, not the client: it sends the call back (`NotHere`,
-   §4), so the router keeps no copy of a call that it passes on. It comes back whole, as
-   the router sends no request message before the shard grants credit for it (§8). The
-   router then asks the control thread, which either names the core that runs the shard
-   now, or says that no core does.
-3. **A miss asks too.** A router whose copy has no entry asks the control thread
-   before answering, and for an RPC that opens the shard, the control thread places it.
-4. **Then the answer is Go's** (§7).
+1. **A deletion.** The shard's files are deleted first, under its lock. If that fails, the
+   shard stays on its slot, and the coordinator's retry comes to it. Then the slot mails
+   `Left`, and waits until the ctl slot's mailbox has it. Only then does the slot drop
+   the shard. A client that goes away meanwhile doesn't stop it (§8). It leaves once: a second deletion that waited for the first is refused, or its
+   `Left` would have the ctl slot forget where the shard went since. In the other order,
+   a call in between would ask, hear "here", and make the shard again, while the ctl slot
+   gives it to another slot. A call that waited for the shard while it was deleted is
+   refused, and the coordinator's retry opens the shard again.
+2. **An answer that is old.** After every answer, the slot looks again: another call may
+   have made the shard, and if it deleted any shard since it asked, it asks again. Nothing
+   waits between that look and the making of the shard.
 
-The control thread is asked only for shards that are new, gone or moved by a deletion,
-never on the path of a request for a shard that is running.
-
-**The order of the inboxes makes it right** (§5).
-
-- An answer of the control thread names no core: it only has to arrive. It comes through
-  the inbox of the core that asked, behind every change that the table had gone through
-  when the control thread took the question. So by then the copy is as new as the
-  question, and the router looks there again.
-- A shard leaves the table before its core sends a call for it back. So the question
-  that follows finds the table without it, and the router sends the call to the same core
-  again only if the shard was opened there again.
-- Each call asks for itself. If it waited for the answer to the question of an earlier
-  call, the answer could be older than the call, and say that a shard isn't there which
-  was opened before the call came.
-
-**Any call can be the first.** A shard's core makes it when the control thread places it
-there, before the call that opens it arrives. Another call can arrive earlier, and that
-one may never do, when its client goes away meanwhile. So a shard that no call has opened
-yet answers the others as the router does for a shard that no core runs.
+A slot that gets a call for a shard that it no longer has asks like any other, and
+grpc-compio passes the call on, a few times at most before the call fails with
+`Unavailable`. The scenarios of `oxia-integration`'s `slots` race the calls of one shard
+on every slot.
 
 ## 7. Answers that don't reach a shard
 
@@ -275,46 +202,22 @@ They must be the ones the Go server gives, with the same codes and details
 | `WriteStream`, `Replicate` or `SendSnapshot` without their headers | The error of `ReadHeaderInt64` or `readHeader`. | The accepting core. |
 | Authority validation is on, and the assignments haven't arrived | `ErrNotInitialized` (`validateAuthority`). | The accepting core, from its copy of the assignments (§9). |
 | An authority that isn't allowed | `PermissionDenied`, "unexpected authority". | The accepting core. |
-| A public request for a shard this server doesn't lead | `ErrNodeIsNotLeader`, with the leader that the assignments name as a hint (`resolveLeader`). | The accepting core when no core runs the shard, after asking the control thread. The shard's core when the shard is here as a follower. |
+| A public request for a shard this server doesn't lead | `ErrNodeIsNotLeader`, with the leader that the assignments name as a hint (`resolveLeader`). | The accepting core when no core runs the shard, after asking the ctl slot. The shard's core when the shard is here as a follower. |
 | A coordination request for a shard that isn't here in the role it needs | `ErrNodeIsNotLeader` from `GetLeader`, `ErrShardNotMember` from `GetFollower`, `ErrNodeIsNotMember` from `GetStatus` when the shard is in neither role, `ErrInvalidTerm` when a late request would close a leader of another term (`GetOrCreateFollower`). | The same. |
 | The server is closing | `ErrResourceUnavailable`. | The accepting core. |
 
 ## 8. Flow control and the end of a stream
 
-**Credit, in both directions, tied to HTTP/2's own windows.**
+**How a handler runs** (`oxia_dsapi::stream`). One that only reads runs on the task of its
+call, and stops with it. One that changes the shard runs on a task of its own, to its end:
+a client that goes away doesn't stop a change halfway. A stream that changes the shard,
+such as `WriteStream`, runs apart too, and two channels join it to its call.
 
-- **Requests.** The shard's core grants each stream a number of requests in flight. The
-  router reads a stream's frames as they arrive. The window of the bytes of a message
-  that the stream has credit for goes back to the client as they arrive, so a message
-  larger than the window still arrives whole. The bytes past the credit wait in the
-  router, and keep their window: HTTP/2's window fills, and the client waits, until the
-  shard frees credit and the router passes the waiting messages on and gives their
-  window back. The Go server already bounds a write stream this way, with
-  `maxWriteStreamPendingWrites`, 1024: the credit of a `WriteStream` is that number, so
-  the bound a client sees is the same.
-- **Responses.** A scan or a notification stream must not outrun a slow client. The
-  router grants credit as HTTP/2 lets it send, and the task that produces the responses
-  on the shard's core waits for it, holding its snapshot or its position meanwhile, as
-  a blocked `Send` does in Go. The credit is in bytes, and is grpc-go's: a stream starts
-  with 64 KiB, and a message goes while some is left, however large it is. Counted in
-  messages, a credit of one would have each small response between two cores wait for a
-  round trip, and a larger one would let a scan have several batches of 2 MiB on their
-  way to one client. The router grants the credit back by halves, so short responses
-  bring none back: a unary call to another core costs three frames, the call with its
-  request, the response, and the status. grpc-go gives the credit of each write back at
-  once, so a client that doesn't read can hold the shard back up to 32 KiB sooner here.
-
-**Why the router reads the frames.** Leaving them unread in `h2` would hold the client
-back too, but since 0.4.16, `h2` counts the DATA frames of less than 256 bytes that wait
-unread in it, each at 256 bytes less its size, and closes the whole connection, with
-`ENHANCE_YOUR_CALM`, when they pass half the connection's window. A write is often a
-few tens of bytes, so a stream's window holds thousands of them. In the spike, the
-frames of one `WriteStream` of the Rust client, left unread, closed its connection at
-windows of 1 MiB, with every other stream on it, and a frame that waited in `h2` took
-about 290 bytes beyond its payload ([implementation plan](implementation-plan.md) §5).
-Read into the router, a frame no longer counts, and costs its payload. hyper gives a
-frame's window back as soon as it hands the frame over, so it can hold a stream back
-only by not reading it: that is why the transport is `h2` (D44).
+- **Requests.** A message that the handler hasn't taken stays in the transport: HTTP/2's
+  window fills, and the client waits. A `WriteStream` has at most Go's
+  `maxWriteStreamPendingWrites`, 1024, writes under way.
+- **Responses.** A send waits while the transport has about 32 KiB of the call to send, as
+  a blocked `Send` does in Go, so a scan doesn't outrun a slow client.
 
 **The windows.** A stream that waits keeps its window's worth of the connection's
 window. So the connection's window is at least the streams a connection may have open
@@ -326,55 +229,45 @@ others of its connection.
 
 **Ending.**
 
-- **The client goes away.** A reset, a disconnection or an expired deadline becomes
-  `Cancel`, and the shard's core stops the work of that stream. The deadline travels in
-  `Open`, so the shard's core can also refuse work that is already too late. The
-  transport keeps the deadline's timer: `h2` doesn't read `grpc-timeout`.
+- **The client goes away.** A reset, a disconnection or an expired deadline drops the call,
+  and with it a handler that runs on its task. A stream that runs apart sees its channels
+  close. grpc-compio keeps the deadline's timer.
 - **A connection goes quiet.** The transport pings a connection that has been idle for
   two hours, and closes it when the answer doesn't come within 20 seconds, as gRPC-go's
   server does by default. `h2` answers the client's pings, but sends none of its own.
-- **The shard goes away.** When a shard stops leading or closes, its core answers every
-  open stream and every frame still queued for it. A write stream gets
-  `ErrNodeIsNotLeader`, which clients retry, as `WriteStream` does today when the
-  leader's context ends.
-- **The connection's core is slow or the shard's is.** Neither blocks the other: the
-  first shows as unused response credit, the second as unused request credit.
+- **The shard goes away.** When a shard stops leading or closes, its handlers end their
+  calls. A write stream gets `ErrNodeIsNotLeader`, which clients retry, as `WriteStream`
+  does today when the leader's context ends.
 
 ## 9. Requests with no shard
 
 | RPC | Where it is served |
 |---|---|
-| `PushShardAssignments` | The stream stays on the core that accepted it. Each update goes to the control thread, which decodes it and sends it to every core: they share the one version. |
+| `PushShardAssignments` | The accepting core, which mails each update to the ctl slot, and that one a copy to every data slot. |
 | `GetShardAssignments` | The accepting core, from its copy of the assignments, with a task per client stream that sends each new version. Nothing hops. |
 | The authority check, and the leader hint | The same copy. |
-| `Handshake` | The control thread, which owns the server's `MANIFEST`. |
-| `GetInfo` | The accepting core: the features are the binary's. |
+| `Handshake` | The accepting core, which mails the instance to the ctl slot, the owner of the server's `MANIFEST`. |
+| `GetInfo` | The accepting core. |
 | `grpc.health.v1` | The accepting core, from its copy of the assignments. |
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
-can push while the new one does, each through a core of its own. The control thread takes
-one update at a time and sends it to every core, so they all end up with the same
-assignments. In the Go server, the dispatcher's lock does it.
+can push while the new one does, each through a slot of its own. The updates go
+through the ctl slot's mailbox, which it handles one message at a time: it mails each
+to every data slot, so they all end up with the same assignments. In the Go server, the
+dispatcher's lock does it.
 
 **A core can be behind.** As in the Go server, no answer tells the coordinator that an
-update was applied. Until a core reads it in its inbox, the core answers as the Go server
+update was applied. Until a core reads it in its mailbox, the core answers as the Go server
 does before it applies one: with `ErrNotInitialized` before the first, with the leader of
 the version before as the hint, and with `PermissionDenied` for an authority that only the
 new version allows. A client of `GetShardAssignments` gets the version before, then the
 new one.
 
-**A handshake is answered once every core has the id.** The calls that follow carry it,
-those of the coordinator and those of the leaders on other servers. Any core may accept
-them, and one without the id would refuse them. So the control thread writes the
-`MANIFEST`, then tells each core and waits for it. That happens once in the life of a
-server.
-
-**These requests have an inbox of their own** on the control thread, and a task apart from
-that of the table (§6), so the write of the `MANIFEST` holds back no question about a
-shard. Their answers go straight to the call that waits, not through the inbox of its
-core. A server gets few of them, so the wakes don't matter. Nor does the order of the
-inbox: the answer to an update says nothing of the copies, and the one to a handshake
-comes once every core has said that it has the id.
+**A handshake is answered once the `MANIFEST` has the id.** It goes through the
+same mailbox, as two coordinators can call at once. The data slots hear of the instance with
+the answer to their first question (§5): a slot can't have a shard before it has asked, and
+until then it asks for every call that names an instance. The id that the `MANIFEST` has
+when the server starts counts as a handshake.
 
 **The close of the server ends the streams** of the clients, and that of the coordinator,
 which never ends it: with `OK`, as in the Go server.
@@ -385,8 +278,8 @@ What health reports stays what the Go server reports
 Nothing keeps these statuses: a core tells them from its copy of the assignments, which
 learns of the first ones, and of the close. Nothing in the Go server makes it unhealthy
 from inside. With one loop per shard, a loop that is stuck stops every shard it owns
-while the other cores go on answering health checks, so §13 asks whether the control
-thread should ping the cores.
+while the other cores go on answering health checks, so §13 asks whether the ctl
+slot should ping the cores.
 
 ## 10. Connections that a shard opens
 
@@ -398,12 +291,12 @@ one. On the receiving side they are streams like any other (§3).
 
 ## 11. A caller in the same process
 
-The entry into a shard is the frame interface of §4, behind a handle that is `Send`
-(D9). The gRPC transport is one user of it. A host process that embeds Oxia is another:
-its client asks the router for a shard's handle and exchanges the same frames, with
-messages it encodes itself or, later, typed requests that skip the encoding. Nothing
-between the router and the shard is a process global or a thread-local, so two servers
-in one process don't see each other ([architecture](2-architecture.md) §6).
+The entry into a shard is its handlers (§2), functions of the bytes of the messages, on
+the slot of the shard. The gRPC services are one user of them. A host process that embeds
+Oxia is another (D9): its client needs a handle that is `Send`, which finds the shard's
+slot and passes the same messages, encoded or, later, typed. Nothing between the ports and
+the shard is a process global or a thread-local, so two servers in one process don't see
+each other ([architecture](2-architecture.md) §6).
 
 ## 12. Later: clients that know the shard's core
 
@@ -445,7 +338,7 @@ whatever stands in front of it.
 accepting core looks at the first bytes of every connection without consuming them. An
 HTTP/2 preface or a TLS handshake is an ordinary connection, which it keeps and serves by
 the hop. A name is a connection to hand over: it takes the socket back from its runtime
-and sends it to the named core through that core's inbox (§5). A name
+and hands it to the named core (§4). A name
 it can't use, for a core that doesn't exist or its own, costs nothing: it keeps the
 connection. Three places the name could be:
 
@@ -453,7 +346,7 @@ connection. Three places the name could be:
 |---|---|---|
 | Before everything | The client writes a few bytes naming the core as soon as it connects, before TLS and before HTTP/2. | The least of the server: nothing is decoded, and TLS starts on the core that keeps the connection. Of a client, a way to write first, which not every gRPC library has (below). |
 | In the TLS handshake | The server name the client asks for. | Only with TLS, and certificates that cover a name per core. |
-| In the first request | The accepting core decodes the first HTTP/2 frames by hand, finds the request's shard as the router does (§3), and hands over the socket with the bytes it read. | Nothing of a client but one connection per core. Of the server, an HTTP/2 and header decoder of its own, and with TLS a session that has to move with the socket. |
+| In the first request | The accepting core decodes the first HTTP/2 frames by hand, finds the request's shard as the routing does (§3), and hands over the socket with the bytes it read. | Nothing of a client but one connection per core. Of the server, an HTTP/2 and header decoder of its own, and with TLS a session that has to move with the socket. |
 
 The first is the proposal to explore: it is the same with and without TLS, and it keeps
 the hard part out of the server.
@@ -501,7 +394,7 @@ the connection, which changes nothing on the wire at all.
 
 1. **A gRPC server on compio: answered** ([implementation plan](implementation-plan.md)
    §5). The transport is `h2` used directly (D44). The routing stands as written, but
-   for how §8 holds a stream back: the router reads its frames and keeps their window,
+   for how §8 holds a stream back: the transport reads its frames and keeps their window,
    where it was to stop reading them.
 2. **What a hop costs: measured on two cores**
    ([implementation plan](implementation-plan.md) §5). One inbox per core, and no spin
@@ -520,7 +413,7 @@ the connection, which changes nothing on the wire at all.
 4. **Placing by count.** The core with the fewest shards is not the core with the least
    load. With no moves (D11), a bad placement lasts until a restart. Is the size of a
    shard on disk, known at startup, worth using?
-5. **A core that is stuck.** Should the control thread ping every core through the
+5. **A core that is stuck.** Should the ctl slot ping every core through the
    queues, and report the server as not serving when one stops answering? The Go
    server has no such check, so it is a change of behaviour, and the coordinator would
    start an election for every shard of that server, including those on healthy cores.
