@@ -24,8 +24,8 @@ use http::HeaderMap;
 use oxia_rt::{JoinHandle, Runtime};
 
 use super::fixtures::*;
-use crate::grpcmetrics::RpcType;
 use oxia_error::Code;
+use oxia_metrics::grpc::RpcType;
 
 /// A connection that the network breaks fails its open calls with
 /// `Unavailable`, and the next call dials again.

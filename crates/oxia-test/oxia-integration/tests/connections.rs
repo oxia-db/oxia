@@ -32,11 +32,12 @@ use compio_sim::process::{self, Process};
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use http::HeaderMap;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::RpcType;
+use oxia_rpc::client;
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::connection::Connection;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::grpc_server::{Call, GrpcServer, Service};
-use oxia_rpc::grpcmetrics::RpcType;
 use oxia_rt::Runtime;
 
 /// The port that the servers of the machines listen on.
@@ -71,6 +72,41 @@ fn test_connection_reconnects_to_new_address_of_restarted_server() {
             net::add_host("oxia.test", new.ip());
             let _server = serve_on(new);
             until_answered(&runtime, &connection).await;
+        },
+    );
+}
+
+/// The channel of a pool dials a server that went away again every second at
+/// least, however long it was away, so that its calls go through about a second
+/// after it is back: gRPC's own backoff would have grown to 6 s by then, and
+/// grows to 2 minutes.
+#[test]
+fn test_client_pool_reaches_a_server_soon_after_an_outage() {
+    simulated(
+        "test_client_pool_reaches_a_server_soon_after_an_outage",
+        |runtime| async move {
+            let machine = machine::add("server", machine::add_datacenter());
+            let server = serve_on(machine);
+            let pool = client::ClientPool::new(None, None);
+            let client = pool.connect(&target_of(machine)).unwrap();
+            let unary = || client.invoke(UNARY, Bytes::new(), HeaderMap::new(), None);
+            unary().await.unwrap();
+
+            process::kill(server);
+            let outage = runtime.now();
+            while runtime.now() - outage < Duration::from_secs(10) {
+                assert_eq!(unary().await.unwrap_err().code(), Code::Unavailable);
+                runtime.sleep(Duration::from_millis(100)).await;
+            }
+            let _server = serve_on(machine);
+            let back = runtime.now();
+            while unary().await.is_err() {
+                runtime.sleep(Duration::from_millis(10)).await;
+            }
+
+            // A second, with gRPC's jitter of 20%, and the dial
+            let waited = runtime.now() - back;
+            assert!(waited <= Duration::from_millis(1300), "{waited:?}");
         },
     );
 }
@@ -180,8 +216,8 @@ fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
             assert!(call(&at_the_limit, UNARY, b"before").await.is_ok());
             runtime.sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
             assert_eq!(
-                call(&at_the_limit, UNARY, b"after").await,
-                Ok(vec![Bytes::from("after")])
+                call(&at_the_limit, UNARY, b"after").await.unwrap(),
+                vec![Bytes::from("after")]
             );
 
             // More often: the server ends the connection after a few strikes,
@@ -289,13 +325,11 @@ async fn until_answered(runtime: &Runtime, connection: &Connection) {
 /// its response, or its status.
 async fn call(channel: &Channel, method: &str, message: &[u8]) -> Result<Vec<Bytes>, Status> {
     let request = grpc_compio::Request::new(());
-    let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await;
-    let stream = stream.map_err(Status::from_compio)?;
-    let sent = stream.send_message(Bytes::copy_from_slice(message)).await;
-    sent.map_err(Status::from_compio)?;
+    let stream = channel.call(method, request, MAX_GRPC_FRAME_SIZE).await?;
+    stream.send_message(Bytes::copy_from_slice(message)).await?;
     stream.close_send();
     let mut messages = Vec::new();
-    while let Some(message) = stream.message().await.map_err(Status::from_compio)? {
+    while let Some(message) = stream.message().await? {
         messages.push(message);
     }
     Ok(messages)

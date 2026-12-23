@@ -22,7 +22,7 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use buffa_types::google::protobuf::Int64Value;
-use oxia_error::Status;
+use oxia_error::{Status, code_name};
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rt::Runtime;
 use serde::Serialize;
@@ -82,7 +82,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         let instance_id = instance_id.to_owned();
         let metadata = Rc::new(move || {
             HashMap::from([(
-                oxia_rpc::grpc::METADATA_INSTANCE_ID.to_owned(),
+                oxia_dsapi::headers::METADATA_INSTANCE_ID.to_owned(),
                 instance_id.clone(),
             )])
         });
@@ -212,7 +212,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
 pub(super) fn status_text(status: Status) -> String {
     format!(
         "rpc error: code = {} desc = {}",
-        status.code(),
+        code_name(status.code()),
         status.message()
     )
 }

@@ -19,12 +19,12 @@ use ring::signature::RSA_PKCS1_SHA256;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::tests::{DISCOVERY, HOUR, HttpServer, RSA_1, Route, SigningKey, run, unix};
+use crate::tests::{DISCOVERY, HOUR, HttpServer, RSA_1, SigningKey, run, unix};
 
 #[test]
 fn test_provider_metadata_discover() {
     run(|runtime| async move {
-        let server = HttpServer::start(&runtime, None).await;
+        let server = HttpServer::start(&runtime).await;
         server.issue(&[]);
         let client = HttpClient::system();
 
@@ -48,11 +48,16 @@ fn test_provider_metadata_discover() {
 #[test]
 fn test_provider_metadata_discover_fails() {
     run(|runtime| async move {
-        let server = HttpServer::start(&runtime, None).await;
-        server.route(
-            DISCOVERY,
-            Route::Respond(200, json!({"issuer": server.url}).to_string()),
-        );
+        let server = HttpServer::start(&runtime).await;
+        let client = HttpClient::system();
+        let missing = ProviderMetadata::discover(&runtime, &client, &server.url).await;
+        let error = missing.unwrap_err();
+        assert!(error.contains("unexpected status 404"), "{error}");
+        // The text of an error has its causes
+        let refused = ProviderMetadata::discover(&runtime, &client, "http://127.0.0.1:1").await;
+        let error = refused.unwrap_err();
+        assert!(error.contains("Connection refused"), "{error}");
+        server.route(DISCOVERY, (200, json!({"issuer": server.url}).to_string()));
 
         let error = ProviderMetadata::discover(&runtime, &HttpClient::system(), &server.url).await;
 
@@ -64,7 +69,7 @@ fn test_provider_metadata_discover_fails() {
 fn test_remote_key_set_verify_fetches_the_keys_once() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime, None).await;
+        let server = HttpServer::start(&runtime).await;
         server.issue(&[json!({"kty": "EC", "crv": "P-999"}), key.jwk("key")]);
         let key_set = Rc::new(key_set(&runtime, &server).await);
         let token = sign(&key, &server.url, Some("key"));
@@ -88,9 +93,9 @@ fn test_remote_key_set_verify_fetches_the_keys_once() {
 fn test_remote_key_set_verify_limits_the_fetches() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime, None).await;
+        let server = HttpServer::start(&runtime).await;
         server.issue(&[]);
-        server.route("/keys", Route::Respond(500, String::new()));
+        server.route("/keys", (500, String::new()));
         let key_set = key_set(&runtime, &server).await;
         let token = sign(&key, &server.url, Some("key"));
 
@@ -116,7 +121,7 @@ fn test_remote_key_set_verify_limits_the_fetches() {
 fn test_remote_key_set_fetch_outlives_its_call() {
     run(|runtime| async move {
         let key = SigningKey::new(RSA_1);
-        let server = HttpServer::start(&runtime, None).await;
+        let server = HttpServer::start(&runtime).await;
         server.issue(&[key.jwk("key")]);
         let key_set = key_set(&runtime, &server).await;
         let token = sign(&key, &server.url, Some("key"));

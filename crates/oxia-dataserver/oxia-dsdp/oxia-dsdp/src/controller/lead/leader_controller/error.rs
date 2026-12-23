@@ -15,6 +15,7 @@
 //! Why the leader of a shard fails a call.
 
 use buffa::EnumValue;
+use bytes::Bytes;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::Feature;
@@ -186,8 +187,12 @@ impl From<LeaderError> for Status {
             LeaderError::NotificationsNotEnabled => ProtocolError::NotificationsNotEnabled,
             LeaderError::Session(error) => return error.into(),
             LeaderError::FollowerAhead { .. } => ProtocolError::ResourceConflict,
-            LeaderError::Rpc(status) => return status,
-            LeaderError::Cancelled => return Status::new(Code::Canceled, message),
+            // Without the metadata of the follower's trailers, as grpc-go
+            LeaderError::Rpc(status) => {
+                let details = Bytes::copy_from_slice(status.details());
+                return Status::with_details(status.code(), status.message(), details);
+            }
+            LeaderError::Cancelled => return Status::new(Code::Cancelled, message),
             LeaderError::EntryTooLarge { .. }
             | LeaderError::AllFollowersAttached
             | LeaderError::Wal(_)

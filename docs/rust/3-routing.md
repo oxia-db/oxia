@@ -10,8 +10,8 @@ What a hop costs was measured on two cores of a virtual machine, by a spike of p
 
 The crates ([implementation plan](implementation-plan.md) §2): the router (§2, §3, §7), the
 table of shards (§6) and the control thread are in `oxia-dataserver`. What a call is as it
-crosses cores, its method (§3), its headers, its stream (§4, §8) and the queues (§5), is in
-`oxia-stream`, which every side uses. A shard reads its calls through its end of the
+crosses cores, its method (§3), its stream (§4, §8) and the queues (§5), is in
+`oxia-stream`, and its headers are in `oxia-dsapi`; every side uses both. A shard reads its calls through its end of the
 stream: those of the clients and of the leaders in `oxia-dsdp`, the data plane, and those
 of the coordinator in `oxia-dscp`, the control plane, which also serves the requests with
 no shard (§9).

@@ -23,8 +23,8 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 
-use crate::grpcmetrics::MethodMetrics;
 use oxia_error::{Code, Status};
+use oxia_metrics::grpc::MethodMetrics;
 
 /// A stream of a call, as grpc-go's `ClientStream`: the messages of its
 /// request, which [`send_msg`](Self::send_msg) sends, and those of its
@@ -83,8 +83,7 @@ impl ClientStream {
     /// [`MAX_SEND_MESSAGE_LEN`](crate::grpc::MAX_SEND_MESSAGE_LEN).
     pub async fn send_msg(&self, message: Bytes) -> Result<(), Status> {
         self.failed()?;
-        let sent = self.stream.send_message(message).await;
-        sent.map_err(Status::from_compio)?;
+        self.stream.send_message(message).await?;
         if let Some(metrics) = &self.metrics {
             metrics.sent();
         }
@@ -108,7 +107,6 @@ impl ClientStream {
     pub async fn recv_msg(&self) -> Result<Option<Bytes>, Status> {
         self.failed()?;
         let received = self.stream.message().await;
-        let received = received.map_err(Status::from_compio);
         if let Some(metrics) = &self.metrics {
             match &received {
                 Ok(Some(_)) => metrics.received(),

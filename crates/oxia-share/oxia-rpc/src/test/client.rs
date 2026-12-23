@@ -1,0 +1,434 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cell::{Cell, RefCell};
+
+use buffa::Message;
+use oxia_metrics::gather;
+use oxia_proto::grpc::health::v1::HealthCheckResponse;
+use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
+use oxia_rt::Runtime;
+
+use super::*;
+use crate::connection::tests::ports;
+use crate::grpc_server::{Call, GrpcServer, Service};
+
+/// Echoes each message.
+const ECHO: &str = "/test.Fake/Echo";
+const NOTHING: &str = "/test.Fake/Nothing";
+const TWICE: &str = "/test.Fake/Twice";
+const HANG: &str = "/test.Fake/Hang";
+
+/// A service whose methods answer as their names say, and whose health is
+/// `health`, if it has any.
+struct Fake {
+    runtime: Runtime,
+    health: Cell<Option<ServingStatus>>,
+    /// The headers `x-test` of the calls.
+    seen: RefCell<Vec<String>>,
+}
+
+impl Fake {
+    fn new(runtime: &Runtime) -> Rc<Self> {
+        Rc::new(Fake {
+            runtime: runtime.clone(),
+            health: Cell::default(),
+            seen: RefCell::default(),
+        })
+    }
+
+    async fn serve(&self, mut call: Call) -> Result<(), Status> {
+        let method = call.method().to_owned();
+        if method == "/grpc.health.v1.Health/Watch" {
+            return self.watch(call).await;
+        }
+        let header = call.metadata().get("x-test");
+        let header = header.map(|value| value.to_str().unwrap().to_owned());
+        self.seen.borrow_mut().extend(header);
+        match name_of(&method) {
+            "Hang" => std::future::pending().await,
+            "Nothing" => call.requests.single().await.map(drop),
+            "Refuse" => {
+                call.requests.single().await?;
+                Err(Status::new(Code::InvalidArgument, "refused"))
+            }
+            "Twice" => {
+                let message = call.requests.single().await?;
+                call.responses.send(message.clone()).await?;
+                call.responses.send(message).await
+            }
+            _ => {
+                while let Some(message) = call.requests.next().await? {
+                    call.responses.send(message).await?;
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Sends the health each time that it changes.
+    async fn watch(&self, mut call: Call) -> Result<(), Status> {
+        let mut sent = None;
+        loop {
+            let health = self.health.get();
+            let status = health.ok_or_else(|| Status::new(Code::Unimplemented, ""))?;
+            if sent != health {
+                let response = HealthCheckResponse {
+                    status: status.into(),
+                    ..Default::default()
+                };
+                call.responses.send(response.encode_to_bytes()).await?;
+                sent = health;
+            }
+            self.runtime.sleep(Duration::from_millis(1)).await;
+        }
+    }
+}
+
+impl Service for Fake {
+    async fn call(&self, call: Call) -> Status {
+        let served = self.serve(call).await;
+        served.err().unwrap_or_else(|| Status::new(Code::Ok, ""))
+    }
+
+    fn rpc_type(&self, method: &str) -> Option<RpcType> {
+        match name_of(method) {
+            "Nothing" | "Refuse" => Some(RpcType::Unary),
+            "Twice" => Some(RpcType::ServerStream),
+            "Echo" | "Dropped" => Some(RpcType::BidiStream),
+            _ => None,
+        }
+    }
+}
+
+/// The name of `method` without its service.
+fn name_of(method: &str) -> &str {
+    method.rsplit_once('/').unwrap().1
+}
+
+fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+    Runtime::block_on_compio(test).unwrap();
+}
+
+async fn start(runtime: &Runtime, fake: &Rc<Fake>) -> GrpcServer {
+    let started = GrpcServer::start(runtime, "test", "127.0.0.1:0", Rc::clone(fake), None, None);
+    started.await.unwrap()
+}
+
+fn target_of(server: &GrpcServer) -> String {
+    format!("127.0.0.1:{}", server.port())
+}
+
+async fn call(client: &Client, method: &str) -> Result<Bytes, Code> {
+    let timeout = Some(Duration::from_secs(5));
+    let answered = client.invoke(method, Bytes::from("a"), HeaderMap::new(), timeout);
+    answered.await.map_err(|status| status.code())
+}
+
+/// Waits until `client` answers `expected`, for 10 s at most.
+async fn until(runtime: &Runtime, client: &Client, expected: Result<Bytes, Code>) {
+    let answered = async {
+        while call(client, ECHO).await != expected {
+            runtime.sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let answered = runtime.timeout(Duration::from_secs(10), answered).await;
+    assert!(answered.is_ok(), "not {expected:?} after 10 s");
+}
+
+/// A server without the health service is called.
+#[test]
+fn test_client_invoke() {
+    run(|runtime| async move {
+        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target_of(&server)).unwrap();
+        assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
+        // One response, no more and no less
+        assert_eq!(call(&client, NOTHING).await, Err(Code::Internal));
+        assert_eq!(call(&client, TWICE).await, Err(Code::Internal));
+
+        let timeout = Some(Duration::from_millis(20));
+        let late = client.invoke(HANG, Bytes::new(), HeaderMap::new(), timeout);
+        assert_eq!(late.await.unwrap_err().code(), Code::DeadlineExceeded);
+        server.close().await;
+    });
+}
+
+/// Metadata past gRPC C++'s 16 KiB, such as a large bearer token, goes
+/// through, as grpc-go takes up to 16 MiB.
+#[test]
+fn test_client_invoke_sends_metadata_as_large_as_grpc_go_takes() {
+    run(|runtime| async move {
+        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target_of(&server)).unwrap();
+        let mut headers = HeaderMap::new();
+        let large = HeaderValue::try_from("a".repeat(20 << 10)).unwrap();
+        headers.insert("x-large", large);
+        let answered = client.invoke(ECHO, Bytes::from("a"), headers, None);
+        assert_eq!(answered.await.unwrap(), "a");
+        server.close().await;
+    });
+}
+
+/// A handler that doesn't read holds its client back at the window of 65,535
+/// bytes that Oxia's servers set (routing §8), where grpc-compio's own is
+/// 1 MiB.
+#[test]
+fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
+    run(|runtime| async move {
+        const WINDOW: usize = 65_535;
+        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target_of(&server)).unwrap();
+        let stream = client.open(HANG, RpcType::BidiStream, HeaderMap::new(), None);
+        let stream = stream.await.unwrap();
+        let mut sent = 0;
+        let message = Bytes::from(vec![0; 16 * 1024]);
+        while let Ok(taken) = runtime
+            .timeout(
+                Duration::from_millis(200),
+                stream.send_message(message.clone()),
+            )
+            .await
+        {
+            taken.unwrap();
+            sent += message.len();
+            // The client buffers what it takes past the window: less than
+            // another window
+            assert!(sent < 2 * WINDOW, "it sent {sent} bytes");
+        }
+        drop(stream);
+        server.close().await;
+    });
+}
+
+/// The pool asks for its headers at each call.
+#[test]
+fn test_client_pool_adds_its_headers() {
+    run(|runtime| async move {
+        let fake = Fake::new(&runtime);
+        let server = start(&runtime, &fake).await;
+        let calls = Cell::new(0);
+        let headers: HeadersOf = Rc::new(move || {
+            calls.set(calls.get() + 1);
+            vec![("x-test", calls.get().to_string())]
+        });
+        let pool = ClientPool::new(None, Some(headers));
+        let client = pool.connect(&target_of(&server)).unwrap();
+        for _ in 0..2 {
+            call(&client, ECHO).await.unwrap();
+        }
+        assert_eq!(fake.seen.take(), ["1", "2"]);
+
+        let malformed: HeadersOf = Rc::new(|| vec![("x-test", "\n".to_owned())]);
+        let pool = ClientPool::new(None, Some(malformed));
+        let client = pool.connect(&target_of(&server)).unwrap();
+        assert_eq!(call(&client, ECHO).await, Err(Code::Internal));
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_client_pool_refuses_malformed_targets() {
+    let pool = ClientPool::new(None, None);
+    let client = pool.connect("tls://localhost:1").unwrap();
+    assert_eq!(format!("{client:?}"), "Client { .. }");
+    assert_eq!(format!("{pool:?}"), "ClientPool { channels: 1, .. }");
+    // No name of a certificate
+    let status = pool.connect("tls://a..b:1").unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
+    for target in [
+        "",
+        "localhost",
+        "http://localhost:1",
+        "a@localhost:1",
+        "a b:1",
+    ] {
+        let status = pool.connect(target).unwrap_err();
+        assert_eq!(status.code(), Code::InvalidArgument, "{target}");
+    }
+}
+
+/// A channel dials again once its server is back.
+#[test]
+fn test_client_reconnects_to_a_restarted_server() {
+    let _ports = ports();
+    run(|runtime| async move {
+        let fake = Fake::new(&runtime);
+        let server = start(&runtime, &fake).await;
+        let target = target_of(&server);
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target).unwrap();
+        call(&client, ECHO).await.unwrap();
+        server.close().await;
+        assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
+
+        let server = GrpcServer::start(&runtime, "test", &target, fake, None, None);
+        let server = server.await.unwrap();
+        until(&runtime, &client, Ok(Bytes::from("a"))).await;
+        server.close().await;
+    });
+}
+
+/// The calls fail while the server says that it doesn't serve, and go once it
+/// does again.
+#[test]
+fn test_client_pool_watches_the_health() {
+    run(|runtime| async move {
+        let fake = Fake::new(&runtime);
+        fake.health.set(Some(ServingStatus::SERVING));
+        let server = start(&runtime, &fake).await;
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target_of(&server)).unwrap();
+        for (status, expected) in [
+            (ServingStatus::SERVING, Ok(Bytes::from("a"))),
+            (ServingStatus::NOT_SERVING, Err(Code::Unavailable)),
+            (ServingStatus::SERVING, Ok(Bytes::from("a"))),
+        ] {
+            fake.health.set(Some(status));
+            until(&runtime, &client, expected).await;
+        }
+        pool.close();
+        server.close().await;
+    });
+}
+
+#[test]
+fn test_client_pool_close_ends_the_calls() {
+    run(|runtime| async move {
+        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target_of(&server)).unwrap();
+        let stream = client.open(HANG, RpcType::BidiStream, HeaderMap::new(), None);
+        let stream = stream.await.unwrap();
+        pool.close();
+        assert_eq!(stream.message().await.unwrap_err().code(), Code::Cancelled);
+        let status = stream.send_message(Bytes::new()).await.unwrap_err();
+        assert_eq!(status.code(), Code::Cancelled);
+        assert_eq!(call(&client, ECHO).await, Err(Code::Cancelled));
+        server.close().await;
+    });
+}
+
+/// Both sides count the calls, under Go's names.
+#[test]
+fn test_calls_are_counted() {
+    run(|runtime| async move {
+        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target_of(&server)).unwrap();
+        for method in ["/test.Counted/Nothing", "/test.Counted/Refuse"] {
+            call(&client, method).await.unwrap_err();
+        }
+        let open = |method, rpc_type| client.open(method, rpc_type, HeaderMap::new(), None);
+        let stream = open("/test.Counted/Twice", RpcType::ServerStream)
+            .await
+            .unwrap();
+        stream.send_last_message(Bytes::from("a")).await.unwrap();
+        while stream.message().await.unwrap().is_some() {}
+        let stream = open("/test.Counted/Echo", RpcType::BidiStream)
+            .await
+            .unwrap();
+        for _ in 0..2 {
+            stream.send_message(Bytes::from("a")).await.unwrap();
+            stream.message().await.unwrap().unwrap();
+        }
+        stream.close_send();
+        assert!(stream.message().await.unwrap().is_none());
+
+        let stream = open("/test.Counted/Dropped", RpcType::BidiStream)
+            .await
+            .unwrap();
+        stream.send_message(Bytes::from("a")).await.unwrap();
+        stream.message().await.unwrap().unwrap();
+        drop(stream);
+        while count("server_handled", "Dropped", "bidi_stream", "Canceled") == 0 {
+            runtime.sleep(Duration::from_millis(1)).await;
+        }
+        server.close().await;
+
+        let unopened = client.open(
+            "/test.Counted/Unopened",
+            RpcType::ClientStream,
+            HeaderMap::new(),
+            Some(Duration::ZERO),
+        );
+        assert_eq!(unopened.await.unwrap_err().code(), Code::DeadlineExceeded);
+    });
+    // Each side's: started, messages of the request, of the response, handled
+    for (method, rpc_type, code, server, client) in [
+        (
+            "Refuse",
+            "unary",
+            "InvalidArgument",
+            [1, 1, 0, 1],
+            [1, 1, 0, 1],
+        ),
+        ("Nothing", "unary", "OK", [1, 1, 0, 1], [1, 1, 0, 0]),
+        ("Nothing", "unary", "Internal", [1, 1, 0, 0], [1, 1, 0, 1]),
+        ("Twice", "server_stream", "OK", [1, 1, 2, 1], [1, 1, 2, 1]),
+        ("Echo", "bidi_stream", "OK", [1, 2, 2, 1], [1, 2, 2, 1]),
+        (
+            "Dropped",
+            "bidi_stream",
+            "Canceled",
+            [1, 1, 1, 1],
+            [1, 1, 1, 0],
+        ),
+        (
+            "Unopened",
+            "client_stream",
+            "DeadlineExceeded",
+            [0, 0, 0, 0],
+            [1, 0, 0, 1],
+        ),
+    ] {
+        let of = |counter: &str, code: &str| count(counter, method, rpc_type, code);
+        let counted = [
+            of("server_started", ""),
+            of("server_msg_received", ""),
+            of("server_msg_sent", ""),
+            of("server_handled", code),
+        ];
+        assert_eq!(counted, server, "{method} {code}, by the server");
+        let counted = [
+            of("client_started", ""),
+            of("client_msg_sent", ""),
+            of("client_msg_received", ""),
+            of("client_handled", code),
+        ];
+        assert_eq!(counted, client, "{method} {code}, by the client");
+    }
+}
+
+/// The value of a counter of the calls to `method` of `test.Counted`, 0 without one.
+fn count(counter: &str, method: &str, rpc_type: &str, code: &str) -> u64 {
+    let name = format!("grpc_{counter}_total{{");
+    let method = format!("grpc_method=\"{method}\",grpc_service=\"test.Counted\"");
+    let rpc_type = format!("grpc_type=\"{rpc_type}\"");
+    let code = match code {
+        "" => String::new(),
+        code => format!("grpc_code=\"{code}\""),
+    };
+    let text = gather();
+    let line = text.lines().find(|line| {
+        line.starts_with(&name)
+            && [&method, &rpc_type, &code]
+                .iter()
+                .all(|label| line.contains(*label))
+    });
+    line.map_or(0, |line| line.rsplit_once(' ').unwrap().1.parse().unwrap())
+}

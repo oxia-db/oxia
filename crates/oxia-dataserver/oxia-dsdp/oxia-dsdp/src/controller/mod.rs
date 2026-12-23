@@ -18,6 +18,6 @@
 
 pub mod follow;
 pub mod lead;
-pub mod shards_director;
+pub mod shard_director;
 pub mod statemachine;
 pub mod term;

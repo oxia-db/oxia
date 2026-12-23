@@ -16,12 +16,12 @@ use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
+use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MAX;
+use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_error::Status;
 use oxia_proto::replication::LogEntry;
-use oxia_rpc::grpc::METADATA_SPLIT_HASH_RANGE_MAX;
-use oxia_rpc::grpc::METADATA_SPLIT_HASH_RANGE_MIN;
 use oxia_wal::INVALID_OFFSET;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -323,7 +323,7 @@ fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
     for error in [
         None,
         Some(Status::new(Code::Unknown, "injected")),
-        Some(Status::new(Code::Canceled, "canceled")),
+        Some(Status::new(Code::Cancelled, "canceled")),
     ] {
         simulate(async |mut env| {
             env.append_entries(1).await;

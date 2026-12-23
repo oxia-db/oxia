@@ -29,9 +29,9 @@ use oxia_stream::inbox::Sender;
 use oxia_stream::method::{Method, decode_status};
 use tokio::sync::oneshot;
 
-use crate::assignment::ShardAssignmentsDispatcher;
 use crate::health;
 use crate::manifest::ManifestError;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 
 /// What the coordinator asks of the whole server, which the core that accepts
 /// the call passes to the control thread.

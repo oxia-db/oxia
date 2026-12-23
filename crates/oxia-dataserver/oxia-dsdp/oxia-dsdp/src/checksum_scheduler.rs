@@ -23,7 +23,7 @@ use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::controller::shards_director::ShardsDirector;
+use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 #[cfg(test)]
@@ -33,25 +33,25 @@ mod tests;
 /// Records, every interval, the checksum of the database of each shard that the
 /// core leads, whose leader enables the feature.
 #[derive(Debug)]
-pub struct ChecksumScheduler<F: Fs, R> {
+pub struct ChecksumScheduler<F: Fs + 'static, R: ReplicationRpc + 'static> {
     runtime: Runtime,
     interval: Duration,
-    shards_director: Weak<ShardsDirector<F, R>>,
+    shard_director: Weak<ShardDirector<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
-    /// The scheduler of the leaders of `shards_director`, on `runtime`, every
+    /// The scheduler of the leaders of `shard_director`, on `runtime`, every
     /// `interval`.
     #[must_use]
     pub fn new(
         runtime: Runtime,
         interval: Duration,
-        shards_director: &Rc<ShardsDirector<F, R>>,
+        shard_director: &Rc<ShardDirector<F, R>>,
     ) -> Self {
         ChecksumScheduler {
             runtime,
             interval,
-            shards_director: Rc::downgrade(shards_director),
+            shard_director: Rc::downgrade(shard_director),
         }
     }
 
@@ -60,10 +60,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
         let mut tick = self.runtime.now() + self.interval;
         loop {
             self.runtime.sleep_until(tick).await;
-            let Some(shards_director) = self.shards_director.upgrade() else {
+            let Some(shard_director) = self.shard_director.upgrade() else {
                 return;
             };
-            self.record_checksums(&shards_director);
+            self.record_checksums(&shard_director);
             // As Go's ticker, which drops the ticks that a slow receiver misses
             let now = self.runtime.now();
             tick = tick + self.interval;
@@ -73,8 +73,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
         }
     }
 
-    fn record_checksums(&self, shards_director: &ShardsDirector<F, R>) {
-        for leader in shards_director.all_leaders() {
+    fn record_checksums(&self, shard_director: &ShardDirector<F, R>) {
+        for leader in shard_director.all_leaders() {
             if leader.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM) {
                 self.runtime
                     .spawn(async move { leader.propose_record_checksum().await })

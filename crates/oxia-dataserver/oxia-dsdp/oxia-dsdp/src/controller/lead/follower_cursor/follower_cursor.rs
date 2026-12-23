@@ -22,16 +22,16 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use oxia_backoff::backoff::new_back_off;
+use oxia_dsapi::headers::{
+    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
+};
 use oxia_error::ProtocolError;
 use oxia_error::Status;
 use oxia_metrics::{
     Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
 };
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
-use oxia_rpc::grpc::{
-    METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
-    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
-};
 use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use tokio::sync::oneshot;

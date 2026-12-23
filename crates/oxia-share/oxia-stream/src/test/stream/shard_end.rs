@@ -57,9 +57,12 @@ fn test_shard_end_send_waits_for_credit() {
             cores.deliver();
             for expected in &messages[..1 + usize::from(left)] {
                 let next = poll_now(caller.next());
-                assert_eq!(next, Poll::Ready(ToCaller::Message(expected.clone())));
+                assert_eq!(
+                    format!("{next:?}"),
+                    format!("{:?}", Poll::Ready(ToCaller::Message(expected.clone())))
+                );
             }
-            assert_eq!(poll_now(caller.next()), Poll::Pending);
+            assert!(poll_now(caller.next()).is_pending());
         }
     });
 }
@@ -72,23 +75,23 @@ fn test_shard_end_close_ends_the_call_after_the_messages() {
         let (caller, end) = cores.open(head(READ), Some(message("m")));
         let (count, waker) = counting_waker();
         let mut next = pin!(caller.next());
-        assert_eq!(poll(next.as_mut(), &waker), Poll::Pending);
+        assert!(poll(next.as_mut(), &waker).is_pending());
         assert_eq!(poll_now(end.send(message("a"))), Poll::Ready(Ok(())));
         cores.deliver();
         assert_eq!(count.load(Ordering::Relaxed), 1);
         assert_eq!(
-            poll(next.as_mut(), &waker),
-            Poll::Ready(ToCaller::Message(message("a")))
+            format!("{:?}", poll(next.as_mut(), &waker)),
+            format!("{:?}", Poll::Ready(ToCaller::Message(message("a"))))
         );
         let mut next = pin!(caller.next());
-        assert_eq!(poll(next.as_mut(), &waker), Poll::Pending);
+        assert!(poll(next.as_mut(), &waker).is_pending());
         let status = Status::new(Code::Aborted, "done");
         end.close(status.clone());
         cores.deliver();
         assert_eq!(count.load(Ordering::Relaxed), 2);
         assert_eq!(
-            poll(next.as_mut(), &waker),
-            Poll::Ready(ToCaller::Close(status))
+            format!("{:?}", poll(next.as_mut(), &waker)),
+            format!("{:?}", Poll::Ready(ToCaller::Close(status)))
         );
     });
 }
@@ -104,10 +107,13 @@ fn test_shard_end_close_keeps_the_messages_sent() {
         end.close(status.clone());
         cores.deliver();
         let next = poll_now(caller.next());
-        assert_eq!(next, Poll::Ready(ToCaller::Message(message("a"))));
         assert_eq!(
-            poll_now(caller.next()),
-            Poll::Ready(ToCaller::Close(status))
+            format!("{next:?}"),
+            format!("{:?}", Poll::Ready(ToCaller::Message(message("a"))))
+        );
+        assert_eq!(
+            format!("{:?}", poll_now(caller.next())),
+            format!("{:?}", Poll::Ready(ToCaller::Close(status)))
         );
     });
 }
@@ -120,14 +126,14 @@ fn test_shard_end_drop_ends_the_call_with_internal() {
         let (caller, end) = cores.open(head(READ), Some(message("m")));
         let (count, waker) = counting_waker();
         let mut next = pin!(caller.next());
-        assert_eq!(poll(next.as_mut(), &waker), Poll::Pending);
+        assert!(poll(next.as_mut(), &waker).is_pending());
         drop(end);
         cores.deliver();
         assert_eq!(count.load(Ordering::Relaxed), 1);
         let status = Status::new(Code::Internal, "the shard ended the call without a status");
         assert_eq!(
-            poll(next.as_mut(), &waker),
-            Poll::Ready(ToCaller::Close(status))
+            format!("{:?}", poll(next.as_mut(), &waker)),
+            format!("{:?}", Poll::Ready(ToCaller::Close(status)))
         );
     });
 }

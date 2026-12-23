@@ -308,11 +308,11 @@ fn fill<T: Default + PartialEq>(option: &mut T, flag: T) {
 fn print_banner(out: &mut impl Write, options: &Options) {
     let fields = vec![
         Field::new("Component", "DATASERVER"),
-        banner::instance_id_field(&options.storage.database.dir),
+        banner::get_instance_id_field(&options.storage.database.dir),
         Field::new("Public Endpoint", &options.server.public.bind_address),
         Field::new("Internal Endpoint", &options.server.internal.bind_address),
-        banner::metrics_field(&options.observability.metric),
-        banner::pprof_field(),
+        banner::get_metrics_field(&options.observability.metric),
+        banner::get_pprof_field(),
         Field::new("WAL Dir", options.storage.wal.dir.display().to_string()),
         Field::new(
             "Data Dir",

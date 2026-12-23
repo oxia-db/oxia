@@ -123,7 +123,7 @@ pub(super) fn seed_shard(
     applied: i64,
 ) {
     Runtime::block_on_compio(|runtime| async move {
-        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
         let (db, wal) = open_shard(&runtime, dir, namespace, Encoder::Hierarchical).await;
         let mut previous_crc = Some(1);
@@ -196,7 +196,7 @@ impl CommitOffsetProvider for NoTrimming {
 /// starts, without any shard.
 pub(super) fn bind_instance(dir: &DataDir) {
     Runtime::block_on_compio(|_| async {
-        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
     })
     .unwrap();

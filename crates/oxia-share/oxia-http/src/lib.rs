@@ -13,8 +13,7 @@
 // limitations under the License.
 
 //! Listening on TCP, the TCP and TLS streams, and HTTP/1.1 on them, for the
-//! servers' endpoints that aren't gRPC, such as /metrics, and the clients of
-//! OIDC.
+//! servers' endpoints that aren't gRPC, such as /metrics.
 
 pub mod http1;
 mod listener;

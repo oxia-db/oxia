@@ -125,7 +125,7 @@ fn test_server_close_closes_what_the_shards_share_after_the_ports() {
             (serving(drop_call), Some(close))
         }
     };
-    let server = start_cores(options(1, &dir), false, new_shards).unwrap();
+    let server = start_cores(options(1, &dir), new_shards).unwrap();
     *port.lock().unwrap() = Some(server.public_port());
     assert!(closes.try_recv().is_err());
     server.close().unwrap();
