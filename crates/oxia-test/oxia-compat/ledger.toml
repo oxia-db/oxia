@@ -280,7 +280,7 @@ TestClusterConfigurationValidateCoordinators = { not_applicable = "Coordinator-s
 TestAntiAffinityValidate = { not_applicable = "Coordinator-side, phase 5: anti-affinity places the shards, which the coordinator alone does; the coordinator ports it with its tests." }
 TestLoadBalancerScheduleIntervalDuration = { not_applicable = "Coordinator-side, phase 5: the load balancer is the coordinator's; the coordinator ports it with its tests." }
 TestLoadBalancerQuarantineTimeDuration = { not_applicable = "Coordinator-side, phase 5: the load balancer is the coordinator's; the coordinator ports it with its tests." }
-TestVtprotoCodec_Registration = { not_applicable = "grpc-go picks its codec from a registry, where vtproto's must replace the default. The Rust transport has no codecs: each call decodes its messages with buffa (oxia_rpc::grpc)." }
+TestVtprotoCodec_Registration = { not_applicable = "grpc-go picks its codec from a registry, where vtproto's must replace the default. The Rust transport has no codecs: each call decodes its messages with buffa." }
 TestVtprotoCodec_RoundTrip = { not_applicable = "grpc-go's codec pools the buffers of the messages it encodes. The Rust transport frames buffa's bytes with gRPC's prefix and deframes them (test_message_prefix, test_message_deframer_takes_the_messages_of_a_chunk), and test_stored_messages_golden checks that the messages encode and decode as Go's." }
 TestVtprotoCodec_UnmarshalMultiBuffer = { not_applicable = "grpc-compio frames the messages of the calls since #2189, which deleted the deframer and its test" }
 TestVtprotoCodec_UnmarshalOwnsTheBytes = { not_applicable = "grpc-go reuses the buffer of a received message, so its codec copies the values out of it. A Rust message is decoded from Bytes, which count their references and are never written again: a value that a follower keeps holds the buffer alive, unchanged." }
@@ -495,7 +495,7 @@ TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side,
 ["oxiad/common/rpc"]
 TestGetAuthority = { ported = "oxia_dsapi::authority::tests::test_get_authority" }
 TestGrpcServer_CloseBeforeServeStarts = { not_applicable = "grpc-compio's Slots start and stop the servers of the ports. test_server_start_releases_what_it_started_on_error checks a start that fails." }
-TestGrpcServerCloseReleasesPort = { ported = "oxia_dataserver::server::server::tests::close::test_server_close_ends_the_streams_and_frees_the_ports" }
+TestGrpcServerCloseReleasesPort = { ported = "oxia_dataserver::server::tests::close::test_server_close_ends_the_streams_and_frees_the_ports" }
 TestGrpcServerStartReturnsListenError = { ported = "oxia_dsapi::server::tests::test_resolve_returns_listen_error" }
 TestGrpcServerStartRejectsUnsupportedAuthProvider = { ported = "oxia_dataserver::server::tests::security::test_server_start_rejects_invalid_auth_options" }
 TestGrpcServerServeLogsFailure = { not_applicable = "grpc-compio accepts the connections, and stops the slot whose socket fails, which stops the server." }
