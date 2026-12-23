@@ -192,6 +192,12 @@ pub(crate) const HOUR: i64 = Duration::from_secs(3600).as_secs() as i64;
 /// What a path of an [`HttpServer`] answers: a status and a body.
 pub(crate) type Route = (u16, String);
 
+thread_local! {
+    /// The connections to the servers of the test that this thread runs, whose
+    /// tasks end once both sides have shut them down. [`run`] waits for them.
+    static CONNECTIONS: RefCell<Vec<JoinHandle<()>>> = const { RefCell::new(Vec::new()) };
+}
+
 /// A local HTTP server that answers each request by the route of its path, 404
 /// without one, and counts the requests of each path. It serves until dropped.
 pub(crate) struct HttpServer {
@@ -212,7 +218,8 @@ impl HttpServer {
             runtime.clone().spawn(async move {
                 while let Ok((stream, _)) = listener.accept().await {
                     let (routes, hits) = (Rc::clone(&routes), Rc::clone(&hits));
-                    runtime.spawn(answer(stream, routes, hits)).detach();
+                    let connection = runtime.spawn(answer(stream, routes, hits));
+                    CONNECTIONS.with_borrow_mut(|connections| connections.push(connection));
                 }
             })
         };
@@ -270,9 +277,20 @@ async fn answer(
     let _ = io.write_all(response.into_bytes()).await;
     let _ = io.flush().await;
     let _ = io.shutdown().await;
+    // Waits for the client, which shuts its side down once it has the response
+    let _ = io.read(Vec::with_capacity(1)).await;
 }
 
-/// Runs `test` once on compio.
+/// Runs `test` once on compio, until the connections to its servers are shut
+/// down on both sides. The end of compio's runtime doesn't wait for a shutdown
+/// that the kernel has yet to run, which would then shut down the socket that
+/// another test's thread got with the same descriptor.
 pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
-    oxia_rt::Runtime::block_on_compio(test).expect("compio starts");
+    oxia_rt::Runtime::block_on_compio(|runtime| async move {
+        test(runtime).await;
+        for connection in CONNECTIONS.take() {
+            connection.await;
+        }
+    })
+    .expect("compio starts");
 }
