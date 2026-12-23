@@ -69,7 +69,7 @@ pub(super) type Assignments = Rc<ShardAssignmentsDispatcher>;
 /// The director of the shards of a core on `runtime`, one of `cores`, with
 /// the `storage` options on `fs`, whose leaders call their followers through
 /// `rpc`.
-pub(super) fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
+pub(crate) fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     runtime: &Runtime,
     fs: &F,
     storage: &StorageOptions,

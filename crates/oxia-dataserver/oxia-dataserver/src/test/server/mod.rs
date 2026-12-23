@@ -87,7 +87,7 @@ use oxia_dsdp::controller::statemachine::tests::write_entry;
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 mod close;
-mod fixtures;
+pub(crate) mod fixtures;
 mod host;
 mod metrics;
 mod options;

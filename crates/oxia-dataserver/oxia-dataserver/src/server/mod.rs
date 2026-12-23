@@ -46,6 +46,7 @@ mod server;
 mod standalone_shards;
 mod threads;
 
+pub(crate) use self::core_parts::new_director;
 pub use self::error::{StartError, ThreadError};
 pub use self::host::{Host, HostedServer};
 pub use self::server::Server;
@@ -53,4 +54,4 @@ pub(crate) use self::standalone_shards::{StandaloneShard, StandaloneShards};
 
 #[cfg(test)]
 #[path = "../test/server/mod.rs"]
-mod tests;
+pub(crate) mod tests;
