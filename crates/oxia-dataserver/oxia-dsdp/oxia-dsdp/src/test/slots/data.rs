@@ -15,19 +15,22 @@ use std::rc::Rc;
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::pin;
+use std::sync::Arc;
 
 use grpc_compio::BoxError;
 use grpc_compio::server::{HttpServer, SlotBridge, Slots};
 use oxia_db::tests::poll_now;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
+use tokio::sync::Semaphore;
 
 use super::*;
 use crate::controller::shard_director::tests::{Env, simulate};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 
-/// A ctl slot that has every shard on the data slot 0, but for [`LOST`].
-struct Ctl;
+/// A ctl slot that has every shard on the data slot 0, but for [`LOST`]. It
+/// answers once a test gives it a permit.
+struct Ctl(Arc<Semaphore>);
 
 /// A shard whose question the ctl slot drops, as it does when it stops.
 const LOST: i64 = 9;
@@ -45,6 +48,7 @@ impl Mailbox for Ctl {
                 slot: SlotId::new(0),
                 instance_id: None,
             };
+            self.0.acquire().await.unwrap().forget();
             reply.send(found).unwrap();
         }
     }
@@ -80,7 +84,10 @@ fn test_data_slot_learn_keeps_the_first_instance() {
 /// What a slot does with an answer that is old by the time that it reads it.
 #[test]
 fn test_data_slot_find_slot_races() {
-    async fn check(slot_ctx: SlotContext<Slot>) -> Result<HttpServer, BoxError> {
+    async fn check(
+        slot_ctx: SlotContext<Slot>,
+        answers: Arc<Semaphore>,
+    ) -> Result<HttpServer, BoxError> {
         let find = |shard| Slot::find_slot(&slot_ctx, shard, true, None);
         let here = Some(slot_ctx.id());
         let director = slot_ctx.local().director();
@@ -89,6 +96,7 @@ fn test_data_slot_find_slot_races() {
         let (mut first, mut second) = (pin!(find(1)), pin!(find(1)));
         assert!(poll_now(first.as_mut()).is_pending());
         assert!(poll_now(second.as_mut()).is_pending());
+        answers.add_permits(2);
         assert_eq!(first.await, here);
         let made = director.get(1).unwrap();
         assert_eq!(second.await, here);
@@ -98,10 +106,12 @@ fn test_data_slot_find_slot_races() {
         let mut call = pin!(find(2));
         assert!(poll_now(call.as_mut()).is_pending());
         director.remove(1);
+        answers.add_permits(2);
         assert_eq!(call.await, here);
         assert!(director.get(2).is_some());
 
         // It left since, and the call opens nothing
+        answers.add_permits(1);
         assert_eq!(Slot::find_slot(&slot_ctx, 3, false, None).await, here);
         assert!(director.get(3).is_none());
 
@@ -112,6 +122,8 @@ fn test_data_slot_find_slot_races() {
     }
 
     Runtime::block_on_compio(|_| async {
+        let answers = Arc::new(Semaphore::new(0));
+        let given = Arc::clone(&answers);
         let mail = SlotBridge::<Ctl, Slot>::new();
         let data = Slots::new("data", 1)
             .mailbox(|_: SlotContext| {
@@ -119,10 +131,10 @@ fn test_data_slot_find_slot_races() {
                 Slot::new(director, Rc::default(), InstanceId::default())
             })
             .bridge(&mail)
-            .add_server(check)
+            .add_server(move |slot_ctx| check(slot_ctx, Arc::clone(&given)))
             .serve();
         let ctl = grpc_compio::server::Slot::new("ctl")
-            .mailbox(|_: SlotContext| Ctl)
+            .mailbox(move |_: SlotContext| Ctl(Arc::clone(&answers)))
             .bridge(&mail)
             .serve();
         data.ready().await.unwrap();
