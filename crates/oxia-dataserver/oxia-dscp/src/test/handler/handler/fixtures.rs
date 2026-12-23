@@ -20,8 +20,9 @@ use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
-use http::HeaderMap;
-use oxia_dsapi::headers::METADATA_NAMESPACE;
+use http::{HeaderMap, HeaderName};
+use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
+use oxia_dsapi::stream::LocalClient;
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
@@ -36,9 +37,6 @@ use oxia_dsdp::controller::term::Leadership;
 use oxia_dsdp::handler::public::ok;
 use oxia_dsdp::handler::replication;
 use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
-use oxia_stream::inbox::{Inbox, inbox};
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, ShardEnd, Streams, ToCaller};
 use oxia_wal as wal;
 use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
@@ -105,20 +103,6 @@ pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
     pub(super) director: Rc<ShardDirector<SimFs, R>>,
-    pub(super) streams: Rc<Streams>,
-    _inbox: Inbox<Letter>,
-}
-
-/// Serves `stream`, a call of a leader to the shard of `director`, with the
-/// handler of its method, as the data server does.
-pub(super) async fn serve<R: ReplicationRpc + 'static>(director: &Sd<R>, stream: ShardEnd) {
-    let status = match stream.head().method.name {
-        "Replicate" => return replication::replicate(director, stream).await,
-        "SendSnapshot" => return replication::send_snapshot(director, stream).await,
-        "Truncate" => replication::truncate(director, &stream).await,
-        name => unreachable!("{name} takes no stream"),
-    };
-    stream.close(status.err().unwrap_or_else(ok));
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
@@ -144,50 +128,40 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         director
     }
 
-    /// Opens a stream of `path` to the shard of `director`, of term 1 in the
-    /// default namespace, with `headers` too.
-    pub(super) fn open(
-        &self,
-        director: &Rc<Sd<R>>,
-        path: &str,
-        headers: &[(&'static str, &str)],
-    ) -> (CallerEnd, ShardEnd) {
-        let mut metadata = HeaderMap::new();
-        metadata.insert(METADATA_NAMESPACE, NAMESPACE.parse().unwrap());
-        for (key, value) in headers {
-            metadata.append(*key, value.parse().unwrap());
-        }
-        let head = Open {
-            method: find(Port::Internal, path).unwrap(),
-            shard: director.shard(),
-            term: Some(1),
-            metadata,
-            deadline: None,
+    /// Serves a stream of `path` with `headers`, which the client ends at once:
+    /// the status it ends with.
+    pub(super) async fn stream_with(&self, path: &str, headers: &HeaderMap) -> Status {
+        let (client, requests, replies) = LocalClient::open(1);
+        client.finish().await;
+        let served = match path {
+            REPLICATE => replication::replicate(&self.director, headers, requests, replies).await,
+            SEND_SNAPSHOT => {
+                replication::send_snapshot(&self.director, headers, requests, replies).await
+            }
+            path => unreachable!("{path} is not a stream"),
         };
-        self.streams.open_here(head, None)
+        served.err().unwrap_or_else(ok)
     }
 
-    /// Serves a stream of [`Env::open`], which the client ends at once: the
-    /// status it ends with.
+    /// As [`stream_with`](Self::stream_with), to the shard of `controller`, of
+    /// term 1 in the default namespace, with `headers` too.
     pub(super) async fn stream(
         &self,
-        director: &Rc<Sd<R>>,
+        controller: &Rc<Sd<R>>,
         path: &str,
         headers: &[(&'static str, &str)],
-    ) -> (Option<Bytes>, Status) {
-        let (caller, end) = self.open(director, path, headers);
-        caller.half_close();
-        let director = Rc::clone(director);
-        let served = self
-            .runtime
-            .spawn(async move { serve(&director, end).await });
-        let status = loop {
-            if let ToCaller::Close(status) = caller.next().await {
-                break status;
-            }
-        };
-        served.await;
-        (None, status)
+    ) -> Status {
+        let shard = controller.shard().to_string();
+        let head = [
+            (METADATA_NAMESPACE, NAMESPACE),
+            (METADATA_SHARD_ID, &shard),
+            (METADATA_TERM, "1"),
+        ];
+        let headers = head.iter().chain(headers);
+        let headers = headers
+            .map(|&(name, value)| (HeaderName::from_static(name), value.parse().unwrap()))
+            .collect();
+        self.stream_with(path, &headers).await
     }
 
     /// Calls `path` of the shard of `director` with `request` while the shard,
@@ -228,8 +202,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         answer
     }
 
-    /// The answer of the handler of `path`, a method of the coordinator, to
-    /// `message`.
+    /// The answer of the handler of `path` to `message`.
     pub(super) async fn answer(&self, path: &str, message: &[u8]) -> Result<Bytes, Status> {
         let director = &*self.director;
         match path {
@@ -243,47 +216,23 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             REMOVE_OBSERVER => handler::remove_observer(director, message).await,
             FREEZE_SHARD => handler::freeze_shard(director, message).await,
             GET_STATUS => handler::get_status(director, message).await,
-            path => unreachable!("{path} is not the coordinator's"),
+            TRUNCATE => replication::truncate(director, message).await,
+            path => unreachable!("{path} is a stream"),
         }
     }
 
-    /// Calls `path` of the shard of `director` with `request`: its response,
-    /// if any, and the status it ends with.
+    /// Calls `path` with `request`, which names the shard: its response, if
+    /// any, and the status it ends with.
     pub(super) async fn call(
         &self,
-        director: &Rc<Sd<R>>,
+        _: &Rc<Sd<R>>,
         path: &str,
         request: &impl Message,
     ) -> (Option<Bytes>, Status) {
-        if path != TRUNCATE {
-            return match self.answer(path, &request.encode_to_vec()).await {
-                Ok(response) => (Some(response), ok()),
-                Err(status) => (None, status),
-            };
+        match self.answer(path, &request.encode_to_vec()).await {
+            Ok(response) => (Some(response), ok()),
+            Err(status) => (None, status),
         }
-        let head = Open {
-            method: find(Port::Internal, path).unwrap(),
-            shard: director.shard(),
-            term: None,
-            metadata: HeaderMap::new(),
-            deadline: None,
-        };
-        let request = Bytes::from(request.encode_to_vec());
-        let (caller, end) = self.streams.open_here(head, Some(request));
-        let director = Rc::clone(director);
-        let served = self
-            .runtime
-            .spawn(async move { serve(&director, end).await });
-        let mut response = None;
-        let status = loop {
-            match caller.next().await {
-                ToCaller::Message(message) => response = Some(message),
-                ToCaller::Close(status) => break status,
-                ToCaller::NotHere(_) => panic!("the shard is here"),
-            }
-        };
-        served.await;
-        (response, status)
     }
 }
 
@@ -335,14 +284,10 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         );
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let director = ShardDirector::new(runtime.clone(), kv, wal, rpc, assignments);
-        let (sender, core_inbox) = inbox::<Letter>();
-        let streams = Streams::new(CoreId(0), vec![sender]);
         Env {
             runtime,
             fs,
             director,
-            streams,
-            _inbox: core_inbox,
         }
     }
 }

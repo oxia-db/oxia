@@ -16,7 +16,6 @@ use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
@@ -28,7 +27,7 @@ use crate::controller::term::Role;
 use oxia_db::{
     Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filter_db_for_split, kvstore,
 };
-use oxia_stream::stream::{ShardEnd, ToShard};
+use oxia_dsapi::stream::{Replies, Requests};
 use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static> FollowerController<F> {
@@ -49,12 +48,12 @@ impl<F: Fs + 'static> FollowerController<F> {
     ///   follower's.
     /// - [`FollowerError::Unavailable`]: the stream, the log, the database, or
     ///   the snapshot's files failed.
-    pub async fn install_snapshot(&self, stream: ShardEnd) -> Result<(), FollowerError> {
-        let result = self.install_snapshot0(&stream).await;
-        stream.close(match &result {
-            Ok(()) => Status::new(Code::Ok, ""),
-            Err(error) => error.status(),
-        });
+    pub async fn install_snapshot(
+        &self,
+        mut requests: Requests,
+        replies: Replies,
+    ) -> Result<(), FollowerError> {
+        let result = self.install_snapshot0(&mut requests, &replies).await;
         if let Err(error) = &result {
             tracing::error!(
                 namespace = self.namespace,
@@ -66,7 +65,11 @@ impl<F: Fs + 'static> FollowerController<F> {
         result
     }
 
-    async fn install_snapshot0(&self, stream: &ShardEnd) -> Result<(), FollowerError> {
+    async fn install_snapshot0(
+        &self,
+        requests: &mut Requests,
+        replies: &Replies,
+    ) -> Result<(), FollowerError> {
         if self.closed.get() {
             return Err(FollowerError::Closed);
         }
@@ -84,9 +87,8 @@ impl<F: Fs + 'static> FollowerController<F> {
             return Err(FollowerError::Replicating);
         }
 
-        stream.grant(1);
         let term = self.term.get();
-        let Some(first_chunk) = next_chunk(stream, "failed to read first snapshot chunk").await?
+        let Some(first_chunk) = next_chunk(requests, "failed to read first snapshot chunk").await?
         else {
             return Ok(());
         };
@@ -108,7 +110,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         self.commit_offset.set(INVALID_OFFSET);
         self.advertised_commit_offset.set(INVALID_OFFSET);
 
-        let result = self.replace_database(stream, &first).await;
+        let result = self.replace_database(requests, replies, &first).await;
         if result.is_err() && self.db.borrow().is_none() {
             self.recover_database().await;
         }
@@ -117,7 +119,8 @@ impl<F: Fs + 'static> FollowerController<F> {
 
     async fn replace_database(
         &self,
-        stream: &ShardEnd,
+        requests: &mut Requests,
+        replies: &Replies,
         first: &SnapshotChunkView<'_>,
     ) -> Result<(), FollowerError> {
         let old_db = self.db.borrow_mut().take();
@@ -129,7 +132,9 @@ impl<F: Fs + 'static> FollowerController<F> {
             .new_snapshot_loader(&self.namespace, self.shard)
             .await
             .map_err(|e| unavailable("failed to create snapshot loader", e))?;
-        let loaded = self.load_snapshot_chunks(&mut loader, first, stream).await;
+        let loaded = self
+            .load_snapshot_chunks(&mut loader, first, requests)
+            .await;
         let total_size = match loaded {
             Ok(total_size) => total_size,
             Err(error) => {
@@ -171,12 +176,9 @@ impl<F: Fs + 'static> FollowerController<F> {
             ack_offset: raw_commit_offset,
             ..SnapshotResponse::default()
         };
-        stream
-            .send(Bytes::from(response.encode_to_vec()))
-            .await
-            .map_err(|_| {
-                unavailable("failed to send snapshot response", FollowerError::Canceled)
-            })?;
+        replies.send(response.encode_to_vec()).await.map_err(|_| {
+            unavailable("failed to send snapshot response", FollowerError::Canceled)
+        })?;
         self.role.set(Role::Follower);
         tracing::info!(
             namespace = self.namespace,
@@ -215,11 +217,11 @@ impl<F: Fs + 'static> FollowerController<F> {
         &self,
         loader: &mut kvstore::SnapshotLoader<F>,
         first: &SnapshotChunkView<'_>,
-        stream: &ShardEnd,
+        requests: &mut Requests,
     ) -> Result<i64, FollowerError> {
         self.add_chunk(loader, first).await?;
         let mut total_size = first.content.len() as i64;
-        while let Some(chunk) = next_chunk(stream, "failed to read snapshot chunk").await? {
+        while let Some(chunk) = next_chunk(requests, "failed to read snapshot chunk").await? {
             let chunk = decode_chunk(&chunk)?;
             self.add_chunk(loader, &chunk).await?;
             total_size += chunk.content.len() as i64;
@@ -281,17 +283,11 @@ async fn filter_split_snapshot<F: Fs>(
 }
 
 async fn next_chunk(
-    stream: &ShardEnd,
+    requests: &mut Requests,
     context: &'static str,
 ) -> Result<Option<Bytes>, FollowerError> {
-    match stream.next().await {
-        ToShard::Message(chunk) => {
-            stream.grant(1);
-            Ok(Some(chunk))
-        }
-        ToShard::HalfClose => Ok(None),
-        ToShard::Cancel => Err(unavailable(context, FollowerError::Canceled)),
-    }
+    let next = requests.next().await;
+    next.map_err(|_| unavailable(context, FollowerError::Canceled))
 }
 
 fn decode_chunk(chunk: &Bytes) -> Result<SnapshotChunkView<'_>, FollowerError> {

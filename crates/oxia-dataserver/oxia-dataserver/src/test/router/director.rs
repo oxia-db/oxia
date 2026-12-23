@@ -20,12 +20,13 @@ use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_db::tests::{poll_now, put, puts};
+use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
 use oxia_dsdp::controller::shard_director::tests::{Env, NAMESPACE, simulate};
 use oxia_dsdp::controller::term::{Leadership, Role};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{
-    BecomeLeaderRequest, DeleteShardRequest, EntryId, LogEntry, NewTermRequest,
+    Ack, Append, BecomeLeaderRequest, DeleteShardRequest, EntryId, LogEntry, NewTermRequest,
 };
 use oxia_rt::Runtime;
 use oxia_stream::method::{Port, find};
@@ -42,6 +43,8 @@ const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
 const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
 const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
+const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 
 #[test]
 fn test_routed_shard_open_routes_each_port_to_its_server() {
@@ -117,13 +120,13 @@ fn test_routed_shard_open_when_the_coordinator_goes_away() {
         for path in [NEW_TERM, BECOME_LEADER, DELETE_SHARD, GET_STATUS] {
             let (caller, end) = core.stream(Port::Internal, path, None);
             drop(caller);
-            shard.serve_internal(&controller, end).await;
+            shard.serve_internal(end).await;
         }
         assert!(controller.leader().is_err());
 
         let (caller, end) = core.stream(Port::Internal, NEW_TERM, Some(new_term(1)));
         env.fs.pause_at(1);
-        let mut served = pin!(shard.serve_internal(&controller, end));
+        let mut served = pin!(shard.serve_internal(end));
         assert!(poll_now(served.as_mut()).is_pending());
         drop(caller);
         served.await;
@@ -159,7 +162,7 @@ fn test_routed_shard_become_leader_ends_as_the_coordinator_goes_away() {
         let request = Some(request.encode_to_vec());
         let (caller, end) = core.stream(Port::Internal, BECOME_LEADER, request);
         let controller = shard.controller().unwrap();
-        let mut served = pin!(shard.serve_internal(&controller, end));
+        let mut served = pin!(shard.serve_internal(end));
         assert!(poll_now(served.as_mut()).is_pending());
         drop(caller);
         served.await;
@@ -229,6 +232,123 @@ fn test_routed_shard_leaves_the_table_when_the_coordinator_goes_away() {
     });
 }
 
+/// The follower of the shard answers the entries of its leader, until the leader
+/// ends the stream, or goes away: the next leader then replicates.
+#[test]
+fn test_routed_shard_replicates() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let shard = core.place(1);
+        let controller = shard.controller().unwrap();
+        let follower = controller
+            .get_or_create_follower(NAMESPACE, 1, None)
+            .await
+            .unwrap();
+        follower.new_term(1, None).await.unwrap();
+        for offset in [0, 1] {
+            let caller = core.replicate(&shard, REPLICATE);
+            let append = Append {
+                term: 1,
+                entry: LogEntry {
+                    term: 1,
+                    offset,
+                    ..LogEntry::default()
+                }
+                .into(),
+                commit_offset: INVALID_OFFSET,
+                ..Append::default()
+            };
+            caller.credit().await;
+            caller.send(append.encode_to_vec().into());
+            let ToCaller::Message(ack) = caller.next().await else {
+                panic!("no ack")
+            };
+            assert_eq!(Ack::decode_from_slice(&ack).unwrap().offset, offset);
+            if offset == 0 {
+                caller.half_close();
+                let (messages, status) = answer_of(&caller).await;
+                assert!(messages.is_empty());
+                assert_eq!(status.code(), Code::Ok, "{status}");
+            }
+        }
+
+        // The leader of the last stream is gone. A follower that still
+        // replicated would refuse the snapshot
+        loop {
+            let caller = core.replicate(&shard, SEND_SNAPSHOT);
+            caller.half_close();
+            let (_, status) = answer_of(&caller).await;
+            if status.code() == Code::Ok {
+                break;
+            }
+            controller.runtime().spawn(async {}).await;
+        }
+        shard.close().await;
+    });
+}
+
+/// The replies of a handler go before its status.
+#[test]
+fn test_join_sends_the_replies_before_the_status() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let (caller, end) = core.stream(Port::Internal, REPLICATE, None);
+        let status = join(&end, 1, async |_, replies: Replies| {
+            replies.send("a").await?;
+            Err(Status::new(Code::Aborted, "over"))
+        })
+        .await;
+        end.close(status.unwrap_err());
+        let (messages, status) = answer_of(&caller).await;
+        assert_eq!(messages, ["a"]);
+        assert_eq!(status.code(), Code::Aborted, "{status}");
+    });
+}
+
+/// A client that goes away ends the call of a handler, whatever it waits for:
+/// that it is gone, once it has sent all its messages or before the handler took
+/// them, or room for a reply that the client doesn't read.
+#[test]
+fn test_join_tells_the_handler_that_the_client_is_gone() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+
+        let (caller, end) = core.stream(Port::Internal, REPLICATE, None);
+        let mut joined = pin!(join(&end, 1, async |mut requests: Requests, _replies| {
+            assert_eq!(requests.next().await, Ok(None));
+            Ok(requests.next().await.map(drop)?)
+        }));
+        caller.half_close();
+        assert!(poll_now(joined.as_mut()).is_pending());
+        drop(caller);
+        assert_eq!(joined.await.unwrap_err().code(), Code::Cancelled);
+
+        let (caller, end) = core.stream(Port::Internal, REPLICATE, None);
+        let mut joined = pin!(join(&end, 2, async |_requests, replies: Replies| {
+            replies.client_gone().await;
+            Ok(())
+        }));
+        // As many as can be on their way, and the one that waits for the handler
+        for _ in 0..3 {
+            assert!(poll_now(joined.as_mut()).is_pending());
+            assert!(poll_now(pin!(caller.credit())).is_ready());
+            caller.send(Bytes::from_static(b"a"));
+        }
+        assert!(poll_now(joined.as_mut()).is_pending());
+        assert!(poll_now(pin!(caller.credit())).is_pending());
+        drop(caller);
+        joined.await.unwrap();
+
+        let (caller, end) = core.stream(Port::Internal, REPLICATE, None);
+        let mut joined = pin!(join(&end, 1, async |_requests, replies: Replies| loop {
+            replies.send(vec![0; 1 << 20]).await?;
+        }));
+        assert!(poll_now(joined.as_mut()).is_pending());
+        drop(caller);
+        assert_eq!(joined.await.unwrap_err().code(), Code::Cancelled);
+    });
+}
+
 type TestShard = RoutedShard<SimFs, ReplicationRpcProvider>;
 
 /// A core that runs the shards that a test places on it.
@@ -286,6 +406,28 @@ impl Core {
         request: Option<Vec<u8>>,
     ) -> CallerEnd {
         let (caller, end) = self.stream(port, path, request);
+        Rc::clone(shard).open(end);
+        caller
+    }
+
+    /// Has `shard` serve a stream of `path`, of the leader of the term 1.
+    fn replicate(&self, shard: &Rc<TestShard>, path: &str) -> CallerEnd {
+        let mut metadata = HeaderMap::new();
+        for (name, value) in [
+            (METADATA_NAMESPACE, NAMESPACE),
+            (METADATA_SHARD_ID, "1"),
+            (METADATA_TERM, "1"),
+        ] {
+            metadata.insert(name, value.parse().unwrap());
+        }
+        let head = Open {
+            method: find(Port::Internal, path).unwrap(),
+            shard: 1,
+            term: Some(1),
+            metadata,
+            deadline: None,
+        };
+        let (caller, end) = self.streams.open_here(head, None);
         Rc::clone(shard).open(end);
         caller
     }

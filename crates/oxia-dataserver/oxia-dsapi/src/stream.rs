@@ -270,16 +270,14 @@ impl Stream for ReplyStream {
     }
 }
 
-/// The client of a call that a test makes with no server. Dropped, the client
-/// is gone.
-#[cfg(any(test, feature = "test-util"))]
+/// The client of a call that comes to its handler without a gRPC server: from
+/// the router, or from a test. Dropped, the client is gone.
 #[derive(Debug)]
 pub struct LocalClient {
     requests: mpsc::Sender<Option<Bytes>>,
     replies: std::cell::RefCell<mpsc::Receiver<Bytes>>,
 }
 
-#[cfg(any(test, feature = "test-util"))]
 impl LocalClient {
     /// Opens a call, in which `ahead` requests wait for the handler, and as
     /// many replies for the client.

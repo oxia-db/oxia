@@ -17,7 +17,7 @@ use oxia_proto::replication::{FreezeShardRequest, RemoveObserverRequest};
 
 use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, NEW_TERM, REMOVE_OBSERVER,
-    become_leader, capture_logs, new_term, simulate,
+    TRUNCATE, become_leader, capture_logs, new_term, simulate,
 };
 
 /// A request that isn't a message of the method ends the call, as grpc-go
@@ -34,6 +34,7 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
             REMOVE_OBSERVER,
             FREEZE_SHARD,
             GET_STATUS,
+            TRUNCATE,
         ];
         for path in methods {
             let status = env.answer(path, b"\xff").await.expect_err(path);
