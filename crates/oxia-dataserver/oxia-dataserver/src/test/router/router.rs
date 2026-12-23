@@ -700,7 +700,7 @@ fn invalid_replication_metadata() -> [(&'static str, HeaderMap, &'static str); 4
         (
             "invalid term",
             replication_metadata(&[(METADATA_TERM, "invalid")]),
-            "expected integer",
+            "invalid 'term' metadata field",
         ),
     ]
 }
