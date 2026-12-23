@@ -184,10 +184,10 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
 fn test_catch_signals_keeps_the_signals_caught_during_the_start() {
     use rustix::process::{Signal, getpid, kill_process};
 
-    let signals = catch_signals().unwrap();
+    let mut signals = catch_signals().unwrap();
     for signal in [Signal::TERM, Signal::INT].repeat(50) {
         kill_process(getpid(), signal).unwrap();
-        signals.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert!(signals.blocking_recv().is_some());
     }
     assert!(signals.try_recv().is_err());
 }

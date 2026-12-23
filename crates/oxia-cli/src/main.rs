@@ -95,10 +95,11 @@ fn parse_log_level(level: &str) -> Result<Level, String> {
 
 /// 0 when the command succeeds, 1 when it fails, and 2 on a usage error, which
 /// clap reports.
-fn main() -> ExitCode {
+#[compio::main]
+async fn main() -> ExitCode {
     let cli = Cli::parse();
     configure_logger(cli.log_level, cli.log_json);
-    match run(cli, || io::stdout().lock()) {
+    match run(cli, || io::stdout().lock()).await {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
             eprintln!("Error: {err}");
@@ -112,11 +113,11 @@ fn main() -> ExitCode {
 /// they start: they log from all their threads, and stdout stays unlocked.
 /// They print none when the logs are in JSON, since it would break their
 /// parsing.
-fn run<W: Write>(cli: Cli, out: impl FnOnce() -> W) -> io::Result<()> {
+async fn run<W: Write>(cli: Cli, out: impl FnOnce() -> W) -> io::Result<()> {
     match cli.command {
-        Some(Command::Server(cmd)) => cmd.exec((!cli.log_json).then_some(out)),
-        Some(Command::Standalone(cmd)) => cmd.exec((!cli.log_json).then_some(out)),
-        Some(Command::Health(cmd)) => cmd.exec(),
+        Some(Command::Server(cmd)) => cmd.exec((!cli.log_json).then_some(out)).await,
+        Some(Command::Standalone(cmd)) => cmd.exec((!cli.log_json).then_some(out)).await,
+        Some(Command::Health(cmd)) => cmd.exec().await,
         _ if cli.version => print(out, |out| write!(out, "{}", Info::current())),
         Some(Command::Version(cmd)) => print(out, |out| cmd.exec(out)),
         Some(Command::Completion(cmd)) => print(out, |out| {

@@ -67,6 +67,10 @@ fn test_pprof_field_shows_disabled() {
     assert_eq!(pprof_field(), Field::new("Pprof Endpoint", "disabled"));
 }
 
+fn read_field(dir: &std::path::Path) -> Field {
+    oxia_rt::Runtime::block_on_compio(|_| instance_id_field(dir)).unwrap()
+}
+
 #[test]
 fn test_instance_id_field_shows_instance_id() {
     let dir = TempDir::new("instance-id");
@@ -76,19 +80,13 @@ fn test_instance_id_field_shows_instance_id() {
     })
     .expect("compio starts");
 
-    assert_eq!(
-        instance_id_field(&dir.0),
-        Field::new("InstanceID", "instance-1")
-    );
+    assert_eq!(read_field(&dir.0), Field::new("InstanceID", "instance-1"));
 }
 
 #[test]
 fn test_instance_id_field_shows_unassigned() {
     let dir = TempDir::new("unassigned");
-    assert_eq!(
-        instance_id_field(&dir.0),
-        Field::new("InstanceID", "unassigned")
-    );
+    assert_eq!(read_field(&dir.0), Field::new("InstanceID", "unassigned"));
 }
 
 #[test]
@@ -96,10 +94,7 @@ fn test_instance_id_field_shows_unknown() {
     let dir = TempDir::new("unknown");
     fs::write(dir.0.join("MANIFEST"), "{not-json").unwrap();
 
-    assert_eq!(
-        instance_id_field(&dir.0),
-        Field::new("InstanceID", "unknown")
-    );
+    assert_eq!(read_field(&dir.0), Field::new("InstanceID", "unknown"));
 }
 
 #[test]

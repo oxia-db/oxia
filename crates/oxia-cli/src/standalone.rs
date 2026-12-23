@@ -23,7 +23,6 @@ use oxia_config::Duration;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::standalone::{Standalone, StandaloneConfig};
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::Runtime;
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
@@ -80,28 +79,29 @@ pub(crate) struct Cmd {
 impl Cmd {
     /// Runs the standalone server until SIGINT or SIGTERM, once it has printed
     /// its banner to the output that `banner` opens, if any.
-    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
+    pub(crate) async fn exec<W: Write>(
+        &self,
+        banner: Option<impl FnOnce() -> W>,
+    ) -> io::Result<()> {
         let config = self.config();
         if let Some(out) = banner {
             print_banner(&mut out(), &config.data_server_options);
         }
         let mut signals = catch_signals()?;
         version::register_metric(&Info::current());
-        Runtime::block_on_compio(|_| async {
-            let started = Standalone::start(config).await;
-            let mut standalone = started.map_err(io::Error::other)?;
-            tracing::info!(
-                public_port = standalone.public_port(),
-                wal_dir = %self.wal_dir.display(),
-                data_dir = %self.data_dir.display(),
-                "Started the standalone server"
-            );
-            signal_or(&mut signals, standalone.failed())
-                .await
-                .map_err(io::Error::other)?;
-            tracing::info!("Shutting down the standalone server");
-            standalone.close().await.map_err(io::Error::other)
-        })?
+        let started = Standalone::start(config).await;
+        let mut standalone = started.map_err(io::Error::other)?;
+        tracing::info!(
+            public_port = standalone.public_port(),
+            wal_dir = %self.wal_dir.display(),
+            data_dir = %self.data_dir.display(),
+            "Started the standalone server"
+        );
+        signal_or(&mut signals, standalone.failed())
+            .await
+            .map_err(io::Error::other)?;
+        tracing::info!("Shutting down the standalone server");
+        standalone.close().await.map_err(io::Error::other)
     }
 
     fn config(&self) -> StandaloneConfig {

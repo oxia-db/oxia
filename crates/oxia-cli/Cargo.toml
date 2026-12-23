@@ -61,6 +61,13 @@ tokio = { workspace = true, features = ["sync"] }
 [target.'cfg(not(target_env = "msvc"))'.dependencies]
 tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 
+# The runtime of `main`
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["macros"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["macros"] }
+
 [dev-dependencies]
 oxia-error.workspace = true
 # The certificates of the TLS tests of `health`

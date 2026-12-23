@@ -35,7 +35,7 @@ fn check(args: &[String]) -> io::Result<()> {
         .into_iter()
         .chain(args.iter().map(String::as_str));
     let Root::Health(cmd) = Root::try_parse_from(args).unwrap();
-    cmd.exec()
+    oxia_rt::Runtime::block_on_compio(|_| cmd.exec())?
 }
 
 fn code(result: &io::Result<()>) -> Code {

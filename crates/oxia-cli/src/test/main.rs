@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use clap::error::ErrorKind;
+use oxia_rt::Runtime;
 
 use super::*;
 
@@ -22,7 +23,8 @@ fn parse(args: &[&str]) -> Result<Cli, clap::Error> {
 
 fn run_args(args: &[&str]) -> String {
     let mut out = Vec::new();
-    run(parse(args).unwrap(), || &mut out).unwrap();
+    let ran = run(parse(args).unwrap(), || &mut out);
+    Runtime::block_on_compio(|_| ran).unwrap().unwrap();
     String::from_utf8(out).unwrap()
 }
 
@@ -109,6 +111,7 @@ fn test_root_runs_the_commands() {
 #[test]
 fn test_root_runs_the_server_without_the_output() {
     let cli = parse(&["server", "--sconfig", "/nonexistent/oxia-rs.yaml"]).unwrap();
-    let error = run(cli, Vec::new).unwrap_err();
+    let ran = Runtime::block_on_compio(|_| run(cli, Vec::new)).unwrap();
+    let error = ran.unwrap_err();
     assert!(error.to_string().contains("oxia-rs.yaml"), "{error}");
 }

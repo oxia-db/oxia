@@ -24,7 +24,6 @@ use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
 use oxia_dataserver::option::{Options, OptionsError};
 use oxia_dataserver::server::{Server, SlotError};
-use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -154,11 +153,15 @@ pub(crate) struct Cmd {
 impl Cmd {
     /// Runs the data server until SIGINT or SIGTERM, once it has printed its
     /// banner to the output that `banner` opens, if any.
-    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
+    pub(crate) async fn exec<W: Write>(
+        &self,
+        banner: Option<impl FnOnce() -> W>,
+    ) -> io::Result<()> {
         // Checked before the banner, as Go does
         let options = self.options().map_err(io::Error::other)?;
         if let Some(out) = banner {
-            print_banner(&mut out(), &options);
+            let instance_id = banner::instance_id_field(&options.storage.database.dir).await;
+            print_banner(&mut out(), &options, instance_id);
         }
         let (publish, options_watch) = watch::channel(options.clone());
         if let Some(path) = &self.sconfig {
@@ -166,22 +169,20 @@ impl Cmd {
         }
         let mut signals = catch_signals()?;
         version::register_metric(&Info::current());
-        Runtime::block_on_compio(|_| async {
-            let mut server = Server::start(options).await.map_err(io::Error::other)?;
-            server.watch_options(options_watch);
-            tracing::info!(
-                public_port = server.public_port(),
-                internal_port = server.internal_port(),
-                "Started the data server"
-            );
-            // A signal while it closes is caught too, and ignored, as Go's
-            // NotifyContext until the process returns
-            signal_or(&mut signals, server.failed())
-                .await
-                .map_err(io::Error::other)?;
-            tracing::info!("Shutting down the data server");
-            server.close().await.map_err(io::Error::other)
-        })?
+        let mut server = Server::start(options).await.map_err(io::Error::other)?;
+        server.watch_options(options_watch);
+        tracing::info!(
+            public_port = server.public_port(),
+            internal_port = server.internal_port(),
+            "Started the data server"
+        );
+        // A signal while it closes is caught too, and ignored, as Go's
+        // NotifyContext until the process returns
+        signal_or(&mut signals, server.failed())
+            .await
+            .map_err(io::Error::other)?;
+        tracing::info!("Shutting down the data server");
+        server.close().await.map_err(io::Error::other)
     }
 
     /// The options of the flags and of the configuration file, which Go reads
@@ -315,10 +316,10 @@ fn fill<T: Default + PartialEq>(option: &mut T, flag: T) {
     }
 }
 
-fn print_banner(out: &mut impl Write, options: &Options) {
+fn print_banner(out: &mut impl Write, options: &Options, instance_id: Field) {
     let fields = vec![
         Field::new("Component", "DATASERVER"),
-        banner::instance_id_field(&options.storage.database.dir),
+        instance_id,
         Field::new("Public Endpoint", &options.server.public.bind_address),
         Field::new("Internal Endpoint", &options.server.internal.bind_address),
         banner::metrics_field(&options.observability.metric),

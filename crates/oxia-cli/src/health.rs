@@ -75,7 +75,7 @@ pub(crate) struct Cmd {
 }
 
 impl Cmd {
-    pub(crate) fn exec(&self) -> io::Result<()> {
+    pub(crate) async fn exec(&self) -> io::Result<()> {
         let tls = self.tls_options().try_into_client_tls_conf();
         let tls = tls.map_err(io::Error::other)?;
         let host = if self.host.is_empty() {
@@ -90,18 +90,15 @@ impl Cmd {
         };
         let request = Bytes::from(request.encode_to_vec());
         let timeout = Some(self.timeout.to_duration());
-        let checked = Runtime::block_on_compio(|runtime| async move {
-            let pool = ClientPool::new(&runtime, tls, None);
-            let checked = async {
-                let connection = pool.health_rpc(&target)?;
-                connection
-                    .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
-                    .await
-            };
-            let checked = checked.await;
-            pool.close();
-            checked
-        })?;
+        let pool = ClientPool::new(&Runtime::compio(), tls, None);
+        let checked = async {
+            let connection = pool.health_rpc(&target)?;
+            connection
+                .invoke(HEALTH_CHECK, request, HeaderMap::new(), timeout)
+                .await
+        };
+        let checked = checked.await;
+        pool.close();
         let response = checked.map_err(io::Error::other)?;
         let response =
             HealthCheckResponse::decode_from_slice(&response).map_err(io::Error::other)?;

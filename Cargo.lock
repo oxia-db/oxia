@@ -1956,6 +1956,8 @@ dependencies = [
  "bytes",
  "clap",
  "clap_complete",
+ "compio",
+ "compio-dst",
  "http",
  "oxia-config",
  "oxia-dataserver",

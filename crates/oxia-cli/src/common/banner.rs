@@ -20,7 +20,6 @@ use std::path::Path;
 
 use oxia_config::MetricOptions;
 use oxia_dataserver::manifest::read_instance_id;
-use oxia_rt::Runtime;
 use roble::FileFs;
 
 const LOGO: [&str; 10] = [
@@ -80,12 +79,11 @@ pub(crate) fn pprof_field() -> Field {
 
 /// The instance id of the cluster that the data server in `data_dir` is bound
 /// to.
-pub(crate) fn instance_id_field(data_dir: &Path) -> Field {
-    let read = Runtime::block_on_compio(|_| read_instance_id(&FileFs, data_dir));
-    let instance_id = match read {
-        Ok(Ok(Some(instance_id))) => instance_id,
-        Ok(Ok(None)) => "unassigned".to_owned(),
-        Ok(Err(_)) | Err(_) => "unknown".to_owned(),
+pub(crate) async fn instance_id_field(data_dir: &Path) -> Field {
+    let instance_id = match read_instance_id(&FileFs, data_dir).await {
+        Ok(Some(instance_id)) => instance_id,
+        Ok(None) => "unassigned".to_owned(),
+        Err(_) => "unknown".to_owned(),
     };
     Field::new("InstanceID", instance_id)
 }
