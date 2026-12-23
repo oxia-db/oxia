@@ -14,8 +14,11 @@
 
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
+use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
+use std::task::{Context, Wake, Waker};
 
 use bytes::Bytes;
 use grpc_compio::BoxError;
@@ -24,6 +27,7 @@ use grpc_compio::server::{
     Slots, SlotsHandle,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
+use oxia_dsapi::messages::{Found, ToCtl};
 use oxia_dsapi::method::find_method;
 use oxia_dsapi::server::build_server;
 use oxia_dscp::manifest::Manifest;
@@ -32,12 +36,17 @@ use oxia_dsdp::controller::shard_director::tests::{Env, NAMESPACE};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
+use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
-use crate::service::{AuthorityCheck, CalledAuthority, InstanceCheck, Placed, route_call};
+use crate::service::{
+    AuthorityCheck, CalledAuthority, CoordinationService, InstanceCheck, Placed,
+    ReplicationService, route_call,
+};
 
 type Ctl = CtlSlot<SimFs, ReplicationRpcProvider>;
 
@@ -51,6 +60,13 @@ pub(super) const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
+pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
+pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
+pub(super) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+pub(super) const PUSH: &str = "/replication.OxiaCoordination/PushShardAssignments";
+pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
+pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 pub(super) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
@@ -69,6 +85,9 @@ pub(super) enum Start {
     Unbound,
     /// It is bound to the instance of [`ID`], and checks no authority.
     Bound,
+    /// As [`Bound`](Self::Bound), with the services of the internal port, which
+    /// answer in place of [`Whereabouts`].
+    Serving,
 }
 
 /// Where a call goes.
@@ -113,7 +132,14 @@ impl TestServer {
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let ports = Arc::clone(&internal);
                 async move {
-                    let router = serve(&slot_ctx, Port::Internal, &ports).await?;
+                    let mut router = serve(&slot_ctx, Port::Internal, &ports).await?;
+                    if matches!(start, Start::Serving) {
+                        let coordination = CoordinationService::new(slot_ctx.clone());
+                        let replication = ReplicationService::new(slot_ctx.clone());
+                        router = router
+                            .add_service(OxiaCoordinationServer::new(coordination))
+                            .add_service(OxiaLogReplicationServer::new(replication));
+                    }
                     Ok::<_, BoxError>(router.layer(InstanceCheck { slot_ctx }))
                 }
             })
@@ -121,7 +147,7 @@ impl TestServer {
         let ctl = Slot::new("ctl")
             .mailbox(move |_: SlotContext| async move {
                 let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
-                if matches!(start, Start::Bound) {
+                if !matches!(start, Start::Unbound) {
                     manifest.set_instance_id(INSTANCE).await?;
                 }
                 Ok::<_, BoxError>(Ctl::new(2, Some(manifest)))
@@ -186,10 +212,61 @@ impl TestServer {
         assigned.await.unwrap().unwrap();
     }
 
+    /// Stops the ctl slot in the middle of a message, and fills its mailbox: the
+    /// next one that a data slot sends waits until the [`HeldCtl`] is dropped.
+    pub(super) async fn hold_ctl_slot(&self) -> HeldCtl {
+        let ctl = self.ctl.as_ref().unwrap().mailbox();
+        let find = |reply| {
+            CtlMessage::Data(ToCtl::Find {
+                shard: 0,
+                may_open: false,
+                instance_id: None,
+                reply,
+            })
+        };
+        let (reached, held) = channel();
+        let (release, released) = channel();
+        let gate = Waker::from(Arc::new(Gate {
+            reached: Mutex::new(reached),
+            released: Mutex::new(released),
+        }));
+        let (reply, mut answer) = oneshot::channel();
+        let waiting = Pin::new(&mut answer).poll(&mut Context::from_waker(&gate));
+        assert!(waiting.is_pending());
+        ctl.mail(find(reply)).await.unwrap();
+        held.recv().unwrap();
+        while ctl.try_mail(find(oneshot::channel().0)).is_ok() {}
+        HeldCtl {
+            _answer: answer,
+            _release: release,
+        }
+    }
+
     pub(super) async fn stop_ctl_slot(&mut self) {
         let ctl = self.ctl.take().unwrap();
         ctl.shutdown();
         ctl.await.unwrap();
+    }
+}
+
+/// A ctl slot that is stopped until this is dropped.
+pub(super) struct HeldCtl {
+    /// Whose waker holds the ctl slot.
+    _answer: oneshot::Receiver<Found>,
+    _release: Sender<()>,
+}
+
+/// A waker that holds the thread that wakes it.
+struct Gate {
+    reached: Mutex<Sender<()>>,
+    released: Mutex<Receiver<()>>,
+}
+
+impl Wake for Gate {
+    fn wake(self: Arc<Self>) {
+        let _ = self.reached.lock().unwrap().send(());
+        // Fails once the other end is dropped
+        let _ = self.released.lock().unwrap().recv();
     }
 }
 

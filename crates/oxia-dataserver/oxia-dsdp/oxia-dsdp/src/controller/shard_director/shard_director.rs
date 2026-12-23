@@ -104,6 +104,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         })
     }
 
+    /// The runtime of the core.
+    pub fn runtime(&self) -> &Runtime {
+        &self.shared.runtime
+    }
+
     /// What the leaders call their followers through.
     pub fn rpc(&self) -> &R {
         &self.shared.rpc
