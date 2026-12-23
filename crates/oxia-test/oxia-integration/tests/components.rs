@@ -31,6 +31,7 @@ use buffa::Message;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_integration::Cluster;
 use oxia_metrics::grpc::RpcType;
@@ -44,7 +45,6 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::connection::Connection;
-use oxia_rpc::grpc::METADATA_INSTANCE_ID;
 use oxia_rt::Runtime;
 
 /// The cores of the server.

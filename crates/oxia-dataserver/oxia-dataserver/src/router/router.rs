@@ -18,12 +18,12 @@ use buffa::types::decode_int64;
 use http::HeaderMap;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
-use oxia_rpc::{authority, instance_id};
 
 use super::health;
 use super::method::{Method, ShardIn, decode_status};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::headers::{self, METADATA_NAMESPACE, METADATA_SHARD_ID};
+use oxia_dsapi::{authority, instance_id};
 
 /// Where a call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

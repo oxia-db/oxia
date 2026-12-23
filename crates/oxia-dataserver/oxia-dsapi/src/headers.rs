@@ -27,6 +27,10 @@ use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::HashRange;
 
+/// The header of the instance of the cluster that a call of the internal port
+/// is for.
+pub const METADATA_INSTANCE_ID: &str = "instance-id";
+
 /// The header of the term of a replication stream.
 pub const METADATA_TERM: &str = "term";
 

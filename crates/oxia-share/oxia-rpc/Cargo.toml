@@ -34,7 +34,6 @@ oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 oxia-tls.workspace = true
-thiserror.workspace = true
 tracing.workspace = true
 
 [target.'cfg(not(compio_sim))'.dependencies]

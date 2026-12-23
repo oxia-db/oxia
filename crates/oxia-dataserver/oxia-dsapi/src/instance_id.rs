@@ -20,7 +20,7 @@
 
 use http::HeaderMap;
 
-use crate::grpc::METADATA_INSTANCE_ID;
+use crate::headers::METADATA_INSTANCE_ID;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 

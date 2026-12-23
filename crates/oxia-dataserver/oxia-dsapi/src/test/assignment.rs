@@ -19,11 +19,11 @@ use std::task::Context;
 use buffa::Message;
 use oxia_metrics::gather;
 use oxia_proto::io::oxia::proto::v1::KeySorting;
-use oxia_rpc::authority::Problem;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
+use crate::authority::Problem;
 use oxia_db::tests::{WakeCounter, poll_now};
 
 /// The log of a new version shows the leaders of the shards, and the
