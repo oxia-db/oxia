@@ -18,7 +18,8 @@
 //! follows its leader ([`controller::lead`], [`controller::follow`]), with its
 //! log and its database; the calls of the clients to a shard
 //! ([`handler::public`]), and those of its leader to its followers
-//! ([`handler::replication`], [`rpc`]).
+//! ([`handler::replication`], [`rpc`]); and the data slot that runs shards
+//! ([`slots`]).
 //!
 //! It knows nothing of the coordinator and of the cores: the control plane
 //! (`oxia-dscp`) moves a shard between terms and roles, and the data server
@@ -30,6 +31,7 @@ pub mod controller;
 pub mod handler;
 pub mod quorum;
 pub mod rpc;
+pub mod slots;
 
 pub use self::checksum_scheduler::ChecksumScheduler;
 /// The features that the data plane supports, which the server announces to

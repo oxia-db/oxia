@@ -26,6 +26,8 @@ publish.workspace = true
 backon.workspace = true
 buffa.workspace = true
 bytes.workspace = true
+# The mailbox of a data slot
+grpc-compio.workspace = true
 http.workspace = true
 oxia-backoff.workspace = true
 oxia-checksum.workspace = true

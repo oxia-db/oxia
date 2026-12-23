@@ -110,6 +110,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         })
     }
 
+    /// What the leaders call their followers through.
+    pub fn rpc(&self) -> &R {
+        &self.shared.rpc
+    }
+
     /// The shard `shard`, if the director keeps it.
     pub fn get(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {
         self.shards.borrow().get(&shard).cloned()
