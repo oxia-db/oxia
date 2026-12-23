@@ -38,7 +38,7 @@ use crate::router::method::decode_status;
 /// each to a core of its own.
 pub async fn serve_coordinator<F: Fs>(
     mut requests: Inbox<CoordinatorRequest>,
-    mut manifest: Manifest<F>,
+    manifest: Manifest<F>,
     cores: Vec<Sender<ToCore>>,
 ) {
     // A call that has ended meanwhile doesn't wait for its answer
@@ -51,7 +51,7 @@ pub async fn serve_coordinator<F: Fs>(
                 instance_id,
                 answer,
             } => {
-                let _ = answer.send(bind(&mut manifest, &instance_id, &cores).await);
+                let _ = answer.send(bind(&manifest, &instance_id, &cores).await);
             }
         }
     }
@@ -78,7 +78,7 @@ fn assign(message: &[u8], cores: &[Sender<ToCore>]) -> Result<(), Status> {
 /// follow carry the id, those of the coordinator and those of the leaders on
 /// other servers, and any core may get them.
 async fn bind<F: Fs>(
-    manifest: &mut Manifest<F>,
+    manifest: &Manifest<F>,
     instance_id: &str,
     cores: &[Sender<ToCore>],
 ) -> Result<bool, ManifestError> {

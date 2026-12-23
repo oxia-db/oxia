@@ -21,6 +21,7 @@
 //! Go's `common/commonio` replaces it: through a temporary file, synced, then
 //! renamed into place, and the directory synced.
 
+use std::cell::OnceCell;
 use std::path::{Path, PathBuf};
 use std::{fmt, io};
 
@@ -40,14 +41,16 @@ const INSTANCE_ID: &str = "instance_id";
 
 /// The `MANIFEST` of a data server.
 ///
-/// It has one owner, which binds it, so it takes no lock. Go's is read by the
-/// interceptors of every call of the internal port, behind an atomic pointer.
+/// It has one owner, which binds it, one call at a time, so it takes no lock.
+/// Go's is read by the interceptors of every call of the internal port, behind
+/// an atomic pointer.
 #[derive(Debug)]
 pub struct Manifest<F: Fs> {
     fs: F,
     dir: PathBuf,
-    /// `None` before a cluster binds the server, where Go has "".
-    instance_id: Option<String>,
+    /// Empty before a cluster binds the server, where Go has "". It never
+    /// changes afterwards.
+    instance_id: OnceCell<String>,
 }
 
 impl<F: Fs> Manifest<F> {
@@ -64,14 +67,14 @@ impl<F: Fs> Manifest<F> {
         Ok(Manifest {
             fs,
             dir: dir.to_path_buf(),
-            instance_id,
+            instance_id: instance_id.map(OnceCell::from).unwrap_or_default(),
         })
     }
 
     /// The id of the instance that the server is bound to, or `None` before a
     /// cluster binds it.
     pub fn instance_id(&self) -> Option<&str> {
-        self.instance_id.as_deref()
+        self.instance_id.get().map(String::as_str)
     }
 
     /// Binds the server to the instance `id`, and returns whether this call
@@ -80,14 +83,17 @@ impl<F: Fs> Manifest<F> {
     ///
     /// The server stays unbound if the write fails, even when only the sync of
     /// the directory failed, and the new `MANIFEST` is in place, as in Go.
-    pub async fn set_instance_id(&mut self, id: &str) -> Result<bool, ManifestError> {
+    ///
+    /// The caller waits for a call to end before the next one: two at once could
+    /// leave another id in the `MANIFEST` than the one that the server has.
+    pub async fn set_instance_id(&self, id: &str) -> Result<bool, ManifestError> {
         if id.is_empty() {
             return Err(ManifestError::EmptyInstanceId);
         }
-        match &self.instance_id {
+        match self.instance_id.get() {
             None => {
                 write(&self.fs, &self.dir, Some(id)).await?;
-                self.instance_id = Some(id.to_owned());
+                let _ = self.instance_id.set(id.to_owned());
                 Ok(true)
             }
             Some(bound) if bound == id => Ok(false),

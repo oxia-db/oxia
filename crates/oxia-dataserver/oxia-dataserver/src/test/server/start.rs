@@ -45,7 +45,7 @@ fn test_server_start_binds_the_cores_to_the_instance_of_the_manifest() {
     let _ports = ports();
     let dir = DataDir::new("manifest");
     Runtime::block_on_compio(|_| async {
-        let mut manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         assert!(manifest.set_instance_id("cluster-a").await.unwrap());
     })
     .unwrap();
