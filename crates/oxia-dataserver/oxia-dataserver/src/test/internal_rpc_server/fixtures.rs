@@ -28,18 +28,15 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::internal_rpc_server::serve;
-use crate::router::inbox::{Inbox, ToCore, inbox};
-use crate::router::method::{Port, find};
-use crate::router::shards::Shards;
-use crate::router::stream::{CallerEnd, CoreId, Open, ShardEnd, Streams, ToCaller};
-use crate::router::table::ToControl;
-use crate::router::table::Update;
 use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
+use crate::slots::Shards;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dscp::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
 use oxia_dsdp::controller::term::Leadership;
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{CallerEnd, Open, ShardEnd, ToCaller, open};
 use oxia_wal as wal;
 use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
@@ -107,19 +104,12 @@ pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
     shards: Rc<Shards<Sd<R>>>,
-    pub(super) streams: Rc<Streams>,
-    _inbox: Inbox<ToCore>,
-    _control_inbox: Inbox<ToControl>,
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
     /// The director of `shard`, which the core runs.
     pub(super) fn shard(&self, shard: i64) -> Rc<Sd<R>> {
-        self.shards.take(Update::Added {
-            shard,
-            core: CoreId(0),
-        });
-        self.shards.running(shard).unwrap()
+        self.shards.get_or_create(shard).unwrap()
     }
 
     /// The director of `shard`, whose leader leads `term` alone.
@@ -159,7 +149,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             metadata,
             deadline: None,
         };
-        self.streams.open_here(head, None)
+        open(head, None)
     }
 
     /// Serves a stream of [`Env::open`], which the client ends at once: the
@@ -239,7 +229,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             deadline: None,
         };
         let request = Bytes::from(request.encode_to_vec());
-        let (caller, end) = self.streams.open_here(head, Some(request));
+        let (caller, end) = open(head, Some(request));
         let director = Rc::clone(director);
         let served = self
             .runtime
@@ -249,7 +239,6 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             match caller.next().await {
                 ToCaller::Message(message) => response = Some(message),
                 ToCaller::Close(status) => break status,
-                ToCaller::NotHere(_) => panic!("the shard is here"),
             }
         };
         served.await;
@@ -305,19 +294,12 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         );
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let director = ShardDirector::new(runtime.clone(), kv, wal, rpc, assignments);
-        let (control, _control_inbox) = inbox();
-        let shards = Shards::new(CoreId(0), control, move |shard, entry| {
-            director.new_shard(shard, Box::new(entry))
-        });
-        let (sender, core_inbox) = inbox();
-        let streams = Streams::new(CoreId(0), vec![sender]);
+        let new_shard = move |shard, entry| director.new_shard(shard, Box::new(entry));
+        let shards = Shards::new(Rc::default(), Box::new(new_shard));
         Env {
             runtime,
             fs,
             shards,
-            streams,
-            _inbox: core_inbox,
-            _control_inbox,
         }
     }
 }

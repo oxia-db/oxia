@@ -30,9 +30,11 @@ oxia-error.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
-slotmap.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+
+[features]
+# The caller of the tests of the crates that serve calls ([`stream::open`])
+test-util = []
 
 [dev-dependencies]
 oxia-rt = { workspace = true, features = ["test-util"] }

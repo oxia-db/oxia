@@ -20,7 +20,7 @@ use oxia_error::ProtocolError;
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 
 use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
-use crate::router::shards::Shard;
+use crate::slots::Shard;
 
 #[test]
 fn test_internal_get_status_follower_error() {

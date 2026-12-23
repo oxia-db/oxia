@@ -125,7 +125,7 @@ fn test_server_close_closes_what_the_shards_share_after_the_ports() {
             (serving(drop_call), Some(close))
         }
     };
-    let server = start_cores(options(1, &dir), false, new_shards).unwrap();
+    let server = start_slots(options(1, &dir), new_shards).unwrap();
     *port.lock().unwrap() = Some(server.public_port());
     assert!(closes.try_recv().is_err());
     server.close().unwrap();
@@ -160,10 +160,7 @@ fn test_server_close_stops_every_core_once_one_stops() {
     })
     .unwrap();
     let stopped = server.close().unwrap_err();
-    assert_eq!(
-        stopped.to_string(),
-        "oxia-core-1 panicked: the close of shard 2"
-    );
+    assert_eq!(stopped.to_string(), "data-1 panicked: the close of shard 2");
 }
 
 /// A task of a core that panics stops the server, which reports the panic:
@@ -188,10 +185,7 @@ fn test_server_close_reports_the_panic_of_a_task() {
     })
     .unwrap();
     let stopped = server.close().unwrap_err();
-    assert_eq!(
-        stopped.to_string(),
-        "oxia-core-0 panicked: the call of shard 1"
-    );
+    assert_eq!(stopped.to_string(), "data-0 panicked: the call of shard 1");
 }
 
 /// A core that panics stops the server, which reports the panic: that of the
@@ -224,5 +218,5 @@ fn test_server_close_reports_the_panic_of_a_core() {
     })
     .unwrap();
     let stopped = server.close().unwrap_err();
-    assert_eq!(stopped.to_string(), "oxia-core-0 panicked: the shard 1");
+    assert_eq!(stopped.to_string(), "data-0 panicked: the shard 1");
 }

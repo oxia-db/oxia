@@ -11,20 +11,14 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//! The services of a server of fake shards on real slots, through its ports.
 
-//! The routers serve their calls through their gRPC servers, from
-//! grpc-compio's client, to
-//! fake shards, on the same core and on others.
-
+mod calls;
 mod fixtures;
-mod public_router;
+mod get_shard_assignments;
+mod handshake;
+mod health;
+mod public_service;
+mod push_shard_assignments;
 mod refusals;
-mod router_call;
-
-pub(crate) use self::fixtures::{
-    Answer, Client, FakeShard, Response, Sending, Task, answer, client_of, drop_call, expected,
-    serving, serving_and_closing, start,
-};
-pub(in crate::router) use self::fixtures::{
-    Core, connect, framed, on_two_threads, server_on, simulate, spawn_all, start_open,
-};
+mod routing;

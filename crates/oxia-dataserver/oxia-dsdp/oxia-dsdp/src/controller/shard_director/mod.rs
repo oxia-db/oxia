@@ -21,6 +21,8 @@
 //! and the leaders' calls create and switch, as Go's `GetOrCreateLeader` and
 //! `GetOrCreateFollower` do, one at a time, as Go's director's lock has them.
 
+use std::pin::Pin;
+
 mod director_error;
 mod shard_controller;
 mod shard_director;
@@ -32,8 +34,9 @@ pub use self::shard_director::ShardDirector;
 /// The entry of a shard in the table of the shards, which the data server keeps,
 /// and gives the shard when it places it on a core.
 pub trait TableEntry {
-    /// Takes the shard off the table, once it is deleted.
-    fn leave(self: Box<Self>);
+    /// Takes the shard off the table, once its files are deleted: the calls
+    /// for it find it until the table has heard that it left.
+    fn leave(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()>>>;
 }
 
 /// Where the clients find the leader of a shard that the core doesn't lead, as

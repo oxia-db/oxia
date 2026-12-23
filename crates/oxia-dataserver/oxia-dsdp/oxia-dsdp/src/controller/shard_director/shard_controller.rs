@@ -42,8 +42,12 @@ pub struct ShardController<F: Fs + 'static, R: ReplicationRpc + 'static> {
     pub(super) controller: RefCell<Controller<F, R>>,
     /// The turn of the changes of the controller, as Go's director's lock.
     pub(super) lock: Mutex<()>,
-    /// Whether the server shut down: the shard refuses every call.
+    /// Whether the server shut down, or the shard was deleted: it refuses every
+    /// call.
     pub(super) closed: Cell<bool>,
+    /// Whether the shard has removed the snapshots of a previous run, which it
+    /// does before it opens anything.
+    pub(super) cleaned: Cell<bool>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> std::fmt::Debug for ShardController<F, R> {
@@ -211,6 +215,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
             follower.close().await?;
             self.set_controller(Controller::None);
         }
+        self.cleanup_snapshots().await?;
         let leader = LeaderController::open(
             &self.director.kv_factory,
             &self.director.wal_factory,
@@ -298,7 +303,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         }
         self.closed.set(true);
         if let Some(entry) = self.entry.take() {
-            entry.leave();
+            entry.leave().await;
+        }
+        Ok(())
+    }
+
+    /// Removes the snapshots that a previous run left of the shard, once, with
+    /// the lock of the controller.
+    async fn cleanup_snapshots(&self) -> Result<(), DirectorError> {
+        if !self.cleaned.get() {
+            let cleaned = self.director.kv_factory.cleanup_snapshots(self.shard).await;
+            cleaned.map_err(DirectorError::Snapshots)?;
+            self.cleaned.set(true);
         }
         Ok(())
     }
@@ -333,6 +349,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         namespace: &str,
         config: Option<&TermConfig>,
     ) -> Result<Rc<FollowerController<F>>, DirectorError> {
+        self.cleanup_snapshots().await?;
         Ok(FollowerController::new(
             Rc::clone(&self.director.kv_factory),
             &self.director.wal_factory,

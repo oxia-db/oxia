@@ -23,12 +23,13 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The HTTP server of the metrics
+grpc-compio = { workspace = true, features = ["http1"] }
 http.workspace = true
 nanometer.workspace = true
 opentelemetry.workspace = true
 opentelemetry-prometheus.workspace = true
 opentelemetry_sdk.workspace = true
-oxia-backoff.workspace = true
 oxia-http.workspace = true
 oxia-rt.workspace = true
 prometheus.workspace = true
@@ -47,7 +48,7 @@ compio-dst-tls.workspace = true
 
 [dev-dependencies]
 oxia-tls = { workspace = true, features = ["test-util"] }
-futures-io.workspace = true
+
 libc.workspace = true
 oxia-rt = { workspace = true, features = ["test-util"] }
 socket2.workspace = true

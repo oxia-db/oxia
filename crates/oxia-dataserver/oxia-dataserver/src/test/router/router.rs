@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::sync::Arc;
+use std::rc::Rc;
 
 use buffa::Message;
 use http::HeaderValue;
@@ -26,7 +26,7 @@ use oxia_rpc::grpc::{METADATA_INSTANCE_ID, METADATA_TERM};
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
-use crate::router::method::{Port, find};
+use oxia_stream::method::{Port, find};
 
 /// The authority that the assignments of the tests allow.
 const AUTHORITY: &str = "expected-host:6648";
@@ -712,7 +712,7 @@ fn assignments_allowing(authorities: &[&str]) -> ShardAssignmentsDispatcher {
         ..Default::default()
     };
     let assignments = ShardAssignmentsDispatcher::new();
-    assignments.update(Arc::new(message.into()));
+    assignments.update(Rc::new(message.into()));
     assignments
 }
 

@@ -17,9 +17,8 @@ use oxia_rpc::grpc::{
     METADATA_NAMESPACE, METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
-use oxia_stream::inbox::inbox;
 use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, ShardEnd, Streams};
+use oxia_stream::stream::{CallerEnd, Open, ShardEnd, open as open_call};
 
 use super::*;
 use crate::controller::shard_director::tests::{Sd, simulate};
@@ -64,8 +63,6 @@ fn test_set_split_hash_range() {
 /// Opens a stream of `Replicate` to the shard of `director`, of term 1 in the
 /// default namespace, with `headers` too.
 fn open(director: &Sd, headers: &[(&'static str, &str)]) -> (CallerEnd, ShardEnd) {
-    let (sender, _inbox) = inbox::<Letter>();
-    let streams = Streams::new(CoreId(0), vec![sender]);
     let mut metadata = HeaderMap::new();
     metadata.insert(METADATA_NAMESPACE, NAMESPACE.parse().unwrap());
     for (key, value) in headers {
@@ -78,5 +75,5 @@ fn open(director: &Sd, headers: &[(&'static str, &str)]) -> (CallerEnd, ShardEnd
         metadata,
         deadline: None,
     };
-    streams.open_here(head, None)
+    open_call(head, None)
 }

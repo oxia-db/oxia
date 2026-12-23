@@ -59,35 +59,33 @@ use oxia_proto::replication::{
 use oxia_rt::Runtime;
 use oxia_tls::{TlsError, TlsOptions};
 use roble::FileFs;
-use roble::sim::SimFs;
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::{Barrier, Semaphore};
 
-use super::core_parts::{Assignments, CloseShared, InstanceId};
-use super::server::start_cores;
+use super::server::start_threads;
+use super::slot_parts::{Assignments, Factory};
 use super::*;
 use crate::manifest::Manifest;
 use crate::option::Options;
-use crate::router::no_shard::tests::ok;
-use crate::router::service::tests::{
-    Client, FakeShard, Response, Task, answer, client_of, drop_call, expected, serving,
+use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::slots::tests::fixtures::{
+    Client, FakeShard, Response, Task, answer, client_of, drop_call, expected, ok, serving,
     serving_and_closing, start,
 };
-use crate::router::shards::Entry;
-use crate::router::stream::ShardEnd;
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::slots::{CloseShared, DpParts, Entry, InstanceId, Shard};
 use oxia_db::kvstore::{self, GetBuf, StoreEnv};
 use oxia_db::tests::{OnDisk, output};
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, NoOpCallback};
 use oxia_dsdp::controller::statemachine::apply_log_entry;
 use oxia_dsdp::controller::statemachine::tests::write_entry;
+use oxia_stream::stream::ShardEnd;
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 mod close;
-mod fixtures;
+pub(crate) mod fixtures;
 mod host;
 mod metrics;
 mod options;

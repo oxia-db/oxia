@@ -11,19 +11,15 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
-//! The calls that the router of a data server passes to a shard
+//! The calls that a data server serves on the slot of their shard
 //! ([routing](../../../../docs/rust/3-routing.md) §3, §4): the methods that each
 //! port serves ([`method`]), the headers that a call carries ([`metadata`]),
-//! and the stream that the router and the shard pass the call's frames by
-//! ([`stream`]), between two cores through their inboxes ([`inbox`]), or
-//! on one.
+//! and the shard's end of a call ([`stream`]).
 //!
 //! The router, the shards of the data plane and the control plane all use
 //! them: the shards read a call through its [`ShardEnd`](stream::ShardEnd),
-//! and know nothing of the cores.
+//! and know nothing of the slots.
 
-pub mod inbox;
 pub mod metadata;
 pub mod method;
 pub mod stream;

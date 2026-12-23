@@ -106,7 +106,7 @@ each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/
 - foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-http`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
 - storage: `oxia-wal`, `oxia-db`;
-- the server: `oxia-stream` (the calls that the router passes to a shard), the data plane `oxia-dsdp`, the control
+- the server: `oxia-stream` (the calls as a shard reads them), the data plane `oxia-dsdp`, the control
   plane `oxia-dscp` (which uses `oxia-dsdp`), and `oxia-dataserver`, their assembly, which alone knows the ports,
   the cores and the threads; the binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).

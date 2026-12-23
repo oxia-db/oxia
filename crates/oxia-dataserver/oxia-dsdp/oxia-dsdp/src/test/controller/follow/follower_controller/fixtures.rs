@@ -48,10 +48,9 @@ use oxia_db::tests::CapturedLogs;
 pub(super) use oxia_db::tests::logged_test;
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, TermOptions};
-use oxia_stream::inbox::{Inbox, inbox};
 use oxia_stream::method::{Port, find};
 use oxia_stream::stream::ShardEnd;
-use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller, credit_of};
+use oxia_stream::stream::{CallerEnd, Open, ToCaller, credit_of, open};
 use oxia_wal::{self as wal, INVALID_OFFSET};
 
 pub(super) const NAMESPACE: &str = "default";
@@ -65,8 +64,6 @@ pub(super) struct Env<F: Fs = DirFs> {
     pub(super) wal: wal::Factory<F>,
     pub(super) runtime: Runtime,
     pub(super) fs: F,
-    pub(super) streams: Rc<Streams>,
-    pub(super) _inbox: Inbox<Letter>,
 }
 
 impl<F: Fs + 'static> Env<F> {
@@ -97,16 +94,12 @@ impl<F: Fs + 'static> Env<F> {
                 ..wal::FactoryOptions::default()
             },
         );
-        let (sender, inbox) = inbox();
-        let streams = Streams::new(CoreId(0), vec![sender]);
         Env {
             kv,
             leader_kv,
             wal,
             runtime,
             fs,
-            streams,
-            _inbox: inbox,
         }
     }
 
@@ -191,7 +184,7 @@ impl<F: Fs + 'static> Env<F> {
             metadata: HeaderMap::new(),
             deadline: None,
         };
-        self.streams.open_here(head, None)
+        open(head, None)
     }
 
     pub(super) fn append_entries(
@@ -239,7 +232,6 @@ impl<F: Fs + 'static> Env<F> {
                     assert_eq!(response.ack_offset, fc.commit_offset());
                 }
                 ToCaller::Close(status) => return (result, status),
-                ToCaller::NotHere(_) => unreachable!("one core"),
             }
         }
     }

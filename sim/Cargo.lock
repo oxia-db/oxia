@@ -1215,6 +1215,8 @@ dependencies = [
  "futures-io",
  "h2",
  "http",
+ "http-body",
+ "hyper",
  "libc",
  "nix",
  "percent-encoding",
@@ -1298,10 +1300,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "http-body"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ca2a8f2913ee65f60facd6a5905613afaa448497a0230cc41ce022d93290bc2c"
+dependencies = [
+ "bytes",
+ "http",
+]
+
+[[package]]
 name = "httparse"
 version = "1.10.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6dbf3de79e51f3d586ab4cb9d5c3e2c14aa28ed23d180cf89b4df0454a69cc87"
+
+[[package]]
+name = "httpdate"
+version = "1.0.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62d75c6c4b2ce8385bdbe2bd2355b3df6a50f75d42b18d460d05c6e094c025b3"
 
 [[package]]
 name = "hybrid-array"
@@ -1312,6 +1330,25 @@ dependencies = [
  "subtle",
  "typenum",
  "zeroize",
+]
+
+[[package]]
+name = "hyper"
+version = "1.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0b4103e2402359816f712c8d94e2258d6a1af36030e67bdec27448b22526eb0c"
+dependencies = [
+ "atomic-waker",
+ "bytes",
+ "futures-core",
+ "http",
+ "http-body",
+ "httparse",
+ "httpdate",
+ "itoa",
+ "pin-project-lite",
+ "smallvec",
+ "tokio",
 ]
 
 [[package]]
@@ -2071,14 +2108,13 @@ dependencies = [
  "compio-dst",
  "compio-dst-tls",
  "compio-tls",
- "futures-io",
+ "grpc-compio",
  "http",
  "libc",
  "nanometer",
  "opentelemetry",
  "opentelemetry-prometheus",
  "opentelemetry_sdk",
- "oxia-backoff",
  "oxia-http",
  "oxia-rt",
  "oxia-tls",
@@ -2157,9 +2193,7 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "protox",
- "slotmap",
  "thiserror",
- "tokio",
 ]
 
 [[package]]

@@ -34,9 +34,9 @@ message in the data plane's crates.
 
 ## 2. Threads
 
-A data server runs one compio runtime per core, and one more for control. State is
-`!Send` and owned by one thread, and threads talk only through the queues of
-[routing](3-routing.md) §5.
+A data server runs one compio runtime per core, a data slot of grpc-compio's `Slots`, and
+one more for control, the control slot. State is `!Send` and owned by one slot, and slots
+talk only through the messages of [routing](3-routing.md) §5.
 
 - **Cores.** Each accepts connections and runs the shards placed on it. A core runs
   many shards: a data server holds hundreds, and each belongs to exactly one core (D2)
@@ -49,31 +49,26 @@ A data server runs one compio runtime per core, and one more for control. State 
   file with the new option serves both implementations. A flag doesn't: the Go binary
   refuses one it doesn't know, so a node that may be downgraded sets the option in the
   file.
-- **The control thread** owns what the Go server keeps for the whole process:
+- **The control slot** owns what the Go server keeps for the whole process:
 
   | | In the Go server |
   |---|---|
   | The table of shards and their cores | The shards director's maps, behind its lock. |
   | The order of the assignments that the coordinators push: each core keeps a copy of the latest ([routing](3-routing.md) §9) | The assignment dispatcher. |
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
-  | The metrics endpoint | The HTTP server on `observability.metric.bindAddress`. |
-  | The watch of the configuration file | The goroutine that applies a new log level. |
 
-  It reaches the cores through the queues, so nothing it does delays a request. The
-  endpoint of the metrics runs on a thread of its own, `oxia-metrics`, with a compio
-  runtime of its own, as Go serves it from a goroutine of its own: a scrape runs on
-  neither a core nor the control thread
-  ([compatibility](4-compatibility.md) §4).
-- **Start and close.** The control thread opens the `MANIFEST` and binds both ports, a
-  socket of each for every core, before any core serves: a port that can't be bound
-  fails the start, which frees the other. The close goes in the Go server's order, a
-  step at a time, each taken by every core before the next: the dispatchers, which end
-  the health checks; the table, whose copies then refuse the calls; the shards, which
-  end theirs; and the public port, then the internal one. A core that stops, such as
-  when it panics, stops the server: the control thread stops every core, and the close
-  reports why. A thread waits for the others in its main future, not in a task:
-  compio-executor 0.1 aborts the process when a thread that unwinds wakes a task of
-  another thread.
+  A thread of its own, `oxia-server`, starts the two sets of slots, waits for them, and
+  closes them. The endpoint of the metrics, grpc-compio's `HttpServer`, runs on another,
+  `oxia-metrics`, so a scrape runs on no slot ([compatibility](4-compatibility.md) §4), and
+  the watch of the configuration file on `oxia-options`.
+- **Start and close.** The thread of the server opens the `MANIFEST` and binds both ports,
+  a socket of each for every data slot, before any slot serves: a port that can't be
+  bound fails the start, which frees the other. The close goes in the Go server's order on
+  each data slot: the dispatcher, which ends the health checks; the shards, which end
+  their calls, while new ones are refused; then, once every slot has done it, the public
+  port, and the internal one. The control slot ends the coordinator's streams meanwhile. A
+  slot that fails, such as when a task of it panics, stops the server: every slot stops at
+  once, the binary logs why and exits with an error, and the close reports it.
 - **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
   and polls with epoll where it doesn't, such as under the default seccomp profile of
   Docker or of Kubernetes: the file system's operations then run on compio's pool of

@@ -18,13 +18,12 @@ use super::*;
 #[test]
 fn test_server_start_on_runs_on_its_host() {
     Runtime::block_on_compio(|runtime| async move {
-        let disks = Disks::default();
-        let leader_host = TestHost::new(&disks, &runtime);
-        let follower_host = TestHost::new(&disks, &runtime);
-        let leader = Server::start_on(&leader_host, host_options(2))
+        let host = TestHost(runtime.clone());
+        let dirs = [DataDir::new("host-leader"), DataDir::new("host-follower")];
+        let leader = Server::start_on(&host, host_options(2, &dirs[0]))
             .await
             .unwrap();
-        let follower = Server::start_on(&follower_host, host_options(2))
+        let follower = Server::start_on(&host, host_options(2, &dirs[1]))
             .await
             .unwrap();
         assert_ne!(leader.internal_port(), follower.internal_port());
@@ -93,10 +92,8 @@ fn test_server_start_on_runs_on_its_host() {
         drop((leader_client, follower_client, public_client));
         leader.close().await;
         follower.close().await;
-        assert!(
-            TestHost::manifest_written(&disks),
-            "each server wrote its MANIFEST on its disk"
-        );
+        let written = dirs.iter().all(|dir| dir.0.join("MANIFEST").exists());
+        assert!(written, "each server wrote its MANIFEST on its disk");
     })
     .expect("compio starts");
 }
@@ -104,8 +101,9 @@ fn test_server_start_on_runs_on_its_host() {
 #[test]
 fn test_server_start_on_refuses_authentication_on_a_port() {
     let error = Runtime::block_on_compio(async |runtime| {
-        let host = TestHost::new(&Disks::default(), &runtime);
-        let mut options = host_options(1);
+        let host = TestHost(runtime);
+        let dir = DataDir::new("host-authentication");
+        let mut options = host_options(1, &dir);
         options.server.internal.auth.provider = PROVIDER_OIDC.to_owned();
         Server::start_on(&host, options).await.unwrap_err()
     })
@@ -120,38 +118,30 @@ fn test_server_start_on_refuses_authentication_on_a_port() {
 #[test]
 fn test_server_start_on_fails_as_its_host() {
     Runtime::block_on_compio(|runtime| async move {
-        let disks = Disks::default();
-        let host = TestHost::new(&disks, &runtime);
-        let mut options = host_options(1);
+        let host = TestHost(runtime);
+        let dir = DataDir::new("host-fails");
+        let mut options = host_options(1, &dir);
         options.server.public.bind_address = "refused:0".to_owned();
         let error = Server::start_on(&host, options).await.unwrap_err();
         assert!(matches!(error, StartError::Bind(_)), "{error}");
-        let mut options = host_options(1);
+        let mut options = host_options(1, &dir);
         options.server.internal.bind_address = "refused:0".to_owned();
         let error = Server::start_on(&host, options).await.unwrap_err();
         assert!(matches!(error, StartError::Bind(_)), "{error}");
 
-        let host = TestHost::new(&disks, &runtime);
-        host.fs.fail_at(1);
-        let error = Server::start_on(&host, host_options(1)).await.unwrap_err();
-        assert!(matches!(error, StartError::Snapshots(_)), "{error}");
-        // The operations of the disk after the removal of the snapshots read or
-        // write the manifest
-        let manifest_failed = async |n| {
-            let host = TestHost::new(&disks, &runtime);
-            host.fs.fail_at(n);
-            let error = Server::start_on(&host, host_options(1)).await.unwrap_err();
-            matches!(error, StartError::Manifest(_))
-        };
-        let mut n = 1;
-        while !manifest_failed(n).await {
-            n += 1;
-        }
+        // The directory of the `MANIFEST` can't be made under a file
+        let file = dir.0.join("file");
+        fs::create_dir_all(&dir.0).unwrap();
+        fs::write(&file, b"").unwrap();
+        let mut options = host_options(1, &dir);
+        options.storage.database.dir = file.join("db");
+        let error = Server::start_on(&host, options).await.unwrap_err();
+        assert!(matches!(error, StartError::Manifest(_)), "{error}");
 
         // Options that don't validate, and TLS that can't be configured, on a
         // port or for the replication
-        let mut options = host_options(1);
-        options.storage.wal.dir = PathBuf::from("/data/db");
+        let mut options = host_options(1, &dir);
+        options.storage.wal.dir.clone_from(&dir.0);
         let error = Server::start_on(&host, options).await.unwrap_err();
         assert!(matches!(error, StartError::Options(_)), "{error}");
         let invalid_tls = TlsOptions {
@@ -159,11 +149,11 @@ fn test_server_start_on_fails_as_its_host() {
             min_version: 0x0301,
             ..TlsOptions::default()
         };
-        let mut options = host_options(1);
+        let mut options = host_options(1, &dir);
         options.server.public.tls = invalid_tls.clone();
         let error = Server::start_on(&host, options).await.unwrap_err();
         assert!(matches!(error, StartError::Tls(_)), "{error}");
-        let mut options = host_options(1);
+        let mut options = host_options(1, &dir);
         options.replication.tls = invalid_tls;
         let error = Server::start_on(&host, options).await.unwrap_err();
         assert!(matches!(error, StartError::Tls(_)), "{error}");
@@ -171,52 +161,28 @@ fn test_server_start_on_fails_as_its_host() {
     .expect("compio starts");
 }
 
-fn host_options(cores: usize) -> Options {
+fn host_options(cores: usize, dir: &DataDir) -> Options {
     let mut options = Options::default();
     options.server.cores = cores;
     options.server.public.bind_address = "127.0.0.1:0".to_owned();
     options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir = PathBuf::from("/data/db");
-    options.storage.wal.dir = PathBuf::from("/data/wal");
+    options.storage.database.dir.clone_from(&dir.0);
+    options.storage.wal.dir = dir.0.join("wal");
     options.feature_flags.authority_validation = Some(false);
     options
 }
 
-/// The disks of the servers of a test, to check what they wrote.
-type Disks = Rc<RefCell<Vec<SimFs>>>;
-
-struct TestHost {
-    runtime: Runtime,
-    fs: SimFs,
-}
-
-impl TestHost {
-    fn new(disks: &Disks, runtime: &Runtime) -> TestHost {
-        let fs = SimFs::new();
-        disks.borrow_mut().push(fs.clone());
-        TestHost {
-            runtime: runtime.clone(),
-            fs,
-        }
-    }
-
-    fn manifest_written(disks: &Disks) -> bool {
-        let manifest = Path::new("/data/db").join("MANIFEST");
-        disks
-            .borrow()
-            .iter()
-            .all(|fs| fs.durable(&manifest).is_some())
-    }
-}
+/// The runtime and the disk of the test.
+struct TestHost(Runtime);
 
 impl Host for TestHost {
-    type Fs = SimFs;
+    type Fs = FileFs;
 
-    fn fs(&self) -> SimFs {
-        self.fs.clone()
+    fn fs(&self) -> FileFs {
+        FileFs
     }
 
     fn runtime(&self) -> Runtime {
-        self.runtime.clone()
+        self.0.clone()
     }
 }

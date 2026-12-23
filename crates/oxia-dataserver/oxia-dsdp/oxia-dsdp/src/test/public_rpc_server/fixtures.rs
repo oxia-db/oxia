@@ -31,11 +31,8 @@ use crate::controller::term::Leadership;
 use crate::controller::shard_director::tests::{Env, Sd};
 use crate::public_rpc_server::serve;
 use oxia_db::tests::Logs;
-use oxia_stream::inbox::{Inbox, inbox};
 use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{
-    CallerEnd, CoreId, Letter, Open, ShardEnd, Streams, ToCaller, credit_of,
-};
+use oxia_stream::stream::{CallerEnd, Open, ShardEnd, ToCaller, credit_of, open};
 
 pub(super) const SHARD: i64 = 1;
 
@@ -109,24 +106,16 @@ pub(super) async fn finish(caller: &CallerEnd) -> (Vec<Bytes>, Status) {
                 responses.push(message);
             }
             ToCaller::Close(status) => return (responses, status),
-            ToCaller::NotHere(_) => panic!("the shard is here"),
         }
     }
 }
 
 /// The calls of the public port to the shards of a core.
-pub(super) struct Calls {
-    streams: Rc<Streams>,
-    _inbox: Inbox<Letter>,
-}
+pub(super) struct Calls {}
 
 impl Calls {
     pub(super) fn new() -> Self {
-        let (sender, inbox) = inbox();
-        Calls {
-            streams: Streams::new(CoreId(0), vec![sender]),
-            _inbox: inbox,
-        }
+        Calls {}
     }
 
     /// Opens a call of `method` of `OxiaClient` to the shard of `director`.
@@ -147,7 +136,7 @@ impl Calls {
             metadata: HeaderMap::new(),
             deadline: None,
         };
-        self.streams.open_here(head, request)
+        open(head, request)
     }
 
     /// Opens a call as [`open`](Self::open), which the shard serves

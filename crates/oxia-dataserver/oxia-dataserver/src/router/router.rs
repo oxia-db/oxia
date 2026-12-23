@@ -21,9 +21,10 @@ use oxia_error::{Code, Status};
 use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID};
 use oxia_rpc::{authority, instance_id};
 
-use super::method::{Method, ShardIn, decode_status};
-use super::{health, metadata};
 use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dscp::health;
+use oxia_stream::metadata;
+use oxia_stream::method::{Method, ShardIn, decode_status};
 
 /// Where a call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

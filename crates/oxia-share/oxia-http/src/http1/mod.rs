@@ -12,18 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! HTTP/1.1, as much of Go's `net/http` as Oxia uses beside gRPC: the server
-//! of the metrics, which answers `GET` and `HEAD`, and the client that gets
-//! the documents of an OIDC issuer. Both run on any connection with the traits
+//! HTTP/1.1, as much of Go's `net/http` as Oxia uses beside gRPC: the
+//! client that gets the documents of an OIDC issuer. It runs on any connection with the traits
 //! of IO of futures, as compio's TCP and compio-tls's streams have them, so
-//! that they run on compio and on compio-sim alike.
+//! that it runs on compio and on compio-sim alike.
 
 mod client;
 mod connection;
 mod error;
-mod server;
 
 pub use client::get;
 pub use connection::Connection;
 pub use error::Error;
-pub use server::{Response, serve_connection};

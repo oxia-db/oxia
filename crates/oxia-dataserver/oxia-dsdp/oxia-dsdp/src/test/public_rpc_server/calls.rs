@@ -30,9 +30,8 @@ use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message, write_o
 use crate::controller::shard_director::tests::{simulate, simulate_once};
 use crate::public_rpc_server::serve;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_stream::inbox::inbox;
 use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CoreId, Letter, Open, Streams, ToCaller};
+use oxia_stream::stream::{Open, ToCaller, open};
 
 #[test]
 fn test_leader_hint_without_client() {
@@ -44,8 +43,6 @@ fn test_leader_hint_without_client() {
             .await
             .unwrap();
 
-        let (sender, _inbox) = inbox::<Letter>();
-        let streams = Streams::new(CoreId(0), vec![sender]);
         let head = Open {
             method: find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Read").unwrap(),
             shard: 2,
@@ -53,7 +50,7 @@ fn test_leader_hint_without_client() {
             metadata: HeaderMap::new(),
             deadline: None,
         };
-        let (caller, end) = streams.open_here(head, Some(Bytes::from_static(b"\x08\x02")));
+        let (caller, end) = open(head, Some(Bytes::from_static(b"\x08\x02")));
         serve(&followed, end).await;
 
         let ToCaller::Close(status) = caller.next().await else {

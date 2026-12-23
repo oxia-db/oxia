@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
 use compio_tls::rustls::pki_types::ServerName;
@@ -21,11 +21,8 @@ use compio_tls::rustls::{ClientConnection, StreamOwned};
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
 
-use oxia_rt::Runtime;
-
 use super::*;
 use crate::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
-use oxia_http::http1;
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
 
@@ -295,18 +292,15 @@ fn test_start_returns_listen_error() {
 }
 
 /// A connection that doesn't speak HTTP, or TLS on a port of TLS, is closed,
-/// and the port serves the next ones: in a process of its own, whose logs the
-/// test reads, to wait for the server to be done with each connection.
+/// and the port serves the next ones.
 #[test]
 fn test_start_closes_connections_in_error() {
-    if run_alone("test_start_closes_connections_in_error") {
-        return;
-    }
-    let logs = Logs::of_the_process();
     let metrics = PrometheusMetrics::start("127.0.0.1:0", None).unwrap();
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     stream.write_all(b"garbage\r\n\r\n").unwrap();
-    logs.wait_for_failure(stream.local_addr().unwrap());
+    let mut answer = Vec::new();
+    let _ = stream.read_to_end(&mut answer);
+    assert!(!answer.starts_with(b"HTTP/1.1 200 OK"));
     assert!(get(metrics.port(), "/metrics").starts_with("HTTP/1.1 200 OK\r\n"));
     metrics.close();
 
@@ -317,35 +311,18 @@ fn test_start_closes_connections_in_error() {
     let mut stream = TcpStream::connect(("127.0.0.1", metrics.port())).unwrap();
     let response = exchange(&mut stream, "/metrics");
     assert!(!response.starts_with("HTTP/1.1 200 OK"), "{response}");
-    logs.wait_for_failure(stream.local_addr().unwrap());
     let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"http/1.1"]);
     stream.write_all(b"garbage\r\n\r\n").unwrap();
     stream.flush().unwrap();
-    logs.wait_for_failure(stream.sock.local_addr().unwrap());
+    let _ = stream.read_to_end(&mut Vec::new());
+    let mut stream = connect_tls(&dir, &authority, metrics.port(), &[b"http/1.1"]);
+    assert!(exchange(&mut stream, "/metrics").starts_with("HTTP/1.1 200 OK\r\n"));
     metrics.close();
 }
 
-/// An accept that fails for good stops the serving, which logs it: here on a
-/// socket that doesn't listen.
-#[test]
-fn test_accept_loop_stops_when_an_accept_fails_for_good() {
-    logging(|| {
-        Runtime::block_on_compio(async |runtime| {
-            let socket =
-                socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::STREAM, None).unwrap();
-            let address = SocketAddr::from(([127, 0, 0, 1], 0));
-            socket.bind(&address.into()).unwrap();
-            let listener = TcpListener::from_std(socket.into()).unwrap();
-            let (_stop, stopped) = oneshot::channel();
-            accept_loop(&runtime, &listener, None, stopped).await;
-        })
-        .unwrap();
-    });
-}
-
 /// When the files run out, the metrics don't start, an accept that fails is
-/// retried until a file is free, as Go's `http.Server.Serve` does, with a
-/// warning, and a server closes while its accepts fail: in a process of its
+/// retried until a file is free, as Go's `http.Server.Serve` does,
+/// and a server closes while its accepts fail: in a process of its
 /// own, whose logs the test reads and whose files
 /// the test runs out of, with the sockets of its clients open before. io_uring
 /// takes the limit of files of an accept when the accept starts: the servers
@@ -387,115 +364,9 @@ fn test_start_and_accept_when_the_files_run_out() {
     let response = exchange(&mut TcpStream::from(stream), "/metrics");
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
     let logs = logs.text();
-    assert!(logs.contains("Accept failed, retrying"), "{logs}");
-    assert!(logs.contains("delay="), "{logs}");
+    assert!(logs.contains("accept failed, retrying"), "{logs}");
     metrics.close();
 }
-
-/// The accept loop serves the metrics on `/metrics`, and a 404 on any other
-/// path, over compio's sockets: in the simulated build, over compio-sim's
-/// network. The metrics are asked with `HEAD`: their body, which reads the
-/// real process, differs between the runs of a seed.
-#[test]
-fn test_accept_loop_serves_metrics() {
-    Runtime::block_on_compio(|runtime| async move {
-        let (port, stop, serving) = serve_on_listener(&runtime, None).await;
-
-        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let metrics = head(TcpIo::new(stream)).await;
-        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let other = http1::get(TcpIo::new(stream), "localhost", "/other", "*/*", 64).await;
-
-        assert_metrics_head(&metrics);
-        let other = other.unwrap_err();
-        assert!(
-            matches!(other, http1::Error::UnexpectedStatus(StatusCode::NOT_FOUND)),
-            "{other}"
-        );
-        drop(stop);
-        serving.await;
-    })
-    .expect("compio starts");
-}
-
-/// The accept loop serves the metrics over TLS, with HTTP/1.1 as ALPN's
-/// protocol: in the simulated build, over compio-sim's network.
-#[test]
-fn test_accept_loop_serves_metrics_over_tls() {
-    Runtime::block_on_compio(|runtime| async move {
-        let dir = TempDir::new("metrics-accept-tls");
-        let authority = Authority::new("ca");
-        let tls = server_tls(&dir, &authority).unwrap();
-        let mut acceptor = (*tls).clone();
-        acceptor.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let acceptor = TlsAcceptor::from(Arc::new(acceptor));
-        let (port, stop, serving) = serve_on_listener(&runtime, Some(acceptor)).await;
-        let client = TlsOptions {
-            enabled: Some(true),
-            trusted_ca_file: dir.write("ca.pem", &authority.pem),
-            ..TlsOptions::default()
-        };
-        let mut client = (*client.try_into_client_tls_conf().unwrap().unwrap().config).clone();
-        client.alpn_protocols = vec![b"http/1.1".to_vec()];
-        let client = Arc::new(client);
-        let stream = compio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .unwrap();
-        let stream = compio_tls::TlsConnector::from(client)
-            .connect("localhost", stream)
-            .await
-            .unwrap();
-
-        let metrics = head(TlsIo::new(stream)).await;
-
-        assert_metrics_head(&metrics);
-        drop(stop);
-        serving.await;
-    })
-    .expect("compio starts");
-}
-
-/// The head of the answer to `HEAD /metrics` on `io`.
-async fn head<I: futures_io::AsyncRead + futures_io::AsyncWrite + Unpin>(io: I) -> String {
-    let mut connection = http1::Connection::new(io);
-    let request = b"HEAD /metrics HTTP/1.1\r\nhost: localhost\r\nconnection: close\r\n\r\n";
-    connection.write_all(request).await.unwrap();
-    while connection.fill().await.unwrap() {}
-    String::from_utf8(connection.buffered().to_vec()).unwrap()
-}
-
-fn assert_metrics_head(head: &str) {
-    assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
-    assert!(
-        head.contains(&format!("content-type: {TEXT_CONTENT_TYPE}\r\n")),
-        "{head}"
-    );
-    assert!(head.ends_with("connection: close\r\n\r\n"), "{head}");
-    assert!(!head.contains("content-length: 0\r\n"), "{head}");
-}
-
-/// Serves the metrics with [`accept_loop`] on a listener of compio's: its port,
-/// the sender that stops it, and the serving.
-async fn serve_on_listener(
-    runtime: &Runtime,
-    tls: Option<TlsAcceptor>,
-) -> (u16, oneshot::Sender<Infallible>, oxia_rt::JoinHandle<()>) {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = listener.local_addr().unwrap().port();
-    let (stop, stopped) = oneshot::channel();
-    let serving = runtime.spawn({
-        let runtime = runtime.clone();
-        async move { accept_loop(&runtime, &listener, tls, stopped).await }
-    });
-    (port, stop, serving)
-}
-
-/// A sample's name, labels and value, or a `# HELP` or `# TYPE` line.
-type Sample = (String, Vec<(String, String)>, f64);
 
 /// The lines of `text` as Prometheus keeps them: a sample as its name, its
 /// labels sorted and without those with an empty value, the bound of a bucket
@@ -524,6 +395,9 @@ fn samples(text: &str) -> Vec<Sample> {
         })
         .collect()
 }
+
+/// A sample's name, labels and value, or a `# HELP` or `# TYPE` line.
+type Sample = (String, Vec<(String, String)>, f64);
 
 fn server_tls(dir: &TempDir, authority: &Authority) -> Option<Arc<ServerConfig>> {
     let (cert, key) = authority.issue("localhost", &["localhost"]);
@@ -648,19 +522,6 @@ impl Logs {
     fn text(&self) -> String {
         String::from_utf8(self.0.lock().unwrap().clone()).unwrap()
     }
-
-    fn wait_for_failure(&self, peer: SocketAddr) {
-        let failure = format!("Failed to serve a connection of the metrics peer={peer} ");
-        let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        loop {
-            let logs = self.text();
-            if logs.contains(&failure) {
-                return;
-            }
-            assert!(std::time::Instant::now() < deadline, "{logs}");
-            std::thread::sleep(Duration::from_millis(1));
-        }
-    }
 }
 
 impl Write for Logs {
@@ -672,16 +533,4 @@ impl Write for Logs {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
-}
-
-/// Runs `run` with a subscriber that takes every log and drops it, so that the
-/// fields of the logs are evaluated.
-fn logging<T>(run: impl FnOnce() -> T) -> T {
-    // With a second subscriber, each log asks the subscriber of its thread
-    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::DEBUG)
-        .with_writer(std::io::sink)
-        .finish();
-    tracing::subscriber::with_default(subscriber, run)
 }

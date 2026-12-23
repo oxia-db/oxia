@@ -203,6 +203,7 @@ impl Cluster {
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
+            .cores(self.cores.get())
             .machine(slot.machine)
             .spawn(move || {
                 let (main, host, options) = (main.take(), Rc::clone(&host), options.clone());

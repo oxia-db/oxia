@@ -25,37 +25,35 @@ use oxia_proto::replication::{
     Feature, GetInfoRequest, GetInfoResponse, HandshakeRequest, HandshakeResponse, HandshakeStatus,
 };
 use oxia_rpc::grpc_server::{Call, Requests};
-use oxia_stream::inbox::Sender;
 use oxia_stream::method::{Method, decode_status};
-use tokio::sync::oneshot;
 
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::health;
 use crate::manifest::ManifestError;
 
-/// What the coordinator asks of the whole server, which the core that accepts
-/// the call passes to the control thread.
-///
-/// The answer goes straight to the call, whose task the control thread wakes:
-/// a server gets few of them.
-#[derive(Debug)]
-pub enum CoordinatorRequest {
-    /// New assignments, from `PushShardAssignments`.
-    Assign {
-        /// The message of the call, which the control thread decodes: that of
-        /// a large cluster would hold back the other calls of the core.
-        message: Bytes,
-        /// Gets `Internal` if the message doesn't decode.
-        answer: oneshot::Sender<Result<(), Status>>,
-    },
-    /// The instance that the server belongs to, from `Handshake`.
-    Bind {
-        /// The id of the instance.
-        instance_id: String,
-        /// Gets what [`Manifest::set_instance_id`](crate::manifest::Manifest::set_instance_id)
-        /// returns.
-        answer: oneshot::Sender<Result<bool, ManifestError>>,
-    },
+/// What the coordinator asks of the whole server, which the control slot of the
+/// data server does, one change at a time.
+pub trait Coordinated {
+    /// Applies the assignments of `message`, from `PushShardAssignments`, and
+    /// returns once every data slot has them.
+    ///
+    /// # Errors
+    ///
+    /// `Internal` if the message doesn't decode, and `ErrResourceUnavailable`
+    /// once the server closes.
+    fn assign(&self, message: Bytes) -> impl Future<Output = Result<(), Status>>;
+
+    /// Binds the server to the instance `instance_id`, from `Handshake`, as
+    /// [`Manifest::set_instance_id`](crate::manifest::Manifest::set_instance_id)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// `ErrResourceUnavailable` once the server closes.
+    fn bind(
+        &self,
+        instance_id: &str,
+    ) -> impl Future<Output = Result<Result<bool, ManifestError>, ProtocolError>>;
 }
 
 /// Serves a call for no shard to `method`, of the public port, whose request
@@ -101,13 +99,13 @@ async fn get_shard_assignments(
 }
 
 /// Serves a call for no shard to `method`, of the internal port, whose request
-/// is `message` unless it is a stream: `coordinator` is the inbox of the
-/// control thread of the data server, which serves the [`CoordinatorRequest`]s.
+/// is `message` unless it is a stream, on the control slot, whose `server` does
+/// what the coordinator asks.
 pub async fn serve_internal(
     method: &Method,
     message: &[u8],
     assignments: &ShardAssignmentsDispatcher,
-    coordinator: &Sender<CoordinatorRequest>,
+    server: &impl Coordinated,
     mut call: Call,
 ) -> Result<(), Status> {
     if method.service == health::SERVICE {
@@ -115,36 +113,32 @@ pub async fn serve_internal(
     }
     let response = match method.name {
         "PushShardAssignments" => {
-            return push_shard_assignments(assignments, coordinator, &mut call.requests).await;
+            return push_shard_assignments(assignments, server, &mut call.requests).await;
         }
-        "Handshake" => handshake(message, coordinator).await?.encode_to_vec(),
+        "Handshake" => handshake(message, server).await?.encode_to_vec(),
         // `GetInfo`, the last one
         _ => get_info(message)?.encode_to_vec(),
     };
     call.responses.send(response.into()).await
 }
 
-/// Serves `PushShardAssignments`: has the control thread apply the assignments
-/// that come, each message once the one before it is applied, until the
+/// Serves `PushShardAssignments`: has the `server` apply the assignments that
+/// come, each message once the one before it is applied, until the
 /// coordinator ends its request, or the server closes. As in Go, no message
-/// answers it.
+/// server.assign(message).await?;s it.
 ///
 /// The coordinator keeps the stream open, and opens another whenever it ends.
 /// So the close ends it at once, whatever it waits for.
 async fn push_shard_assignments(
     assignments: &ShardAssignmentsDispatcher,
-    coordinator: &Sender<CoordinatorRequest>,
+    server: &impl Coordinated,
     requests: &mut Requests,
 ) -> Result<(), Status> {
     tracing::info!("Received shard assignment request from coordinator");
     let mut closed = pin!(assignments.closed());
     let mut pushed = pin!(async {
         while let Some(message) = requests.next().await? {
-            ask(coordinator, |answer| CoordinatorRequest::Assign {
-                message,
-                answer,
-            })
-            .await??;
+            server.assign(message).await?;
         }
         Ok(())
     });
@@ -164,22 +158,15 @@ async fn push_shard_assignments(
 /// An id that isn't UTF-8 is refused. Go binds the server to it, but writes it
 /// in the `MANIFEST` with U+FFFD in place of the bad bytes, and so belongs to
 /// another instance once it restarts.
-async fn handshake(
-    message: &[u8],
-    coordinator: &Sender<CoordinatorRequest>,
-) -> Result<HandshakeResponse, Status> {
+async fn handshake(message: &[u8], server: &impl Coordinated) -> Result<HandshakeResponse, Status> {
     let request = HandshakeRequest::decode_from_slice(message).map_err(decode_status)?;
     tracing::info!(
         instance_id = %request.instance_id.escape_ascii(),
         "Received Handshake request"
     );
-    let instance_id = String::from_utf8(request.instance_id)
+    let instance_id = std::str::from_utf8(&request.instance_id)
         .map_err(|_| Status::new(Code::InvalidArgument, "instance id must be UTF-8"))?;
-    let bound = ask(coordinator, |answer| CoordinatorRequest::Bind {
-        instance_id,
-        answer,
-    });
-    let status = match bound.await? {
+    let status = match server.bind(instance_id).await? {
         Ok(true) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
         Ok(false) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
         Err(ManifestError::OtherInstanceId { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,
@@ -214,18 +201,4 @@ fn get_info(message: &[u8]) -> Result<GetInfoResponse, Status> {
 /// binary supports.
 fn features() -> Vec<EnumValue<Feature>> {
     feature::SUPPORTED.map(EnumValue::from).into()
-}
-
-/// Sends the `coordinator`'s inbox the request that has the given answer, and
-/// waits for the answer: `ErrResourceUnavailable` without a control thread,
-/// which stops with the server.
-async fn ask<T>(
-    coordinator: &Sender<CoordinatorRequest>,
-    request: impl FnOnce(oneshot::Sender<T>) -> CoordinatorRequest,
-) -> Result<T, ProtocolError> {
-    let (answer, answered) = oneshot::channel();
-    coordinator.send(request(answer));
-    answered
-        .await
-        .map_err(|_| ProtocolError::ResourceUnavailable)
 }

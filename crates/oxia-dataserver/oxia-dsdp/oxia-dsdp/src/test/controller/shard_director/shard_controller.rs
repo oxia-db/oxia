@@ -20,6 +20,7 @@ use oxia_db::kvstore;
 use oxia_error::ProtocolError;
 use oxia_wal as wal;
 use std::path::Path;
+use std::pin::Pin;
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
@@ -40,9 +41,8 @@ use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{Logs, put, puts};
-use oxia_stream::inbox::inbox;
 use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CoreId, Letter, Open, Streams, ToCaller};
+use oxia_stream::stream::{Open, ToCaller, open};
 use oxia_wal::INVALID_OFFSET;
 
 pub const NAMESPACE: &str = "default";
@@ -544,8 +544,6 @@ async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
     .encode_to_vec();
     let truncate = TruncateRequestView::decode_view(&truncate).unwrap();
     follower.truncate(&truncate).await.unwrap();
-    let (sender, _inbox) = inbox::<Letter>();
-    let streams = Streams::new(CoreId(0), vec![sender]);
     let head = Open {
         method: find(Port::Internal, "/replication.OxiaLogReplication/Replicate").unwrap(),
         shard: 1,
@@ -553,7 +551,7 @@ async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
         metadata: HeaderMap::new(),
         deadline: None,
     };
-    let (caller, end) = streams.open_here(head, None);
+    let (caller, end) = open(head, None);
     let replicating = {
         let follower = Rc::clone(&follower);
         sd.runtime()
@@ -681,5 +679,7 @@ impl LeaderLookup for Leaders {
 pub struct NoTable;
 
 impl TableEntry for NoTable {
-    fn leave(self: Box<Self>) {}
+    fn leave(self: Box<Self>) -> Pin<Box<dyn Future<Output = ()>>> {
+        Box::pin(async {})
+    }
 }

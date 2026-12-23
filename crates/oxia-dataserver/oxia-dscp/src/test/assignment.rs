@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::pin::pin;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Context;
 
@@ -648,7 +649,7 @@ fn test_error_status() {
 /// Applies `assignments` to `dispatcher`, as the version that the control
 /// thread makes of them.
 fn update(dispatcher: &ShardAssignmentsDispatcher, assignments: ShardAssignments) {
-    dispatcher.update(Arc::new(assignments.into()));
+    dispatcher.update(Rc::new(assignments.into()));
 }
 
 /// The assignments of `namespaces`, by name.

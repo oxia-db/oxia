@@ -157,7 +157,7 @@ fn test_server_start_rejects_invalid_auth_options() {
         return;
     }
     let logs = Logs::default();
-    logs.install();
+    logs.install(tracing::Level::INFO);
     let _ports = ports();
     let dir = DataDir::new("auth-options");
     /// What a case sets in the options.

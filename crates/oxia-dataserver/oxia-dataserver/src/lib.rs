@@ -22,6 +22,7 @@ mod internal_rpc_server;
 pub mod option;
 pub mod router;
 pub mod server;
+mod slots;
 pub mod standalone;
 
 // What the binaries name the planes by

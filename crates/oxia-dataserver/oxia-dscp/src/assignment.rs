@@ -26,7 +26,6 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fmt;
 use std::future::poll_fn;
 use std::rc::Rc;
-use std::sync::Arc;
 use std::task::{Poll, Waker};
 
 use crate::sharding::generate_shards;
@@ -45,9 +44,9 @@ use tokio::sync::Notify;
 /// A version of the assignments: the message that the coordinator sent, and
 /// what the requests look up in it.
 ///
-/// The control thread makes it, once for all the cores, which share it.
+/// The control slot makes it, and sends each data slot a copy of its own.
 /// Nothing changes it from then on.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Assignments {
     message: ShardAssignments,
     /// The leader of each shard, as the message names it: empty when it names
@@ -55,6 +54,10 @@ pub struct Assignments {
     leaders: HashMap<i64, Vec<u8>>,
     /// The authorities that the requests may name.
     allowed_authorities: HashSet<Vec<u8>>,
+    /// Whether the server runs standalone: it leads every shard, and the
+    /// assignments name as their leader the authority that each client
+    /// connected to.
+    standalone: bool,
 }
 
 impl From<ShardAssignments> for Assignments {
@@ -70,6 +73,53 @@ impl From<ShardAssignments> for Assignments {
             message,
             leaders,
             allowed_authorities,
+            standalone: false,
+        }
+    }
+}
+
+impl Assignments {
+    /// The assignments of a standalone server, as Go's
+    /// `NewStandaloneShardAssignmentDispatcher`: the namespace `default`, with
+    /// `num_shards` shards, whose keys follow `key_sorting`. They name no
+    /// leader: each client gets as the leader of every shard the authority
+    /// that it connected to.
+    ///
+    /// # Panics
+    ///
+    /// If `num_shards` is 0, as Go's.
+    #[must_use]
+    pub fn standalone(num_shards: u32, key_sorting: KeySortingType) -> Self {
+        let assignments = generate_shards(0, num_shards)
+            .into_iter()
+            .map(|shard| ShardAssignment {
+                shard: shard.id,
+                shard_boundaries: Some(
+                    Int32HashRange {
+                        min_hash_inclusive: shard.min,
+                        max_hash_inclusive: shard.max,
+                        ..Default::default()
+                    }
+                    .into(),
+                ),
+                ..Default::default()
+            })
+            .collect();
+        let namespace = NamespaceShardsAssignment {
+            assignments,
+            shard_key_router: ShardKeyRouter::XXHASH3.into(),
+            key_sorting: key_sorting.to_key_sorting().into(),
+            ..Default::default()
+        };
+        let assignments = ShardAssignments {
+            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        };
+        Assignments {
+            standalone: true,
+            ..assignments.into()
         }
     }
 }
@@ -108,10 +158,6 @@ pub struct ShardAssignmentsDispatcher {
 /// What the dispatcher shares with the streams of its clients.
 #[derive(Debug, Default)]
 struct Shared {
-    /// Whether the server runs standalone: it leads every shard, and the
-    /// assignments name as their leader the authority that each client
-    /// connected to.
-    standalone: bool,
     current: RefCell<Current>,
     /// Whether the dispatcher is closed: the streams of the clients end, and
     /// those of the coordinator.
@@ -147,7 +193,7 @@ impl Default for ActiveClients {
 struct Current {
     /// The number of the versions so far: 0 until the first arrives.
     version: u64,
-    assignments: Arc<Assignments>,
+    assignments: Rc<Assignments>,
 }
 
 impl Shared {
@@ -171,57 +217,18 @@ impl ShardAssignmentsDispatcher {
         Self::default()
     }
 
-    /// The assignments of a standalone server, as Go's
-    /// `NewStandaloneShardAssignmentDispatcher`: the namespace `default`, with
-    /// `num_shards` shards, whose keys follow `key_sorting`. They name no
-    /// leader: each client gets as the leader of every shard the authority
-    /// that it connected to.
-    ///
-    /// # Panics
-    ///
-    /// If `num_shards` is 0, as Go's.
+    /// The copy of a standalone server, which has its assignments from the start
+    /// ([`Assignments::standalone`]).
     #[must_use]
     pub fn standalone(num_shards: u32, key_sorting: KeySortingType) -> Self {
-        let assignments = generate_shards(0, num_shards)
-            .into_iter()
-            .map(|shard| ShardAssignment {
-                shard: shard.id,
-                shard_boundaries: Some(
-                    Int32HashRange {
-                        min_hash_inclusive: shard.min,
-                        max_hash_inclusive: shard.max,
-                        ..Default::default()
-                    }
-                    .into(),
-                ),
-                ..Default::default()
-            })
-            .collect();
-        let namespace = NamespaceShardsAssignment {
-            assignments,
-            shard_key_router: ShardKeyRouter::XXHASH3.into(),
-            key_sorting: key_sorting.to_key_sorting().into(),
-            ..Default::default()
-        };
-        let dispatcher = ShardAssignmentsDispatcher {
-            shared: Rc::new(Shared {
-                standalone: true,
-                ..Default::default()
-            }),
-        };
-        let assignments = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
-        dispatcher.update(Arc::new(assignments.into()));
+        let dispatcher = Self::new();
+        dispatcher.update(Rc::new(Assignments::standalone(num_shards, key_sorting)));
         dispatcher
     }
 
     /// Applies a new version of the assignments, and wakes the streams of the
     /// clients to send it, as Go's `updateShardAssignment`.
-    pub fn update(&self, assignments: Arc<Assignments>) {
+    pub fn update(&self, assignments: Rc<Assignments>) {
         let mut current = self.shared.current.borrow_mut();
         current.version += 1;
         current.assignments = assignments;
@@ -251,12 +258,9 @@ impl ShardAssignmentsDispatcher {
     /// a standalone server, else one that the assignments allow.
     #[must_use]
     pub fn has_authority(&self, authority: &str) -> bool {
-        let shared = &*self.shared;
-        shared.standalone
-            || shared
-                .current
-                .borrow()
-                .assignments
+        let assignments = &self.shared.current.borrow().assignments;
+        assignments.standalone
+            || assignments
                 .allowed_authorities
                 .contains(authority.as_bytes())
     }
@@ -284,7 +288,7 @@ impl ShardAssignmentsDispatcher {
         if !namespaces.contains_key(namespace) {
             return Err(AssignmentError::NamespaceNotFound);
         }
-        let leader = if shared.standalone {
+        let leader = if current.assignments.standalone {
             Some(authority::from_header(authority).map_err(AssignmentError::Authority)?)
         } else {
             None

@@ -381,7 +381,7 @@ pub(super) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
 /// which then runs the test.
 /// A test that installs a process-wide subscriber, to read what the server's
 /// own threads log, runs alone, so that no other test logs to it.
-pub(super) fn run_alone(module: &str, test: &str) -> bool {
+pub(crate) fn run_alone(module: &str, test: &str) -> bool {
     const CHILD: &str = "OXIA_TEST_CHILD";
     if std::env::var_os(CHILD).is_some() {
         return false;
@@ -403,12 +403,13 @@ pub(super) fn run_alone(module: &str, test: &str) -> bool {
 /// The logs of the process, which [`Logs::install`] collects from every
 /// thread.
 #[derive(Clone, Default)]
-pub(super) struct Logs(Arc<Mutex<Vec<u8>>>);
+pub(crate) struct Logs(Arc<Mutex<Vec<u8>>>);
 
 impl Logs {
     /// Installs the process-wide subscriber that writes into these logs.
-    pub(super) fn install(&self) {
+    pub(crate) fn install(&self, level: tracing::Level) {
         let subscriber = tracing_subscriber::fmt()
+            .with_max_level(level)
             .with_ansi(false)
             .with_writer({
                 let logs = self.clone();
@@ -418,7 +419,7 @@ impl Logs {
         tracing::subscriber::set_global_default(subscriber).unwrap();
     }
 
-    pub(super) fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         String::from_utf8_lossy(&self.0.lock().unwrap()).into_owned()
     }
 }
@@ -431,5 +432,42 @@ impl io::Write for Logs {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// What a data slot of a test makes its shards with, and closes last.
+pub(super) type Parts<N> = (N, Option<CloseShared>);
+
+/// Starts a server with `options`, each of whose slots calls `new_shards`, with
+/// its runtime, for what makes its shards, and what it closes last.
+pub(super) fn start_slots<S: Shard, N: Fn(i64, Entry<S>) -> S + 'static>(
+    mut options: Options,
+    new_shards: impl Fn(&Runtime, &InstanceId, &Assignments) -> Parts<N> + Clone + Send + 'static,
+) -> Result<Server, StartError> {
+    options.fill_defaults();
+    options.validate()?;
+    let factories = (0..options.server.cores().get()).map(|_| {
+        let new_shards = new_shards.clone();
+        Box::new(
+            move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
+                let (new_shard, close) = new_shards(runtime, instance_id, assignments);
+                DpParts {
+                    new_shard: Box::new(new_shard),
+                    close,
+                    lead: None,
+                }
+            },
+        ) as Factory<S>
+    });
+    start_threads(options, None, factories.collect())
+}
+
+impl Server {
+    /// As [`start_slots`], with nothing to close last.
+    pub(super) fn start<S: Shard, N: Fn(i64, Entry<S>) -> S + 'static>(
+        options: Options,
+        new_shards: impl Fn(&Runtime) -> N + Clone + Send + 'static,
+    ) -> Result<Server, StartError> {
+        start_slots(options, move |runtime, _, _| (new_shards(runtime), None))
     }
 }

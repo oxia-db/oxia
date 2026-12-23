@@ -11,15 +11,18 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
+//! The calls that a data server serves on the slot of their shard
 //! The router of the calls of a data server
 //! ([routing](../../../../../docs/rust/3-routing.md) §3, §7): it finds the shard
-//! that a call is for, and answers on the core that accepted the call what
-//! the Go server answers before it looks the shard up, in the same order.
-//! The routers of the two ports ([`service`]) then find the core that runs
-//! the shard, in their core's copy ([`shards`]) of the table of the control
-//! thread ([`table`]), and pass the call to it as a stream ([`stream`]). They
-//! serve the calls for no shard themselves ([`no_shard`], [`health`]).
+//! that a call is for, and answers what the Go server answers before it looks
+//! the shard up, in the same order.
+//!
+//! grpc-compio takes the call to the slot of the shard first, by what
+//! `slots` says of it. The services of the two ports
+//! (`service`) then check the call and pass it to its shard, or serve the
+//! calls for no shard: those of the health service
+//! ([`oxia_dscp::health`]), and `GetShardAssignments`. Those of the
+//! coordinator for the whole server cross to the service of the control slot.
 //!
 //! The call of a method whose request is one message is routed from that
 //! message, which the transport reads first, as grpc-go decodes it before the
@@ -27,18 +30,8 @@
 //! any refusal of the router's. The call of a client-streaming method is
 //! routed from its headers, before any message.
 
-mod director;
-pub mod inbox;
-pub mod no_shard;
 mod router;
-pub mod service;
-pub mod shards;
-pub mod table;
-
-// The calls that the router passes, and the health service, which it serves
-// for no shard
-pub use oxia_dscp::health;
-pub use oxia_stream::{metadata, method, stream};
+pub(crate) mod service;
 
 pub use self::router::{Route, route_internal, route_public, validate_authority};
 

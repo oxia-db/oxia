@@ -27,8 +27,8 @@ use super::fixtures::{
 };
 
 use crate::internal_rpc_server::serve;
-use crate::router::method::{Port, find};
-use crate::router::stream::{Open, ToCaller};
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{Open, ToCaller, open};
 
 #[test]
 fn test_internal_replication_invalid_split_metadata() {
@@ -194,7 +194,7 @@ fn test_internal_replicate_namespace_header() {
                     metadata,
                     deadline: None,
                 };
-                let (caller, end) = env.streams.open_here(head, None);
+                let (caller, end) = open(head, None);
                 serve(&director, end).await;
                 let ToCaller::Close(status) = caller.next().await else {
                     panic!("the stream got a response")

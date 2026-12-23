@@ -46,14 +46,13 @@ pub enum StartError {
     /// A thread stopped as it started.
     #[error(transparent)]
     Thread(#[from] ThreadError),
-    /// The snapshots that a previous run left in the database directory
-    /// couldn't be removed.
-    #[error("failed to delete database snapshots: {0}")]
-    Snapshots(roble::Error),
     /// The options ask for what the [`Host`](super::Host) of
     /// [`Server::start_on`](super::Server::start_on) doesn't serve.
     #[error("a host doesn't serve {0}")]
     Unsupported(&'static str),
+    /// A slot stopped as the server started.
+    #[error("a slot stopped")]
+    Stopped,
     /// A standalone server failed to lead one of its shards, as Go's
     /// `NewStandalone` fails when a shard refuses its term or its leadership.
     #[error("failed to lead shard {shard}: {source}")]
@@ -85,4 +84,7 @@ pub enum ThreadError {
         /// The message of the panic.
         message: String,
     },
+    /// A slot failed, which stopped them all.
+    #[error(transparent)]
+    Slots(grpc_compio::transport::Error),
 }

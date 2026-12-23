@@ -30,10 +30,13 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dscp::coordination_rpc_server::key_sorting;
 use oxia_dsdp::controller::term::{Leadership, TermConfig};
 use oxia_proto::replication::{Feature, KeySortingType};
+use roble::FileFs;
 
 use crate::option::Options;
-use crate::server::{Server, StandaloneShard, StandaloneShards, StartError, ThreadError};
-use oxia_dsdp::controller::shard_director::DirectorError;
+use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::server::{Server, StartError, ThreadError};
+use crate::slots::{Lead, StandaloneShards};
+use oxia_dsdp::controller::shard_director::{DirectorError, ShardController};
 
 #[cfg(test)]
 #[path = "test/standalone.rs"]
@@ -135,6 +138,12 @@ impl Standalone {
         format!("localhost:{}", self.public_port())
     }
 
+    /// Has `hook` called once the server stops by itself, as
+    /// [`Server::on_failure`].
+    pub fn on_failure(&self, hook: impl FnOnce() + Send + 'static) {
+        self.server.on_failure(hook);
+    }
+
     /// Closes the server, as Go's `Close`, and waits for its threads to end.
     ///
     /// # Errors
@@ -145,13 +154,18 @@ impl Standalone {
     }
 }
 
+/// The shard of a standalone server.
+pub(crate) type StandaloneShard = ShardController<FileFs, ReplicationRpcProvider>;
+
+/// What leads the shards of a data slot.
+pub(crate) fn lead() -> Lead<StandaloneShard> {
+    Box::new(|shard, config| Box::pin(lead_shard(shard, config)))
+}
+
 /// Leads `shard` in a new term with `config`, as Go's `initializeShards`
 /// does for each shard: the term after the shard's, with a replication
 /// factor of one and the features of [`FEATURES`].
-pub(crate) async fn lead_shard(
-    shard: Rc<StandaloneShard>,
-    config: TermConfig,
-) -> Result<(), StartError> {
+async fn lead_shard(shard: Rc<StandaloneShard>, config: TermConfig) -> Result<(), StartError> {
     let id = shard.shard();
     let led = async {
         let leader = shard

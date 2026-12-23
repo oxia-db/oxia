@@ -372,7 +372,8 @@ fn test_database_generation_counts_replacements_and_deletions() {
 
 /// As Go's `TestPebbleCleanupSnapshots` and the part of
 /// `TestNewPebbleKVFactoryUsesDefaultOptions` that removes the snapshots: the
-/// snapshots that a previous run left behind are removed at startup, and
+/// snapshots that a previous run left behind are removed when the shard opens,
+/// and those of the others stay; and
 /// there are none to remove on the first.
 #[test]
 fn test_cleanup_snapshots() {
@@ -381,7 +382,7 @@ fn test_cleanup_snapshots() {
     std::fs::create_dir_all(snapshots.join("shard-1").join("snapshot-1")).unwrap();
     std::fs::write(snapshots.join("shard-1").join("snapshot-1").join("a"), b"a").unwrap();
 
-    let cleanup = || Runtime::block_on_compio(|_| cleanup_snapshots(&FileFs, &dir)).unwrap();
+    let cleanup = || Runtime::block_on_compio(|runtime| cleanup_snapshots(runtime, &dir)).unwrap();
     cleanup().unwrap();
     assert!(
         !snapshots
@@ -408,7 +409,7 @@ fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
     std::fs::write(shard.join("file"), b"").unwrap();
     std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    let removed = Runtime::block_on_compio(|_| cleanup_snapshots(&FileFs, &dir)).unwrap();
+    let removed = Runtime::block_on_compio(|runtime| cleanup_snapshots(runtime, &dir)).unwrap();
     std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     if rustix::process::geteuid().is_root() {
@@ -418,4 +419,15 @@ fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
         panic!("{removed:?}");
     };
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+}
+
+/// Removes the snapshots of the shard 1, as it does before it opens its store
+/// in `dir`.
+async fn cleanup_snapshots(runtime: Runtime, dir: &Path) -> roble::Result<()> {
+    let options = FactoryOptions {
+        data_dir: dir.to_owned(),
+        ..FactoryOptions::default()
+    };
+    let factory = Factory::new(StoreEnv::new(FileFs, runtime), options);
+    factory.cleanup_snapshots(1).await
 }

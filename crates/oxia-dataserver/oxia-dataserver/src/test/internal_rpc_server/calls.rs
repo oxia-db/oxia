@@ -25,10 +25,10 @@ use super::fixtures::{
     REMOVE_OBSERVER, TRUNCATE, become_leader, capture_logs, new_term, simulate,
 };
 use crate::internal_rpc_server::serve;
-use crate::router::method::{Port, find};
-use crate::router::shards::Shard;
-use crate::router::stream::{Open, ToCaller};
+use crate::slots::Shard;
 use oxia_db::tests::poll_now;
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{Open, ToCaller, open};
 
 /// A coordinator that goes away before the shard reads its request ends the
 /// call without an answer, whatever the method.
@@ -54,7 +54,7 @@ fn test_internal_call_cancelled_before_its_request() {
                 metadata: HeaderMap::new(),
                 deadline: None,
             };
-            let (caller, end) = env.streams.open_here(head, None);
+            let (caller, end) = open(head, None);
             drop(caller);
             serve(&director, end).await;
         }
@@ -75,7 +75,7 @@ fn test_internal_call_cancelled_after_its_request() {
             deadline: None,
         };
         let request = Bytes::from(new_term(1, 1).encode_to_vec());
-        let (caller, end) = env.streams.open_here(head, Some(request));
+        let (caller, end) = open(head, Some(request));
         env.fs.pause_at(1);
         let mut served = pin!(serve(&director, end));
         assert!(poll_now(served.as_mut()).is_pending());
@@ -113,9 +113,7 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
                 metadata: HeaderMap::new(),
                 deadline: None,
             };
-            let (caller, end) = env
-                .streams
-                .open_here(head, Some(Bytes::from_static(b"\xff")));
+            let (caller, end) = open(head, Some(Bytes::from_static(b"\xff")));
             serve(&director, end).await;
             let ToCaller::Close(status) = caller.next().await else {
                 panic!("{path}: the call got a response")

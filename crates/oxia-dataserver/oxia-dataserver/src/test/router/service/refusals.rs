@@ -11,20 +11,19 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+use oxia_error::{ProtocolError, Status};
 
-use oxia_error::ProtocolError;
-use oxia_error::Status;
-
-use super::fixtures::{
-    Core, FREEZE_SHARD, GET_INFO, REPLICATE, answer, connect, drop_call, expected, simulate, start,
-    start_open,
+use super::fixtures::PUSH;
+use crate::slots::tests::fixtures::{
+    FREEZE_SHARD, GET_INFO, GET_STATUS, ID, NEW_TERM, READ, REPLICATE, TestServer, WRITE_STREAM,
+    accept, answer, drop_calls, expected, ok, on_one_slot_and_two, start, start_open,
 };
 
 #[test]
 fn test_internal_get_info_rejected_while_uninitialized() {
-    simulate(|runtime| async move {
-        let core = Core::new(&runtime, 1, drop_call);
-        let client = connect(&runtime, core.internal(None)).await;
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, None, drop_calls).await;
+        let client = server.internal();
         let (response, _send) = start(&client, GET_INFO, &[], &[b""]).await;
         let (_, (code, _, _)) = answer(response).await;
         assert_eq!(code, "14");
@@ -33,11 +32,10 @@ fn test_internal_get_info_rejected_while_uninitialized() {
 
 #[test]
 fn test_internal_protected_rpc_rejected_while_uninitialized() {
-    simulate(|runtime| async move {
-        let core = Core::new(&runtime, 1, drop_call);
-        let client = connect(&runtime, core.internal(None)).await;
-        let path = "/replication.OxiaCoordination/PushShardAssignments";
-        let (response, _send) = start(&client, path, &[], &[]).await;
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, None, drop_calls).await;
+        let client = server.internal();
+        let (response, _send) = start(&client, PUSH, &[], &[]).await;
         let (_, (code, _, _)) = answer(response).await;
         assert_eq!(code, "14");
     });
@@ -45,9 +43,9 @@ fn test_internal_protected_rpc_rejected_while_uninitialized() {
 
 #[test]
 fn test_internal_replicate_rejects_wrong_instance_id() {
-    simulate(|runtime| async move {
-        let core = Core::new(&runtime, 1, drop_call);
-        let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, Some("cluster-a"), drop_calls).await;
+        let client = server.internal();
         // The client doesn't end its request: the router answers first
         let (response, _send) =
             start_open(&client, REPLICATE, &[("instance-id", "cluster-b")]).await;
@@ -58,12 +56,11 @@ fn test_internal_replicate_rejects_wrong_instance_id() {
 
 #[test]
 fn test_internal_freeze_shard_get_leader_error() {
-    simulate(|runtime| async move {
-        let core = Core::new(&runtime, 1, drop_call);
-        let client = connect(&runtime, core.internal(Some("cluster-a"))).await;
-        let id = ("instance-id", "cluster-a");
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, Some("cluster-a"), drop_calls).await;
+        let client = server.internal();
         // FreezeShardRequest{Shard: 1, Term: 1}
-        let (response, _send) = start(&client, FREEZE_SHARD, &[id], &[b"\x10\x01\x18\x01"]).await;
+        let (response, _send) = start(&client, FREEZE_SHARD, &[ID], &[b"\x10\x01\x18\x01"]).await;
         let status = Status::from(ProtocolError::NodeIsNotLeader);
         assert_eq!(answer(response).await, expected(&[], &status));
     });
@@ -71,9 +68,9 @@ fn test_internal_freeze_shard_get_leader_error() {
 
 #[test]
 fn test_public_rpc_server_get_notifications_not_leader() {
-    simulate(|runtime| async move {
-        let core = Core::new(&runtime, 1, drop_call);
-        let client = connect(&runtime, core.public(false)).await;
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, Some("cluster-a"), drop_calls).await;
+        let client = server.public();
         let path = "/io.oxia.proto.v1.OxiaClient/GetNotifications";
         let (response, _send) = start(&client, path, &[], &[b""]).await;
         let status = Status::from(ProtocolError::NodeIsNotLeader);
@@ -83,9 +80,9 @@ fn test_public_rpc_server_get_notifications_not_leader() {
 
 #[test]
 fn test_public_rpc_server_sessions_not_leader() {
-    simulate(|runtime| async move {
-        let core = Core::new(&runtime, 1, drop_call);
-        let client = connect(&runtime, core.public(false)).await;
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, Some("cluster-a"), drop_calls).await;
+        let client = server.public();
         let status = Status::from(ProtocolError::NodeIsNotLeader);
         let calls: [(&str, &[u8]); 3] = [
             ("CreateSession", b""),
@@ -98,5 +95,108 @@ fn test_public_rpc_server_sessions_not_leader() {
             let (response, _send) = start(&client, &path, &[], &[message]).await;
             assert_eq!(answer(response).await, expected(&[], &status), "{name}");
         }
+    });
+}
+
+/// A call whose shard no slot runs, and whose message doesn't decode, gets
+/// `Internal`, as Go decodes the message before its handler.
+#[test]
+fn test_services_call_decodes_the_message_before_the_shard() {
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, Some("cluster-a"), drop_calls).await;
+        let (public, internal, id) = (server.public(), server.internal(), [ID]);
+        let cases = [
+            // The shard 5, then a get that isn't a message
+            (&public, READ, &[][..], b"\x08\x05\x10\x00"),
+            // The shard 5, then a term that isn't a varint
+            (&internal, FREEZE_SHARD, &id, b"\x10\x05\x1a\x00"),
+        ];
+        for (client, path, fields, message) in cases {
+            let (response, _send) = start(client, path, fields, &[message]).await;
+            let (_, (code, _, details)) = answer(response).await;
+            assert_eq!((code.as_str(), details), ("13", None), "{path}");
+        }
+    });
+}
+
+/// A call that fails before the router finds its shard gets the status of
+/// the failure: of the transport, which finds no method, or reads no request
+/// message, or of the router's checks.
+#[test]
+fn test_services_call_answers_the_failures_before_the_shard() {
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, Some("cluster-a"), drop_calls).await;
+        let (public, internal, id) = (server.public(), server.internal(), [ID]);
+        let cases = [
+            (
+                &public,
+                "/io.oxia.proto.v1.OxiaClient/Unknown",
+                &[][..],
+                "12",
+            ),
+            (
+                &internal,
+                "/replication.OxiaCoordination/Unknown",
+                &id,
+                "12",
+            ),
+            // A unary call without its request message
+            (&public, READ, &[], "13"),
+            (&internal, FREEZE_SHARD, &id, "13"),
+            // A stream of writes without its shard, which Go answers with its
+            // error as is
+            (&public, WRITE_STREAM, &[], "2"),
+        ];
+        for (client, path, fields, code) in cases {
+            let (response, _send) = start(client, path, fields, &[]).await;
+            let (_, (answered, _, _)) = answer(response).await;
+            assert_eq!(answered, code, "{path}");
+        }
+    });
+}
+
+/// The first call of an instance to a slot may come before the slot knows
+/// which instance the server is bound to: it hears it with the slot of the
+/// shard, and answers as one that knew.
+#[test]
+fn test_internal_service_call_learns_the_instance_with_its_first_call() {
+    on_one_slot_and_two(|runtime, slots| async move {
+        let wrong_id = ("instance-id", "cluster-b");
+        let not_member = expected(&[], &ProtocolError::NodeIsNotMember.into());
+        // Each call is the first of a server
+        let first = async |path, fields: &[(&str, &str)], message: &[u8]| {
+            let server = TestServer::start(&runtime, slots, Some("cluster-a"), accept).await;
+            let (response, _send) = start(&server.internal(), path, fields, &[message]).await;
+            let answer = answer(response).await;
+            server.close().await;
+            answer
+        };
+        assert_eq!(first(GET_STATUS, &[ID], b"\x08\x05").await, not_member);
+        assert_eq!(
+            first(NEW_TERM, &[ID], b"\x10\x05").await,
+            expected(&[], &ok())
+        );
+        for path in [GET_STATUS, NEW_TERM] {
+            let (_, (code, ..)) = first(path, &[wrong_id], b"\x10\x05").await;
+            assert_eq!(code, "7", "{path}");
+            let (_, (code, ..)) = first(path, &[], b"\x10\x05").await;
+            assert_eq!(code, "16", "{path}");
+        }
+    });
+}
+
+/// A call of another instance changes nothing: the shard that it would open
+/// has no slot after it.
+#[test]
+fn test_internal_service_call_of_another_instance_opens_nothing() {
+    on_one_slot_and_two(|runtime, slots| async move {
+        let server = TestServer::start(&runtime, slots, Some("cluster-a"), accept).await;
+        let client = server.internal();
+        let wrong_id = [("instance-id", "cluster-b")];
+        let (response, _send) = start(&client, NEW_TERM, &wrong_id, &[b"\x10\x05"]).await;
+        assert_eq!(answer(response).await.1.0, "7");
+        let (response, _send) = start(&client, GET_STATUS, &[ID], &[b"\x08\x05"]).await;
+        let not_member = Status::from(ProtocolError::NodeIsNotMember);
+        assert_eq!(answer(response).await, expected(&[], &not_member));
     });
 }

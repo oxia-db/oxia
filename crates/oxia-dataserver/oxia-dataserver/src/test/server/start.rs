@@ -169,25 +169,6 @@ fn test_server_start_fails_without_its_manifest() {
     assert!(matches!(error, StartError::Manifest(_)), "{error}");
 }
 
-/// The start removes the snapshots that a previous run left, as Go's factory
-/// does, and fails when it can't.
-#[test]
-fn test_server_new_fails_when_snapshots_cannot_be_removed() {
-    let dir = DataDir::new("snapshots");
-    fs::create_dir_all(&dir.0).unwrap();
-    fs::write(dir.0.join("snapshots"), b"not a directory").unwrap();
-
-    let error = Server::try_new(options(1, &dir)).unwrap_err();
-
-    assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
-    assert!(
-        error
-            .to_string()
-            .starts_with("failed to delete database snapshots"),
-        "{error}"
-    );
-}
-
 #[test]
 fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
     let dir = DataDir::new("database-under-file");
@@ -199,10 +180,10 @@ fn test_server_new_fails_when_the_database_dir_is_under_a_file() {
 
     let error = Server::try_new(options).unwrap_err();
 
-    assert!(matches!(error, StartError::Snapshots(_)), "{error:?}");
+    assert!(matches!(error, StartError::Manifest(_)), "{error:?}");
 }
 
-/// The start fails when a core panics as it starts, once the cores that
+/// The start fails when a slot panics as it starts, once the slots that
 /// started have ended.
 #[test]
 fn test_server_start_fails_when_a_core_panics() {
@@ -211,14 +192,13 @@ fn test_server_start_fails_when_a_core_panics() {
     let new_shards =
         |_: &Runtime| -> fn(i64, Entry<FakeShard>) -> FakeShard { panic!("the shards of a core") };
     let error = Server::start(options(2, &dir), new_shards).unwrap_err();
-    assert_eq!(
-        error.to_string(),
-        "oxia-core-0 panicked: the shards of a core"
-    );
+    // Both slots panic, in any order
+    let error = error.to_string().replacen("data-1", "data-0", 1);
+    assert_eq!(error, "data-0 panicked: the shards of a core");
 }
 
 /// The start fails once the process may open no more files: compio doesn't
-/// start on the control thread. It runs in a process of its own, whose limit
+/// start on the thread of the server. It runs in a process of its own, whose limit
 /// of files it lowers.
 #[test]
 fn test_server_start_fails_when_compio_fails() {
@@ -228,7 +208,7 @@ fn test_server_start_fails_when_compio_fails() {
         let _files = exhaust_files();
         let error = Server::start(options(1, &dir), |_: &Runtime| serving(drop_call)).unwrap_err();
         let failed = io::Error::from(Errno::MFILE);
-        let expected = format!("failed to start compio on oxia-control: {failed}");
+        let expected = format!("failed to start compio on oxia-server: {failed}");
         assert_eq!(error.to_string(), expected);
         return;
     }

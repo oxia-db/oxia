@@ -84,9 +84,12 @@ impl Cmd {
         if let Some(out) = banner {
             print_banner(&mut out(), &config.data_server_options);
         }
-        let signals = catch_signals()?;
+        let (stop, signals) = catch_signals()?;
         version::register_metric(&Info::current());
         let standalone = Standalone::try_new(config).map_err(io::Error::other)?;
+        standalone.on_failure(move || {
+            let _ = stop.send(());
+        });
         tracing::info!(
             public_port = standalone.public_port(),
             wal_dir = %self.wal_dir.display(),

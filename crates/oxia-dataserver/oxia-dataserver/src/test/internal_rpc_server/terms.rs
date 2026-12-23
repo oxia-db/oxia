@@ -29,10 +29,10 @@ use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
 use crate::internal_rpc_server::serve;
-use crate::router::method::{Port, find};
-use crate::router::shards::Shard;
-use crate::router::stream::Open;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::slots::Shard;
+use oxia_stream::method::{Port, find};
+use oxia_stream::stream::{Open, open};
 use oxia_wal as wal;
 
 #[test]
@@ -153,7 +153,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             deadline: None,
         };
         let request = Bytes::from(request.encode_to_vec());
-        let (caller, end) = env.streams.open_here(head, Some(request));
+        let (caller, end) = open(head, Some(request));
         let mut served = env.runtime.spawn({
             let director = Rc::clone(&director);
             async move { serve(&director, end).await }

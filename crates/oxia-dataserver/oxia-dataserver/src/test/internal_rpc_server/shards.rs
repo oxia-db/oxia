@@ -18,7 +18,7 @@ use oxia_error::ProtocolError;
 use oxia_proto::replication::{DeleteShardRequest, FreezeShardRequest, FreezeShardResponse};
 
 use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, simulate};
-use crate::router::shards::Shard;
+use crate::slots::Shard;
 
 #[test]
 fn test_internal_freeze_shard_error() {

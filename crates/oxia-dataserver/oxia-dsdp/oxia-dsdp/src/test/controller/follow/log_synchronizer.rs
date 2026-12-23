@@ -21,9 +21,8 @@ use roble::sim::SimFs;
 
 use super::*;
 use oxia_db::tests::{CapturedLogs, logged_test};
-use oxia_stream::inbox::{Inbox, inbox};
 use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, Streams, ToCaller, credit_of};
+use oxia_stream::stream::{CallerEnd, Open, ToCaller, credit_of, open};
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, WalError};
 
 #[test]
@@ -291,10 +290,8 @@ struct Env {
     advertised_commit_offset: Rc<Cell<i64>>,
     last_appended_offset: Rc<Cell<i64>>,
     state_applier_cond: Rc<Notify>,
-    streams: Rc<Streams>,
     caller: CallerEnd,
     end: RefCell<Option<ShardEnd>>,
-    _inbox: Inbox<Letter>,
 }
 
 impl Env {
@@ -354,7 +351,7 @@ impl Env {
     }
 
     fn drop_caller(&mut self) {
-        let (caller, end) = self.streams.open_here(head(), None);
+        let (caller, end) = open(head(), None);
         drop(end);
         drop(std::mem::replace(&mut self.caller, caller));
     }
@@ -418,9 +415,7 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
                     ..wal::FactoryOptions::default()
                 },
             );
-            let (sender, inbox) = inbox();
-            let streams = Streams::new(CoreId(0), vec![sender]);
-            let (caller, end) = streams.open_here(head(), None);
+            let (caller, end) = open(head(), None);
             let wal = factory.new_wal("test", 0, NoProvider).await.unwrap();
             let env = Env {
                 runtime,
@@ -428,10 +423,8 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
                 advertised_commit_offset: Rc::new(Cell::new(INVALID_OFFSET)),
                 last_appended_offset: Rc::new(Cell::new(INVALID_OFFSET)),
                 state_applier_cond: Rc::new(Notify::new()),
-                streams,
                 caller,
                 end: RefCell::new(Some(end)),
-                _inbox: inbox,
             };
             test(env).await;
             let _ = wal.close().await;

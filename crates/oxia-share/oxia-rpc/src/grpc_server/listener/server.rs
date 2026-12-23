@@ -19,11 +19,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
-use grpc_compio::service::Intercept;
+use grpc_compio::server::{FromInterceptor, Listener, Router};
+use grpc_compio::transport::{Server, ServerTlsConfig};
 use oxia_rt::{JoinHandle, Runtime};
 
 use super::closing::Closing;
 use crate::grpc::MAX_HEADER_LIST_SIZE;
+use crate::grpc_server::on_grpc_compio::{Adapter, GoMetrics};
 use crate::grpc_server::{HANDSHAKE_TIMEOUT, Service};
 use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
 use oxia_http::{StartError, bind};
@@ -103,43 +105,14 @@ impl GrpcServer {
         authentication: Option<Rc<dyn AuthenticationProvider>>,
     ) -> GrpcServer {
         let address = socket.local_addr().expect("a bound socket has an address");
-        let listener =
-            grpc_compio::server::Listener::from_std(socket).expect("a socket that listens");
-        let server = grpc_compio::transport::Server::builder()
-            .initial_stream_window_size(65_535)
-            .initial_connection_window_size(65_535)
-            .handshake_timeout(HANDSHAKE_TIMEOUT)
-            // The pings that Go's EnforcementPolicy allows
-            .http2_keepalive_min_time(KEEP_ALIVE_MIN_TIME)
-            .http2_keepalive_permit_without_stream(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
-            .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
-            .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
-            // A panic stops the core, as that of any of its tasks does: the
-            // shards of the call may be half-updated
-            .handler_panics(grpc_compio::server::HandlerPanics::Propagate)
-            .observer(crate::grpc_server::on_grpc_compio::GoMetrics);
-        // The check of the token of each call, as Go's interceptors
-        let server = match authentication {
-            Some(provider) => {
-                let delegator = GrpcAuthenticationDelegator::new(runtime.clone(), provider);
-                server.layer(Intercept(delegator))
-            }
-            None => server,
-        };
-        let mut server = oxia_http::tcp::accept_with_go_keepalive(server);
-        if let Some(tls) = tls {
-            let tls = grpc_compio::transport::ServerTlsConfig::from_rustls(tls);
-            server = server
-                .tls_config(tls)
-                .expect("a rustls configuration of its own is a valid one");
-        }
-        let router = server.fallback(crate::grpc_server::on_grpc_compio::Adapter(service));
+        let server = server(runtime, tls, authentication);
+        let router = into_router(listen(server, socket), service);
         let closing = Rc::<Closing>::default();
         let waiter = Closing::waiter(&closing);
         let server_name = name.to_owned();
         let accepting = runtime.spawn(async move {
             let closed = async { waiter.closed().await };
-            if let Err(error) = router.listener(listener).serve_with_shutdown(closed).await {
+            if let Err(error) = router.serve_with_shutdown(closed).await {
                 tracing::error!(target: LOG_TARGET,
                     grpc_server = %server_name,
                     bind_address = %address,
@@ -180,4 +153,63 @@ impl GrpcServer {
             "Stopped Grpc server"
         );
     }
+}
+
+/// A server of grpc-compio with Go's settings, which has no service yet, and
+/// nothing to listen on.
+///
+/// With `tls`, a connection starts TLS before HTTP/2, both within the 120 s
+/// that grpc-go gives each. With `authentication`, the token of each call is
+/// checked before the call is routed or read, as Go's interceptors do before
+/// its handler: a call that the provider refuses ends with `Unauthenticated`.
+#[must_use]
+pub fn server(
+    runtime: &Runtime,
+    tls: Option<Arc<ServerConfig>>,
+    authentication: Option<Rc<dyn AuthenticationProvider>>,
+) -> Server {
+    let server = Server::builder()
+        .initial_stream_window_size(65_535)
+        .initial_connection_window_size(65_535)
+        .handshake_timeout(HANDSHAKE_TIMEOUT)
+        // The pings that Go's EnforcementPolicy allows
+        .http2_keepalive_min_time(KEEP_ALIVE_MIN_TIME)
+        .http2_keepalive_permit_without_stream(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+        .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
+        .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
+        // A panic stops the slot, as that of any of its tasks does: the
+        // shards of the call may be half-updated
+        .handler_panics(grpc_compio::server::HandlerPanics::Propagate)
+        .observer(GoMetrics);
+    let mut server = match authentication {
+        Some(provider) => server.authenticate(FromInterceptor(GrpcAuthenticationDelegator::new(
+            runtime.clone(),
+            provider,
+        ))),
+        None => server,
+    };
+    if let Some(tls) = tls {
+        let tls = ServerTlsConfig::from_rustls(tls);
+        server = server
+            .tls_config(tls)
+            .expect("a rustls configuration of its own is a valid one");
+    }
+    server
+}
+
+/// Has `server` accept its connections on `socket`, which listens, as [`bind`]
+/// returns it, with Go's keep-alive.
+///
+/// # Panics
+///
+/// If the socket doesn't listen.
+#[must_use]
+pub fn listen(server: Server, socket: std::net::TcpListener) -> Server {
+    let listener = Listener::from_std(socket).expect("a socket that listens");
+    oxia_http::tcp::accept_with_go_keepalive(server).listener(listener)
+}
+
+/// Has `server` serve every call with `service`.
+pub fn into_router<S: Service>(mut server: Server, service: Rc<S>) -> Router {
+    server.fallback(Adapter(service))
 }
