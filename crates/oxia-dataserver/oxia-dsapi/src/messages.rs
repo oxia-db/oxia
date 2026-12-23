@@ -20,12 +20,11 @@ use oxia_error::Status;
 use oxia_key::compare::Encoder;
 use tokio::sync::oneshot;
 
-/// What a slot does with the calls that it gets, the ctl slot and the
-/// data slots alike, each for itself.
+/// What a data slot does with the calls that it gets.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SlotStatus {
-    /// It knows no instance that the server is bound to: a data slot asks the
-    /// ctl slot, and the ctl slot waits for a handshake.
+    /// It knows no instance that the server is bound to: it asks the ctl slot,
+    /// which waits for a handshake.
     Pending,
     /// It serves every call.
     Serving,

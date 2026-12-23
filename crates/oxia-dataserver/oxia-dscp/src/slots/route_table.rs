@@ -1,0 +1,74 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The table of the shards.
+
+use std::collections::HashMap;
+
+use grpc_compio::routing::SlotId;
+
+#[cfg(test)]
+#[path = "../test/slots/route_table.rs"]
+mod tests;
+
+/// Which data slot has each shard. The ctl slot owns it.
+///
+/// A shard keeps its slot until it is deleted, or the process ends: nothing
+/// is written to the disk.
+#[derive(Debug)]
+pub struct RouteTable {
+    routes: HashMap<i64, SlotId>,
+    /// How many shards each data slot has: a slot without any has no route.
+    shards: Vec<usize>,
+}
+
+impl RouteTable {
+    /// A table with no shards, for `data_slots`.
+    pub fn new(data_slots: usize) -> Self {
+        RouteTable {
+            routes: HashMap::new(),
+            shards: vec![0; data_slots],
+        }
+    }
+
+    /// The data slots.
+    pub fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
+        (0..).map(SlotId::new).take(self.shards.len())
+    }
+
+    /// The slot that has `shard`.
+    pub fn get(&self, shard: i64) -> Option<SlotId> {
+        self.routes.get(&shard).copied()
+    }
+
+    /// The slot that has `shard`, which is the one with the fewest shards,
+    /// the first one of them, if none had it.
+    pub fn assign(&mut self, shard: i64) -> SlotId {
+        if let Some(slot) = self.get(shard) {
+            return slot;
+        }
+        let fewest = self.slots().min_by_key(|slot| self.shards[slot.index()]);
+        let slot = fewest.expect("a server has a data slot");
+        self.shards[slot.index()] += 1;
+        self.routes.insert(shard, slot);
+        slot
+    }
+
+    /// Forgets `shard`, which was deleted.
+    pub fn remove(&mut self, shard: i64) {
+        if let Some(slot) = self.routes.remove(&shard) {
+            self.shards[slot.index()] -= 1;
+        }
+    }
+}
