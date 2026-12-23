@@ -14,7 +14,7 @@
 
 //! The data plane of the Oxia data server, as the shards of
 //! `oxiad/dataserver` are in Go: the slot of each shard of a core
-//! ([`controller::shards_director`]), whose controller leads the shard or
+//! ([`controller::shard_director`]), whose controller leads the shard or
 //! follows its leader ([`controller::lead`], [`controller::follow`]), with its
 //! log and its database; the calls of the clients to a shard
 //! ([`handler::public`]), and those of its leader to its followers

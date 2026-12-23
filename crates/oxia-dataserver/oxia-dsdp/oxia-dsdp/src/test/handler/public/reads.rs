@@ -23,7 +23,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 
 use super::fixtures::{Calls, expected_keys, lead, many_keys, message};
-use crate::controller::shards_director::tests::simulate;
+use crate::controller::shard_director::tests::simulate;
 use crate::handler::public::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };

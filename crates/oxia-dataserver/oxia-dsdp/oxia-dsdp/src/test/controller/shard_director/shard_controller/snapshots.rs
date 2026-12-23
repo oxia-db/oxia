@@ -23,9 +23,9 @@ use oxia_error::Status;
 use oxia_rt::Runtime;
 
 use super::fixtures::{NAMESPACE, NoTable, new_director};
-use crate::controller::shards_director::director_error::DirectorError;
-use crate::controller::shards_director::shard_director::ShardDirector;
-use crate::controller::shards_director::shards_director::ShardsDirector;
+use crate::controller::shard_director::director_error::DirectorError;
+use crate::controller::shard_director::shard_controller::ShardController;
+use crate::controller::shard_director::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 
 /// A shard removes the snapshots that a previous run left of it, and of no
@@ -98,7 +98,7 @@ fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path))
     });
 }
 
-type DiskDirector = ShardsDirector<FaultFs, ReplicationRpcProvider>;
+type DiskDirector = ShardDirector<FaultFs, ReplicationRpcProvider>;
 
 /// Leaves a snapshot of `shard` in `dir`, as a previous run does: its
 /// directory, with the file `a`.
@@ -119,7 +119,7 @@ fn files(dir: &Path) -> Vec<OsString> {
 
 /// Opens the leader of the shard, or its follower.
 async fn open(
-    sd: &ShardDirector<FaultFs, ReplicationRpcProvider>,
+    sd: &ShardController<FaultFs, ReplicationRpcProvider>,
     leading: bool,
 ) -> Result<(), DirectorError> {
     if leading {

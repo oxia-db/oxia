@@ -25,7 +25,7 @@ use oxia_stream::stream::ShardEnd;
 use roble::Fs;
 
 use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
-use crate::controller::shards_director::ShardDirector;
+use crate::controller::shard_director::ShardController;
 use crate::handler::public::{decode_error, request, respond};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
@@ -36,7 +36,7 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 ///
 /// The status that the call ends with.
 pub async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: &ShardEnd,
 ) -> Result<(), Status> {
     let Some(message) = request(stream).await else {
@@ -60,7 +60,7 @@ pub async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// Serves `Replicate`: the follower answers the stream and closes it. The
 /// split headers of an observer make the follower a member of a split child.
 pub async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: ShardEnd,
 ) {
     let shard = director.shard();
@@ -92,7 +92,7 @@ pub async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Serves `SendSnapshot`: the follower answers the stream and closes it.
 pub async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: ShardEnd,
 ) {
     let shard = director.shard();

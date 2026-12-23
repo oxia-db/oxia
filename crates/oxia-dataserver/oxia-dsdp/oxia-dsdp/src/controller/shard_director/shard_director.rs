@@ -24,7 +24,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
-use super::shard_director::{Controller, ShardDirector};
+use super::shard_controller::{Controller, ShardController};
 use super::{LeaderLookup, TableEntry};
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
@@ -35,7 +35,7 @@ use oxia_wal as wal;
 /// their logs, on the core's runtime, and the calls of their leaders to their
 /// followers.
 #[derive(Debug)]
-pub struct ShardsDirector<F: Fs, R> {
+pub struct ShardDirector<F: Fs, R> {
     pub(super) runtime: Runtime,
     pub(super) kv_factory: Rc<kvstore::Factory<F>>,
     pub(super) wal_factory: wal::Factory<F>,
@@ -50,7 +50,7 @@ pub struct ShardsDirector<F: Fs, R> {
     pub(super) followers_count: UpDownCounter,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// The director of the shards of a core, whose databases and logs the
     /// factories open, on `runtime`, and whose leaders call their followers
     /// through `rpc`. The public calls that reach a shard it doesn't lead get
@@ -62,7 +62,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
         rpc: Rc<R>,
         assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {
-        Rc::new(ShardsDirector {
+        Rc::new(ShardDirector {
             runtime,
             kv_factory,
             wal_factory,
@@ -100,8 +100,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardsDirector<F, R> {
         self: &Rc<Self>,
         shard: i64,
         entry: Box<dyn TableEntry>,
-    ) -> ShardDirector<F, R> {
-        ShardDirector {
+    ) -> ShardController<F, R> {
+        ShardController {
             director: Rc::clone(self),
             shard,
             entry: Cell::new(Some(entry)),

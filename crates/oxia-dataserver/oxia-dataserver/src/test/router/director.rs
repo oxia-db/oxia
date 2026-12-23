@@ -17,7 +17,7 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
-use oxia_dsdp::controller::shards_director::tests::{NAMESPACE, Sd, simulate};
+use oxia_dsdp::controller::shard_director::tests::{NAMESPACE, Sd, simulate};
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{DeleteShardRequest, NewTermRequest};
 use oxia_stream::method::{Port, find};
@@ -29,7 +29,7 @@ use crate::router::shards::Shards;
 use crate::router::table::{ToControl, Update};
 
 #[test]
-fn test_shard_director_open_routes_each_port_to_its_server() {
+fn test_shard_controller_open_routes_each_port_to_its_server() {
     simulate(async |env| {
         let sd = env.shard(1);
         let (sender, _inbox) = inbox::<Letter>();
@@ -73,7 +73,7 @@ fn test_shard_director_open_routes_each_port_to_its_server() {
 /// refuses a request that doesn't decode, or a stream without its headers. The
 /// router answers the others itself.
 #[test]
-fn test_shard_director_open_serves_the_methods_for_a_shard() {
+fn test_shard_controller_open_serves_the_methods_for_a_shard() {
     simulate(async |env| {
         let sd = env.shard(1);
         let (sender, _inbox) = inbox::<Letter>();
@@ -114,7 +114,7 @@ fn test_shard_director_open_serves_the_methods_for_a_shard() {
 /// A shard that is deleted leaves the table of its core, and the control
 /// thread's.
 #[test]
-fn test_shard_director_leaves_the_table_once_deleted() {
+fn test_shard_controller_leaves_the_table_once_deleted() {
     simulate(async |env| {
         let (control, mut control_inbox) = inbox();
         let shards = Shards::new(CoreId(0), control, move |shard, entry| {

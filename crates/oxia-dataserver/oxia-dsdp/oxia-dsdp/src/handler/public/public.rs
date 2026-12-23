@@ -28,13 +28,13 @@ use super::reads::{list, range_scan, read};
 use super::sessions::{close_session, create_session, keep_alive};
 use super::writes::{write, write_stream};
 use crate::controller::lead::leader_controller::LeaderError;
-use crate::controller::shards_director::{LeaderLookup, ShardDirector};
+use crate::controller::shard_director::{LeaderLookup, ShardController};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_stream::stream::{ShardEnd, ToShard};
 
 /// Serves `stream`, a call of the public port to the shard of `director`.
 pub async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    director: &ShardController<F, R>,
     stream: ShardEnd,
 ) {
     let status = match director.leader() {

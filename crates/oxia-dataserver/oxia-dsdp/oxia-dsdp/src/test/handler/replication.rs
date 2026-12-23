@@ -22,7 +22,7 @@ use oxia_stream::method::{Port, find};
 use oxia_stream::stream::{CallerEnd, CoreId, Letter, Open, ShardEnd, Streams};
 
 use super::*;
-use crate::controller::shards_director::tests::{Sd, simulate};
+use crate::controller::shard_director::tests::{Sd, simulate};
 
 const NAMESPACE: &str = "default";
 const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
