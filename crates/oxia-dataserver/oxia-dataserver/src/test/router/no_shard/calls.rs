@@ -97,9 +97,10 @@ fn test_serve_coordinator_binds_the_cores_in_turn() {
     });
 }
 
-/// What the server logs of these calls, with Go's messages. At the debug level,
-/// a new version of the assignments shows its leaders and its authorities. Go's
-/// log shows the version before it too, which has a line of its own.
+/// What the server logs of these calls, with Go's messages, and the client as
+/// Go's `peer`. At the debug level, a new version of the assignments shows its
+/// leaders and its authorities. Go's log shows the version before it too, which
+/// has a line of its own.
 #[test]
 fn test_calls_log() {
     let version = ShardAssignments {
@@ -126,20 +127,24 @@ fn test_calls_log() {
         })
     };
     let mut logs = vec![
-        "INFO Received Handshake request instance_id=cluster-a",
-        "INFO Received GetInfo request",
-        "INFO Received shard assignment request from coordinator",
+        "INFO Received Handshake request peer=127.0.0.1 instance_id=cluster-a",
+        "INFO Received GetInfo request peer=127.0.0.1",
+        "INFO Received shard assignment request from coordinator peer=127.0.0.1",
         "INFO Update shard assignments.",
-        "WARN Failed to provide shards assignments updates error=status Internal (internal error): \
+        "WARN Failed to provide shards assignments updates peer=127.0.0.1 \
+         error=status Internal (internal error): \
          error decoding the request message: unexpected end of buffer",
-        "WARN Failed to add client for shards assignments notifications \
+        "WARN Failed to add client for shards assignments notifications peer=127.0.0.1 \
          error=oxia: namespace not found",
     ];
     assert_eq!(make_calls(Level::INFO), logs);
     logs[3] = "DEBUG Update shard assignments. assignments=Assignments { \
                leaders: {\"default\": {1: \"s1\"}, \"ns\": {2: \"\", 3: \"s3\"}}, \
                allowed_authorities: {\"a:1\", \"b:1\"}, .. }";
-    logs.insert(5, r"DEBUG Shard assignments requests namespace=x\xff");
+    logs.insert(
+        5,
+        r"DEBUG Shard assignments requests peer=127.0.0.1 namespace=x\xff",
+    );
     assert_eq!(make_calls(Level::DEBUG), logs);
 }
 

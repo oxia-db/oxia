@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::future::poll_fn;
+use std::net::SocketAddr;
 use std::pin::pin;
 use std::task::Poll;
 
@@ -28,6 +29,7 @@ use oxia_rpc::grpc_server::{Call, Requests};
 use oxia_stream::inbox::Sender;
 use oxia_stream::method::{Method, decode_status};
 use tokio::sync::oneshot;
+use tracing::field::display;
 
 use crate::health;
 use crate::manifest::ManifestError;
@@ -82,13 +84,16 @@ async fn get_shard_assignments(
     mut call: Call,
 ) -> Result<(), Status> {
     let request = ShardAssignmentsRequest::decode_from_slice(message).map_err(decode_status)?;
+    let peer = call.peer().map(display);
     tracing::debug!(
+        peer,
         namespace = %request.namespace.escape_ascii(),
         "Shard assignments requests"
     );
     let updates = assignments.register_for_updates(&request.namespace, call.authority());
     let mut updates = updates.inspect_err(|error| {
         tracing::warn!(
+            peer,
             %error,
             "Failed to add client for shards assignments notifications"
         );
@@ -113,13 +118,15 @@ pub async fn serve_internal(
     if method.service == health::SERVICE {
         return health::serve(method, message, assignments, call).await;
     }
+    let peer = call.peer();
     let response = match method.name {
         "PushShardAssignments" => {
-            return push_shard_assignments(assignments, coordinator, &mut call.requests).await;
+            let requests = &mut call.requests;
+            return push_shard_assignments(assignments, coordinator, requests, peer).await;
         }
-        "Handshake" => handshake(message, coordinator).await?.encode_to_vec(),
+        "Handshake" => handshake(message, coordinator, peer).await?.encode_to_vec(),
         // `GetInfo`, the last one
-        _ => get_info(message)?.encode_to_vec(),
+        _ => get_info(message, peer)?.encode_to_vec(),
     };
     call.responses.send(response.into()).await
 }
@@ -135,8 +142,10 @@ async fn push_shard_assignments(
     assignments: &ShardAssignmentsDispatcher,
     coordinator: &Sender<CoordinatorRequest>,
     requests: &mut Requests,
+    peer: Option<SocketAddr>,
 ) -> Result<(), Status> {
-    tracing::info!("Received shard assignment request from coordinator");
+    let peer = peer.map(display);
+    tracing::info!(peer, "Received shard assignment request from coordinator");
     let mut closed = pin!(assignments.closed());
     let mut pushed = pin!(async {
         while let Some(message) = requests.next().await? {
@@ -154,7 +163,7 @@ async fn push_shard_assignments(
     })
     .await
     .inspect_err(|error| {
-        tracing::warn!(%error, "Failed to provide shards assignments updates");
+        tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
     })
 }
 
@@ -167,9 +176,12 @@ async fn push_shard_assignments(
 async fn handshake(
     message: &[u8],
     coordinator: &Sender<CoordinatorRequest>,
+    peer: Option<SocketAddr>,
 ) -> Result<HandshakeResponse, Status> {
     let request = HandshakeRequest::decode_from_slice(message).map_err(decode_status)?;
+    let peer = peer.map(display);
     tracing::info!(
+        peer,
         instance_id = %request.instance_id.escape_ascii(),
         "Received Handshake request"
     );
@@ -187,7 +199,7 @@ async fn handshake(
             return Err(Status::new(Code::InvalidArgument, error.to_string()));
         }
         Err(error) => {
-            tracing::warn!(%error, "Failed to bind instance id");
+            tracing::warn!(peer, %error, "Failed to bind instance id");
             // As grpc-go answers an error that is no status
             return Err(Status::new(Code::Unknown, error.to_string()));
         }
@@ -201,9 +213,9 @@ async fn handshake(
 
 /// Serves `GetInfo`, which `Handshake` has replaced, and whose request is
 /// `message`: answers with the features of the binary.
-fn get_info(message: &[u8]) -> Result<GetInfoResponse, Status> {
+fn get_info(message: &[u8], peer: Option<SocketAddr>) -> Result<GetInfoResponse, Status> {
     GetInfoRequest::decode_from_slice(message).map_err(decode_status)?;
-    tracing::info!("Received GetInfo request");
+    tracing::info!(peer = peer.map(display), "Received GetInfo request");
     Ok(GetInfoResponse {
         features_supported: features(),
         ..Default::default()

@@ -109,7 +109,7 @@ fn test_internal_handshake_fails_to_bind_instance_id() {
         });
     });
     let [log] = &logs[..] else { panic!("{logs:?}") };
-    let logged = format!("WARN Failed to bind instance id error={WRITE_FAILED}");
+    let logged = format!("WARN Failed to bind instance id peer=127.0.0.1 error={WRITE_FAILED}");
     assert!(log.starts_with(&logged), "{log}");
 }
 

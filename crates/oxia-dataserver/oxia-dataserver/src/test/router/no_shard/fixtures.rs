@@ -223,7 +223,8 @@ pub(super) fn capture_logs(level: Level, run: impl FnOnce()) -> Vec<String> {
         .lines()
         .filter_map(|line| {
             let module = modules.iter().find(|module| line.contains(*module))?;
-            Some(without_span(&line.trim_start().replacen(module, " ", 1)))
+            let line = without_span(&line.trim_start().replacen(module, " ", 1));
+            Some(without_port(&line))
         })
         .collect()
 }
@@ -236,5 +237,16 @@ fn without_span(line: &str) -> String {
             format!("{}{}", &line[..start], &line[end + 2..])
         }
         _ => line.to_owned(),
+    }
+}
+
+/// `line` without the port of its client, which the system picks.
+fn without_port(line: &str) -> String {
+    match line.split_once("peer=127.0.0.1:") {
+        Some((before, port)) => {
+            let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
+            format!("{before}peer=127.0.0.1{after}")
+        }
+        None => line.to_owned(),
     }
 }
