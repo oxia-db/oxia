@@ -106,14 +106,16 @@ each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/
 - foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-http`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
 - storage: `oxia-wal`, `oxia-db`;
-- the server: `oxia-stream` (the calls that the router passes to a shard), the data plane `oxia-dsdp`, the control
-  plane `oxia-dscp` (which uses `oxia-dsdp`), and `oxia-dataserver`, their assembly, which alone knows the ports,
-  the cores and the threads; the binaries: `oxia-cli`, `oxia-maelstrom`;
+- the server: `oxia-stream` (the calls that the router passes to a shard), `oxia-dsapi` (what the planes share: the
+  assignments), the data plane `oxia-dsdp`, the control plane `oxia-dscp` (which uses `oxia-dsdp`), and
+  `oxia-dataserver`, their assembly, which alone knows the ports, the cores and the threads; the binaries: `oxia-cli`,
+  `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-dataserver/`, with the assembly (`oxia-dataserver`), the control plane (`oxia-dscp`),
-and the data plane's crates in `oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`);
+what they share with the data plane (`oxia-dsapi`), and the data plane's crates in `oxia-dsdp/` (`oxia-dsdp`,
+`oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`);
 `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`,
 `oxia-maelstrom` and `oxia-compat`.
 

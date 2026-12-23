@@ -30,7 +30,7 @@ use oxia_proto::grpc::health::v1::{
 use oxia_rpc::grpc_server::{Call, Responses};
 use oxia_stream::method::{Method, decode_status};
 
-use crate::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 
 /// The full name of the health service.
 pub use oxia_stream::method::HEALTH_SERVICE as SERVICE;

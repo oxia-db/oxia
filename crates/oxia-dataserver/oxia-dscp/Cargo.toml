@@ -25,11 +25,10 @@ publish.workspace = true
 [dependencies]
 buffa.workspace = true
 bytes.workspace = true
-oxia-config.workspace = true
+oxia-dsapi.workspace = true
 oxia-dsdp.workspace = true
 oxia-error.workspace = true
 oxia-key.workspace = true
-oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
@@ -42,7 +41,6 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }
 

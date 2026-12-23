@@ -538,7 +538,7 @@ TestLoadPublicKeysFromFile = { ported = "oxia_auth::oidc::oidc::tests::test_load
 TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_auth::oidc::oidc::tests::test_new_oidc_provider_new_configuration" }
 
 ["oxiad/common/sharding"]
-TestGenerateShards = { ported = "oxia_dscp::sharding::tests::test_generate_shards" }
+TestGenerateShards = { ported = "oxia_dsapi::sharding::tests::test_generate_shards" }
 TestCandidatesLogValueGroupsByName = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
 TestCandidatesMoveMovesCandidate = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
 
@@ -656,8 +656,8 @@ TestNewStandaloneFailsWhenMetricsPortIsInUse = { ported = "oxia_dataserver::stan
 TestNoOpReplicationRpcProvider = { not_applicable = "Go's standalone server gives its shards a replication provider whose calls panic. The Rust one gives them the provider of the data server, which a leader with a replication factor of one never calls: test_standalone_leads_every_shard_on_every_core leads every shard with it." }
 
 ["oxiad/dataserver/assignment"]
-TestUninitializedAssignmentDispatcher = { ported = "oxia_dscp::assignment::tests::test_uninitialized_assignment_dispatcher" }
-TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_dscp::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
+TestUninitializedAssignmentDispatcher = { ported = "oxia_dsapi::assignment::tests::test_uninitialized_assignment_dispatcher" }
+TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
 TestShardAssignmentDispatcher_Initialized = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_reaches_every_core" }
 TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_dataserver::router::no_shard::tests::health::test_shard_assignment_dispatcher_readiness_probe" }
 TestShardAssignmentDispatcher_AddClient = { ported = "oxia_dataserver::router::no_shard::tests::get_shard_assignments::test_get_shard_assignments_sends_each_version" }
@@ -666,10 +666,10 @@ TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_dataserver::router::n
 TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_push_shard_assignments_reaches_every_core" }
 TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities = { ported = "oxia_dataserver::router::no_shard::tests::get_shard_assignments::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments = { ported = "oxia_dataserver::router::no_shard::tests::get_shard_assignments::test_get_shard_assignments_busy_client_gets_latest_assignments" }
-TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_dscp::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
+TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
 TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { not_applicable = "Go's send to a client that is gone fails, and its error ends the stream, which leaves the clients. The Rust transport drops the call of such a client, so there is no error to return. test_client_updates_dropped_leaves_the_clients checks that the stream leaves the clients." }
 TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicable = "As for the first assignments, the Rust transport drops the call of a client that is gone, so there is no error to return, or to warn about. test_get_shard_assignments_client_gone has a client go away while the server sends it an update, and checks that the others get theirs." }
-TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dscp::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
+TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
 TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_dataserver::router::no_shard::tests::calls::test_calls_log" }
 TestValidateAuthorityAddress = { ported = "oxia_rpc::authority::tests::test_validate_authority_address" }
 TestStripAuthorityScheme = { ported = "oxia_rpc::authority::tests::test_strip_authority_scheme" }

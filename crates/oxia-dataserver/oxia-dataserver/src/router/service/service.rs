@@ -33,7 +33,7 @@ use crate::router::no_shard::{self, CoordinatorRequest};
 use crate::router::shards::{Place, Shard, Shards};
 use crate::router::stream::{CallerEnd, Open, Streams, ToCaller, credit_of};
 use crate::router::{Route, refusal, route_internal, route_public};
-use oxia_dscp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 
 /// What a core has of the server, for the calls that it accepts.
 ///
