@@ -493,7 +493,7 @@ fn simulate<T>(test: impl AsyncFnOnce(SimFs) -> T) -> T {
 
 /// Runs `test` on a compio runtime, for a test on the disk.
 fn on_disk<T>(test: impl Future<Output = T>) -> T {
-    compio::runtime::Runtime::new().unwrap().block_on(test)
+    Runtime::block_on_compio(|_| test).expect("compio starts")
 }
 
 /// Opens the manifest of [`DIR`].

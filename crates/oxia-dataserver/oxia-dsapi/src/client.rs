@@ -182,7 +182,7 @@ impl Client {
             request.set_timeout(timeout);
         }
         let opened = self.channel.call(method, request, MAX_GRPC_FRAME_SIZE);
-        Ok(opened.await?)
+        opened.await
     }
 
     /// Calls the unary `method` with `request`, as [`open`](Self::open), and
@@ -249,7 +249,10 @@ pub fn build_endpoint(target: &str, tls: Option<ClientTlsConfig>) -> Result<Endp
         let mut server_name = tls.server_name;
         if server_name.is_empty() {
             let host = authority.host();
-            server_name = host.trim_start_matches('[').trim_end_matches(']').to_owned();
+            server_name = host
+                .trim_start_matches('[')
+                .trim_end_matches(']')
+                .to_owned();
         }
         let config = grpc_compio::transport::ClientTlsConfig::from_rustls(Arc::clone(&tls.config));
         endpoint = endpoint

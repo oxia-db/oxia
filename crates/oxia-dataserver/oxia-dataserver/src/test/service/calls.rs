@@ -15,7 +15,7 @@ use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use tracing::Level;
 
-use oxia_rpc::test_client::{answer, expected, start};
+use oxia_dsapi::test_client::{answer, expected, start};
 
 use super::fixtures::{
     ALREADY_BOUND, BOUND, Client, FEATURES, GET_INFO, GET_SHARD_ASSIGNMENTS, ID, PUSH, TestServer,
@@ -78,8 +78,8 @@ fn test_calls_log() {
         "DEBUG: Update shard assignments. assignments=Assignments { \
          leaders: {\"default\": {1: \"s1\"}, \"ns\": {2: \"\", 3: \"s3\"}}, \
          allowed_authorities: {\"a:1\", \"b:1\"}, .. }",
-        "WARN: Failed to provide shards assignments updates error=rpc error: code = Internal \
-         desc = error decoding the request message: unexpected end of buffer",
+        "WARN: Failed to provide shards assignments updates error=status Internal \
+         (internal error): error decoding the request message: unexpected end of buffer",
         r"DEBUG: Shard assignments requests namespace=x\xff",
         "WARN: Failed to add client for shards assignments notifications \
          error=oxia: namespace not found",
@@ -123,7 +123,7 @@ fn test_calls_between_threads() {
             })
         });
         let reads: Vec<_> = reads.collect();
-        assert_eq!(answer(response).await, expected(&[], &ok()));
+        assert_eq!(answer(response).await, expected(&[b""], &ok()));
         for read in reads {
             read.await;
         }

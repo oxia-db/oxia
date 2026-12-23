@@ -22,19 +22,18 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::Feature;
 
-use super::fixtures::{Calls, expected_keys, lead, many_keys, message};
+use super::fixtures::{Calls, ToCaller, expected_keys, lead, many_keys, message};
 use crate::controller::shard_director::tests::simulate;
 use crate::handler::public::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
 use oxia_db::tests::{get_value, put, puts};
-use oxia_stream::stream::ToCaller;
 
 #[test]
 fn test_public_rpc_server_read() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         // A value that fills a response by itself, and a small one
         let large = vec![b'x'; MAX_TOTAL_READ_VALUE_SIZE];
         let request = puts(vec![put("a", &large), put("b", "v")]);
@@ -84,7 +83,7 @@ fn test_public_rpc_server_read() {
 fn test_public_rpc_server_list() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         // Keys that take more than a response
         let keys = many_keys();
         let request = puts(keys.iter().map(|key| put(key, "v")).collect());
@@ -118,7 +117,7 @@ fn test_public_rpc_server_list() {
 fn test_public_rpc_server_range_scan() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         // More records than a response takes
         let keys = many_keys();
         let request = puts(keys.iter().map(|key| put(key, "v")).collect());
@@ -225,7 +224,7 @@ fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
                 &[]
             };
             let led = lead(&env, features).await;
-            let calls = Calls::new();
+            let calls = Calls::new(&env);
             if !case.keys.is_empty() {
                 let request = puts(case.keys.iter().map(|key| put(key, "v")).collect());
                 calls.call(&led, "Write", &request).await;
@@ -281,7 +280,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
         let leader = led.leader().unwrap();
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let half = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE / 2];
         // A Read counts the 3 bytes of the length of a value too
         let full = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE - 3];
@@ -389,7 +388,7 @@ fn test_public_rpc_server_list_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
         let leader = led.leader().unwrap();
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         // Each key counts for 1 KiB, with the 2 bytes of its length, and the
         // first one for a byte less
         let full = MAX_TOTAL_LIST_KEY_SIZE / 1024;
@@ -457,7 +456,7 @@ fn test_public_rpc_server_list_messages() {
 fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let large = vec![b'x'; MAX_TOTAL_READ_VALUE_SIZE];
         // Keys that take two full List responses, and more
         let keys: Vec<Vec<u8>> = many_keys()

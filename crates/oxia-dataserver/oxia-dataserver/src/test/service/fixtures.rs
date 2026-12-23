@@ -16,17 +16,17 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use buffa::Message;
+use oxia_dsapi::test_client::{
+    Answer, Client as PortClient, Response, Sending, answer, client_of, expected, framed, start,
+    start_open,
+};
+use oxia_dsdp::handler::public::decode_error;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardAssignmentsRequest,
 };
 use oxia_proto::replication::{GetStatusResponse, HandshakeRequest, NewTermRequest};
-use oxia_rpc::test_client::{
-    Answer, Client as PortClient, Response, Sending, answer, client_of, expected, framed, start,
-    start_open,
-};
 use oxia_rt::Runtime;
-use oxia_stream::method::decode_status;
 use roble::FileFs;
 
 use crate::manifest::Manifest;
@@ -43,6 +43,8 @@ pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
+pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 pub(super) const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
 pub(super) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
@@ -242,7 +244,7 @@ pub(super) fn shaken(status: u8) -> Answer {
 /// The answer to a message `\xff`, which is none of the calls'.
 pub(super) fn not_decoded() -> Answer {
     let error = ShardAssignments::decode_from_slice(b"\xff").unwrap_err();
-    expected(&[], &decode_status(error))
+    expected(&[], &decode_error(error))
 }
 
 /// The assignments of the namespace `default`, whose only shard, 1, `leader`

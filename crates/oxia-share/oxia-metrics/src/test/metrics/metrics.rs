@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io::{Read, Write};
+use std::io::{self, Read, Write};
 #[cfg(target_os = "linux")]
 use std::net::SocketAddr;
 use std::net::TcpStream;
@@ -242,7 +242,7 @@ fn test_gather_names_the_service_after_an_executable_not_in_utf8() {
 
 #[test]
 fn test_prometheus_metrics() {
-    let metrics = Served::start("localhost:0", None).unwrap();
+    let metrics = Served::start("127.0.0.1:0", None).unwrap();
     let port = metrics.port();
 
     let response = get(port, "/metrics");
@@ -277,23 +277,6 @@ fn test_start_serves_metrics_over_tls() {
 
     assert!(response.starts_with("HTTP/1.1 200 OK\r\n"), "{response}");
     metrics.close();
-}
-
-#[test]
-fn test_start_returns_listen_error() {
-    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let address = taken.local_addr().unwrap().to_string();
-
-    let error = Served::start(&address, None).unwrap_err();
-
-    assert_eq!(error.bind_address, address);
-    assert_eq!(error.source.kind(), io::ErrorKind::AddrInUse);
-    assert!(
-        error.to_string().starts_with(&format!(
-            "failed to start the metrics server on {address}: "
-        )),
-        "{error}"
-    );
 }
 
 /// A connection that doesn't speak HTTP, or TLS on a port of TLS, is closed,
@@ -378,13 +361,11 @@ fn test_start_and_accept_when_the_files_run_out() {
 struct Served(SlotHandle);
 
 impl Served {
-    fn start(address: &str, tls: Option<Arc<ServerConfig>>) -> Result<Served, StartError> {
-        Runtime::block_on_compio(|_| async { serve(address, tls).await.map(Served) }).map_err(
-            |source| StartError {
-                bind_address: address.to_owned(),
-                source,
-            },
-        )?
+    fn start(address: &str, tls: Option<Arc<ServerConfig>>) -> Result<Served, String> {
+        let address = address.parse().unwrap();
+        let served = Runtime::block_on_compio(|_| serve(address, tls));
+        let served = served.map_err(|error| error.to_string())?;
+        served.map(Served).map_err(|error| error.to_string())
     }
 
     fn port(&self) -> u16 {

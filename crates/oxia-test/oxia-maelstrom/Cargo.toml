@@ -53,6 +53,9 @@ buffa-build.workspace = true
 protox.workspace = true
 
 [dev-dependencies]
+# The server of the tests
+grpc-compio.workspace = true
+oxia-dsapi = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["io-util"] }
 
 [lints]

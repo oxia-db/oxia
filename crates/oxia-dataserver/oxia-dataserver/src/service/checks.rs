@@ -18,8 +18,8 @@
 use std::rc::Rc;
 
 use grpc_compio::server::{Call, SlotContext};
+use grpc_compio::service::{Layer, Next};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::server::Guard;
 use oxia_dsapi::{authority, instance_id};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
@@ -35,20 +35,25 @@ pub(crate) struct CalledAuthority(pub(crate) String);
 /// `validate` is on: it must be one that the assignments allow, and the call
 /// is refused until they come.
 #[derive(Debug)]
-pub(crate) struct AuthorityGuard {
+pub(crate) struct AuthorityCheck {
     pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
     pub(crate) validate: bool,
 }
 
-impl Guard for AuthorityGuard {
-    async fn check(&self, call: &mut Call) -> Result<(), Status> {
-        if self.validate {
-            validate_authority(&self.assignments, call.authority())?;
+impl Layer for AuthorityCheck {
+    async fn call(&self, mut call: Call, next: Next<'_>) -> Status {
+        // A probe comes to the address of the server itself, before the
+        // assignments too
+        if self.validate && !call.path().starts_with("/grpc.health.v1.Health/") {
+            let validated = validate_authority(&self.assignments, call.authority());
+            if let Err(status) = validated {
+                return status;
+            }
         }
         if let Some(authority) = call.authority().map(str::to_owned) {
             call.extensions_mut().insert(CalledAuthority(authority));
         }
-        Ok(())
+        next.run(call).await
     }
 }
 
@@ -71,13 +76,20 @@ fn validate_authority(
 /// Checks that a call to the internal port names the instance that the server
 /// is bound to.
 #[derive(Debug)]
-pub(crate) struct InstanceGuard<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct InstanceCheck<F: Fs + 'static, R: ReplicationRpc + 'static> {
     pub(crate) slot_ctx: SlotContext<Data<F, R>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Guard for InstanceGuard<F, R> {
-    async fn check(&self, call: &mut Call) -> Result<(), Status> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Layer for InstanceCheck<F, R> {
+    async fn call(&self, call: Call, next: Next<'_>) -> Status {
         let bound = DataSlot::fetch_instance_id(&self.slot_ctx).await;
-        instance_id::check(call.path(), bound, call.headers())
+        match instance_id::check(call.path(), bound, call.headers()) {
+            Ok(()) => next.run(call).await,
+            Err(status) => status,
+        }
     }
 }
+
+#[cfg(test)]
+#[path = "../test/service/checks.rs"]
+mod tests;

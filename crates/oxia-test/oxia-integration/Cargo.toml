@@ -53,6 +53,7 @@ tracing-subscriber.workspace = true
 # grpc-compio's
 [target.'cfg(compio_sim)'.dev-dependencies]
 grpc-compio.workspace = true
+oxia-dsapi = { workspace = true, features = ["test-util"] }
 # The errors that the tests make the disk fail with
 libc.workspace = true
 

@@ -74,6 +74,10 @@ fn test_internal_remove_observer() {
         );
 
         let not_leader = env.shard(3);
+        let request = RemoveObserverRequest {
+            shard: 3,
+            ..request
+        };
         let (_, status) = env.call(&not_leader, REMOVE_OBSERVER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),

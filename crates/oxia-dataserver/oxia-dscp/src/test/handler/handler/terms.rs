@@ -12,26 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::poll_fn;
-use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
-use std::task::Poll;
 
 use buffa::Message;
-use bytes::Bytes;
-use http::HeaderMap;
+use oxia_dsapi::stream::run_to_end_with;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 
 use super::fixtures::NoProvider;
 use super::fixtures::{
-    BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, serve, simulate, simulate_with,
+    BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
+use crate::handler;
+use oxia_db::tests::poll_now;
 use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{Open, open};
 use oxia_wal as wal;
+use tokio::sync::oneshot;
 
 #[test]
 fn test_internal_new_term_follower_error() {
@@ -136,32 +134,32 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let director = env.shard(1);
         let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 2)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
+        let empty_head = EntryId {
+            term: -1,
+            offset: -1,
+            ..EntryId::default()
+        };
         let request = BecomeLeaderRequest {
             replication_factor: 2,
-            follower_maps: [("f1".to_owned(), EntryId::default())]
-                .into_iter()
-                .collect(),
+            follower_maps: [("f1".to_owned(), empty_head)].into_iter().collect(),
             ..become_leader(1, 2)
         };
-        let head = Open {
-            method: find(Port::Internal, BECOME_LEADER).unwrap(),
-            shard: 1,
-            term: None,
-            metadata: HeaderMap::new(),
-            deadline: None,
-        };
-        let request = Bytes::from(request.encode_to_vec());
-        let (caller, end) = open(head, Some(request));
-        let mut served = env.runtime.spawn({
-            let director = Rc::clone(&director);
-            async move { serve(&director, end).await }
-        });
-        fake.append("f1", 0).await;
-        assert!(poll_fn(|cx| Poll::Ready(Pin::new(&mut served).poll(cx).is_pending())).await);
-        assert_eq!(fake.open.get(), 1);
+        let request = request.encode_to_bytes();
+        let (reply, answer) = oneshot::channel();
+        {
+            let served = Rc::clone(&env.director);
+            let mut call = pin!(run_to_end_with(&env.runtime, |client_gone| async move {
+                let _ = reply.send(handler::become_leader(&served, &request, client_gone).await);
+                Ok(())
+            }));
+            assert!(poll_now(call.as_mut()).is_pending());
+            fake.append("f1", 0).await;
+            assert!(poll_now(call.as_mut()).is_pending());
+            assert_eq!(fake.open.get(), 1);
+        }
 
-        drop(caller);
-        served.await;
+        // The client is gone
+        assert!(answer.await.unwrap().is_err());
 
         assert_eq!(
             director.leader().unwrap().role(),

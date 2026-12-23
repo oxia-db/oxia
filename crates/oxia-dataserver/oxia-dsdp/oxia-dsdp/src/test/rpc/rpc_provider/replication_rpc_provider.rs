@@ -24,8 +24,8 @@ use crate::rpc::rpc_provider::rpc_provider::*;
 
 #[test]
 fn test_replication_rpc_provider_get_replicate_stream_invalid_target() {
-    run(|runtime| async move {
-        let provider = ReplicationRpcProvider::new(runtime, None, String::new);
+    run(|_| async move {
+        let provider = ReplicationRpcProvider::new(None, String::new);
         let stream = provider.get_replicate_stream(INVALID_TARGET, DEFAULT_NAMESPACE, 1, 1, &[]);
         assert!(stream.await.is_err());
         provider.close().await;
@@ -34,8 +34,8 @@ fn test_replication_rpc_provider_get_replicate_stream_invalid_target() {
 
 #[test]
 fn test_replication_rpc_provider_send_snapshot_invalid_target() {
-    run(|runtime| async move {
-        let provider = ReplicationRpcProvider::new(runtime, None, String::new);
+    run(|_| async move {
+        let provider = ReplicationRpcProvider::new(None, String::new);
         let stream = provider.send_snapshot(INVALID_TARGET, DEFAULT_NAMESPACE, 1, 1, &[]);
         assert!(stream.await.is_err());
         provider.close().await;
@@ -46,7 +46,7 @@ fn test_replication_rpc_provider_send_snapshot_invalid_target() {
 fn test_replication_rpc_provider_truncate() {
     run(|runtime| async move {
         let (server, fake) = start(&runtime).await;
-        let provider = ReplicationRpcProvider::new(runtime, None, || "instance-1".to_owned());
+        let provider = ReplicationRpcProvider::new(None, || "instance-1".to_owned());
         let request = TruncateRequest {
             namespace: DEFAULT_NAMESPACE.into(),
             shard: 1,
@@ -78,7 +78,7 @@ fn test_replication_rpc_provider_truncate_error() {
     run(|runtime| async move {
         let (server, fake) = start(&runtime).await;
         fake.fail.set(true);
-        let provider = ReplicationRpcProvider::new(runtime, None, String::new);
+        let provider = ReplicationRpcProvider::new(None, String::new);
         let request = TruncateRequest {
             term: 1,
             ..Default::default()
@@ -98,8 +98,8 @@ fn test_replication_rpc_provider_truncate_error() {
 
 #[test]
 fn test_replication_rpc_provider_truncate_invalid_target() {
-    run(|runtime| async move {
-        let provider = ReplicationRpcProvider::new(runtime, None, String::new);
+    run(|_| async move {
+        let provider = ReplicationRpcProvider::new(None, String::new);
         let request = TruncateRequest {
             term: 1,
             ..Default::default()
@@ -113,7 +113,7 @@ fn test_replication_rpc_provider_truncate_invalid_target() {
 fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_and_the_acks() {
     run(|runtime| async move {
         let (server, fake) = start(&runtime).await;
-        let provider = ReplicationRpcProvider::new(runtime, None, || "instance-1".to_owned());
+        let provider = ReplicationRpcProvider::new(None, || "instance-1".to_owned());
         let metadata = [("split-hash-range-min", "5".to_owned())];
         let follower = target(&server);
         let stream = provider
@@ -135,7 +135,7 @@ fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_and_th
                 offset
             );
         }
-        assert_eq!(ReplicateClient::recv(&stream).await, Ok(None));
+        assert!(ReplicateClient::recv(&stream).await.unwrap().is_none());
         assert_eq!(
             fake.events(),
             [
@@ -150,8 +150,8 @@ fn test_replication_rpc_provider_get_replicate_stream_streams_the_appends_and_th
 
 #[test]
 fn test_replication_rpc_provider_get_replicate_stream_refuses_malformed_metadata() {
-    run(|runtime| async move {
-        let provider = ReplicationRpcProvider::new(runtime, None, String::new);
+    run(|_| async move {
+        let provider = ReplicationRpcProvider::new(None, String::new);
         let metadata = [("split-hash-range-min", "bad\nvalue".to_owned())];
         let stream = provider.get_replicate_stream("127.0.0.1:1", "ns", 3, 4, &metadata);
         assert_eq!(stream.await.unwrap_err().code(), Code::Internal);
@@ -163,7 +163,7 @@ fn test_replication_rpc_provider_get_replicate_stream_refuses_malformed_metadata
 fn test_replication_rpc_provider_send_snapshot_sends_the_chunks() {
     run(|runtime| async move {
         let (server, fake) = start(&runtime).await;
-        let provider = ReplicationRpcProvider::new(runtime, None, String::new);
+        let provider = ReplicationRpcProvider::new(None, String::new);
         let follower = target(&server);
         let stream = provider
             .send_snapshot(&follower, "ns", 3, 4, &[])
@@ -191,7 +191,7 @@ fn test_replication_rpc_provider_send_snapshot_sends_the_chunks() {
 fn test_replicate_client_drop_cancels_the_call() {
     run(|runtime| async move {
         let (server, fake) = start(&runtime).await;
-        let provider = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+        let provider = ReplicationRpcProvider::new(None, String::new);
         let follower = target(&server);
         let stream = provider
             .get_replicate_stream(&follower, "ns", 3, 4, &[])
@@ -223,12 +223,12 @@ fn test_replicate_client_drop_cancels_the_call() {
 /// A follower whose port refuses the connection fails the open of each call.
 #[test]
 fn test_replication_rpc_provider_calls_to_a_refused_port() {
-    run(|runtime| async move {
+    run(|_| async move {
         let refused = {
             let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             listener.local_addr().unwrap().to_string()
         };
-        let provider = ReplicationRpcProvider::new(runtime, None, String::new);
+        let provider = ReplicationRpcProvider::new(None, String::new);
         let request = TruncateRequest {
             term: 1,
             ..Default::default()

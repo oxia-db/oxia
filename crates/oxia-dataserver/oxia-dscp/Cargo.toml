@@ -43,6 +43,7 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+futures-core.workspace = true
 oxia-dsapi = { workspace = true, features = ["test-util"] }
 http.workspace = true
 oxia-dsdp = { workspace = true, features = ["test-util"] }
@@ -54,9 +55,3 @@ roble = { workspace = true, features = ["sim"] }
 
 [lints]
 workspace = true
-
-[target.'cfg(not(compio_sim))'.dev-dependencies]
-compio = { workspace = true, features = ["net"] }
-
-[target.'cfg(compio_sim)'.dev-dependencies]
-compio-dst = { workspace = true, features = ["net"] }

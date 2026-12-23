@@ -18,8 +18,7 @@ use http::header::CONTENT_TYPE;
 use super::*;
 
 /// The method of Go's tests, which the check doesn't skip.
-const SERVICE: &str = "io.oxia.proto.OxiaClient";
-const METHOD: &str = "Read";
+const METHOD: &str = "/io.oxia.proto.OxiaClient/Read";
 
 #[test]
 fn test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id() {
@@ -42,7 +41,7 @@ fn test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id() {
         ),
     ];
     for (name, metadata, expected) in cases {
-        let code = match check(SERVICE, METHOD, Some("instance-1"), &metadata) {
+        let code = match check(METHOD, Some("instance-1"), &metadata) {
             Ok(()) => Code::Ok,
             Err(status) => status.code(),
         };
@@ -52,19 +51,22 @@ fn test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id() {
 
 #[test]
 fn test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods() {
-    for (service, method) in [
-        ("replication.OxiaCoordination", "Handshake"),
-        ("grpc.health.v1.Health", "Check"),
+    for method in [
+        "/replication.OxiaCoordination/Handshake",
+        "/grpc.health.v1.Health/Check",
     ] {
-        assert_eq!(check(service, method, None, &HeaderMap::new()), Ok(()));
+        assert!(check(method, None, &HeaderMap::new()).is_ok());
     }
 }
 
 #[test]
 fn test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server() {
-    let status = check(SERVICE, METHOD, None, &with_instance_ids(&["instance-1"])).unwrap_err();
+    let status = check(METHOD, None, &with_instance_ids(&["instance-1"])).unwrap_err();
 
-    assert_eq!(status, Status::from(ProtocolError::NotInitialized));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", Status::from(ProtocolError::NotInitialized))
+    );
 }
 
 #[test]
@@ -87,25 +89,25 @@ fn test_check_messages() {
         ),
     ];
     for (ids, message) in cases {
-        let status = check(SERVICE, METHOD, Some("instance-1"), &with_instance_ids(ids));
+        let status = check(METHOD, Some("instance-1"), &with_instance_ids(ids));
         assert_eq!(status.unwrap_err().message(), message, "{ids:?}");
     }
 }
 
 #[test]
 fn test_check_skips_health_watch() {
-    assert_eq!(
-        check("grpc.health.v1.Health", "Watch", None, &HeaderMap::new()),
-        Ok(())
-    );
+    assert!(check("/grpc.health.v1.Health/Watch", None, &HeaderMap::new()).is_ok());
 }
 
 #[test]
 fn test_check_empty_bound_instance_id_binds_nothing() {
     // An empty id in the MANIFEST, which Go never writes, is no instance
-    let status = check(SERVICE, METHOD, Some(""), &with_instance_ids(&[""])).unwrap_err();
+    let status = check(METHOD, Some(""), &with_instance_ids(&[""])).unwrap_err();
 
-    assert_eq!(status, Status::from(ProtocolError::NotInitialized));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", Status::from(ProtocolError::NotInitialized))
+    );
 }
 
 #[test]
@@ -116,7 +118,7 @@ fn test_check_quotes_the_unexpected_instance_id() {
         HeaderValue::from_bytes(b"\xffa\"b").unwrap(),
     );
 
-    let status = check(SERVICE, METHOD, Some("a"), &metadata).unwrap_err();
+    let status = check(METHOD, Some("a"), &metadata).unwrap_err();
 
     // Go's `%q` writes the byte that isn't UTF-8 as `\xff`
     assert_eq!(status.code(), Code::PermissionDenied);

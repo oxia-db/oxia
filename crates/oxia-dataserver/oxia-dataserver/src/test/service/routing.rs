@@ -11,8 +11,8 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+use oxia_dsapi::test_client::{answer, expected, start};
 use oxia_error::ProtocolError;
-use oxia_rpc::test_client::{answer, expected, start};
 
 use super::fixtures::{
     ADD_FOLLOWER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, ID, READ, REMOVE_OBSERVER, TestServer,

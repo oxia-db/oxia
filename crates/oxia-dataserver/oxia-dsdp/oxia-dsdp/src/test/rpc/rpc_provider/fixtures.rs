@@ -20,14 +20,16 @@ use std::rc::Rc;
 
 use buffa::Message;
 use grpc_compio::server::{Call, Service};
+use oxia_dsapi::headers::{
+    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
+};
+use oxia_dsapi::test_server::TestServer;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, EntryId, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest,
     TruncateResponse,
 };
-use oxia_rpc::grpc::{METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
-use oxia_rpc::test_server::TestServer;
 use oxia_rt::Runtime;
 use tokio::sync::Notify;
 
@@ -132,7 +134,7 @@ impl Service for FakeReplicationServer {
     async fn call(&self, call: Call) -> grpc_compio::Status {
         match self.serve(call).await {
             Ok(()) => grpc_compio::Status::ok(""),
-            Err(status) => status.into(),
+            Err(status) => status,
         }
     }
 }

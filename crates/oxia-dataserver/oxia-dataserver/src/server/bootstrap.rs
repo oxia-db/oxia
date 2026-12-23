@@ -23,19 +23,17 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use grpc_compio::BoxError;
-use grpc_compio::server::{
-    Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
-};
+use grpc_compio::server::{Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::transport;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider};
 use oxia_db::kvstore::{self, StoreEnv};
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::headers::MAX_GRPC_FRAME_SIZE;
+use oxia_dsapi::server::{build_server, resolve};
 use oxia_dscp::health::HealthService;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::headers::MAX_GRPC_FRAME_SIZE;
-use oxia_dsapi::server::{Guarded, build_server, resolve};
 use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
 use oxia_metrics as metric;
@@ -54,11 +52,11 @@ use super::error::{SlotError, StartError};
 use super::server::{Failure, Server};
 use crate::manifest::Manifest;
 use crate::option::{Options, PortOptions};
+use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::service::{
-    AuthorityGuard, ClientService, CoordinationService, InstanceGuard, Placed, ReplicationService,
+    AuthorityCheck, ClientService, CoordinationService, InstanceCheck, Placed, ReplicationService,
     route_call,
 };
-use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// A port of the server.
 #[derive(Clone)]
@@ -112,9 +110,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
                 build_public_server(slot, public.clone(), validate_authority, is_standalone)
             });
         if let Some(internal) = internal {
-            data = data.add_server(move |slot| {
-                build_internal_server(slot, internal.clone())
-            });
+            data = data.add_server(move |slot| build_internal_server(slot, internal.clone()));
         }
         let data = data.serve();
         let ctl = Slot::new("ctl")
@@ -300,23 +296,28 @@ async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     while is_standalone && !assignments.initialized() {
         assignments.changed().await;
     }
-    let server = port.build_server(slot_ctx.local().director().runtime()).await?;
-    let service = v1::oxia_client_server::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
-        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-    let guard = || AuthorityGuard {
+    let server = port
+        .build_server(slot_ctx.local().director().runtime())
+        .await?;
+    let service =
+        v1::oxia_client_server::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+            .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let check = AuthorityCheck {
         assignments: Rc::clone(&assignments),
         validate,
     };
     // The clients that know `OxiaClient` by its former name
-    let former = compat::oxia_client_server::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
-        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let former =
+        compat::oxia_client_server::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+            .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     metric::grpc::register(v1::oxia_client_server::SERVICE_NAME);
     metric::grpc::register(compat::oxia_client_server::SERVICE_NAME);
     metric::grpc::register(health::health_server::SERVICE_NAME);
     Ok(server
         .route_by(Placed::new(slot_ctx.clone()), route_call)
-        .add_service(Guarded::new(service, guard()))
-        .add_service(Guarded::new(former, guard()))
+        .layer(check)
+        .add_service(service)
+        .add_service(former)
         .add_service(HealthServer::new(HealthService::new(assignments))))
 }
 
@@ -325,13 +326,15 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     port: Port,
 ) -> Result<Router, BoxError> {
-    let server = port.build_server(slot_ctx.local().director().runtime()).await?;
+    let server = port
+        .build_server(slot_ctx.local().director().runtime())
+        .await?;
     let coordination = OxiaCoordinationServer::new(CoordinationService::new(slot_ctx.clone()))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx.clone()))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
-    let guard = || InstanceGuard {
+    let check = InstanceCheck {
         slot_ctx: slot_ctx.clone(),
     };
     metric::grpc::register(replication::oxia_coordination_server::SERVICE_NAME);
@@ -339,7 +342,8 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     metric::grpc::register(health::health_server::SERVICE_NAME);
     Ok(server
         .route_by(Placed::new(slot_ctx.clone()), route_call)
-        .add_service(Guarded::new(coordination, guard()))
-        .add_service(Guarded::new(replication, guard()))
-        .add_service(Guarded::new(HealthServer::new(health), guard())))
+        .layer(check)
+        .add_service(coordination)
+        .add_service(replication)
+        .add_service(HealthServer::new(health)))
 }

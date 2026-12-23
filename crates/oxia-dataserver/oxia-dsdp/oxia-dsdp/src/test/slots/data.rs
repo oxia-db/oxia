@@ -19,7 +19,7 @@ use roble::sim::SimFs;
 use super::{DataSlot, InstanceId};
 use crate::controller::shard_director::tests::simulate;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::slots::{SlotStatus, ToCtl};
+use oxia_dsapi::messages::{SlotStatus, ToCtl};
 
 /// A ctl slot that nothing runs.
 struct Ctl;

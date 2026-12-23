@@ -14,20 +14,18 @@
 
 use buffa::Message;
 use http::HeaderMap;
+use oxia_dsapi::headers::{
+    METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_SPLIT_HASH_RANGE_MAX,
+    METADATA_SPLIT_HASH_RANGE_MIN, METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
+};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
-use oxia_rpc::grpc::{
-    METADATA_NAMESPACE, METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
-    METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
-};
 
 use super::fixtures::{
-    Headers, NAMESPACE, NEW_TERM, REPLICATE, SEND_SNAPSHOT, TRUNCATE, new_term, serve, simulate,
+    Headers, NAMESPACE, NEW_TERM, REPLICATE, SEND_SNAPSHOT, TRUNCATE, new_term, simulate,
 };
-
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{Open, ToCaller, open};
 
 #[test]
 fn test_internal_replication_invalid_split_metadata() {
@@ -55,7 +53,7 @@ fn test_internal_replication_invalid_split_metadata() {
         for (name, headers, message) in cases {
             simulate(async |env| {
                 let director = env.shard(1);
-                let (_, status) = env.stream(&director, path, headers).await;
+                let status = env.stream(&director, path, headers).await;
                 assert!(
                     status.message().contains(message),
                     "{path} {name}: {status}"
@@ -121,7 +119,7 @@ fn test_internal_replicate_follower_error() {
         simulate(async |env| {
             // The leader of another term can't become the follower
             let director = env.leader(1, 2).await;
-            let (_, status) = env.stream(&director, path, &[]).await;
+            let status = env.stream(&director, path, &[]).await;
             assert_eq!(
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::InvalidTerm),
@@ -143,7 +141,7 @@ fn test_internal_replicate_fails_in_the_follower() {
             .await
             .unwrap();
         env.call(&director, NEW_TERM, &new_term(1, 2)).await;
-        let (_, status) = env.stream(&director, REPLICATE, &[]).await;
+        let status = env.stream(&director, REPLICATE, &[]).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
@@ -163,7 +161,7 @@ fn test_internal_send_snapshot_fails_in_the_follower() {
             .await
             .unwrap();
         follower.close().await.unwrap();
-        let (_, status) = env.stream(&director, SEND_SNAPSHOT, &[]).await;
+        let status = env.stream(&director, SEND_SNAPSHOT, &[]).await;
         assert_ne!(status.code(), Code::Ok, "{status:?}");
     });
 }
@@ -181,23 +179,14 @@ fn test_internal_replicate_namespace_header() {
     for path in [REPLICATE, SEND_SNAPSHOT] {
         for (namespaces, message) in cases {
             simulate(async |env| {
-                let director = env.shard(1);
-                let mut metadata = HeaderMap::new();
+                env.shard(1);
+                let mut headers = HeaderMap::new();
+                headers.insert(METADATA_SHARD_ID, "1".parse().unwrap());
+                headers.insert(METADATA_TERM, "1".parse().unwrap());
                 for namespace in namespaces {
-                    metadata.append(METADATA_NAMESPACE, namespace.parse().unwrap());
+                    headers.append(METADATA_NAMESPACE, namespace.parse().unwrap());
                 }
-                let head = Open {
-                    method: find(Port::Internal, path).unwrap(),
-                    shard: 1,
-                    term: Some(1),
-                    metadata,
-                    deadline: None,
-                };
-                let (caller, end) = open(head, None);
-                serve(&director, end).await;
-                let ToCaller::Close(status) = caller.next().await else {
-                    panic!("the stream got a response")
-                };
+                let status = env.stream_with(path, &headers).await;
                 assert_eq!(status.code(), Code::Unknown);
                 assert_eq!(status.message(), message);
             });
@@ -215,7 +204,7 @@ fn test_internal_replication_streams_that_the_leader_ends() {
                 .await
                 .unwrap();
             env.call(&director, NEW_TERM, &new_term(1, 1)).await;
-            let (_, status) = env.stream(&director, path, &[]).await;
+            let status = env.stream(&director, path, &[]).await;
             assert_eq!(status.code(), Code::Ok, "{path}: {status}");
             director.follower().unwrap().close().await.unwrap();
         });

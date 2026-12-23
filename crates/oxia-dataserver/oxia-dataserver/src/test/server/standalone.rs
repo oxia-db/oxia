@@ -32,20 +32,20 @@ use oxia_proto::io::oxia::proto::v1::{
     SecondaryIndex, SessionHeartbeat, Status as PbStatus, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, ControlRequestView, FeatureEnableRequest};
-use oxia_rpc::client_pool::ClientPool;
 use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
 
 use super::super::{Server, StandaloneShards, StartError};
 use super::blocking::Blocking;
+use super::fixtures::client_to;
 use crate::option::Options;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_db::tests::OnDisk;
 use oxia_db::{Db, NoOpCallback, TermOptions};
+use oxia_dsapi::messages::LeadError;
 use oxia_dscp::slots::StandaloneError;
-use oxia_dsdp::slots::LeadError;
 use oxia_proto::replication::{Feature, KeySortingType};
 use oxia_wal::codec::Codec;
 
@@ -240,7 +240,10 @@ fn test_new_standalone_fails_when_shard_is_at_last_term() {
     else {
         panic!("{error:?}");
     };
-    assert_eq!(*source, status(ProtocolError::InvalidTerm));
+    assert_eq!(
+        format!("{source:?}"),
+        format!("{:?}", status(ProtocolError::InvalidTerm))
+    );
 }
 
 #[test]
@@ -534,13 +537,10 @@ fn write(port: u16, shard: i64, puts: Vec<PutRequest>) -> Result<WriteResponse, 
 
 fn call(port: u16, method: &str, request: &[u8], metadata: HeaderMap) -> Result<Bytes, Status> {
     let request = Bytes::copy_from_slice(request);
-    Runtime::block_on_compio(|runtime| async move {
-        let pool = ClientPool::new(&runtime, None, None);
-        let connection = pool.health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+    Runtime::block_on_compio(|_| async move {
+        let connection = client_to(port);
         let timeout = Some(Duration::from_secs(10));
-        let response = connection.invoke(method, request, metadata, timeout).await;
-        pool.close();
-        response
+        connection.invoke(method, request, metadata, timeout).await
     })
     .unwrap()
 }

@@ -372,3 +372,11 @@ impl io::Write for Logs {
         Ok(())
     }
 }
+
+/// A client of the server on `port` of 127.0.0.1, with the settings of
+/// Oxia's. It doesn't watch the health of the server, as those of a
+/// `ClientPool` do, without a token.
+pub(super) fn client_to(port: u16) -> oxia_dsapi::client::Client {
+    let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+    oxia_dsapi::client::Client::new(endpoint.connect_lazy())
+}

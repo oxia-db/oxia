@@ -11,5 +11,12 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+//! The services of a server of fake shards on real slots, through its ports.
+
 mod calls;
 mod fixtures;
+mod handshake;
+mod placement;
+mod push_shard_assignments;
+mod refusals;
+mod routing;

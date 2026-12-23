@@ -32,10 +32,10 @@ use compio::net::TcpStream;
 use http::HeaderMap;
 use oxia_auth::{AuthOptions, METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_dsapi::client::{ClientPool, build_endpoint};
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
-use oxia_rpc::client_pool::ClientPool;
 
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
@@ -67,9 +67,9 @@ use oxia_db::kvstore::{self, GetBuf, StoreEnv};
 use oxia_db::tests::{OnDisk, output};
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, NoOpCallback};
+use oxia_dsapi::test_client::{Client, Response, answer, client_of, expected, start};
 use oxia_dsdp::controller::statemachine::apply_log_entry;
 use oxia_dsdp::controller::statemachine::tests::write_entry;
-use oxia_rpc::test_client::{Client, Response, answer, client_of, expected, start};
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 
 pub(crate) mod blocking;

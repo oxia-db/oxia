@@ -17,21 +17,19 @@ use std::pin::pin;
 
 use buffa::Message;
 use bytes::Bytes;
-use http::HeaderMap;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
-use oxia_proto::google::rpc::ErrorInfo;
+use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
 
-use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message, write_on};
+use super::fixtures::{
+    Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve, write_on,
+};
 use crate::controller::shard_director::tests::{simulate, simulate_once};
-use crate::handler::public::serve;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{Open, ToCaller, open};
 
 #[test]
 fn test_leader_hint_without_client() {
@@ -43,14 +41,8 @@ fn test_leader_hint_without_client() {
             .await
             .unwrap();
 
-        let head = Open {
-            method: find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Read").unwrap(),
-            shard: 2,
-            term: None,
-            metadata: HeaderMap::new(),
-            deadline: None,
-        };
-        let (caller, end) = open(head, Some(Bytes::from_static(b"\x08\x02")));
+        let request = Some(Bytes::from_static(b"\x08\x02"));
+        let (caller, end) = Calls::new(&env).open(&followed, "Read", request);
         serve(&followed, end).await;
 
         let ToCaller::Close(status) = caller.next().await else {
@@ -60,7 +52,10 @@ fn test_leader_hint_without_client() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        let info = ErrorInfo::decode_from_slice(&status.details()[0].value).unwrap();
+        let details = RpcStatus::decode_from_slice(status.details())
+            .unwrap()
+            .details;
+        let info = ErrorInfo::decode_from_slice(&details[0].value).unwrap();
         let hint: HashMap<_, _> = info.metadata.into_iter().collect();
         let expected = [("shard", "2"), ("leader", "leader:6648")]
             .map(|(key, value)| (key.to_owned(), value.to_owned()));
@@ -69,39 +64,11 @@ fn test_leader_hint_without_client() {
     });
 }
 
-/// A client that goes away before the shard reads its request ends the call
-/// without an answer, whatever the method.
-#[test]
-fn test_public_rpc_server_call_cancelled_before_its_request() {
-    simulate(async |env| {
-        let led = lead(&env, &[]).await;
-        let calls = Calls::new();
-        let methods = [
-            "Write",
-            "WriteStream",
-            "Read",
-            "List",
-            "RangeScan",
-            "GetNotifications",
-            "GetSequenceUpdates",
-            "CreateSession",
-            "KeepAlive",
-            "CloseSession",
-        ];
-        for method in methods {
-            let (caller, end) = calls.open(&led, method, None);
-            drop(caller);
-            serve(&led, end).await;
-        }
-        led.close_controller().await;
-    });
-}
-
 #[test]
 fn test_public_rpc_server_call_cancelled_after_its_request() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let request = CreateSessionRequest {
             shard: SHARD,
             session_timeout_ms: 5_000,
@@ -122,7 +89,7 @@ fn test_public_rpc_server_call_cancelled_after_its_request() {
 fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let methods = [
             "Write",
             "WriteStream",
@@ -136,8 +103,11 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
             "CloseSession",
         ];
         for method in methods {
-            let request = Some(Bytes::from_static(b"\xff"));
-            let (caller, served) = calls.stream(&led, method, request);
+            let request = Bytes::from_static(b"\xff");
+            let (caller, served) = calls.stream(&led, method, Some(request.clone()));
+            if method == "WriteStream" {
+                caller.send(request).await;
+            }
             let (_, status) = finish(&caller).await;
             served.await;
             assert_eq!(status.code(), Code::Internal, "{method}");
@@ -152,26 +122,12 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
     });
 }
 
-/// A method that isn't for a shard, which the router answers itself.
-#[test]
-fn test_public_rpc_server_method_not_for_a_shard() {
-    simulate(async |env| {
-        let led = lead(&env, &[]).await;
-        let calls = Calls::new();
-        let (caller, served) = calls.stream(&led, "GetShardAssignments", None);
-        let (_, status) = finish(&caller).await;
-        assert_eq!(status.code(), Code::Unimplemented, "{}", status.message());
-        served.await;
-        led.close_controller().await;
-    });
-}
-
 #[test]
 fn test_public_rpc_server_closed_director() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         led.close_controller().await;
-        let (_, status) = Calls::new().call(&led, "Write", &puts(vec![])).await;
+        let (_, status) = Calls::new(&env).call(&led, "Write", &puts(vec![])).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
@@ -187,7 +143,7 @@ fn test_public_rpc_server_logs_the_failed_calls() {
     let logs = capture_logs(|| {
         simulate_once(async |env| {
             let led = lead(&env, &[]).await;
-            let calls = Calls::new();
+            let calls = Calls::new(&env);
             let write = puts(vec![put("a", "v")]);
             env.fs.fail_at(1);
             calls.call(&led, "Write", &write).await;

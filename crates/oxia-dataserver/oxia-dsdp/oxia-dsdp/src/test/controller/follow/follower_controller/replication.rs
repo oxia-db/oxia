@@ -255,8 +255,7 @@ fn test_follower_reject_gap_on_empty_wal() {
         stream
             .add_request(add_request(1, 5, &[("a", "0")], INVALID_OFFSET))
             .await;
-        let (err, status) = stream.end_with_status().await;
-        let err = err.unwrap_err();
+        let err = stream.end().await.unwrap_err();
         assert!(
             matches!(
                 err,
@@ -271,7 +270,7 @@ fn test_follower_reject_gap_on_empty_wal() {
             err.to_string(),
             "entry 5 can not immediately follow -1: invalid argument: invalid next offset in wal"
         );
-        assert_eq!(status.code(), Code::Unknown);
+        assert_eq!(err.status().code(), Code::Unknown);
 
         let stream = env.append_entries(&fc, 1);
         stream
@@ -320,9 +319,9 @@ fn test_follower_controller_append_entries_rejects_not_member() {
     simulate(async |env| {
         let fc = env.open().await;
         let stream = env.append_entries(&fc, 1);
-        let (err, status) = stream.end_with_status().await;
-        assert!(matches!(err, Err(FollowerError::NotMember)), "{err:?}");
-        assert_eq!(status.code(), Code::Aborted);
+        let err = stream.end().await.unwrap_err();
+        assert!(matches!(err, FollowerError::NotMember), "{err:?}");
+        assert_eq!(err.status().code(), Code::Aborted);
         fc.close().await.unwrap();
     });
 }
@@ -337,7 +336,7 @@ fn test_follower_controller_rejects_truncate_and_snapshot_while_replicating() {
 
         let err = truncate(&fc, 1, 1, 0).await.unwrap_err();
         assert!(matches!(err, FollowerError::Replicating), "{err}");
-        let (err, _) = env.install_snapshot_with_status(&fc, &[]).await;
+        let err = env.install_snapshot(&fc, &[]).await;
         assert!(matches!(err, Err(FollowerError::Replicating)), "{err:?}");
         assert!(matches!(
             stream.cancel().await,

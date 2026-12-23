@@ -112,6 +112,7 @@ impl Health for HealthService {
         })))
     }
 }
+
 /// The status of `service`, or None for one that the server doesn't know. The
 /// readiness is known from the first assignments, which a standalone server
 /// has from the start. Once the server closes, neither serves: in Go, a
@@ -135,3 +136,7 @@ fn build_response(status: ServingStatus) -> HealthCheckResponse {
         ..Default::default()
     }
 }
+
+#[cfg(test)]
+#[path = "test/health.rs"]
+mod tests;

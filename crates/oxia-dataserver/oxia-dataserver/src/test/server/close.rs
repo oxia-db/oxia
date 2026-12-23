@@ -36,10 +36,10 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
         let (watch, _send) = start(&client, WATCH, &[], &[b""]).await;
         let mut watch = Messages::of(watch).await;
         assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
-        let push = oxia_rpc::test_client::start_open(&client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE);
+        let push = oxia_dsapi::test_client::start_open(&client, PUSH_SHARD_ASSIGNMENTS, &INSTANCE);
         let (pushed, mut push) = push.await;
         // One without a namespace, which makes the server ready
-        push.send_data(oxia_rpc::test_client::framed(&[b""]), false)
+        push.send_data(oxia_dsapi::test_client::framed(&[b""]), false)
             .unwrap();
         let ready = b"\x0a\x0eoxia-readiness";
         while answer(start(&client, HEALTH_CHECK, &[], &[ready]).await.0)

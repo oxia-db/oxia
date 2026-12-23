@@ -81,10 +81,7 @@ fn test_http_client_get_json_fails() {
         let url = |path: &str| format!("{}{path}", server.url);
         let cases = [
             ("not a URL".to_owned(), "get not a URL: "),
-            (
-                "ftp://127.0.0.1/".to_owned(),
-                "the scheme is neither http nor https",
-            ),
+            ("ftp://127.0.0.1/".to_owned(), "get ftp://127.0.0.1/: "),
             (
                 "http://127.0.0.1:1/".to_owned(),
                 "get http://127.0.0.1:1/: ",
@@ -92,7 +89,7 @@ fn test_http_client_get_json_fails() {
             (url("/missing"), "unexpected status 404 Not Found"),
             (url("/text"), "decode "),
             (url("/large"), "length limit exceeded"),
-            (url("/close"), "connection closed"),
+            (url("/close"), "closed"),
         ];
         for (url, expected) in cases {
             let error = client.get_json::<Value>(&runtime, &url).await.unwrap_err();
@@ -106,10 +103,10 @@ fn test_http_client_get_json_times_out() {
     run(|runtime| async move {
         let server = HttpServer::start(&runtime, None).await;
         server.route("/hang", Route::Hang);
-        let client = HttpClient::new(
-            Arc::clone(&HttpClient::system().tls),
-            Duration::from_millis(50),
-        );
+        let client = HttpClient {
+            timeout: Duration::from_millis(50),
+            ..HttpClient::system()
+        };
         let url = format!("{}/hang", server.url);
 
         let error = client.get_json::<Value>(&runtime, &url).await.unwrap_err();

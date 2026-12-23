@@ -55,6 +55,7 @@ impl ShardMethod {
     /// The shard of a call to the method, or None if the call doesn't say, and
     /// its handler refuses it: from the call's `headers`, or from the
     /// `message` of its request.
+    #[must_use]
     pub fn find_shard(&self, headers: &HeaderMap, message: &[u8]) -> Option<i64> {
         match self.shard {
             ShardIn::Header => read_header_int64(headers, METADATA_SHARD_ID).ok(),
@@ -68,6 +69,7 @@ impl ShardMethod {
 }
 
 /// The method of a shard that a call names with `path`, if it is one.
+#[must_use]
 pub fn find_method(path: &str) -> Option<&'static ShardMethod> {
     let (service, name) = path.strip_prefix('/')?.rsplit_once('/')?;
     // The clients that know `OxiaClient` by its former name

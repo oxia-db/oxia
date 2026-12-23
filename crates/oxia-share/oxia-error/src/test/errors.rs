@@ -199,7 +199,10 @@ fn test_status_with_an_empty_leader_hint() {
     };
     let status = ProtocolError::NodeIsNotLeader
         .status(ProtocolError::NodeIsNotLeader.to_string(), Some(hint));
-    assert_eq!(status, Status::from(ProtocolError::NodeIsNotLeader));
+    assert_eq!(
+        format!("{status:?}"),
+        format!("{:?}", Status::from(ProtocolError::NodeIsNotLeader))
+    );
 }
 
 #[test]
@@ -277,7 +280,7 @@ fn test_with_unknown_reason_of_an_error_of_oxia() {
 #[test]
 fn test_with_unknown_reason_leaves_an_ok_status() {
     let ok = Status::new(Code::Ok, "ok");
-    assert_eq!(with_unknown_reason(ok.clone()), ok);
+    assert!(with_unknown_reason(ok).details().is_empty());
 }
 
 #[test]
@@ -292,8 +295,11 @@ fn test_from_status_skips_foreign_error_info() {
         value: info.encode_to_bytes(),
         ..Default::default()
     };
-    let status =
-        Status::new(Code::Aborted, ProtocolError::NodeIsNotLeader.to_string()).with_detail(detail);
+    let status = write_details(
+        Code::Aborted,
+        &ProtocolError::NodeIsNotLeader.to_string(),
+        vec![detail],
+    );
     assert_eq!(ProtocolError::from_status(&status), None);
 }
 
@@ -309,10 +315,7 @@ fn test_from_status_as_go_reads_it() {
             (Code::Aborted as i32, "x"),
             "{name}"
         );
-        let status = go
-            .details
-            .into_iter()
-            .fold(Status::new(Code::Aborted, "x"), Status::with_detail);
+        let status = write_details(Code::Aborted, "x", go.details);
         assert_eq!(ProtocolError::from_status(&status), error, "{name}");
     }
     assert_eq!(

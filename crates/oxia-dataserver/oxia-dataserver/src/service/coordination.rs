@@ -41,7 +41,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
     }
 
     /// The answer of `handler` to `request`, once it has changed the shard.
-    async fn change<H>(&self, request: Request<Bytes>, handler: H) -> Result<Response<Bytes>, Status>
+    async fn change<H>(
+        &self,
+        request: Request<Bytes>,
+        handler: H,
+    ) -> Result<Response<Bytes>, Status>
     where
         H: AsyncFnOnce(&ShardDirector<F, R>, &[u8]) -> Result<Bytes, Status> + 'static,
     {

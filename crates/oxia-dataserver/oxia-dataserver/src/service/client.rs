@@ -20,7 +20,7 @@ use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_dsapi::headers::{METADATA_SHARD_ID, read_header_int64};
+use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_dsapi::stream::{Replies, ReplyStream, run_to_end, stream_apart, stream_replies};
 use oxia_dscp::handler::get_shard_assignments;
 use oxia_dscp::slots::Data;
@@ -33,7 +33,7 @@ use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use roble::Fs;
 
-use super::guard::CalledAuthority;
+use super::checks::CalledAuthority;
 
 /// The writes of a stream that wait for the shard, besides those that it has
 /// appended.
@@ -68,7 +68,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ClientService<F, R> {
     }
 
     /// The answer of `handler` to `request`, once it has changed the shard.
-    async fn change<H>(&self, request: Request<Bytes>, handler: H) -> Result<Response<Bytes>, Status>
+    async fn change<H>(
+        &self,
+        request: Request<Bytes>,
+        handler: H,
+    ) -> Result<Response<Bytes>, Status>
     where
         H: AsyncFnOnce(&ShardDirector<F, R>, &[u8]) -> Result<Bytes, Status> + 'static,
     {
@@ -97,8 +101,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
     }
 
     async fn write(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        self.change(request, async |director, message| write(director, message).await)
-            .await
+        self.change(request, async |director, message| {
+            write(director, message).await
+        })
+        .await
     }
 
     type WriteStreamStream = ReplyStream;
@@ -111,14 +117,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
         let runtime = director.runtime().clone();
         let headers = request.metadata().clone().into_headers();
         let shard = read_header_int64(&headers, METADATA_SHARD_ID)?;
+        // As Go, which reads it for its logs
+        read_header(&headers, METADATA_NAMESPACE)?;
         let writes = request.into_inner();
         Ok(Response::new(stream_apart(
             &runtime,
             writes,
             WRITES_AHEAD,
-            |requests, replies| async move {
-                write_stream(&director, shard, requests, replies).await
-            },
+            |requests, replies| async move { write_stream(&director, shard, requests, replies).await },
         )))
     }
 

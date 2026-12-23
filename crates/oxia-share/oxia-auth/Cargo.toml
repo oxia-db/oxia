@@ -23,11 +23,9 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-futures-io.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
 jsonwebtoken.workspace = true
-oxia-http.workspace = true
 oxia-rt.workspace = true
 oxia-tls.workspace = true
 oxia-yaml.workspace = true
@@ -38,12 +36,15 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
+# The HTTP client of the documents of an OIDC issuer. Not in a simulated build:
+# it runs on the real compio, and turns on tokio's `rt`, with which a `watch`
+# wakes its waiters in a random order.
 [target.'cfg(not(compio_sim))'.dependencies]
-compio = { workspace = true, features = ["net"] }
+cyper.workspace = true
+futures-util.workspace = true
 compio-tls.workspace = true
 
 [target.'cfg(compio_sim)'.dependencies]
-compio-dst = { workspace = true, features = ["net"] }
 compio-dst-tls.workspace = true
 
 [dev-dependencies]
@@ -52,6 +53,12 @@ base64.workspace = true
 rcgen.workspace = true
 ring.workspace = true
 tracing-subscriber.workspace = true
+
+[target.'cfg(not(compio_sim))'.dev-dependencies]
+compio = { workspace = true, features = ["io", "net"] }
+
+[target.'cfg(compio_sim)'.dev-dependencies]
+compio-dst = { workspace = true, features = ["io", "net"] }
 
 [lints]
 workspace = true

@@ -155,7 +155,7 @@ impl<Req: Message, Res: Message> TypedStream<Req, Res> {
     }
 
     async fn send_message(&self, request: &Req) -> Result<(), Status> {
-        Ok(self.stream.send_message(request.encode_to_bytes()).await?)
+        self.stream.send_message(request.encode_to_bytes()).await
     }
 }
 

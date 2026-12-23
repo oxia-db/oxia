@@ -29,7 +29,7 @@ use super::public::{complain, decode_error, resolve_leader};
 use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsapi::stream::{Replies, Requests};
+use oxia_dsapi::stream::{Cancelled, Replies, Requests};
 
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
@@ -78,11 +78,9 @@ pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
             validate_keys(&request)?;
             slot.send(leader.propose_write(request).await?);
         }
-        // The stream ends with the last response, unless its client cancels it
-        // first
+        // The stream ends with the last response
         drop(pending);
-        requests.next().await.map(drop)?;
-        Ok::<(), Status>(())
+        std::future::pending::<Result<(), Status>>().await
     };
     let sending = async {
         while let Some(response) = written.recv().await {
@@ -91,7 +89,12 @@ pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Ok::<(), Status>(())
     };
     let (mut receiving, mut sending) = (pin!(receiving), pin!(sending));
+    // Both may wait for a write that no follower takes
+    let mut client_gone = pin!(replies.client_gone());
     let streaming = poll_fn(|cx| {
+        if client_gone.as_mut().poll(cx).is_ready() {
+            return Poll::Ready(Err(Cancelled.into()));
+        }
         if let Poll::Ready(Err(status)) = receiving.as_mut().poll(cx) {
             return Poll::Ready(Err(status));
         }

@@ -111,7 +111,8 @@ fn test_error_status() {
         ),
     ] {
         let status = oxia_error::Status::from(error);
-        assert_eq!(status, protocol.status(error.to_string(), None), "{error}");
+        let expected = protocol.status(error.to_string(), None);
+        assert_eq!(format!("{status:?}"), format!("{expected:?}"), "{error}");
         assert_eq!(ProtocolError::from_status(&status), Some(protocol));
     }
 }

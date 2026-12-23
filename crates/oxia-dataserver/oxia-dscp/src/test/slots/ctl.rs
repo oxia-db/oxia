@@ -16,8 +16,8 @@ use roble::FileFs;
 
 use super::CtlSlot;
 use crate::manifest::Manifest;
+use oxia_dsapi::messages::{Found, SlotStatus};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
-use oxia_dsdp::slots::{Found, SlotStatus};
 use oxia_rt::Runtime;
 
 type Ctl = CtlSlot<FileFs, ReplicationRpcProvider>;

@@ -17,9 +17,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Context;
 
+use crate::authority::Problem;
 use buffa::Message;
 use oxia_metrics::gather;
-use oxia_rpc::authority::Problem;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
@@ -630,7 +630,11 @@ fn test_error_status() {
         ),
     ] {
         let status = Status::from(error.clone());
-        assert_eq!(status, protocol.status(error.to_string(), None), "{error}");
+        assert_eq!(
+            format!("{status:?}"),
+            format!("{:?}", protocol.status(error.to_string(), None)),
+            "{error}"
+        );
         assert_eq!(ProtocolError::from_status(&status), Some(protocol));
     }
 
@@ -638,8 +642,11 @@ fn test_error_status() {
         authority::AuthorityError::NotIdentified,
     ));
     assert_eq!(
-        status,
-        Status::new(Code::Internal, "oxia: authority not identified")
+        format!("{status:?}"),
+        format!(
+            "{:?}",
+            Status::new(Code::Internal, "oxia: authority not identified")
+        )
     );
     let invalid = authority::AuthorityError::Invalid {
         address: "h".to_owned(),
@@ -647,10 +654,13 @@ fn test_error_status() {
     };
     let status = Status::from(AssignmentError::Authority(invalid.clone()));
     assert_eq!(
-        status,
-        Status::new(
-            Code::InvalidArgument,
-            format!("oxia: invalid authority address: {invalid}")
+        format!("{status:?}"),
+        format!(
+            "{:?}",
+            Status::new(
+                Code::InvalidArgument,
+                format!("oxia: invalid authority address: {invalid}")
+            )
         )
     );
     assert_eq!(ProtocolError::from_status(&status), None);

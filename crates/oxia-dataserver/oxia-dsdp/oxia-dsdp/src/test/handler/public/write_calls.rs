@@ -21,18 +21,18 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, PutRequest, Status as PbStatus, WriteRequest, WriteResponse,
 };
 
-use super::fixtures::{Calls, finish, lead, lead_with, message, settle, within, write_on};
+use super::fixtures::{
+    AHEAD, Calls, ToCaller, finish, lead, lead_with, message, serve, settle, within, write_on,
+};
 use crate::controller::shard_director::tests::{simulate, simulate_once};
-use crate::handler::public::serve;
 use crate::handler::public::writes::MAX_WRITE_STREAM_PENDING_WRITES;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_stream::stream::{ToCaller, credit_of};
 
 #[test]
 fn test_public_rpc_server_write() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
 
         let request = puts(vec![put("a", "v")]);
         let request = WriteRequest {
@@ -67,7 +67,7 @@ fn test_public_rpc_server_write() {
 fn test_write_rejects_key_that_is_not_valid_utf8() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let invalid = b"\xff\xffoxia/term".to_vec();
         let requests = [
             puts(vec![put(&invalid, "v")]),
@@ -99,7 +99,7 @@ fn test_write_rejects_key_that_is_not_valid_utf8() {
 fn test_write_client_close() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
 
         write_on(&caller, &puts(vec![put("test-key", "test-value")])).await;
@@ -110,7 +110,7 @@ fn test_write_client_close() {
         assert_eq!(response.puts[0].status, PbStatus::OK);
 
         // The client closes its side: the stream ends with no more responses
-        caller.half_close();
+        caller.half_close().await;
         let (responses, status) = finish(&caller).await;
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
@@ -123,7 +123,7 @@ fn test_write_client_close() {
 fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
 
         write_on(&caller, &puts(vec![put("valid-key", "v")])).await;
@@ -145,7 +145,7 @@ fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
 fn test_write_stream_leader_controller_closed() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
 
         write_on(&caller, &puts(vec![put("test-key", "test-value")])).await;
@@ -166,7 +166,7 @@ fn test_write_stream_leader_controller_closed() {
 fn test_write_stream_ends_when_the_client_cancels() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         drop(caller);
@@ -181,10 +181,11 @@ fn test_write_stream_ends_when_the_client_cancels() {
 fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let request = message(&puts(vec![put("a", "v")]));
-        let (caller, end) = calls.open(&led, "WriteStream", Some(request));
-        caller.half_close();
+        let (caller, end) = calls.open(&led, "WriteStream", None);
+        caller.send(request).await;
+        caller.half_close().await;
         {
             let mut served = pin!(serve(&led, end));
             assert!(poll_now(served.as_mut()).is_pending());
@@ -200,13 +201,12 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = led.leader().unwrap();
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
         let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
         let mut sent = 0;
-        while sent < total && within(&led, caller.credit()).await {
-            caller.send(message(&request(sent)));
+        while sent < total && within(&led, caller.send(message(&request(sent)))).await {
             sent += 1;
         }
         assert!(sent >= MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
@@ -216,7 +216,9 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
             .call(&led, "Write", &puts(vec![put("other", "v")]))
             .await;
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
-        assert_eq!(leader.commit_offset(), i64::try_from(sent).unwrap());
+        // The last ones still wait for the shard
+        let written = i64::try_from(sent - AHEAD).unwrap();
+        assert_eq!(leader.commit_offset(), written);
 
         let mut versions = Vec::new();
         for i in 0..total {
@@ -224,12 +226,11 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
                 for rest in sent..total {
                     write_on(&caller, &request(rest)).await;
                 }
-                caller.half_close();
+                caller.half_close().await;
             }
             let ToCaller::Message(message) = caller.next().await else {
                 panic!("a write got no response")
             };
-            caller.grant(credit_of(&message));
             let response = WriteResponse::decode_from_slice(&message).unwrap();
             assert_eq!(response.puts[0].status, PbStatus::OK);
             versions.push(response.puts[0].version.as_option().unwrap().version_id);
@@ -249,7 +250,7 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
     for n in 1..=10 {
         simulate_once(async |env| {
             let led = lead(&env, &[]).await;
-            let calls = Calls::new();
+            let calls = Calls::new(&env);
             let (caller, served) = calls.stream(&led, "WriteStream", None);
             let rejected = PutRequest {
                 sequence_key_delta: vec![1],
@@ -283,7 +284,7 @@ fn test_write_stream_ends_at_once_when_a_write_fails() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
         let leader = led.leader().unwrap();
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         settle(&led).await;
@@ -308,7 +309,7 @@ fn test_write_stream_ends_at_once_when_a_write_fails() {
 fn test_write_stream_ends_while_waiting_for_a_response() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         settle(&led).await;
@@ -325,11 +326,11 @@ fn test_write_stream_ends_while_waiting_for_a_response() {
 fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let mut sent = 0;
-        while within(&led, caller.credit()).await {
-            caller.send(message(&puts(vec![put(format!("k-{sent}"), "v")])));
+        let request = |i: usize| message(&puts(vec![put(format!("k-{i}"), "v")]));
+        while within(&led, caller.send(request(sent))).await {
             sent += 1;
         }
         assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
@@ -346,10 +347,10 @@ fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
 fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
-        caller.half_close();
+        caller.half_close().await;
         settle(&led).await;
 
         drop(caller);
@@ -362,19 +363,22 @@ fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
 fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let mut sent = 0;
-        while within(&led, caller.credit()).await {
-            let keys = (0..64).map(|j| put(format!("k-{sent}-{j}"), "v"));
-            caller.send(message(&puts(keys.collect())));
+        let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
+        while within(&led, caller.send(message(&request(sent)))).await {
             sent += 1;
         }
         assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
 
-        caller.half_close();
+        let mut received = 0;
+        while !within(&led, caller.half_close()).await {
+            assert!(matches!(caller.next().await, ToCaller::Message(_)));
+            received += 1;
+        }
         let (responses, status) = finish(&caller).await;
-        assert_eq!(responses.len(), sent);
+        assert_eq!(received + responses.len(), sent);
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await;
         led.close_controller().await;

@@ -15,21 +15,21 @@ use buffa::Message;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 
-use oxia_rpc::test_client::{answer, expected, framed, start, start_open};
+use oxia_dsapi::test_client::{answer, expected, framed, start, start_open};
 
 use super::fixtures::{
     Client, ID, PUSH, Push, READ, TestServer, applied, assignments, leading, not_decoded, ok, run,
 };
 
 /// The server applies each message until the coordinator ends its request,
-/// and answers with no message, as Go does.
+/// and answers with an empty one.
 #[test]
 fn test_internal_push_shard_assignments_accepts_matching_instance_id() {
     run(|runtime| async move {
         let server = TestServer::start(&runtime, 3, Some("cluster-a"), false).await;
         let [first, last] = ["server1", "server2"].map(|leader| leading(leader).encode_to_vec());
         let (response, _send) = start(&server.internal(), PUSH, &[ID], &[&first, &last]).await;
-        assert_eq!(answer(response).await, expected(&[], &ok()));
+        assert_eq!(answer(response).await, expected(&[b""], &ok()));
         applied(&runtime, &server, &leading("server2")).await;
     });
 }

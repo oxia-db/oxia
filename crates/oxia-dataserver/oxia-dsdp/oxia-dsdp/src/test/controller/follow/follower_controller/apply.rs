@@ -390,6 +390,7 @@ fn test_follower_crash_after_wal_trim() {
             let mut append = add_request(1, offset, &[(&key, &value)], offset - 1);
             append.entry.as_option_mut().unwrap().timestamp = timestamp;
             stream.add_request(append).await;
+            assert_eq!(stream.get_response().await, offset);
         }
         env.eventually(|| fc.commit_offset() == 19).await;
         env.eventually(|| fc.wal.first_offset() == 19).await;

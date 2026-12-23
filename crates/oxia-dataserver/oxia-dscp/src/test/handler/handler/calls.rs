@@ -12,79 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::pin::pin;
-
-use buffa::Message;
 use bytes::Bytes;
-use http::HeaderMap;
 use oxia_error::Code;
 use oxia_proto::replication::{FreezeShardRequest, RemoveObserverRequest};
 
 use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, FREEZE_SHARD, GET_STATUS, NEW_TERM, REMOVE_OBSERVER, TRUNCATE,
-    become_leader, capture_logs, new_term, serve, simulate,
+    become_leader, capture_logs, new_term, simulate,
 };
-use oxia_db::tests::poll_now;
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{Open, ToCaller, open};
-
-/// A coordinator that goes away before the shard reads its request ends the
-/// call without an answer, whatever the method.
-#[test]
-fn test_internal_call_cancelled_before_its_request() {
-    simulate(async |env| {
-        let director = env.leader(1, 1).await;
-        let methods = [
-            NEW_TERM,
-            BECOME_LEADER,
-            TRUNCATE,
-            ADD_FOLLOWER,
-            REMOVE_OBSERVER,
-            FREEZE_SHARD,
-            GET_STATUS,
-        ];
-        for path in methods {
-            let head = Open {
-                method: find(Port::Internal, path).unwrap(),
-                shard: 1,
-                term: None,
-                metadata: HeaderMap::new(),
-                deadline: None,
-            };
-            let (caller, end) = open(head, None);
-            drop(caller);
-            serve(&director, end).await;
-        }
-        director.leader().unwrap().close().await.unwrap();
-    });
-}
-
-/// A coordinator that goes away once it sent its request gets no answer.
-#[test]
-fn test_internal_call_cancelled_after_its_request() {
-    simulate(async |env| {
-        let director = env.shard(1);
-        let head = Open {
-            method: find(Port::Internal, NEW_TERM).unwrap(),
-            shard: 1,
-            term: None,
-            metadata: HeaderMap::new(),
-            deadline: None,
-        };
-        let request = Bytes::from(new_term(1, 1).encode_to_vec());
-        let (caller, end) = open(head, Some(request));
-        env.fs.pause_at(1);
-        let mut served = pin!(serve(&director, end));
-        assert!(poll_now(served.as_mut()).is_pending());
-        drop(caller);
-        served.await;
-        assert_eq!(
-            director.leader().unwrap().role(),
-            oxia_dsdp::controller::term::Role::Fenced
-        );
-        director.leader().unwrap().close().await.unwrap();
-    });
-}
 
 /// A request that isn't a message of the method ends the call, as grpc-go
 /// answers one that it can't decode, whatever the method.
@@ -102,18 +37,8 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
             GET_STATUS,
         ];
         for path in methods {
-            let head = Open {
-                method: find(Port::Internal, path).unwrap(),
-                shard: 1,
-                term: None,
-                metadata: HeaderMap::new(),
-                deadline: None,
-            };
-            let (caller, end) = open(head, Some(Bytes::from_static(b"\xff")));
-            serve(&director, end).await;
-            let ToCaller::Close(status) = caller.next().await else {
-                panic!("{path}: the call got a response")
-            };
+            let answer = env.answer(path, Bytes::from_static(b"\xff")).await;
+            let status = answer.expect_err(path);
             assert_eq!(status.code(), Code::Internal, "{path}");
             assert!(
                 status

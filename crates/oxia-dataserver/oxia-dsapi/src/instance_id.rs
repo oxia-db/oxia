@@ -42,11 +42,7 @@ const UNCHECKED: [&str; 3] = [
 /// `ErrNotInitialized`, with its details, which the coordinator retries.
 /// The id is quoted with `{:?}` where Go uses `%q`: the two quote a printable
 /// id alike, and escape the others each their own way.
-pub fn check(
-    method: &str,
-    bound: Option<&str>,
-    metadata: &HeaderMap,
-) -> Result<(), Status> {
+pub fn check(method: &str, bound: Option<&str>, metadata: &HeaderMap) -> Result<(), Status> {
     if UNCHECKED.contains(&method) {
         return Ok(());
     }

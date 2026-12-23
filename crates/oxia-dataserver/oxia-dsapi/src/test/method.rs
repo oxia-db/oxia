@@ -12,301 +12,105 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::path::Path;
-
-#[cfg(not(target_env = "msvc"))]
-use oxia_rt::allocation::allocated_bytes;
 use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
 
 use super::*;
+use crate::headers::METADATA_SHARD_ID;
 
 #[test]
-fn test_find() {
-    let cases = [
-        (
-            Port::Public,
-            "/io.oxia.proto.v1.OxiaClient/Write",
-            ("io.oxia.proto.v1.OxiaClient", "Write"),
-        ),
-        // The same handlers, under the former name of the service
-        (
-            Port::Public,
-            "/io.streamnative.oxia.proto.OxiaClient/Write",
-            ("io.streamnative.oxia.proto.OxiaClient", "Write"),
-        ),
-        (
-            Port::Internal,
-            "/replication.OxiaLogReplication/Replicate",
-            ("replication.OxiaLogReplication", "Replicate"),
-        ),
-        // On both ports
-        (
-            Port::Public,
-            "/grpc.health.v1.Health/List",
-            ("grpc.health.v1.Health", "List"),
-        ),
-        (
-            Port::Internal,
-            "/grpc.health.v1.Health/Check",
-            ("grpc.health.v1.Health", "Check"),
-        ),
-    ];
-    for (port, path, (service, name)) in cases {
-        let method = find(port, path).unwrap();
-        assert_eq!((method.service, method.name), (service, name));
+fn test_find_method() {
+    let method = find_method("/io.oxia.proto.v1.OxiaClient/Write").unwrap();
+    assert_eq!((method.name, method.opens), ("Write", false));
+    // Under the former name of the service, the same one
+    let former = find_method("/io.streamnative.oxia.proto.OxiaClient/Write").unwrap();
+    assert_eq!(method, former);
+    assert!(
+        find_method("/replication.OxiaLogReplication/Truncate")
+            .unwrap()
+            .opens
+    );
+
+    for path in [
+        "",
+        "/Write",
+        "io.oxia.proto.v1.OxiaClient/Write",
+        "//io.oxia.proto.v1.OxiaClient/Write",
+        "/replication.OxiaCoordination/Write",
+        // For no shard
+        "/io.oxia.proto.v1.OxiaClient/GetShardAssignments",
+        "/replication.OxiaCoordination/Handshake",
+        "/grpc.health.v1.Health/Check",
+    ] {
+        assert_eq!(find_method(path), None, "{path}");
     }
 }
 
-#[test]
-fn test_find_unknown_methods() {
-    let cases = [
-        (Port::Public, "", r#"malformed method name: """#),
-        (Port::Public, "/Write", r#"malformed method name: "/Write""#),
-        // grpc-go needs the leading slash
-        (
-            Port::Public,
-            "io.oxia.proto.v1.OxiaClient/Write",
-            r#"malformed method name: "io.oxia.proto.v1.OxiaClient/Write""#,
-        ),
-        // and takes only one
-        (
-            Port::Public,
-            "//io.oxia.proto.v1.OxiaClient/Write",
-            "unknown service /io.oxia.proto.v1.OxiaClient",
-        ),
-        // A query is part of the name
-        (
-            Port::Public,
-            "/io.oxia.proto.v1.OxiaClient/Write?a=b",
-            "unknown method Write?a=b for service io.oxia.proto.v1.OxiaClient",
-        ),
-        // Each port serves its own services
-        (
-            Port::Public,
-            "/replication.OxiaCoordination/NewTerm",
-            "unknown service replication.OxiaCoordination",
-        ),
-        (
-            Port::Internal,
-            "/io.oxia.proto.v1.OxiaClient/Write",
-            "unknown service io.oxia.proto.v1.OxiaClient",
-        ),
-        (
-            Port::Internal,
-            "/replication.OxiaCoordination/Write",
-            "unknown method Write for service replication.OxiaCoordination",
-        ),
-        (
-            Port::Public,
-            "/grpc.health.v1.Health/Write",
-            "unknown method Write for service grpc.health.v1.Health",
-        ),
-    ];
-    for (port, path, message) in cases {
-        let status = find(port, path).unwrap_err();
-        assert_eq!(status.code(), Code::Unimplemented, "{path}");
-        assert_eq!(status.message(), message, "{path}");
-    }
-}
-
-#[test]
-#[cfg(not(target_env = "msvc"))]
-fn test_find_allocations() {
-    let (n, found) = allocated_bytes(|| find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Read"));
-    assert_eq!(found.unwrap().name, "Read");
-    assert_eq!(n, 0);
-}
-
-/// A method equals itself only: the same one under the former name of the
-/// service is another.
-#[test]
-fn test_method_eq() {
-    let methods = PUBLIC.as_flattened().iter().chain(&INTERNAL);
-    let methods: Vec<_> = methods.chain(&HEALTH).collect();
-    for (i, method) in methods.iter().enumerate() {
-        for (j, other) in methods.iter().enumerate() {
-            assert_eq!(method == other, i == j, "{method:?}, {other:?}");
-        }
-    }
-}
-
-/// The tables have the methods of the services that the Go server registers on
-/// its ports, as `common/proto` and gRPC declare them: their streams, their
-/// requests, and the `int64 shard` field of the request, which locates a
-/// call that isn't client streaming. A client-streaming call is located by
-/// its headers, which the handlers of `WriteStream`, `Replicate` and
-/// `SendSnapshot` read.
+/// The table has every method of `common/proto` whose request, or whose
+/// stream's headers, name a shard, and the field that names it.
 #[test]
 fn test_methods_match_the_protos() {
-    let crate_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
-    let files = protox::compile(
-        [
-            "client.proto",
-            "compat/client_grpc_sn.proto",
-            "replication.proto",
-            "grpc/health/v1/health.proto",
-        ],
-        ["../../../common/proto", "../oxia-proto/grpc-proto"].map(|dir| crate_dir.join(dir)),
-    )
-    .unwrap()
-    .file;
-    let messages: Vec<_> = files
-        .iter()
-        .flat_map(|file| {
-            file.message_type
-                .iter()
-                .map(move |message| (format!("{}.{}", file.package(), message.name()), message))
-        })
-        .collect();
-    let tables = [
-        (
-            PUBLIC.as_flattened(),
-            &[
-                "io.oxia.proto.v1.OxiaClient",
-                "io.streamnative.oxia.proto.OxiaClient",
-            ][..],
-        ),
-        (
-            &INTERNAL,
-            &[
-                "replication.OxiaCoordination",
-                "replication.OxiaLogReplication",
-            ],
-        ),
-        (&HEALTH, &["grpc.health.v1.Health"]),
-    ];
-    for (table, services) in tables {
-        let mut declared = Vec::new();
-        for file in &files {
-            for service in &file.service {
-                let service_name = format!("{}.{}", file.package(), service.name());
-                if !services.contains(&service_name.as_str()) {
-                    continue;
-                }
-                for method in &service.method {
-                    let request = method.input_type().trim_start_matches('.');
-                    let kind = match (method.client_streaming(), method.server_streaming()) {
-                        (false, false) => Kind::Unary,
-                        (false, true) => Kind::ServerStreaming,
-                        (true, false) => Kind::ClientStreaming,
-                        (true, true) => Kind::BidiStreaming,
-                    };
-                    let shard = if kind.client_streaming() {
-                        match method.name() {
-                            "WriteStream" | "Replicate" | "SendSnapshot" => ShardIn::Header,
-                            _ => ShardIn::None,
+    let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../common/proto");
+    let files = protox::compile(["client.proto", "replication.proto"], [dir]).unwrap();
+    let mut declared = Vec::new();
+    for file in &files.file {
+        for service in &file.service {
+            for method in &service.method {
+                let shard = if method.client_streaming() {
+                    // The assignments are for every shard
+                    (method.name() != "PushShardAssignments").then_some(ShardIn::Header)
+                } else {
+                    let request = method.input_type().rsplit('.').next().unwrap();
+                    let mut messages = files.file.iter().flat_map(|file| &file.message_type);
+                    let message = messages.find(|message| message.name() == request).unwrap();
+                    let field = message.field.iter().find(|field| field.name() == "shard");
+                    field.map(|field| {
+                        assert_eq!(field.r#type(), Type::Int64, "{request}");
+                        ShardIn::Field {
+                            number: u32::try_from(field.number()).unwrap(),
+                            optional: field.proto3_optional(),
                         }
-                    } else {
-                        let (_, message) =
-                            messages.iter().find(|(name, _)| name == request).unwrap();
-                        message
-                            .field
-                            .iter()
-                            .find(|field| field.name() == "shard")
-                            .map_or(ShardIn::None, |field| {
-                                assert_eq!(field.r#type(), Type::Int64, "{request}");
-                                ShardIn::Field {
-                                    number: u32::try_from(field.number()).unwrap(),
-                                    optional: field.proto3_optional(),
-                                }
-                            })
-                    };
-                    declared.push((
-                        service_name.clone(),
-                        method.name().to_owned(),
-                        kind,
-                        shard,
-                        request.to_owned(),
-                    ));
-                }
+                    })
+                };
+                let service = format!("{}.{}", file.package(), service.name());
+                declared.extend(shard.map(|shard| (service, method.name().to_owned(), shard)));
             }
         }
-        let mut served: Vec<_> = table
-            .iter()
-            .map(|method| {
-                (
-                    method.service.to_owned(),
-                    method.name.to_owned(),
-                    method.kind,
-                    method.shard,
-                    method.request.to_owned(),
-                )
-            })
-            .collect();
-        declared.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        served.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
-        assert_eq!(served, declared);
     }
-}
-
-/// The table of `OxiaClient` is built at compile time, where no test sees it
-/// built: built at run time, it is the one that the public port serves.
-#[test]
-fn test_client() {
-    let methods = |table: &[Method]| -> Vec<_> {
-        table
-            .iter()
-            .map(|method| {
-                (
-                    method.service,
-                    method.name,
-                    method.kind,
-                    method.shard,
-                    method.lookup,
-                    method.request,
-                )
-            })
-            .collect()
-    };
-    for table in &PUBLIC {
-        assert_eq!(methods(&client(table[0].service)), methods(table));
-    }
-}
-
-/// A method looks up the shard of a call only if it has one: the services'
-/// tests check what each answers when the core doesn't run it.
-#[test]
-fn test_methods_look_up_a_shard_only_if_they_have_one() {
-    let methods = PUBLIC.as_flattened().iter().chain(&INTERNAL);
-    for method in methods.chain(&HEALTH) {
-        assert_eq!(
-            method.shard == ShardIn::None,
-            method.lookup == Lookup::None,
-            "{method:?}"
-        );
-    }
+    let methods = METHODS.iter().map(|method| {
+        (
+            method.service.to_owned(),
+            method.name.to_owned(),
+            method.shard,
+        )
+    });
+    let mut methods: Vec<_> = methods.collect();
+    methods.sort_by_key(|(service, name, _)| (service.clone(), name.clone()));
+    declared.sort_by_key(|(service, name, _)| (service.clone(), name.clone()));
+    assert_eq!(methods, declared);
 }
 
 #[test]
-fn test_method_decode() {
-    let write = find(Port::Public, "/io.oxia.proto.v1.OxiaClient/Write").unwrap();
-    let request = WriteRequest {
-        shard: Some(3),
-        ..Default::default()
-    };
-    assert_eq!(write.decode(&request.encode_to_vec()), Ok(()));
+fn test_find_shard() {
+    let none = HeaderMap::new();
+    let write = find_method("/io.oxia.proto.v1.OxiaClient/Write").unwrap();
+    // Among other fields, and the last one that comes
+    assert_eq!(write.find_shard(&none, b"\x12\x01x\x08\x03"), Some(3));
+    assert_eq!(write.find_shard(&none, b"\x08\x03\x08\x04"), Some(4));
+    // Left out: the handler refuses the call
+    assert_eq!(write.find_shard(&none, b""), None);
+    // Another type, and cut short
+    assert_eq!(write.find_shard(&none, b"\x0a\x01x"), None);
+    assert_eq!(write.find_shard(&none, b"\x08"), None);
 
-    // Field 1 as a string
-    let status = write.decode(b"\x0a\x01a").unwrap_err();
-    assert_eq!(status.code(), Code::Internal);
-    assert!(
-        status
-            .message()
-            .starts_with("error decoding the request message: "),
-        "{}",
-        status.message()
-    );
-}
+    // Left out of a request whose field isn't optional: 0
+    let status = find_method("/replication.OxiaCoordination/GetStatus").unwrap();
+    assert_eq!(status.find_shard(&none, b""), Some(0));
+    let negative = b"\x08\xff\xff\xff\xff\xff\xff\xff\xff\xff\x01";
+    assert_eq!(status.find_shard(&none, negative), Some(-1));
 
-#[test]
-fn test_kind_client_streaming() {
-    let kinds = [
-        (Kind::Unary, false),
-        (Kind::ServerStreaming, false),
-        (Kind::ClientStreaming, true),
-        (Kind::BidiStreaming, true),
-    ];
-    for (kind, client_streaming) in kinds {
-        assert_eq!(kind.client_streaming(), client_streaming, "{kind:?}");
-    }
+    let replicate = find_method("/replication.OxiaLogReplication/Replicate").unwrap();
+    let mut headers = HeaderMap::new();
+    assert_eq!(replicate.find_shard(&headers, b""), None);
+    headers.insert(METADATA_SHARD_ID, "7".parse().unwrap());
+    assert_eq!(replicate.find_shard(&headers, b""), Some(7));
 }

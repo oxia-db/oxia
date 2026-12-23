@@ -12,9 +12,9 @@ it is in `main` at `a804a440`.
 
 | Component | What it does | Crate, module |
 |---|---|---|
-| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | `oxia-rpc`, with `oxia-auth`, `oxia-tls` and `oxia-http` |
-| Router | Finds a stream's shard and its core, and passes its frames ([routing](3-routing.md)). | `oxia-dataserver`, with the streams, queues and methods of `oxia-stream` |
-| Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dataserver` |
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings of `oxia-dsapi`, `oxia-auth` and `oxia-tls` |
+| Services | Find the shard of a call and its core, check the call, and pass it to its handler ([routing](3-routing.md)). | `oxia-dataserver`, with the methods, the headers and the messages of `oxia-dsapi` |
+| Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dscp` |
 | Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
 | Log | The shard's write-ahead log (§4). | `oxia-wal` |
@@ -372,7 +372,7 @@ user of it (D3).
   thread, and returns a handle that is `Send`. Dropping or closing the handle stops
   them.
 - **The host talks through the handle.** It opens streams to shards through the
-  router, with the frames the transport uses ([routing](3-routing.md) §11). It never
+  services, with the messages of the calls ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.
 - **Several in one process.** Nothing is a process global but the metrics: not the
   log output, which goes to whatever subscriber the host

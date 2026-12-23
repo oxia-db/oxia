@@ -69,6 +69,9 @@ compio = { workspace = true, features = ["macros"] }
 compio-dst = { workspace = true, features = ["macros"] }
 
 [dev-dependencies]
+# The server of the tests
+grpc-compio.workspace = true
+oxia-dsapi = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true

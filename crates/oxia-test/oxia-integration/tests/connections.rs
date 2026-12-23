@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The connections of Oxia's gRPC (`oxia_rpc`) where they need virtual time
+//! The connections of Oxia's gRPC (`oxia_dsapi`) where they need virtual time
 //! and machines of their own (docs/rust/5-testing.md §5, E-KEEPALIVE,
 //! E-READDRESS and E-DIAL): a server that runs as a process on a simulated
 //! machine, the test's code outside it, and a network between them that fails
@@ -32,12 +32,10 @@ use compio_sim::process::{self, Process};
 use grpc_compio::client::{Channel, Endpoint, GrpcService};
 use grpc_compio::server::{Call, Service};
 use http::HeaderMap;
+use oxia_dsapi::client::{Client, ClientPool};
+use oxia_dsapi::headers::MAX_GRPC_FRAME_SIZE;
+use oxia_dsapi::test_server::TestServer;
 use oxia_error::{Code, Status};
-use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::connection::Connection;
-use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_rpc::grpcmetrics::CallType;
-use oxia_rpc::test_server::TestServer;
 use oxia_rt::Runtime;
 
 /// The port that the servers of the machines listen on.
@@ -64,14 +62,14 @@ fn test_connection_reconnects_to_new_address_of_restarted_server() {
             let new = machine::add("new", machine::add_datacenter());
             net::add_host("oxia.test", old.ip());
             let server = serve_on(old);
-            let connection = connect(&runtime, &format!("oxia.test:{PORT}"));
-            until_answered(&runtime, &connection).await;
+            let (_pool, client) = connect(&format!("oxia.test:{PORT}"));
+            until_answered(&runtime, &client).await;
 
             process::kill(server);
             net::remove_host("oxia.test");
             net::add_host("oxia.test", new.ip());
             let _server = serve_on(new);
-            until_answered(&runtime, &connection).await;
+            until_answered(&runtime, &client).await;
         },
     );
 }
@@ -86,16 +84,13 @@ fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
         |runtime| async move {
             let server = machine::add("server", machine::add_datacenter());
             let _process = serve_on(server);
-            let connection = connect(&runtime, &target_of(server));
-            until_answered(&runtime, &connection).await;
-            let stream = connection
-                .new_stream(HANG, CallType::BidiStreaming, HeaderMap::new(), None)
-                .await
-                .unwrap();
+            let (_pool, client) = connect(&target_of(server));
+            until_answered(&runtime, &client).await;
+            let stream = client.open(HANG, HeaderMap::new(), None).await.unwrap();
             let started = runtime.now();
             net::partition(Group::outside(), server);
 
-            let status = stream.recv_msg().await.unwrap_err();
+            let status = stream.message().await.unwrap_err();
 
             assert_eq!(status.code(), Code::Unavailable, "{status}");
             let waited = runtime.now() - started;
@@ -115,17 +110,14 @@ fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
         |runtime| async move {
             let server = machine::add("server", machine::add_datacenter());
             let _process = serve_on(server);
-            let connection = connect(&runtime, &target_of(server));
-            until_answered(&runtime, &connection).await;
-            let stream = connection
-                .new_stream(HANG, CallType::BidiStreaming, HeaderMap::new(), None)
-                .await
-                .unwrap();
-            let received = runtime.timeout(Duration::from_secs(120), stream.recv_msg());
+            let (_pool, client) = connect(&target_of(server));
+            until_answered(&runtime, &client).await;
+            let stream = client.open(HANG, HeaderMap::new(), None).await.unwrap();
+            let received = runtime.timeout(Duration::from_secs(120), stream.message());
             assert!(received.await.is_err(), "the call ended");
             drop(stream);
             runtime.sleep(Duration::from_secs(120)).await;
-            invoke(&connection, UNARY).await.unwrap();
+            invoke(&client, UNARY).await.unwrap();
         },
     );
 }
@@ -141,10 +133,10 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
             let _process = serve_on(server);
             net::partition(Group::outside(), server);
             let target = target_of(server);
-            let connection = connect(&runtime, &target);
+            let (_pool, client) = connect(&target);
             let started = runtime.now();
 
-            let status = invoke(&connection, UNARY).await.unwrap_err();
+            let status = invoke(&client, UNARY).await.unwrap_err();
 
             assert_eq!(status.code(), Code::Unavailable, "{status}");
             assert!(status.message().contains(&target), "{status}");
@@ -179,10 +171,8 @@ fn test_grpc_server_start_takes_the_pings_of_oxias_clients() {
             let at_the_limit = pinging(GO_KEEP_ALIVE_MIN_TIME + Duration::from_millis(100));
             assert!(call(&at_the_limit, UNARY, b"before").await.is_ok());
             runtime.sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
-            assert_eq!(
-                call(&at_the_limit, UNARY, b"after").await,
-                Ok(vec![Bytes::from("after")])
-            );
+            let answered = call(&at_the_limit, UNARY, b"after").await.unwrap();
+            assert_eq!(answered, [Bytes::from("after")]);
 
             // More often: the server ends the connection after a few strikes,
             // with the call that it carries
@@ -206,7 +196,7 @@ impl Fake {
         match call.path() {
             UNARY => {
                 let message = call.requests.single().await?;
-                Ok(call.responses.send_message(message).await?)
+                call.responses.send_message(message).await
             }
             HANG => pending().await,
             method => Err(Status::new(
@@ -218,10 +208,10 @@ impl Fake {
 }
 
 impl Service for Fake {
-    async fn call(&self, call: Call) -> grpc_compio::Status {
+    async fn call(&self, call: Call) -> Status {
         match Fake::serve(call).await {
-            Ok(()) => grpc_compio::Status::ok(""),
-            Err(status) => status.into(),
+            Ok(()) => Status::ok(""),
+            Err(status) => status,
         }
     }
 }
@@ -259,25 +249,26 @@ fn serve_on(machine: Machine) -> Process {
     })
 }
 
-/// A connection to `target`, from a pool of its own.
-fn connect(runtime: &Runtime, target: &str) -> Rc<Connection> {
-    ClientPool::new(runtime, None, None)
-        .replication_rpc(target)
-        .expect("a target of host:port")
+/// A client of `target`, on a connection of its own, and the pool that holds
+/// it.
+fn connect(target: &str) -> (ClientPool, Client) {
+    let pool = ClientPool::new(None, None);
+    let client = pool.connect(target).expect("a target of host:port");
+    (pool, client)
 }
 
 /// Calls `method` of [`Fake`] with an empty request.
-async fn invoke(connection: &Connection, method: &str) -> Result<Bytes, Status> {
-    connection
+async fn invoke(client: &Client, method: &str) -> Result<Bytes, Status> {
+    client
         .invoke(method, Bytes::new(), HeaderMap::new(), None)
         .await
 }
 
-/// Calls [`UNARY`] on `connection` until it answers, for 3 s at most: about
+/// Calls [`UNARY`] with `client` until it answers, for 3 s at most: about
 /// gRPC's backoff of a redial, 1 s with a jitter of 20%.
-async fn until_answered(runtime: &Runtime, connection: &Connection) {
+async fn until_answered(runtime: &Runtime, client: &Client) {
     for _ in 0..300 {
-        if invoke(connection, UNARY).await.is_ok() {
+        if invoke(client, UNARY).await.is_ok() {
             return;
         }
         runtime.sleep(Duration::from_millis(10)).await;

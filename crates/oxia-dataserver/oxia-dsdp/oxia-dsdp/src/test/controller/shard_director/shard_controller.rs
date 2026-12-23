@@ -23,8 +23,6 @@ use std::path::Path;
 use std::rc::Rc;
 
 use buffa::{Message, MessageView};
-use bytes::Bytes;
-use http::HeaderMap;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use oxia_proto::replication::{Append, EntryId, TruncateRequest, TruncateRequestView};
@@ -40,8 +38,7 @@ use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{Logs, put, puts};
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{Open, ToCaller, open};
+use oxia_dsapi::stream::LocalClient;
 use oxia_wal::INVALID_OFFSET;
 
 pub const NAMESPACE: &str = "default";
@@ -568,18 +565,11 @@ async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
     .encode_to_vec();
     let truncate = TruncateRequestView::decode_view(&truncate).unwrap();
     follower.truncate(&truncate).await.unwrap();
-    let head = Open {
-        method: find(Port::Internal, "/replication.OxiaLogReplication/Replicate").unwrap(),
-        shard: 1,
-        term: Some(1),
-        metadata: HeaderMap::new(),
-        deadline: None,
-    };
-    let (caller, end) = open(head, None);
+    let (caller, requests, replies) = LocalClient::open(1);
     let replicating = {
         let follower = Rc::clone(&follower);
         sd.runtime()
-            .spawn(async move { follower.append_entries(end, 1).await })
+            .spawn(async move { follower.append_entries(requests, replies, 1).await })
     };
     let mut entry = write_entry(0, puts(vec![put("k", "v")]));
     entry.term = 1;
@@ -589,9 +579,8 @@ async fn follow_with_entry(sd: &Sd) -> Rc<FollowerController<SimFs>> {
         commit_offset: INVALID_OFFSET,
         ..Append::default()
     };
-    caller.credit().await;
-    caller.send(Bytes::from(append.encode_to_vec()));
-    assert!(matches!(caller.next().await, ToCaller::Message(_)));
+    caller.send(append.encode_to_vec()).await;
+    assert!(caller.next().await.is_some());
     drop(caller);
     let _ = replicating.await;
     follower
@@ -673,7 +662,7 @@ impl Env {
             },
         );
         let assignments = Rc::new(Leaders::default());
-        let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+        let rpc = ReplicationRpcProvider::new(None, String::new);
         let director = ShardDirector::new(runtime, kv, wal, rpc, assignments.clone());
         Env {
             fs,

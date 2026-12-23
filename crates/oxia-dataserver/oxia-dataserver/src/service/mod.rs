@@ -18,17 +18,17 @@
 //! grpc-compio takes a call to the slot of its shard first ([`Placed`]), and
 //! generated code calls the method of the service there, which passes the call
 //! to its handler, in the data plane (`oxia-dsdp`) or in the control plane
-//! (`oxia-dscp`). What each port checks of its calls first is in `guard`.
+//! (`oxia-dscp`). What each port checks of its calls first is in `checks`.
 
+mod checks;
 mod client;
 mod coordination;
-mod guard;
 mod placement;
 mod replication;
 
+pub(crate) use self::checks::{AuthorityCheck, InstanceCheck};
 pub(crate) use self::client::ClientService;
 pub(crate) use self::coordination::CoordinationService;
-pub(crate) use self::guard::{AuthorityGuard, InstanceGuard};
 pub(crate) use self::placement::{Placed, route_call};
 pub(crate) use self::replication::ReplicationService;
 

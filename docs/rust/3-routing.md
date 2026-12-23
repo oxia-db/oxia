@@ -8,14 +8,15 @@ back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44 and D4
 What a hop costs was measured on two cores of a virtual machine, by a spike of phase 0
 (§13).
 
-The crates ([implementation plan](implementation-plan.md) §2): the router (§2, §3, §7) and
-the start of the slots are in `oxia-dataserver`, the state of a data slot in `oxia-dsdp`,
-and the ctl slot, with the table of shards (§6), in `oxia-dscp`. What a call is as it
-crosses cores, its method (§3), its headers, its stream (§4, §8) and the queues (§5), is in
-`oxia-stream`, which every side uses. A shard reads its calls through its end of the
-stream: those of the clients and of the leaders in `oxia-dsdp`, the data plane, and those
-of the coordinator in `oxia-dscp`, the control plane, which also serves the requests with
-no shard (§9).
+The crates ([implementation plan](implementation-plan.md) §2): the services of the two
+ports, with the routing of their calls (§2, §3, §7), and the start of the slots are in
+`oxia-dataserver`, the state of a data slot in `oxia-dsdp`, and the ctl slot, with the
+table of shards (§6), in `oxia-dscp`. What they share is in `oxia-dsapi`: the methods (§3)
+and the headers of the calls, the messages between the slots (§5), how a handler runs
+(§8), the assignments, and the servers and the clients of grpc-compio with Oxia's
+settings. The handlers of the calls of the clients and of the leaders are in `oxia-dsdp`,
+the data plane, and those of the coordinator in `oxia-dscp`, the control plane, which also
+serves the requests with no shard (§9).
 
 ## 1. The problem
 
@@ -44,27 +45,28 @@ shard's core is an optimization on top (§12).
 │ transport                         │         │ shard                         │
 │  TLS, HTTP/2, gRPC framing        │ frames  │  protobuf decode              │
 │  authentication, authority check  │ ──────▶ │  leader or follower logic     │
-│ router                            │ ◀────── │  log, database, sessions      │
+│ routing                           │ ◀────── │  log, database, sessions      │
 │  find the shard, find its core    │ frames  │  protobuf encode              │
 └───────────────────────────────────┘         └───────────────────────────────┘
 ```
 
-- **Transport**, on the core that accepted the connection: TLS, HTTP/2 with `h2` used
-  directly (D44), gRPC's message framing, authentication, and the authority check that
-  `validateAuthority` does today. It never decodes a request beyond finding its shard.
+- **Transport**, on the core that accepted the connection: grpc-compio, which has TLS,
+  HTTP/2, gRPC's message framing and the authentication.
   It sets `TCP_NODELAY` and TCP keep-alive on every connection, as Go's sockets have by
   default: without `TCP_NODELAY`, a small answer waits for the client's delayed
   acknowledgement, about 40 ms on Linux.
-- **Router**, on the same core: finds the shard of a call when it opens (§3) and the
-  core that runs it (§6). grpc-compio then hands the call over, unread, to that core (§4).
-- **Shard**, on its own core: decodes the request, executes it, encodes the response.
-  It reads the call through a `ShardEnd` (§8), and knows nothing of HTTP/2, which is what
-  lets a caller in the same process use it directly (§11).
+- **Routing**, on the same core: finds the shard of a call when it opens (§3) and the
+  core that runs it (§6). grpc-compio then hands the call over to that core (§4).
+- **Shard**, on its own core: a service that grpc-compio's generator makes from the
+  protobuf definitions gets the call, checks its authority or its instance (§3), and
+  passes its message to a handler, a function that decodes the request, executes it and
+  encodes the response. It knows nothing of HTTP/2, which is what lets a caller in the
+  same process use it directly (§11).
 
 In the code, a core is a *data slot* of grpc-compio's `Slots`: a thread with a compio
 runtime of its own, which accepts connections, with `SO_REUSEPORT`, and runs shards. One
-more slot, the *ctl slot*, places the shards (§6) and serves the coordinator's calls
-for the whole server (§9). Slots share nothing: they only send messages.
+more slot, the *ctl slot*, places the shards (§6) and makes the changes of the whole
+server (§9). It listens on no port. Slots share nothing: they only send messages.
 
 ## 3. Finding the shard
 
@@ -86,26 +88,26 @@ The shard is found without decoding the request. Where it is, in `main` today:
 | `OxiaLogReplication` | `Truncate` | unary | field 2 | yes |
 | | `Replicate`, `SendSnapshot` | streams | the `shard-id` header | yes |
 
-- **From a header**, the router has the shard as soon as the stream opens.
+- **From a header**, the routing has the shard as soon as the stream opens.
 - **From a field**, it has to wait for the request message, which for these RPCs is the
   only one. It scans the top-level tags of the message for the field, skipping the
   others by their length, and decodes nothing else. A missing optional field is
   answered as Go answers it (§7).
-- **The shard's core checks again.** After decoding the request, it compares the shard
-  in it with its own. Protobuf doesn't promise that a writer emits fields in order, and
-  a scan that stopped at the first match must not be what routes a write.
+- **The handler reads the shard again**, from the request that it decodes, and finds that
+  shard on its slot, or refuses the call. Protobuf doesn't promise that a writer emits
+  fields in order, and a scan that stopped at the first match must not be what a write
+  goes by.
 
 The public port serves `OxiaClient` under two names, `io.oxia.proto.v1.OxiaClient` and
-the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers: the table of
-methods has both. An unknown method, or a request message larger than the limit
-(256 MiB, `MaxGrpcFrameSize`), is answered on the accepting core, as gRPC-go would.
-gRPC-go decodes the request message before the handler: the router decodes the message
-of a call that it refuses, and answers one that doesn't decode with `Internal` instead.
+the older `io.streamnative.oxia.proto.OxiaClient`, with the same handlers. An unknown
+method, or a request message larger than the limit (256 MiB, `MaxGrpcFrameSize`), is
+answered by grpc-compio, on the accepting core.
 
 On the internal port, every call except `Handshake`, and `Check` and `Watch` of the health
 service, carries the `instance-id` header, which is checked against the server's
-`MANIFEST` before anything else but the request message. That check is the transport's
-too, on the accepting core.
+`MANIFEST` first, on the core that serves the call. gRPC-go decodes the request message
+before that check, and so answers a call that fails both with `Internal`, where this
+server refuses its instance. The check of the authority on the public port is the same.
 
 ## 4. What crosses cores
 
@@ -129,8 +131,8 @@ the data slots. A mailbox takes its messages in the order they went in, whoever 
 |---|---|
 | `Find` | Where is this shard? With whether the call may open it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
 | `Left` | The shard was deleted on its slot. |
-| `Assign` | From the coordinator, through the service of the ctl slot itself: a new version of the assignments, for every data slot. |
-| `Bind` | The same: bind the server to an instance, from `Handshake`. |
+| `Assign` | From `PushShardAssignments`: a new version of the assignments, for every data slot. |
+| `Bind` | From `Handshake`: bind the server to an instance. |
 
 | To a data slot | |
 |---|---|
@@ -174,8 +176,10 @@ by shard id behind a read-write lock.
    shard stays on its slot, and the coordinator's retry comes to it. Then the slot mails
    `Left`, and waits until the ctl slot's mailbox has it. Only then does the slot drop
    the shard. It leaves once: a second deletion that waited for the first is refused, or its
-   `Left` would have the ctl slot forget where the shard went since. In the other order, a call in between would ask, hear "here", and make the
-   shard again, while the ctl slot gives it to another slot.
+   `Left` would have the ctl slot forget where the shard went since. In the other order,
+   a call in between would ask, hear "here", and make the shard again, while the ctl slot
+   gives it to another slot. A call that waited for the shard while it was deleted is
+   refused, and the coordinator's retry opens the shard again.
 2. **An answer that is old.** After every answer, the slot looks again: another call may
    have made the shard, and if it deleted any shard since it asked, it asks again. Nothing
    waits between that look and the making of the shard.
@@ -202,12 +206,14 @@ They must be the ones the Go server gives, with the same codes and details
 
 ## 8. Flow control and the end of a stream
 
-**The shard reads and writes the call itself**, through its `ShardEnd`, on a task apart
-from the call's: a client that goes away doesn't stop a change of the shard halfway.
+**How a handler runs** (`oxia_dsapi::stream`). One that only reads runs on the task of its
+call, and stops with it. One that changes the shard runs on a task of its own, to its end:
+a client that goes away doesn't stop a change halfway. A stream that changes the shard,
+such as `WriteStream`, runs apart too, and two channels join it to its call.
 
-- **Requests.** The shard reads a message only once it has granted credit for it, in
-  messages. The others stay in the transport: HTTP/2's window fills, and the client waits.
-  The credit of a `WriteStream` is Go's `maxWriteStreamPendingWrites`, 1024.
+- **Requests.** A message that the handler hasn't taken stays in the transport: HTTP/2's
+  window fills, and the client waits. A `WriteStream` has at most Go's
+  `maxWriteStreamPendingWrites`, 1024, writes under way.
 - **Responses.** A send waits while the transport has about 32 KiB of the call to send, as
   a blocked `Send` does in Go, so a scan doesn't outrun a slow client.
 
@@ -221,27 +227,25 @@ others of its connection.
 
 **Ending.**
 
-- **The client goes away.** A reset, a disconnection or an expired deadline becomes
-  `Cancel`, and the shard's core stops the work of that stream. The deadline is in the
-  head of the call, so the shard can also refuse work that is already too late. The
-  transport keeps the deadline's timer: `h2` doesn't read `grpc-timeout`.
+- **The client goes away.** A reset, a disconnection or an expired deadline drops the call,
+  and with it a handler that runs on its task. A stream that runs apart sees its channels
+  close. grpc-compio keeps the deadline's timer.
 - **A connection goes quiet.** The transport pings a connection that has been idle for
   two hours, and closes it when the answer doesn't come within 20 seconds, as gRPC-go's
   server does by default. `h2` answers the client's pings, but sends none of its own.
-- **The shard goes away.** When a shard stops leading or closes, its core answers every
-  open stream and every frame still queued for it. A write stream gets
-  `ErrNodeIsNotLeader`, which clients retry, as `WriteStream` does today when the
-  leader's context ends.
+- **The shard goes away.** When a shard stops leading or closes, its handlers end their
+  calls. A write stream gets `ErrNodeIsNotLeader`, which clients retry, as `WriteStream`
+  does today when the leader's context ends.
 
 ## 9. Requests with no shard
 
 | RPC | Where it is served |
 |---|---|
-| `PushShardAssignments` | The ctl slot: the call crosses from the internal port over a `ServerBridge`. Each update goes to every data slot, a copy each. |
+| `PushShardAssignments` | The accepting core, which mails each update to the ctl slot, and that one a copy to every data slot. |
 | `GetShardAssignments` | The accepting core, from its copy of the assignments, with a task per client stream that sends each new version. Nothing hops. |
 | The authority check, and the leader hint | The same copy. |
-| `Handshake` | The ctl slot, which owns the server's `MANIFEST`. |
-| `GetInfo` | The ctl slot, with the two others. |
+| `Handshake` | The accepting core, which mails the instance to the ctl slot, the owner of the server's `MANIFEST`. |
+| `GetInfo` | The accepting core. |
 | `grpc.health.v1` | The accepting core, from its copy of the assignments. |
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
@@ -284,12 +288,12 @@ one. On the receiving side they are streams like any other (§3).
 
 ## 11. A caller in the same process
 
-The entry into a shard is the frame interface of §4, behind a handle that is `Send`
-(D9). The gRPC transport is one user of it. A host process that embeds Oxia is another:
-its client asks the router for a shard's handle and exchanges the same frames, with
-messages it encodes itself or, later, typed requests that skip the encoding. Nothing
-between the router and the shard is a process global or a thread-local, so two servers
-in one process don't see each other ([architecture](2-architecture.md) §6).
+The entry into a shard is its handlers (§2), functions of the bytes of the messages, on
+the slot of the shard. The gRPC services are one user of them. A host process that embeds
+Oxia is another (D9): its client needs a handle that is `Send`, which finds the shard's
+slot and passes the same messages, encoded or, later, typed. Nothing between the ports and
+the shard is a process global or a thread-local, so two servers in one process don't see
+each other ([architecture](2-architecture.md) §6).
 
 ## 12. Later: clients that know the shard's core
 
@@ -339,7 +343,7 @@ connection. Three places the name could be:
 |---|---|---|
 | Before everything | The client writes a few bytes naming the core as soon as it connects, before TLS and before HTTP/2. | The least of the server: nothing is decoded, and TLS starts on the core that keeps the connection. Of a client, a way to write first, which not every gRPC library has (below). |
 | In the TLS handshake | The server name the client asks for. | Only with TLS, and certificates that cover a name per core. |
-| In the first request | The accepting core decodes the first HTTP/2 frames by hand, finds the request's shard as the router does (§3), and hands over the socket with the bytes it read. | Nothing of a client but one connection per core. Of the server, an HTTP/2 and header decoder of its own, and with TLS a session that has to move with the socket. |
+| In the first request | The accepting core decodes the first HTTP/2 frames by hand, finds the request's shard as the routing does (§3), and hands over the socket with the bytes it read. | Nothing of a client but one connection per core. Of the server, an HTTP/2 and header decoder of its own, and with TLS a session that has to move with the socket. |
 
 The first is the proposal to explore: it is the same with and without TLS, and it keeps
 the hard part out of the server.
@@ -387,7 +391,7 @@ the connection, which changes nothing on the wire at all.
 
 1. **A gRPC server on compio: answered** ([implementation plan](implementation-plan.md)
    §5). The transport is `h2` used directly (D44). The routing stands as written, but
-   for how §8 holds a stream back: the router reads its frames and keeps their window,
+   for how §8 holds a stream back: the transport reads its frames and keeps their window,
    where it was to stop reading them.
 2. **What a hop costs: measured on two cores**
    ([implementation plan](implementation-plan.md) §5). One inbox per core, and no spin

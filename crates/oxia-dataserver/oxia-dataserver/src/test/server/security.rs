@@ -41,16 +41,16 @@ fn test_server_start_serves_tls() {
     options.server.internal.tls = tls;
     let server = Blocking::start(options).unwrap();
     let (public_port, internal_port) = (server.public_port(), server.internal_port());
-    Runtime::block_on_compio(|runtime| async move {
+    Runtime::block_on_compio(|_| async move {
         let client = TlsOptions {
             enabled: Some(true),
             insecure_skip_verify: true,
             ..TlsOptions::default()
         };
-        let pool = ClientPool::new(&runtime, client.try_into_client_tls_conf().unwrap(), None);
-        let plain = ClientPool::new(&runtime, None, None);
+        let pool = ClientPool::new(client.try_into_client_tls_conf().unwrap(), None);
+        let plain = ClientPool::new(None, None);
         let check = |pool: &ClientPool, port: u16| {
-            let connection = pool.health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            let connection = pool.connect(&format!("127.0.0.1:{port}")).unwrap();
             async move {
                 let timeout = Some(Duration::from_secs(10));
                 let request = Bytes::new();
@@ -110,10 +110,9 @@ fn test_server_start_authenticates_public_requests() {
     };
     let valid = sign(&signing);
     let forged = sign(&generate());
-    Runtime::block_on_compio(|runtime| async move {
-        let pool = ClientPool::new(&runtime, None, None);
+    Runtime::block_on_compio(|_| async move {
         let check = |port: u16, token: Option<&str>| {
-            let connection = pool.health_rpc(&format!("127.0.0.1:{port}")).unwrap();
+            let connection = client_to(port);
             let mut metadata = HeaderMap::new();
             if let Some(token) = token {
                 let value = format!("{TOKEN_PREFIX}{token}").parse().unwrap();
@@ -136,7 +135,6 @@ fn test_server_start_authenticates_public_requests() {
         assert_eq!(response, health(ServingStatus::SERVING));
         let response = check(internal_port, None).await.unwrap();
         assert_eq!(response, health(ServingStatus::SERVING));
-        pool.close();
     })
     .unwrap();
     server.close().unwrap();

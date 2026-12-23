@@ -17,7 +17,7 @@ use std::{fs, path::Path};
 use oxia_error::{Code, Status};
 use roble::FileFs;
 
-use oxia_rpc::test_client::{answer, expected, start};
+use oxia_dsapi::test_client::{answer, expected, start};
 
 use super::fixtures::{
     ALREADY_BOUND, BOUND, GET_STATUS, HANDSHAKE, ID, MISMATCH, TestServer, not_decoded, run, shake,

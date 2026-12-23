@@ -14,8 +14,8 @@
 
 use buffa::Message as _;
 use grpc_compio::server::{Call, Service};
+use oxia_dsapi::test_server::TestServer;
 use oxia_error::Code;
-use oxia_rpc::test_server::TestServer;
 use serde_json::{Value, json};
 
 use std::cell::{Cell, RefCell};
@@ -256,6 +256,10 @@ pub(crate) struct FakeDataServer {
 impl FakeDataServer {
     async fn serve(&self, call: &mut Call) -> Result<(), Status> {
         let method = call.path().to_owned();
+        if method == "/grpc.health.v1.Health/Watch" {
+            // The channel then takes the server as healthy
+            return Err(Status::unimplemented(""));
+        }
         self.calls
             .borrow_mut()
             .push((method.clone(), call.headers().clone()));
@@ -306,7 +310,7 @@ impl FakeDataServer {
                 .encode_to_vec(),
             _ => Vec::new(),
         };
-        Ok(call.responses.send_message(Bytes::from(response)).await?)
+        call.responses.send_message(Bytes::from(response)).await
     }
 
     fn write(&self, request: &WriteRequest) -> WriteResponse {
@@ -363,10 +367,10 @@ impl FakeDataServer {
 }
 
 impl Service for FakeDataServer {
-    async fn call(&self, mut call: Call) -> grpc_compio::Status {
+    async fn call(&self, mut call: Call) -> Status {
         match self.serve(&mut call).await {
-            Ok(()) => grpc_compio::Status::ok(""),
-            Err(status) => status.into(),
+            Ok(()) => Status::ok(""),
+            Err(status) => status,
         }
     }
 }

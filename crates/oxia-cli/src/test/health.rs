@@ -19,8 +19,8 @@ use std::thread;
 
 use clap::Parser;
 use grpc_compio::server::{Call, Service};
+use oxia_dsapi::test_server::TestServer;
 use oxia_error::{Code, Status};
-use oxia_rpc::test_server::TestServer;
 use tokio::sync::oneshot;
 
 use super::*;
@@ -224,7 +224,7 @@ async fn test_health_cmd_rejects_invalid_target() {
 struct FakeHealth;
 
 impl Service for FakeHealth {
-    async fn call(&self, mut call: Call) -> grpc_compio::Status {
+    async fn call(&self, mut call: Call) -> Status {
         let request = call.requests.single().await.unwrap();
         let request = HealthCheckRequest::decode_from_slice(&request).unwrap();
         let status = match request.service.as_str() {

@@ -46,8 +46,8 @@ pub(crate) fn route_call(request: &RouteRequest<'_>) -> Route {
             return Route::ReadMessage;
         }
     }
-    let headers = request.metadata().clone().into_headers();
-    let shard = method.find_shard(&headers, request.message().unwrap_or_default());
+    let headers = request.metadata().as_ref();
+    let shard = method.find_shard(headers, request.message().unwrap_or_default());
     shard.map_or(Route::Here, route_to_shard)
 }
 

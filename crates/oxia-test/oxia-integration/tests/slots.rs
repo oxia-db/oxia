@@ -20,7 +20,6 @@
 #![cfg(compio_sim)]
 
 use std::cell::Cell;
-use std::collections::HashMap;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -29,13 +28,13 @@ use std::time::Duration;
 
 use buffa::Message;
 use http::HeaderMap;
+use oxia_dsapi::client::ClientPool;
+use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, Status};
 use oxia_integration::{Cluster, join_all, scenario};
 use oxia_proto::replication::{
     DeleteShardRequest, GetStatusRequest, GetStatusResponse, HandshakeRequest, NewTermRequest,
 };
-use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::grpc::METADATA_INSTANCE_ID;
 
 const INSTANCE: &str = "simulation";
 const NAMESPACE: &str = "default";
@@ -43,13 +42,13 @@ const SLOTS: usize = 4;
 
 /// Calls `method` of server 0 on a connection of its own.
 async fn call(cluster: &Cluster, method: &str, request: &impl Message) -> Result<Vec<u8>, Status> {
-    let instance = || HashMap::from([(METADATA_INSTANCE_ID.to_owned(), INSTANCE.to_owned())]);
-    let pool = ClientPool::new(cluster.runtime(), None, Some(Rc::new(instance)));
-    let connection = pool.replication_rpc(&cluster.internal_address(0))?;
+    let instance = || vec![(METADATA_INSTANCE_ID, INSTANCE.to_owned())];
+    let pool = ClientPool::new(None, Some(Rc::new(instance)));
+    let client = pool.connect(&cluster.internal_address(0))?;
     let method = format!("/replication.OxiaCoordination/{method}");
     let request = request.encode_to_bytes();
     let timeout = Some(Duration::from_secs(30));
-    let answer = connection
+    let answer = client
         .invoke(&method, request, HeaderMap::new(), timeout)
         .await;
     pool.close();

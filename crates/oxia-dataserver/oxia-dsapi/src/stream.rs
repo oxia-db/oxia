@@ -65,6 +65,11 @@ impl Replies {
     pub async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
         self.0.send(message.into()).await.map_err(|_| Cancelled)
     }
+
+    /// Waits until the client is gone.
+    pub async fn client_gone(&self) {
+        self.0.closed().await;
+    }
 }
 
 /// The messages that a client streams to a handler on a task of its own.
@@ -142,9 +147,7 @@ fn run_apart<T: 'static>(
 }
 
 /// The answer of a handler, or `Internal` if it panicked, which stops the slot.
-fn answer_of<T>(
-    answer: Result<Result<T, Status>, oneshot::error::RecvError>,
-) -> Result<T, Status> {
+fn answer_of<T>(answer: Result<Result<T, Status>, oneshot::error::RecvError>) -> Result<T, Status> {
     let message = "the shard ended the call without a status";
     answer.unwrap_or_else(|_| Err(Status::new(Code::Internal, message)))
 }
@@ -197,12 +200,15 @@ where
     ReplyStream::new(received, running)
 }
 
+/// A handler, until it ends.
+type Running = Pin<Box<dyn Future<Output = Result<(), Status>>>>;
+
 /// The replies of a handler, and then the status that it ends the call with,
 /// if it isn't `Ok`.
 pub struct ReplyStream {
     replies: mpsc::Receiver<Bytes>,
     /// The handler, or what waits for it, until it ends.
-    running: Option<Pin<Box<dyn Future<Output = Result<(), Status>>>>>,
+    running: Option<Running>,
     status: Result<(), Status>,
 }
 
@@ -259,21 +265,46 @@ impl Stream for ReplyStream {
             return Poll::Pending;
         }
         let status = std::mem::replace(&mut self.status, Ok(()));
-        Poll::Ready(status.err().map(|status| Err(status.into())))
+        Poll::Ready(status.err().map(Err))
     }
 }
 
-/// The ends of a call that a test holds, as its client: the messages of its
-/// requests, None for their end, and the replies.
+/// The client of a call that a test makes with no server. Dropped, the client
+/// is gone.
 #[cfg(any(test, feature = "test-util"))]
-pub type ClientEnds = (mpsc::Sender<Option<Bytes>>, mpsc::Receiver<Bytes>);
+#[derive(Debug)]
+pub struct LocalClient {
+    requests: mpsc::Sender<Option<Bytes>>,
+    replies: std::cell::RefCell<mpsc::Receiver<Bytes>>,
+}
 
-/// The ends of a call of a test, which `ahead` requests wait in, and as many
-/// replies.
 #[cfg(any(test, feature = "test-util"))]
-#[must_use]
-pub fn open_local(ahead: usize) -> (ClientEnds, Requests, Replies) {
-    let (passed, taken) = mpsc::channel(ahead);
-    let (replies, received) = mpsc::channel(ahead);
-    ((passed, received), Requests(taken), Replies(replies))
+impl LocalClient {
+    /// Opens a call, in which `ahead` requests wait for the handler, and as
+    /// many replies for the client.
+    #[must_use]
+    pub fn open(ahead: usize) -> (LocalClient, Requests, Replies) {
+        let (requests, taken) = mpsc::channel(ahead);
+        let (replies, received) = mpsc::channel(ahead);
+        let client = LocalClient {
+            requests,
+            replies: received.into(),
+        };
+        (client, Requests(taken), Replies(replies))
+    }
+
+    /// Sends `message`, once there is room for it. The handler may have ended.
+    pub async fn send(&self, message: impl Into<Bytes>) {
+        let _ = self.requests.send(Some(message.into())).await;
+    }
+
+    /// Ends the requests, once there is room for it.
+    pub async fn finish(&self) {
+        let _ = self.requests.send(None).await;
+    }
+
+    /// The next reply, or None once the handler has returned.
+    pub async fn next(&self) -> Option<Bytes> {
+        poll_fn(|cx| self.replies.borrow_mut().poll_recv(cx)).await
+    }
 }

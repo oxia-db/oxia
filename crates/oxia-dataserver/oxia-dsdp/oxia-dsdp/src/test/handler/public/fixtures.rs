@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::RefCell;
 use std::future::{pending, poll_fn};
 use std::pin::pin;
 use std::rc::Rc;
@@ -20,21 +21,26 @@ use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
-use http::HeaderMap;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::Status;
-use oxia_proto::io::oxia::proto::v1::WriteRequest;
+use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
 
+use crate::controller::shard_director::ShardDirector;
 use crate::controller::term::Leadership;
+use crate::handler::public;
+use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use roble::sim::SimFs;
 
 use crate::controller::shard_director::tests::{Env, Sd};
-use crate::handler::public::serve;
 use oxia_db::tests::Logs;
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::{CallerEnd, Open, ShardEnd, ToCaller, credit_of, open};
+use oxia_dsapi::stream::{LocalClient, Replies, Requests};
+use tokio::sync::oneshot;
 
 pub(super) const SHARD: i64 = 1;
+
+/// The messages that wait for either end of a call.
+pub(super) const AHEAD: usize = 2;
 
 /// The director of [`SHARD`], whose leader leads term 1 alone, with
 /// `features`.
@@ -91,8 +97,7 @@ pub(super) fn expected_keys(responses: &[&[&str]]) -> Vec<Vec<Vec<u8>>> {
 
 /// Sends `request` on the stream of `caller`, once it may.
 pub(super) async fn write_on(caller: &CallerEnd, request: &WriteRequest) {
-    caller.credit().await;
-    caller.send(Bytes::from(request.encode_to_vec()));
+    caller.send(Bytes::from(request.encode_to_vec())).await;
 }
 
 /// The responses that are left on the stream of `caller`, and the status
@@ -102,7 +107,6 @@ pub(super) async fn finish(caller: &CallerEnd) -> (Vec<Bytes>, Status) {
     loop {
         match caller.next().await {
             ToCaller::Message(message) => {
-                caller.grant(credit_of(&message));
                 responses.push(message);
             }
             ToCaller::Close(status) => return (responses, status),
@@ -110,33 +114,142 @@ pub(super) async fn finish(caller: &CallerEnd) -> (Vec<Bytes>, Status) {
     }
 }
 
-/// The calls of the public port to the shards of a core.
-pub(super) struct Calls {}
+/// What a caller reads.
+#[derive(Debug)]
+pub(super) enum ToCaller {
+    Message(Bytes),
+    Close(Status),
+}
 
-impl Calls {
-    pub(super) fn new() -> Self {
-        Calls {}
+/// The client's end of a call. Dropped, the client is gone.
+pub(super) struct CallerEnd {
+    client: LocalClient,
+    status: RefCell<oneshot::Receiver<Status>>,
+}
+
+impl CallerEnd {
+    pub(super) async fn send(&self, message: impl Into<Bytes>) {
+        self.client.send(message).await;
     }
 
-    /// Opens a call of `method` of `OxiaClient` to the shard of `director`.
+    pub(super) async fn half_close(&self) {
+        self.client.finish().await;
+    }
+
+    pub(super) async fn next(&self) -> ToCaller {
+        if let Some(message) = self.client.next().await {
+            return ToCaller::Message(message);
+        }
+        let status = poll_fn(|cx| pin!(&mut *self.status.borrow_mut()).poll(cx));
+        ToCaller::Close(status.await.unwrap())
+    }
+}
+
+/// The shard's end of a call to `method`.
+pub(super) struct CallEnd {
+    director: Rc<Director>,
+    method: String,
+    /// The request, which the transport read before the handler runs.
+    request: Option<Bytes>,
+    requests: Requests,
+    replies: Replies,
+    status: oneshot::Sender<Status>,
+}
+
+type Director = ShardDirector<SimFs, ReplicationRpcProvider>;
+
+/// Serves `end`, as the service of the data server does.
+pub(super) async fn serve(led: &Sd, end: CallEnd) {
+    let CallEnd {
+        director,
+        method,
+        request,
+        requests,
+        replies,
+        status,
+    } = end;
+    let served = if method == "WriteStream" {
+        public::write_stream(&director, led.shard(), requests, replies).await
+    } else {
+        let request = request.unwrap();
+        let handled = async {
+            let (director, request) = (&*director, &request[..]);
+            let answered = match method.as_str() {
+                "Read" => return public::read(director, request, &replies).await,
+                "List" => return public::list(director, request, &replies).await,
+                "RangeScan" => return public::range_scan(director, request, &replies).await,
+                "GetNotifications" => {
+                    return public::get_notifications(director, request, &replies).await;
+                }
+                "GetSequenceUpdates" => {
+                    return public::get_sequence_updates(director, request, &replies).await;
+                }
+                "Write" => public::write(director, request).await,
+                "CreateSession" => public::create_session(director, request).await,
+                "KeepAlive" => public::keep_alive(director, request).await,
+                "CloseSession" => public::close_session(director, request).await,
+                name => unreachable!("{name} is not for a shard"),
+            };
+            let _ = replies.send(answered?).await;
+            Ok(())
+        };
+        if ["Write", "CreateSession", "CloseSession"].contains(&method.as_str()) {
+            // To its end
+            handled.await
+        } else {
+            let (mut handled, mut gone) = (pin!(handled), pin!(replies.client_gone()));
+            poll_fn(|cx| match gone.as_mut().poll(cx) {
+                Poll::Ready(()) => Poll::Ready(Ok(())),
+                Poll::Pending => handled.as_mut().poll(cx),
+            })
+            .await
+        }
+    };
+    let _ = status.send(served.err().unwrap_or_else(|| Status::ok("")));
+}
+
+/// The calls of the public port to the shards of a core.
+pub(super) struct Calls(Rc<Director>);
+
+impl Calls {
+    pub(super) fn new(env: &Env) -> Self {
+        Calls(Rc::clone(&env.director))
+    }
+
+    /// Opens a call of `method` of `OxiaClient`.
     pub(super) fn open(
         &self,
-        director: &Rc<Sd>,
+        led: &Rc<Sd>,
         method: &str,
         request: Option<Bytes>,
-    ) -> (CallerEnd, ShardEnd) {
-        let head = Open {
-            method: find(
-                Port::Public,
-                &format!("/io.oxia.proto.v1.OxiaClient/{method}"),
-            )
-            .unwrap(),
-            shard: director.shard(),
-            term: None,
-            metadata: HeaderMap::new(),
-            deadline: None,
+    ) -> (CallerEnd, CallEnd) {
+        self.open_with(led, method, request, AHEAD)
+    }
+
+    /// As [`open`](Self::open), with room for `ahead` replies.
+    pub(super) fn open_with(
+        &self,
+        led: &Rc<Sd>,
+        method: &str,
+        request: Option<Bytes>,
+        ahead: usize,
+    ) -> (CallerEnd, CallEnd) {
+        let (client, requests, replies) = LocalClient::open(ahead);
+        let (status, ended) = oneshot::channel();
+        let request = request.map(|request| name_shard(led.shard(), &request));
+        let caller = CallerEnd {
+            client,
+            status: RefCell::new(ended),
         };
-        open(head, request)
+        let end = CallEnd {
+            director: Rc::clone(&self.0),
+            method: method.to_owned(),
+            request,
+            requests,
+            replies,
+            status,
+        };
+        (caller, end)
     }
 
     /// Opens a call as [`open`](Self::open), which the shard serves
@@ -167,6 +280,16 @@ impl Calls {
         served.await;
         answer
     }
+}
+
+/// `request` for `shard`, unless it names another: the last one counts. The shard is
+/// the field 1 of each request.
+fn name_shard(shard: i64, request: &[u8]) -> Bytes {
+    let shard = ReadRequest {
+        shard: Some(shard),
+        ..ReadRequest::default()
+    };
+    [&shard.encode_to_vec(), request].concat().into()
 }
 
 pub(super) fn message(request: &impl Message) -> Bytes {

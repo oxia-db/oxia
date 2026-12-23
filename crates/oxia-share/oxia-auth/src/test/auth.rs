@@ -19,17 +19,16 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use compio::BufResult;
+use compio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use compio::net::TcpListener;
 use compio_tls::TlsAcceptor;
-use futures_io::{AsyncRead, AsyncWrite};
 use oxia_rt::JoinHandle;
 use ring::rand::SystemRandom;
 use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
 use serde_json::{Value, json};
 
 use super::*;
-use oxia_http::http1::Connection;
-use oxia_http::tcp::{TcpIo, TlsIo};
 use oxia_tls::tests::TempDir;
 
 #[test]
@@ -227,9 +226,9 @@ impl HttpServer {
                         match tls {
                             Some(tls) => {
                                 let stream = tls.accept(stream).await.unwrap();
-                                answer(TlsIo::new(stream), routes, hits).await;
+                                answer(stream, routes, hits).await;
                             }
-                            None => answer(TcpIo::new(stream), routes, hits).await,
+                            None => answer(stream, routes, hits).await,
                         }
                     };
                     runtime.spawn(serving).detach();
@@ -267,22 +266,20 @@ impl HttpServer {
 /// The path of an issuer's discovery document.
 pub(crate) const DISCOVERY: &str = "/.well-known/openid-configuration";
 
-async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
-    io: I,
+async fn answer(
+    mut io: impl AsyncRead + AsyncWrite,
     routes: Rc<RefCell<HashMap<String, Route>>>,
     hits: Rc<RefCell<HashMap<String, usize>>>,
 ) {
-    let mut connection = Connection::new(io);
-    while !connection
-        .buffered()
-        .windows(4)
-        .any(|window| window == b"\r\n\r\n")
-    {
-        if !connection.fill().await.unwrap() {
+    let mut request = Vec::new();
+    while !request.ends_with(b"\r\n\r\n") {
+        let BufResult(read, buffer) = io.read(Vec::with_capacity(4096)).await;
+        if read.unwrap() == 0 {
             return;
         }
+        request.extend(buffer);
     }
-    let request = String::from_utf8(connection.buffered().to_vec()).unwrap();
+    let request = String::from_utf8(request).unwrap();
     let path = request.split(' ').nth(1).unwrap().to_owned();
     *hits.borrow_mut().entry(path.clone()).or_default() += 1;
     let route = routes.borrow().get(&path).cloned();
@@ -298,8 +295,9 @@ async fn answer<I: AsyncRead + AsyncWrite + Unpin>(
     // A client may hang up before the whole response is written, as one does
     // on a `Content-Length` over its limit: a body larger than the socket's
     // buffer then fails to write, with EPIPE or ECONNRESET.
-    let _ = connection.write_all(response.as_bytes()).await;
-    let _ = connection.close().await;
+    let _ = io.write_all(response.into_bytes()).await;
+    let _ = io.flush().await;
+    let _ = io.shutdown().await;
 }
 
 /// Runs `test` once on compio.

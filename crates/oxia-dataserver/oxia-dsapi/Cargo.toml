@@ -52,6 +52,7 @@ compio-dst-tls.workspace = true
 test-util = []
 
 [dev-dependencies]
+oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-tls = { workspace = true, features = ["test-util"] }
 protox.workspace = true

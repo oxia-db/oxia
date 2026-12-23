@@ -28,19 +28,14 @@ use std::time::Duration;
 
 use compio::net::ToSocketAddrsAsync;
 use compio_tls::rustls::ServerConfig;
-use grpc_compio::server::{
-    Call, FromInterceptor, HandlerPanics, Listener, ListenerOptions, NamedService,
-    RequestSettings, Service,
-};
-use grpc_compio::service::CallType;
+use grpc_compio::server::{FromInterceptor, HandlerPanics, Listener, ListenerOptions};
 use grpc_compio::transport::{Server, ServerTlsConfig};
 use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
-use oxia_error::Status;
 use oxia_metrics::grpc::GoMetrics;
 use oxia_rt::Runtime;
 
 #[cfg(test)]
-#[path = "test/server/mod.rs"]
+#[path = "test/server.rs"]
 mod tests;
 
 /// The most bytes of the headers of a call, as grpc-go takes them: a token may
@@ -116,48 +111,6 @@ pub fn build_server(
     server
 }
 
-/// What a port checks of a call before its service gets it, as Go's
-/// interceptors do.
-pub trait Guard: 'static {
-    /// Refuses `call` with the status that it returns.
-    fn check(&self, call: &mut Call) -> impl Future<Output = Result<(), Status>>;
-}
-
-/// A service whose calls a [`Guard`] checks first.
-#[derive(Debug)]
-pub struct Guarded<S, G> {
-    service: S,
-    guard: G,
-}
-
-impl<S, G> Guarded<S, G> {
-    /// `service`, whose calls `guard` checks.
-    pub fn new(service: S, guard: G) -> Self {
-        Guarded { service, guard }
-    }
-}
-
-impl<S: Service, G: Guard> Service for Guarded<S, G> {
-    async fn call(&self, mut call: Call) -> grpc_compio::Status {
-        match self.guard.check(&mut call).await {
-            Ok(()) => self.service.call(call).await,
-            Err(status) => status.into(),
-        }
-    }
-
-    fn call_type(&self, method: &str) -> Option<CallType> {
-        self.service.call_type(method)
-    }
-
-    fn request_settings(&self) -> RequestSettings {
-        self.service.request_settings()
-    }
-}
-
-impl<S: NamedService, G> NamedService for Guarded<S, G> {
-    const NAME: &'static str = S::NAME;
-}
-
 /// The address that `bind_address` names, `host:port`, as Go's `net.Listen`
 /// takes it: the host is an IP address, or a name, which binds its first IPv4
 /// address, else its first one, or nothing, for every address; the port is a
@@ -188,7 +141,12 @@ async fn lookup(bind_address: &str) -> io::Result<SocketAddr> {
     if bind_address.is_empty() {
         return Ok(ANY.into());
     }
-    let invalid = |why| io::Error::new(io::ErrorKind::InvalidInput, format!("{bind_address}: {why}"));
+    let invalid = |why| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            format!("{bind_address}: {why}"),
+        )
+    };
     let (host, port) = bind_address
         .rsplit_once(':')
         .ok_or_else(|| invalid("missing port in address"))?;
@@ -199,11 +157,16 @@ async fn lookup(bind_address: &str) -> io::Result<SocketAddr> {
     if host.is_empty() {
         return Ok((*ANY.ip(), port).into());
     }
-    let ip = host.strip_prefix('[').and_then(|host| host.strip_suffix(']'));
+    let ip = host
+        .strip_prefix('[')
+        .and_then(|host| host.strip_suffix(']'));
     if ip.is_none() && host.contains(':') {
         return Err(invalid("too many colons in address"));
     }
-    let addresses: Vec<_> = (ip.unwrap_or(host), port).to_socket_addrs_async().await?.collect();
+    let addresses: Vec<_> = (ip.unwrap_or(host), port)
+        .to_socket_addrs_async()
+        .await?
+        .collect();
     let first = addresses.iter().find(|address| address.is_ipv4());
     let first = first.or(addresses.first()).copied();
     first.ok_or_else(|| invalid("no such host"))

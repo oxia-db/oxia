@@ -13,7 +13,7 @@
 // limitations under the License.
 use std::rc::Rc;
 
-use oxia_dsdp::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardKeyRouter};
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
