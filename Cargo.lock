@@ -2581,7 +2581,6 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
- "oxia-stream",
  "oxia-tls",
  "oxia-wal",
  "roble",

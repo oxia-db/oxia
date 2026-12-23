@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! The calls of the public port that are for a shard, from
-//! `public_rpc_server.go`. The router has answered the others, and checked
-//! the shard and the authority of these.
+//! `public_rpc_server.go`. Those that change the shard must run to their end,
+//! even once the client is gone (see [`oxia_dsapi::stream`]).
 
 mod notifications;
 mod public;
@@ -26,4 +26,8 @@ mod writes;
 #[path = "../../test/handler/public/mod.rs"]
 mod tests;
 
-pub use self::public::{decode_error, not_leader, ok, request, respond, serve};
+pub use self::notifications::{get_notifications, get_sequence_updates};
+pub use self::public::{decode_error, not_leader};
+pub use self::reads::{list, range_scan, read};
+pub use self::sessions::{close_session, create_session, keep_alive};
+pub use self::writes::{write, write_stream};

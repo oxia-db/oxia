@@ -23,17 +23,15 @@ use oxia_proto::io::oxia::proto::v1::{
     PutRequest,
 };
 
-use super::fixtures::{Calls, SHARD, capture_logs, finish, lead, message};
+use super::fixtures::{Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve};
 use crate::controller::shard_director::tests::simulate;
-use crate::handler::public::serve;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_stream::stream::ToCaller;
 
 #[test]
 fn test_public_rpc_server_get_notifications() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let request = NotificationsRequest {
             shard: SHARD,
             start_offset_exclusive: Some(-1),
@@ -64,7 +62,7 @@ fn test_public_rpc_server_get_notifications() {
 fn test_public_rpc_server_get_notifications_leader_closed() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let request = NotificationsRequest {
             shard: SHARD,
             start_offset_exclusive: Some(-1),
@@ -88,7 +86,7 @@ fn test_public_rpc_server_get_sequence_updates() {
     let logs = capture_logs(|| {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
-            let calls = Calls::new();
+            let calls = Calls::new(&env);
             let sequential = PutRequest {
                 sequence_key_delta: vec![1],
                 partition_key: Some("x".into()),
@@ -131,7 +129,7 @@ fn test_public_rpc_server_get_sequence_updates() {
 fn test_public_rpc_server_get_sequence_updates_stream_done() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let request = GetSequenceUpdatesRequest {
             shard: SHARD,
             key: b"a".to_vec(),
@@ -150,7 +148,7 @@ fn test_public_rpc_server_get_sequence_updates_error() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         led.leader().unwrap().close().await.unwrap();
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let request = GetSequenceUpdatesRequest {
             shard: SHARD,
             key: b"a".to_vec(),
@@ -172,7 +170,7 @@ fn test_public_rpc_server_get_sequence_updates_error() {
 fn test_public_rpc_server_get_sequence_updates_client_gone() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let request = GetSequenceUpdatesRequest {
             shard: SHARD,
             key: b"a".to_vec(),

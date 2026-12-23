@@ -34,7 +34,6 @@ use oxia_db::tests::{Logs, poll_now};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
 use oxia_dsdp::controller::term::Leadership;
-use oxia_dsdp::handler::public::ok;
 use oxia_dsdp::handler::replication;
 use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_wal as wal;
@@ -140,7 +139,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             }
             path => unreachable!("{path} is not a stream"),
         };
-        served.err().unwrap_or_else(ok)
+        served.err().unwrap_or_else(|| Status::ok(""))
     }
 
     /// As [`stream_with`](Self::stream_with), to the shard of `controller`, of
@@ -230,7 +229,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         request: &impl Message,
     ) -> (Option<Bytes>, Status) {
         match self.answer(path, &request.encode_to_vec()).await {
-            Ok(response) => (Some(response), ok()),
+            Ok(response) => (Some(response), Status::ok("")),
             Err(status) => (None, status),
         }
     }

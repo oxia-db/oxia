@@ -28,12 +28,11 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_rt::allocation::allocated_bytes;
 
-use super::fixtures::{Calls, finish, lead, message};
+use super::fixtures::{Calls, finish, lead, message, serve};
 use crate::controller::shard_director::tests::{Sd, simulate};
 use crate::handler::public::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
-use crate::handler::public::serve;
 use oxia_db::tests::{get_value, poll_now, put, puts};
 
 /// A Read allocates only the buffers of its messages, each of them once but
@@ -44,7 +43,7 @@ fn test_public_rpc_server_read_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = led.leader().unwrap();
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         // Three fill a message
         let value = vec![b'v'; 700 * 1024];
         let full = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE];
@@ -91,7 +90,7 @@ fn test_public_rpc_server_list_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = led.leader().unwrap();
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         // Each key counts for 1.5 KiB, with the 2 bytes of its length. With
         // 1 KiB, the doubling of the first buffer would end at the length of a
         // full message, and `Bytes` takes a full `Vec` without allocating
@@ -139,7 +138,7 @@ fn test_public_rpc_server_range_scan_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let leader = led.leader().unwrap();
-        let calls = Calls::new();
+        let calls = Calls::new(&env);
         let key = |i: usize| format!("a-{i:04}");
         let records = (0..3 * MAX_TOTAL_SCAN_BATCH_COUNT).map(|i| put(key(i), "v"));
         calls.call(&led, "Write", &puts(records.collect())).await;
@@ -180,9 +179,8 @@ fn test_public_rpc_server_range_scan_allocations() {
 /// Serves a call of `method` with `request`, whose client takes its messages
 /// once it has ended: what that allocates, and the messages.
 fn serve_now(calls: &Calls, led: &Rc<Sd>, method: &str, request: Bytes) -> (u64, Vec<Bytes>) {
-    let (caller, end) = calls.open(led, method, Some(request));
-    // Credit for all of them
-    caller.grant(1 << 30);
+    // Room for all of them
+    let (caller, end) = calls.open_with(led, method, Some(request), 16);
     let (n, served) = allocated_bytes(|| poll_now(serve(led, end)));
     assert_eq!(served, Poll::Ready(()));
     let Poll::Ready((messages, status)) = poll_now(finish(&caller)) else {

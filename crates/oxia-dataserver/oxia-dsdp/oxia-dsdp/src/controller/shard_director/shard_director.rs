@@ -114,6 +114,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         &self.shared.rpc
     }
 
+    /// Where the clients find the leader of a shard that the core doesn't lead.
+    pub fn assignments(&self) -> &dyn LeaderLookup {
+        &*self.shared.assignments
+    }
+
     /// The shard `shard`, if the director keeps it.
     pub fn get(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {
         self.shards.borrow().get(&shard).cloned()

@@ -24,12 +24,15 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use bytes::Bytes;
-use oxia_dsapi::stream::{LocalClient, Replies, Requests};
+use oxia_dsapi::stream::{Cancelled, LocalClient, Replies, ReplySink, RequestSource, Requests};
 use oxia_dscp::handler::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
 use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
-use oxia_dsdp::handler::public::{self, request, respond};
+use oxia_dsdp::handler::public::{
+    close_session, create_session, get_notifications, get_sequence_updates, keep_alive, list,
+    range_scan, read, write, write_stream,
+};
 use oxia_dsdp::handler::replication::{replicate, send_snapshot, truncate};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_error::{Code, ProtocolError, Status};
@@ -116,12 +119,61 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> RoutedShard<F, R> {
             "RemoveObserver" => answer(&stream, async |m| remove_observer(director, m).await).await,
             "FreezeShard" => answer(&stream, async |m| freeze_shard(director, m).await).await,
             "GetStatus" => answer(&stream, async |m| get_status(director, m).await).await,
-            name => Err(Status::new(
-                Code::Unimplemented,
-                format!("method {name} not implemented"),
-            )),
+            name => Err(unimplemented(name)),
         };
-        stream.close(status.err().unwrap_or_else(public::ok));
+        end(stream, status);
+    }
+
+    /// Serves `stream`, a call of the public port to the shard.
+    async fn serve_public(&self, stream: ShardEnd) {
+        let director = &*self.director;
+        let status = match stream.head().method.name {
+            "Write" => answer(&stream, async |m| write(director, m).await).await,
+            "WriteStream" => {
+                let (requests, replies) = (ShardRequests(&stream), ShardReplies(&stream));
+                write_stream(director, self.shard, requests, replies).await
+            }
+            "Read" => reply(&stream, async |m, r| read(director, m, r).await).await,
+            "List" => reply(&stream, async |m, r| list(director, m, r).await).await,
+            "RangeScan" => reply(&stream, async |m, r| range_scan(director, m, r).await).await,
+            "GetNotifications" => {
+                reply(&stream, async |m, r| {
+                    get_notifications(director, m, r).await
+                })
+                .await
+            }
+            "GetSequenceUpdates" => {
+                reply(&stream, async |m, r| {
+                    get_sequence_updates(director, m, r).await
+                })
+                .await
+            }
+            "CreateSession" => answer(&stream, async |m| create_session(director, m).await).await,
+            "KeepAlive" => answer(&stream, async |m| keep_alive(director, m).await).await,
+            "CloseSession" => answer(&stream, async |m| close_session(director, m).await).await,
+            name => Err(unimplemented(name)),
+        };
+        end(stream, status);
+    }
+}
+
+fn unimplemented(method: &str) -> Status {
+    let message = format!("method {method} not implemented");
+    Status::new(Code::Unimplemented, message)
+}
+
+/// Ends the call of `stream` with what its handler returned.
+fn end(stream: ShardEnd, served: Result<(), Status>) {
+    stream.close(served.err().unwrap_or_else(|| Status::new(Code::Ok, "")));
+}
+
+/// The request message of a call that takes one, or none if the client went
+/// away before it sent it.
+async fn request(stream: &ShardEnd) -> Option<Bytes> {
+    stream.grant(1);
+    match stream.next().await {
+        ToShard::Message(message) => Some(message),
+        ToShard::HalfClose | ToShard::Cancel => None,
     }
 }
 
@@ -134,7 +186,55 @@ async fn answer(
     let Some(message) = request(stream).await else {
         return Ok(());
     };
-    respond(stream, handler(&message).await?).await
+    Ok(ShardReplies(stream).send(handler(&message).await?).await?)
+}
+
+/// Answers the call of `stream` with what `handler` sends for its request, as it
+/// reads the shard. The handler is dropped once the client is gone.
+async fn reply(
+    stream: &ShardEnd,
+    handler: impl AsyncFnOnce(&[u8], &ShardReplies<'_>) -> Result<(), Status>,
+) -> Result<(), Status> {
+    let Some(message) = request(stream).await else {
+        return Ok(());
+    };
+    let replies = ShardReplies(stream);
+    let mut handler = pin!(handler(&message, &replies));
+    let mut gone = pin!(stream.cancelled());
+    poll_fn(|cx| match handler.as_mut().poll(cx) {
+        Poll::Pending => gone.as_mut().poll(cx).map(|()| Err(Cancelled.into())),
+        ended => ended,
+    })
+    .await
+}
+
+/// The replies of a handler, which go straight to the stream of the router.
+struct ShardReplies<'a>(&'a ShardEnd);
+
+impl ReplySink for ShardReplies<'_> {
+    async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
+        let sent = self.0.send(message.into()).await;
+        sent.map_err(|_| Cancelled)
+    }
+
+    async fn client_gone(&self) {
+        self.0.cancelled().await;
+    }
+}
+
+/// The messages of a client, straight from the stream of the router: each once
+/// the handler asks for it.
+struct ShardRequests<'a>(&'a ShardEnd);
+
+impl RequestSource for ShardRequests<'_> {
+    async fn next(&mut self) -> Result<Option<Bytes>, Cancelled> {
+        self.0.grant(1);
+        match self.0.next().await {
+            ToShard::Message(message) => Ok(Some(message)),
+            ToShard::HalfClose => Ok(None),
+            ToShard::Cancel => Err(Cancelled),
+        }
+    }
 }
 
 /// Joins `stream` to the handler that `handler` starts, until it ends, and
@@ -205,17 +305,16 @@ async fn pass(stream: &ShardEnd, ahead: u32, client: LocalClient) {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for RoutedShard<F, R> {
     fn open(self: Rc<Self>, stream: ShardEnd) {
-        let controller = match self.controller() {
-            Ok(controller) => controller,
+        let runtime = match self.controller() {
+            Ok(controller) => controller.runtime().clone(),
             Err(error) => return stream.close(error.into()),
         };
-        let runtime = controller.runtime().clone();
         runtime
             .spawn(async move {
                 if stream.head().method.service.starts_with("replication.") {
                     self.serve_internal(stream).await;
                 } else {
-                    public::serve(&controller, stream).await;
+                    self.serve_public(stream).await;
                 }
             })
             .detach();

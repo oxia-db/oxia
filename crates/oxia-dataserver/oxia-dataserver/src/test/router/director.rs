@@ -21,10 +21,14 @@ use bytes::Bytes;
 use http::HeaderMap;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
+use oxia_dsdp::controller::lead::leader_controller::LeaderController;
 use oxia_dsdp::controller::shard_director::tests::{Env, NAMESPACE, simulate};
 use oxia_dsdp::controller::term::{Leadership, Role};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_error::ProtocolError;
+use oxia_proto::io::oxia::proto::v1::{
+    ListRequest, ListResponse, NotificationsRequest, WriteRequest,
+};
 use oxia_proto::replication::{
     Ack, Append, BecomeLeaderRequest, DeleteShardRequest, EntryId, LogEntry, NewTermRequest,
 };
@@ -57,7 +61,9 @@ fn test_routed_shard_open_routes_each_port_to_its_server() {
         assert_eq!(messages.len(), 1);
 
         let write = "/io.oxia.proto.v1.OxiaClient/Write";
-        let caller = core.open(&shard, Port::Public, write, Some(Vec::new()));
+        // For the shard 1
+        let request = Some(b"\x08\x01".to_vec());
+        let caller = core.open(&shard, Port::Public, write, request);
         let (messages, status) = answer_of(&caller).await;
         assert!(messages.is_empty());
         assert_eq!(
@@ -105,6 +111,176 @@ fn test_routed_shard_open_serves_the_methods_for_a_shard() {
             assert_eq!(status.code(), code, "{path}: {status}");
         }
         shard.close().await;
+    });
+}
+
+/// Each method of the public port for a shard has its handler: here each refuses
+/// a request that doesn't decode, whether the core leads the shard or not, as
+/// grpc-go decodes it before the handler looks for the leader.
+#[test]
+fn test_routed_shard_open_serves_the_public_methods_for_a_shard() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let shard = core.place(1);
+        for name in PUBLIC_METHODS {
+            let path = format!("{OXIA_CLIENT}{name}");
+            let (messages, status) = core.call_public(&shard, &path, b"\xff".to_vec()).await;
+            assert!(messages.is_empty(), "{name}");
+            assert_eq!(status.code(), Code::Internal, "{name}: {status}");
+        }
+        let path = format!("{OXIA_CLIENT}GetShardAssignments");
+        let (_, status) = core.call_public(&shard, &path, Vec::new()).await;
+        assert_eq!(status.code(), Code::Unimplemented, "{status}");
+        shard.close().await;
+    });
+}
+
+/// A client that goes away before the shard reads its request ends the call.
+#[test]
+fn test_routed_shard_open_when_the_client_goes_away() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let shard = core.place(1);
+        lead_with_an_entry(&shard).await;
+        for name in PUBLIC_METHODS.into_iter().chain(["WriteStream"]) {
+            let path = format!("{OXIA_CLIENT}{name}");
+            let (caller, end) = core.stream(Port::Public, &path, None);
+            drop(caller);
+            let mut served = pin!(shard.serve_public(end));
+            assert!(poll_now(served.as_mut()).is_ready(), "{name}");
+        }
+        shard.close().await;
+    });
+}
+
+/// The clients write, on a stream too, and read what they wrote. A stream of
+/// notifications ends once its client is gone.
+#[test]
+fn test_routed_shard_serves_the_clients() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let shard = core.place(1);
+        lead_with_an_entry(&shard).await;
+
+        let write = WriteRequest {
+            shard: Some(1),
+            ..puts(vec![put("a", "v")])
+        }
+        .encode_to_vec();
+        let path = format!("{OXIA_CLIENT}Write");
+        let (messages, status) = core.call_public(&shard, &path, write.clone()).await;
+        assert_eq!((messages.len(), status.code()), (1, Code::Ok), "{status}");
+
+        let path = format!("{OXIA_CLIENT}WriteStream");
+        let caller = core.open(&shard, Port::Public, &path, None);
+        for _ in 0..3 {
+            caller.credit().await;
+            caller.send(write.clone().into());
+            assert!(matches!(caller.next().await, ToCaller::Message(_)));
+        }
+        caller.half_close();
+        let (messages, status) = answer_of(&caller).await;
+        assert!(messages.is_empty());
+        assert_eq!(status.code(), Code::Ok, "{status}");
+
+        let request = ListRequest {
+            shard: Some(1),
+            start_inclusive: b"a".to_vec(),
+            end_exclusive: b"b".to_vec(),
+            ..ListRequest::default()
+        };
+        let path = format!("{OXIA_CLIENT}List");
+        let listed = core.call_public(&shard, &path, request.encode_to_vec());
+        let (messages, status) = listed.await;
+        assert_eq!(status.code(), Code::Ok, "{status}");
+        let [message] = &messages[..] else {
+            panic!("{messages:?}")
+        };
+        let response = ListResponse::decode_from_slice(message).unwrap();
+        assert_eq!(response.keys, [b"a"]);
+
+        let request = NotificationsRequest {
+            shard: 1,
+            start_offset_exclusive: Some(-1),
+            ..NotificationsRequest::default()
+        };
+        let path = format!("{OXIA_CLIENT}GetNotifications");
+        let request = Some(request.encode_to_vec());
+        let (caller, end) = core.stream(Port::Public, &path, request);
+        let mut served = pin!(shard.serve_public(end));
+        assert!(poll_now(served.as_mut()).is_pending());
+        assert!(matches!(caller.next().await, ToCaller::Message(_)));
+        assert!(poll_now(served.as_mut()).is_pending());
+        drop(caller);
+        assert!(poll_now(served.as_mut()).is_ready());
+        shard.clone().close().await;
+    });
+}
+
+/// The client of a stream of writes goes away while no follower takes them: the
+/// stream ends, whether the client closed its side before or not.
+#[test]
+fn test_routed_shard_write_stream_ends_as_the_client_goes_away() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let shard = core.place(1);
+        lead(&shard, 2).await;
+        let write = puts(vec![put("a", "v")]).encode_to_vec();
+        let path = format!("{OXIA_CLIENT}WriteStream");
+        for half_close in [false, true] {
+            let (caller, end) = core.stream(Port::Public, &path, None);
+            let mut served = pin!(shard.serve_public(end));
+            assert!(poll_now(served.as_mut()).is_pending());
+            assert!(poll_now(pin!(caller.credit())).is_ready());
+            caller.send(write.clone().into());
+            assert!(poll_now(served.as_mut()).is_pending());
+            if half_close {
+                caller.half_close();
+                assert!(poll_now(served.as_mut()).is_pending());
+            }
+            drop(caller);
+            assert!(poll_now(served.as_mut()).is_ready());
+        }
+        shard.clone().close().await;
+    });
+}
+
+/// The messages of a client come to the handler as it asks for them, and then
+/// their end, or that the client is gone.
+#[test]
+fn test_shard_requests_next() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let path = format!("{OXIA_CLIENT}WriteStream");
+        let (caller, end) = core.stream(Port::Public, &path, None);
+        let mut requests = ShardRequests(&end);
+        assert!(poll_now(pin!(caller.credit())).is_pending());
+        assert!(poll_now(pin!(requests.next())).is_pending());
+        assert!(poll_now(pin!(caller.credit())).is_ready());
+        caller.send(Bytes::from_static(b"a"));
+        assert!(poll_now(pin!(caller.credit())).is_pending());
+        assert_eq!(requests.next().await, Ok(Some(Bytes::from_static(b"a"))));
+        caller.half_close();
+        assert_eq!(requests.next().await, Ok(None));
+        drop(caller);
+        assert_eq!(requests.next().await, Err(Cancelled));
+    });
+}
+
+/// A client that goes away while it doesn't read its replies ends the call.
+#[test]
+fn test_reply_ends_as_a_slow_client_goes_away() {
+    simulate(async |env| {
+        let core = Core::new(&env);
+        let path = format!("{OXIA_CLIENT}Read");
+        let (caller, end) = core.stream(Port::Public, &path, Some(Vec::new()));
+        let mut replied = pin!(reply(&end, async |_, replies| loop {
+            replies.send(vec![0; 1 << 20]).await?;
+        }));
+        assert!(poll_now(replied.as_mut()).is_pending());
+        assert!(matches!(caller.next().await, ToCaller::Message(_)));
+        drop(caller);
+        assert_eq!(replied.await.unwrap_err().code(), Code::Cancelled);
     });
 }
 
@@ -349,6 +525,21 @@ fn test_join_tells_the_handler_that_the_client_is_gone() {
     });
 }
 
+const OXIA_CLIENT: &str = "/io.oxia.proto.v1.OxiaClient/";
+
+/// The methods of the public port for a shard that take one request message.
+const PUBLIC_METHODS: [&str; 9] = [
+    "Write",
+    "Read",
+    "List",
+    "RangeScan",
+    "GetNotifications",
+    "GetSequenceUpdates",
+    "CreateSession",
+    "KeepAlive",
+    "CloseSession",
+];
+
 type TestShard = RoutedShard<SimFs, ReplicationRpcProvider>;
 
 /// A core that runs the shards that a test places on it.
@@ -441,6 +632,16 @@ impl Core {
     ) -> (Vec<Bytes>, Status) {
         answer_of(&self.open(shard, Port::Internal, path, Some(request))).await
     }
+
+    /// The answer of `shard` to a call of `path` of the public port.
+    async fn call_public(
+        &self,
+        shard: &Rc<TestShard>,
+        path: &str,
+        request: Vec<u8>,
+    ) -> (Vec<Bytes>, Status) {
+        answer_of(&self.open(shard, Port::Public, path, Some(request))).await
+    }
 }
 
 /// The messages of the answer to `caller`, and the status that it ends with.
@@ -507,6 +708,15 @@ impl CommitOffsetProvider for NoDatabase {
 
 /// Has `shard` lead the term 1 alone, and write an entry.
 async fn lead_with_an_entry(shard: &TestShard) {
+    let leader = lead(shard, 1).await;
+    leader.write(puts(vec![put("k", "v")])).await.unwrap();
+}
+
+/// Has `shard` lead the term 1, with no follower yet.
+async fn lead(
+    shard: &TestShard,
+    replication_factor: u32,
+) -> Rc<LeaderController<SimFs, ReplicationRpcProvider>> {
     let controller = shard.controller().unwrap();
     let leader = controller
         .get_or_create_leader(NAMESPACE, None)
@@ -515,9 +725,9 @@ async fn lead_with_an_entry(shard: &TestShard) {
     leader.new_term(1, None).await.unwrap();
     let leadership = Leadership {
         term: 1,
-        replication_factor: 1,
+        replication_factor,
         ..Leadership::default()
     };
     leader.become_leader(&leadership, pending()).await.unwrap();
-    leader.write(puts(vec![put("k", "v")])).await.unwrap();
+    leader
 }

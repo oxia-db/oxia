@@ -580,7 +580,7 @@ TestWriteStreamSlowClientDoesNotBlockWriteCallbacks = { ported = "oxia_dsdp::han
 TestWriteStreamSendsNoResponseAfterAFailedWrite = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_stream_sends_no_response_after_a_failed_write" }
 TestWriteStreamEndsAtOnceWhenAWriteFails = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_stream_ends_at_once_when_a_write_fails" }
 TestLogFailure = { ported = "oxia_dsdp::handler::public::public::tests::test_log_failure" }
-TestProcessWriteStreamStopsWhenStreamContextDone = { ported = "oxia_dsdp::handler::public::tests::calls::test_public_rpc_server_call_cancelled_before_its_request" }
+TestProcessWriteStreamStopsWhenStreamContextDone = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_stream_ends_when_cancelled_after_the_client_closed_its_side" }
 TestProcessWriteStreamNilRequest = { not_applicable = "Go's Recv can return a nil request with no error, which ends the stream with an error. A Rust shard reads frames, where a request is always a message, and the end of the client's requests is a HalfClose, which ends the stream as Go's io.EOF does: test_write_client_close checks it." }
 TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
 TestWriteStreamSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_write_stream_ends_when_the_client_cancels checks that the stream ends then." }
