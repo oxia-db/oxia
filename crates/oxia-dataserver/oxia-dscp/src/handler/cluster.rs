@@ -19,9 +19,6 @@
 //! `PushShardAssignments` change the whole server: the slot mails the change to
 //! the ctl slot, which does one at a time, as Go does under the locks of its
 //! manifest and of its dispatcher.
-//!
-//! Nothing uses them yet: the data server serves these calls with
-//! [`no_shard`](crate::no_shard).
 
 use std::future::poll_fn;
 use std::pin::pin;

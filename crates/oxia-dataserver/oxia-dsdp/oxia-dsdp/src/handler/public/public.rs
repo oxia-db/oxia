@@ -33,7 +33,7 @@ pub(super) fn resolve_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ) -> Result<Rc<LeaderController<F, R>>, Status> {
     let shard = shard.ok_or_else(|| Status::new(Code::InvalidArgument, "shard id is required"))?;
     director.leader(shard).map_err(|error| match error {
-        ProtocolError::NodeIsNotLeader => not_leader(shard, Some(director.assignments())),
+        ProtocolError::NodeIsNotLeader => not_leader(shard, director.assignments()),
         error => error.into(),
     })
 }
@@ -70,11 +70,7 @@ pub(super) fn complain(message: &str, error: impl Into<Status>) -> Status {
 
 /// `ErrNodeIsNotLeader`, for `shard`, with the leader that the `assignments`
 /// name, if any, as Go's `resolveLeader` gives it on the public port.
-#[must_use]
-pub fn not_leader<L: LeaderLookup + ?Sized>(shard: i64, assignments: Option<&L>) -> Status {
-    let Some(assignments) = assignments else {
-        return ProtocolError::NodeIsNotLeader.into();
-    };
+fn not_leader(shard: i64, assignments: &dyn LeaderLookup) -> Status {
     let leader = assignments.leader(shard).unwrap_or_default();
     let leader = String::from_utf8_lossy(&leader);
     let hint = LeaderHint {

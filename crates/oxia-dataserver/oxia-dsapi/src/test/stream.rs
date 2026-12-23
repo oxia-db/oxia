@@ -95,8 +95,7 @@ fn test_stream_replies_ends_the_handler_with_the_call() {
             |replies| async move {
                 let _held = held;
                 replies.send("a").await?;
-                replies.client_gone().await;
-                Ok(())
+                pending().await
             }
         });
         assert_eq!(next(&mut stream).await, reply("a"));

@@ -74,8 +74,8 @@ impl Replies {
     }
 }
 
-/// Where a handler sends its replies: to [`Replies`], or, until the router goes,
-/// straight to the stream of the router, with no channel between.
+/// Where a handler sends its replies: [`TaskReplies`] on the task of its call,
+/// or [`Replies`] on a task of its own.
 pub trait ReplySink {
     /// Sends `message`, once there is room for it.
     ///
@@ -83,35 +83,11 @@ pub trait ReplySink {
     ///
     /// [`Cancelled`] once the client is gone.
     fn send(&self, message: impl Into<Bytes>) -> impl Future<Output = Result<(), Cancelled>>;
-
-    /// Waits until the client is gone.
-    fn client_gone(&self) -> impl Future<Output = ()>;
 }
 
 impl ReplySink for Replies {
     async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
         Replies::send(self, message).await
-    }
-
-    async fn client_gone(&self) {
-        Replies::client_gone(self).await;
-    }
-}
-
-/// Where a handler takes the messages of its client from: [`Requests`], or the
-/// stream of the router, as [`ReplySink`].
-pub trait RequestSource {
-    /// The next message, or None once the client has sent them all.
-    ///
-    /// # Errors
-    ///
-    /// [`Cancelled`] once the client is gone.
-    fn next(&mut self) -> impl Future<Output = Result<Option<Bytes>, Cancelled>>;
-}
-
-impl RequestSource for Requests {
-    async fn next(&mut self) -> Result<Option<Bytes>, Cancelled> {
-        Requests::next(self).await
     }
 }
 
@@ -209,7 +185,7 @@ where
 
 /// The replies of a handler that runs on the task of its call. There is room for
 /// one: the handler goes on once the call has taken it. It costs a call no
-/// channel, unlike [`Replies`].
+/// channel, unlike [`Replies`]. The handler is dropped with its call.
 #[derive(Debug, Clone, Default)]
 pub struct TaskReplies(Rc<RefCell<Option<Bytes>>>);
 
@@ -224,11 +200,6 @@ impl ReplySink for TaskReplies {
         poll_fn(has_room).await;
         *self.0.borrow_mut() = Some(message.into());
         Ok(())
-    }
-
-    async fn client_gone(&self) {
-        // The handler is dropped with its call
-        pending().await
     }
 }
 
@@ -353,14 +324,16 @@ impl Stream for ReplyStream {
     }
 }
 
-/// The client of a call that comes to its handler without a gRPC server: from
-/// the router, or from a test. Dropped, the client is gone.
+/// The client of a call that a test makes to a handler without a gRPC server.
+/// Dropped, the client is gone.
+#[cfg(any(test, feature = "test-util"))]
 #[derive(Debug)]
 pub struct LocalClient {
     requests: mpsc::Sender<Option<Bytes>>,
     replies: std::cell::RefCell<mpsc::Receiver<Bytes>>,
 }
 
+#[cfg(any(test, feature = "test-util"))]
 impl LocalClient {
     /// Opens a call, in which `ahead` requests wait for the handler, and as
     /// many replies for the client.

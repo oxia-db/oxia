@@ -26,13 +26,11 @@
 //!   data plane (`oxia-dsdp`) between terms and roles
 //!   ([`handler`]).
 //!
-//! The data server (`oxia-dataserver`) passes it the calls. Only its former
-//! router still uses [`no_shard`].
+//! The data server (`oxia-dataserver`) passes it the calls.
 
 pub mod handler;
 pub mod health;
 pub mod manifest;
-pub mod no_shard;
 pub mod slots;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

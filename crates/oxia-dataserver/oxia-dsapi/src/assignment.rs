@@ -17,7 +17,7 @@
 //! them. Each core keeps a copy of the latest, which it sends to the clients
 //! that ask for them, checks the authority of the requests against, and names
 //! the leader of a shard from (`docs/rust/3-routing.md` §9). The calls that
-//! push them and ask for them are in `oxia_dscp::no_shard`.
+//! push them and ask for them are in `oxia_dscp::handler`.
 //! The health of the server is told from them too, in
 //! `oxia_dscp::health`.
 
