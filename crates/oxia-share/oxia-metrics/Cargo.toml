@@ -36,7 +36,6 @@ oxia-rt.workspace = true
 prometheus.workspace = true
 rustix = { workspace = true, features = ["param"] }
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [target.'cfg(not(compio_sim))'.dependencies]

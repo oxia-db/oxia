@@ -236,7 +236,9 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         drop(self.options.take());
         self.shut_down(None);
         let ended = self.wait_ended().await.map_err(SlotError::from);
-        drop(self.metrics.take());
+        if let Some(metrics) = self.metrics.take() {
+            metrics.close().await;
+        }
         let panicked = self.panics.try_recv().ok();
         self.stopped.take().or(panicked).map_or(ended, Err)
     }
@@ -245,7 +247,9 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     pub(super) async fn stop(&mut self) {
         self.shut_down(Some(Duration::ZERO));
         let _ = self.wait_ended().await;
-        drop(self.metrics.take());
+        if let Some(metrics) = self.metrics.take() {
+            metrics.close().await;
+        }
     }
 
     /// Has the slots left stop, their calls after `grace` at most.

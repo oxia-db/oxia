@@ -218,7 +218,7 @@ async fn start_metrics(options: &MetricOptions) -> Result<Option<PrometheusMetri
     }
     let tls = options.tls.try_into_server_tls_conf()?;
     let address = resolve("metrics", &options.bind_address).await?;
-    Ok(Some(PrometheusMetrics::start(address, tls)?))
+    Ok(Some(PrometheusMetrics::start(address, tls).await?))
 }
 
 /// A port of the server.
