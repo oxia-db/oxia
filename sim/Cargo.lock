@@ -2409,6 +2409,7 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
+ "futures-util",
  "grpc-compio",
  "http",
  "oxia-db",
