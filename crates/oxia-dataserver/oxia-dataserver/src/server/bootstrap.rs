@@ -142,10 +142,8 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         if let Err(error) = ready {
             server.stop().await;
             // The slot that failed may have said why
-            return Err(match server.failures.try_recv() {
-                Ok(Failure::Panicked(error)) => error.into(),
-                Err(_) => error,
-            });
+            let failure = server.failures.try_recv();
+            return Err(failure.map_or(error, |Failure::Panicked(error)| error.into()));
         }
         if metric_options.is_enabled() {
             let started = async {
@@ -314,7 +312,7 @@ async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     metric::grpc::register(compat::oxia_client_server::SERVICE_NAME);
     metric::grpc::register(health::health_server::SERVICE_NAME);
     Ok(server
-        .route_by(Placed::new(slot_ctx.clone()), route_call)
+        .route_by(Placed(slot_ctx.clone()), route_call)
         .layer(check)
         .add_service(service)
         .add_service(former)
@@ -341,7 +339,7 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     metric::grpc::register(replication::oxia_log_replication_server::SERVICE_NAME);
     metric::grpc::register(health::health_server::SERVICE_NAME);
     Ok(server
-        .route_by(Placed::new(slot_ctx.clone()), route_call)
+        .route_by(Placed(slot_ctx.clone()), route_call)
         .layer(check)
         .add_service(coordination)
         .add_service(replication)

@@ -64,15 +64,13 @@ fn endpoint(port: u16, authority: &str) -> Endpoint {
         .initial_connection_window_size(65_535)
 }
 
-/// The response of a call: its stream, or the status that it failed to open
-/// with.
-pub struct Response(Result<Rc<ClientStream>, grpc_compio::Status>);
+/// The response of a call.
+pub struct Response(Rc<ClientStream>);
 
 impl Response {
     /// The next response message, or None once the call has ended.
     pub async fn next(&self) -> Option<Bytes> {
-        let stream = self.0.as_ref().ok()?;
-        stream.message().await.ok().flatten()
+        self.0.message().await.ok().flatten()
     }
 
     /// The code of the status that the call ends with, after the messages
@@ -86,8 +84,8 @@ impl Response {
 pub struct Sending {
     runtime: Runtime,
     messages: UnboundedSender<Option<Bytes>>,
-    cancel: Option<CancellationHandle>,
-    stream: Option<Rc<ClientStream>>,
+    cancel: CancellationHandle,
+    stream: Rc<ClientStream>,
 }
 
 impl Sending {
@@ -112,14 +110,11 @@ impl Sending {
     /// Cancels the call, as the cancel of grpc-go's context does: the server
     /// sees the client reset it with `CANCEL`.
     pub fn cancel(&mut self) {
-        if let Some(cancel) = self.cancel.take() {
-            cancel.cancel();
-        }
+        self.cancel.clone().cancel();
         // grpc-compio resets the call once a task polls it
-        if let Some(stream) = self.stream.clone() {
-            let reset = async move { drop(stream.message().await) };
-            self.runtime.spawn(reset).detach();
-        }
+        let stream = Rc::clone(&self.stream);
+        let reset = async move { drop(stream.message().await) };
+        self.runtime.spawn(reset).detach();
     }
 }
 
@@ -164,28 +159,26 @@ pub async fn start_open(
     *request.metadata_mut() = MetadataMap::from_headers(headers);
     let cancel = request.cancellation_handle();
     let opened = client.channel.call(path, request, usize::MAX).await;
+    let stream = Rc::new(opened.expect("the call opens"));
     let (messages, mut queued) = unbounded_channel::<Option<Bytes>>();
-    let opened = opened.map(Rc::new);
-    if let Ok(stream) = &opened {
-        let stream = Rc::clone(stream);
-        let sending = async move {
-            while let Some(message) = queued.recv().await {
-                match message {
-                    // The call may have ended
-                    Some(message) => drop(stream.send_message(message).await),
-                    None => return stream.close_send(),
-                }
+    let sending = Rc::clone(&stream);
+    let sending = async move {
+        while let Some(message) = queued.recv().await {
+            match message {
+                // The call may have ended
+                Some(message) => drop(sending.send_message(message).await),
+                None => return sending.close_send(),
             }
-        };
-        client.runtime.spawn(sending).detach();
-    }
+        }
+    };
+    client.runtime.spawn(sending).detach();
     let send = Sending {
         runtime: client.runtime.clone(),
         messages,
-        cancel: Some(cancel),
-        stream: opened.as_ref().ok().map(Rc::clone),
+        cancel,
+        stream: Rc::clone(&stream),
     };
-    (Response(opened), send)
+    (Response(stream), send)
 }
 
 /// What a call answered: its response messages, and the code, the message
@@ -199,7 +192,7 @@ type Details = (i32, String, Vec<(String, ErrorInfo)>);
 
 /// The answer of a call, once it ends.
 pub async fn answer(response: Response) -> Answer {
-    let stream = response.0.expect("the call opens");
+    let stream = response.0;
     let mut messages = Vec::new();
     loop {
         match stream.message().await {

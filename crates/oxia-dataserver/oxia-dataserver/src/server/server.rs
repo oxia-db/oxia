@@ -168,7 +168,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// takes a bug, such as a panic. It doesn't close in order then: every
     /// slot stops at once.
     pub async fn wait_failed(&mut self) -> SlotError {
-        if self.stopped.is_none() {
+        while self.stopped.is_none() {
             let error = poll_fn(|cx| self.poll_failed(cx)).await;
             tracing::error!(%error, "The data server stopped");
             self.stopped = Some(error);
@@ -182,10 +182,8 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         if let Poll::Ready(Some(Failure::Panicked(error))) = self.failures.poll_recv(cx) {
             return Poll::Ready(error);
         }
-        match self.poll_ended(cx) {
-            Err(error) => Poll::Ready(error.into()),
-            Ok(_) => Poll::Pending,
-        }
+        let ended = self.poll_ended(cx);
+        ended.map_or_else(|error| Poll::Ready(error.into()), |_| Poll::Pending)
     }
 
     /// Whether both sets of slots have ended, or the error that one ended
@@ -209,19 +207,18 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
 
     /// Waits until both sets of slots have ended, and returns the first error.
     async fn wait_ended(&mut self) -> Result<(), transport::Error> {
-        let mut first = Ok(());
+        let mut first = None;
         poll_fn(|cx| {
             loop {
                 match self.poll_ended(cx) {
                     Ok(true) => return Poll::Ready(()),
                     Ok(false) => return Poll::Pending,
-                    Err(error) if first.is_ok() => first = Err(error),
-                    Err(_) => {}
+                    Err(error) => _ = first.get_or_insert(error),
                 }
             }
         })
         .await;
-        first
+        first.map_or(Ok(()), Err)
     }
 
     /// Closes the server, as Go's `Close`, and waits until every slot has
@@ -238,10 +235,9 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         self.shut_down(None);
         let ended = self.wait_ended().await.map_err(SlotError::from);
         self.stop_metrics().await;
-        match (self.stopped.take(), self.failures.try_recv()) {
-            (Some(error), _) | (None, Ok(Failure::Panicked(error))) => Err(error),
-            _ => ended,
-        }
+        let panicked = self.failures.try_recv().ok();
+        let panicked = panicked.map(|Failure::Panicked(error)| error);
+        self.stopped.take().or(panicked).map_or(ended, Err)
     }
 
     /// Stops every slot at once, and waits for them.
@@ -253,18 +249,14 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
 
     /// Has the slots left stop, their calls after `grace` at most.
     fn shut_down(&self, grace: Option<Duration>) {
-        if let Some(data) = &self.data {
-            match grace {
-                Some(grace) => data.shutdown_with_grace(grace),
-                None => data.shutdown(),
-            }
-        }
-        if let Some(ctl) = &self.ctl {
-            match grace {
-                Some(grace) => ctl.shutdown_with_grace(grace),
-                None => ctl.shutdown(),
-            }
-        }
+        self.data.iter().for_each(|data| match grace {
+            Some(grace) => data.shutdown_with_grace(grace),
+            None => data.shutdown(),
+        });
+        self.ctl.iter().for_each(|ctl| match grace {
+            Some(grace) => ctl.shutdown_with_grace(grace),
+            None => ctl.shutdown(),
+        });
     }
 
     /// Last, as they tell of the close too. They hold nothing: how they end

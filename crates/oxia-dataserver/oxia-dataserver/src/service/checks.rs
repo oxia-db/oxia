@@ -27,9 +27,10 @@ use oxia_dsdp::slots::DataSlot;
 use oxia_error::{ProtocolError, Status};
 use roble::Fs;
 
-/// The authority that a call was sent to, which its request carries.
+/// The authority that a call was sent to, if it names one, which its request
+/// carries.
 #[derive(Debug, Clone)]
-pub(crate) struct CalledAuthority(pub(crate) String);
+pub(crate) struct CalledAuthority(pub(crate) Option<String>);
 
 /// Checks the authority that a call to the public port was sent to, when
 /// `validate` is on: it must be one that the assignments allow, and the call
@@ -50,9 +51,8 @@ impl Layer for AuthorityCheck {
                 return status;
             }
         }
-        if let Some(authority) = call.authority().map(str::to_owned) {
-            call.extensions_mut().insert(CalledAuthority(authority));
-        }
+        let authority = CalledAuthority(call.authority().map(str::to_owned));
+        call.extensions_mut().insert(authority);
         next.run(call).await
     }
 }

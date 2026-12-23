@@ -142,5 +142,8 @@ fn test_server_reconfigures_log_level() {
     assert!(tracing::enabled!(tracing::Level::DEBUG));
     publish_log_level("error");
     eventually(false);
+    // No more can come
+    drop(publish);
+    thread::sleep(Duration::from_millis(100));
     server.close().unwrap();
 }

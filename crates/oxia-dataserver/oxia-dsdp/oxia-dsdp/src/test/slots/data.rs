@@ -101,6 +101,10 @@ fn test_data_slot_find_slot_races() {
         assert_eq!(call.await, here);
         assert!(director.get(2).is_some());
 
+        // It left since, and the call opens nothing
+        assert_eq!(Slot::find_slot(&slot_ctx, 3, false, None).await, here);
+        assert!(director.get(3).is_none());
+
         assert_eq!(find(LOST).await, None);
         assert_eq!(slot_ctx.local().status(), SlotStatus::Closing);
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));

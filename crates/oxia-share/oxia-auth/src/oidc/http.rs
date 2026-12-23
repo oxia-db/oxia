@@ -89,34 +89,39 @@ impl HttpClient {
         serde_json::from_slice(&body).map_err(|error| format!("decode {url}: {error}"))
     }
 
-    #[cfg(compio_sim)]
-    async fn get(&self, _: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-        Err("a simulation has no HTTP client".into())
-    }
-
-    #[cfg(not(compio_sim))]
+    #[cfg_attr(
+        compio_sim,
+        expect(unused_variables, reason = "no fetch in a simulation")
+    )]
     async fn get(&self, url: &str) -> Result<Vec<u8>, Box<dyn Error>> {
-        use futures_util::TryStreamExt;
-        use http::StatusCode;
-        use http::header::ACCEPT;
-
-        let tls = Arc::clone(&self.tls);
-        let client = cyper::Client::builder().use_rustls(tls).build()?;
-        let request = client.get(url)?.header(ACCEPT, "application/json")?;
-        let response = request.send().await?;
-        if response.status() != StatusCode::OK {
-            return Err(format!("unexpected status {}", response.status()).into());
-        }
-        let mut chunks = Box::pin(response.bytes_stream());
-        let mut body = Vec::new();
-        while let Some(chunk) = chunks.try_next().await? {
-            if body.len() + chunk.len() > MAX_BODY_SIZE {
-                return Err("length limit exceeded".into());
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+        #[cfg(compio_sim)]
+        return Err("a simulation has no HTTP client".into());
+        #[cfg(not(compio_sim))]
+        fetch(Arc::clone(&self.tls), url).await
     }
+}
+
+#[cfg(not(compio_sim))]
+async fn fetch(tls: Arc<ClientConfig>, url: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    use futures_util::TryStreamExt;
+    use http::StatusCode;
+    use http::header::ACCEPT;
+
+    let client = cyper::Client::builder().use_rustls(tls).build()?;
+    let request = client.get(url)?.header(ACCEPT, "application/json")?;
+    let response = request.send().await?;
+    if response.status() != StatusCode::OK {
+        return Err(format!("unexpected status {}", response.status()).into());
+    }
+    let mut chunks = Box::pin(response.bytes_stream());
+    let mut body = Vec::new();
+    while let Some(chunk) = chunks.try_next().await? {
+        if body.len() + chunk.len() > MAX_BODY_SIZE {
+            return Err("length limit exceeded".into());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
 }
 
 /// `error` with its causes, which the text of hyper's errors leaves out.

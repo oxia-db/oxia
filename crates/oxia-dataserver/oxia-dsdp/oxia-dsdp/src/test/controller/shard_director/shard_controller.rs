@@ -32,7 +32,7 @@ use std::collections::HashMap;
 use std::future::pending;
 
 use super::*;
-use crate::controller::shard_director::{director_error::*, shard_director::*};
+use crate::controller::shard_director::{LeaderLookup, director_error::*, shard_director::*};
 use crate::controller::statemachine::tests::write_entry;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
