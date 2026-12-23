@@ -298,7 +298,7 @@ impl Messages {
 }
 
 /// The response to a GET of `/metrics` on `port` of 127.0.0.1.
-pub(super) fn get_metrics(port: u16) -> String {
+pub(crate) fn get_metrics(port: u16) -> String {
     let mut stream = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
     let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
     std::io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
@@ -364,7 +364,7 @@ pub(super) fn exhaust_files() -> Vec<File> {
 /// The value of the series of the metric `name` in `text`, as the endpoint
 /// of the metrics gives it, whose labels have each of `labels`, written
 /// `key="value"`.
-pub(super) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
+pub(crate) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
     text.lines().find_map(|line| {
         let series = line.strip_prefix(name)?;
         if !series.starts_with(['{', ' ']) {

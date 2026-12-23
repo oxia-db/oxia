@@ -41,7 +41,7 @@ use crate::option::Options;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::server::tests::fixtures::{
     BECOME_LEADER, DataDir, GET_STATUS, HEALTH_CHECK, NEW_TERM, bind_instance, connect, coordinate,
-    health, new_term_request, options, ports, seed_shard,
+    get_metrics, health, new_term_request, options, ports, seed_shard, value,
 };
 use crate::slots::{Server, StartError};
 
@@ -62,6 +62,35 @@ fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
             };
             let _: NewTermResponse = coordinate(&client, NEW_TERM, &request).await;
         }
+        server.close().await.unwrap();
+    });
+}
+
+/// The metrics are those of the process, on the port of the options, until the
+/// server has closed, unless they are disabled.
+#[test]
+fn test_server_start_serves_the_metrics() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-metrics");
+    run(async |_| {
+        let mut options = options(1, &dir);
+        let server = Server::start(options.clone()).await.unwrap();
+        let port = server.metrics_port().unwrap();
+        let metrics = get_metrics(port);
+        assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
+        // Made at zero for each method that the server has
+        let started = value(
+            &metrics,
+            "grpc_server_started_total",
+            &["grpc_method=\"NewTerm\""],
+        );
+        assert!(started.is_some(), "{metrics}");
+        server.close().await.unwrap();
+        assert!(are_free([port, port]));
+
+        options.observability.metric.enabled = Some(false);
+        let server = Server::start(options).await.unwrap();
+        assert_eq!(server.metrics_port(), None);
         server.close().await.unwrap();
     });
 }
@@ -116,7 +145,7 @@ fn test_server_start_releases_what_it_started_on_error() {
             ..TlsOptions::default()
         }
     }
-    let cases: [(Set, &str); 8] = [
+    let cases: [(Set, &str); 10] = [
         (
             |o, _| o.storage.wal.dir.clone_from(&o.storage.database.dir),
             "same directory",
@@ -148,6 +177,11 @@ fn test_server_start_releases_what_it_started_on_error() {
             |o, _| o.server.internal.auth.enabled = Some(true),
             "not implemented: authentication provider",
         ),
+        (
+            |o, taken| o.observability.metric.bind_address = taken,
+            "failed to start the metrics server on 127.0.0.1:",
+        ),
+        (|o, _| o.observability.metric.tls = invalid_tls(), "cert"),
     ];
     let _ports = ports();
     let dir = DataDir::new("slots-error");
