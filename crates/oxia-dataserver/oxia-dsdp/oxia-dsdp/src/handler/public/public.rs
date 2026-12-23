@@ -68,7 +68,7 @@ pub async fn serve<F: Fs + 'static, R: ReplicationRpc + 'static>(
 pub(super) fn complain(message: &str, error: impl Into<Status>) -> Status {
     let status = error.into();
     match ProtocolError::from_status(&status) {
-        _ if status.code() == Code::Canceled => {}
+        _ if status.code() == Code::Cancelled => {}
         Some(ProtocolError::NodeIsNotLeader | ProtocolError::ResourceUnavailable) => {
             tracing::debug!(error = %status.message(), "{message}");
         }
@@ -105,7 +105,7 @@ pub(super) async fn until_cancelled<T>(
 }
 
 pub(crate) fn cancelled() -> Status {
-    Status::new(Code::Canceled, "context canceled")
+    Status::new(Code::Cancelled, "context canceled")
 }
 
 /// The request message of a unary call, or none if the client went away

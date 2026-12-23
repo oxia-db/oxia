@@ -21,7 +21,7 @@ use http::HeaderMap;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
-use oxia_proto::google::rpc::ErrorInfo;
+use oxia_proto::google::{self, rpc::ErrorInfo};
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
@@ -63,7 +63,8 @@ fn test_leader_hint_without_client() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        let info = ErrorInfo::decode_from_slice(&status.details()[0].value).unwrap();
+        let details = google::rpc::Status::decode_from_slice(status.details()).unwrap();
+        let info = ErrorInfo::decode_from_slice(&details.details[0].value).unwrap();
         let hint: HashMap<_, _> = info.metadata.into_iter().collect();
         let expected = [("shard", "2"), ("leader", "leader:6648")]
             .map(|(key, value)| (key.to_owned(), value.to_owned()));

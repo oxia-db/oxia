@@ -21,18 +21,18 @@ use std::time::Duration;
 use grpc_compio::server::Call as CompioCall;
 use grpc_compio::service::{CallInfo, CallObserver, CallSpan, CallType};
 use http::Request;
+use oxia_error::Status;
 use oxia_rt::Instant;
 
 use super::{Call, Requests, Responses, Service};
 use crate::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_error::code_of;
 use oxia_metrics::grpc::{self, MethodMetrics, RpcType};
 
 /// A [`Service`] as grpc-compio's catch-all service.
 pub(super) struct Adapter<S>(pub(super) Rc<S>);
 
 impl<S: Service> grpc_compio::server::Service for Adapter<S> {
-    async fn call(&self, mut call: CompioCall) -> grpc_compio::Status {
+    async fn call(&self, mut call: CompioCall) -> Status {
         let uri = call.uri().clone();
         let deadline = call.deadline().map(Instant::from_std);
         let peer = call.remote_addr();
@@ -53,7 +53,7 @@ impl<S: Service> grpc_compio::server::Service for Adapter<S> {
             requests: Requests { inner: requests },
             responses: Responses { inner: responses },
         };
-        self.0.call(call).await.into_compio()
+        self.0.call(call).await
     }
 
     fn call_type(&self, method: &str) -> Option<CallType> {
@@ -99,9 +99,9 @@ impl CallSpan for MetricsSpan {
         }
     }
 
-    fn on_end(self, status: &grpc_compio::Status, _: Duration) {
+    fn on_end(self, status: &Status, _: Duration) {
         if let Some(metrics) = &self.0 {
-            metrics.handled_with(code_of(status.code() as u32));
+            metrics.handled_with(status.code());
         }
     }
 }

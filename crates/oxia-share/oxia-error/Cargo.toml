@@ -25,7 +25,6 @@ publish.workspace = true
 [dependencies]
 buffa.workspace = true
 buffa-types.workspace = true
-bytes.workspace = true
 grpc-compio.workspace = true
 oxia-proto.workspace = true
 thiserror.workspace = true

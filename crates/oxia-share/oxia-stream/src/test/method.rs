@@ -284,7 +284,7 @@ fn test_method_decode() {
         shard: Some(3),
         ..Default::default()
     };
-    assert_eq!(write.decode(&request.encode_to_vec()), Ok(()));
+    write.decode(&request.encode_to_vec()).unwrap();
 
     // Field 1 as a string
     let status = write.decode(b"\x0a\x01a").unwrap_err();

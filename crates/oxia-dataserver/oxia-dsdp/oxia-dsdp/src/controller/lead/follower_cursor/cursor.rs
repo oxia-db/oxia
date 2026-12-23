@@ -374,7 +374,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                     return Ok(());
                 }
                 Err(status) => {
-                    if !matches!(status.code(), Code::Canceled | Code::Unavailable) {
+                    if !matches!(status.code(), Code::Cancelled | Code::Unavailable) {
                         tracing::warn!(
                             namespace = self.namespace,
                             shard = self.shard,

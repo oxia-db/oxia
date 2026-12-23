@@ -38,8 +38,10 @@ fn test_cluster_starts_its_servers_on_the_network() {
                 cluster.start(i).await.unwrap();
             }
             for i in 0..cluster.len() {
-                assert_eq!(health(&cluster, &cluster.internal_address(i)).await, Ok(()));
-                assert_eq!(health(&cluster, &cluster.public_address(i)).await, Ok(()));
+                health(&cluster, &cluster.internal_address(i))
+                    .await
+                    .unwrap();
+                health(&cluster, &cluster.public_address(i)).await.unwrap();
             }
             let ip = cluster.machine(2).ip();
             assert_eq!(cluster.internal_address(2), format!("{ip}:6649"));
@@ -67,7 +69,9 @@ fn test_cluster_crash_ends_the_server_and_keeps_what_its_disk_synced() {
             assert!(cluster.disk(0).snapshot().read(&manifest).is_some());
 
             cluster.start(0).await.unwrap();
-            assert_eq!(health(&cluster, &cluster.internal_address(0)).await, Ok(()));
+            health(&cluster, &cluster.internal_address(0))
+                .await
+                .unwrap();
             cluster.close(0).await;
             assert!(!cluster.is_running(0));
             cluster.close(0).await;

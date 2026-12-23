@@ -2010,7 +2010,6 @@ dependencies = [
  "base64 0.22.1",
  "buffa",
  "buffa-types",
- "bytes",
  "grpc-compio",
  "oxia-proto",
  "thiserror",

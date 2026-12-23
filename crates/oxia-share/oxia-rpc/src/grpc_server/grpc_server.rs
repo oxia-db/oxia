@@ -113,14 +113,14 @@ impl Requests {
     /// message longer than the limit, a compressed one, or one that the end of
     /// the request cuts short.
     pub async fn next(&mut self) -> Result<Option<Bytes>, Status> {
-        self.inner.message().await.map_err(Status::from_compio)
+        self.inner.message().await
     }
 
     /// The message of a request to a method that isn't client streaming. As
     /// grpc-go, it waits for the end of the request, and ends the call with
     /// `Internal` when the request has no message or more than one.
     pub async fn single(&mut self) -> Result<Bytes, Status> {
-        self.inner.single().await.map_err(Status::from_compio)
+        self.inner.single().await
     }
 }
 
@@ -138,10 +138,7 @@ impl Responses {
     /// An error ends the call with its status at once, as in grpc-go: a
     /// message longer than [`MAX_SEND_MESSAGE_LEN`](crate::grpc::MAX_SEND_MESSAGE_LEN).
     pub async fn send(&mut self, message: Bytes) -> Result<(), Status> {
-        self.inner
-            .send_message(message)
-            .await
-            .map_err(Status::from_compio)
+        self.inner.send_message(message).await
     }
 }
 

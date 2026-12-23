@@ -130,8 +130,8 @@ fn test_calls_log() {
         "INFO Received GetInfo request",
         "INFO Received shard assignment request from coordinator",
         "INFO Update shard assignments.",
-        "WARN Failed to provide shards assignments updates error=rpc error: code = Internal \
-         desc = error decoding the request message: unexpected end of buffer",
+        "WARN Failed to provide shards assignments updates error=status Internal (internal error): \
+         error decoding the request message: unexpected end of buffer",
         "WARN Failed to add client for shards assignments notifications \
          error=oxia: namespace not found",
     ];

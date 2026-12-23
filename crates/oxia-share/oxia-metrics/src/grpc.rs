@@ -23,7 +23,7 @@ use std::cell::{OnceCell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use oxia_error::{Code, code_of};
+use oxia_error::{Code, code_name};
 
 use crate::{Counter, KeyValue, Unit, new_counter};
 
@@ -162,7 +162,7 @@ impl MethodMetrics {
     fn handled(&self, code: Code) -> &Counter {
         self.handled[code as usize].get_or_init(|| {
             let mut labels = self.labels.to_vec();
-            labels.push(KeyValue::new("grpc_code", code.to_string()));
+            labels.push(KeyValue::new("grpc_code", code_name(code)));
             let names = self.names;
             new_counter(names.handled, names.handled_help, Unit::NONE, &labels)
         })
@@ -202,7 +202,7 @@ pub fn register<'a>(methods: impl IntoIterator<Item = (RpcType, &'a str)>) {
     for (rpc_type, full_method) in methods {
         let metrics = method_metrics(false, rpc_type, full_method);
         for code in 0..NUM_CODES {
-            metrics.handled(code_of(code as u32));
+            metrics.handled(Code::from_i32(code as i32));
         }
     }
 }
