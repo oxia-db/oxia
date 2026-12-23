@@ -19,7 +19,7 @@ use tokio::sync::watch;
 use tracing::Level;
 
 use super::fixtures::{DataDir, options, ports, run};
-use crate::slots::Server;
+use crate::server::Server;
 
 /// The level of the logs, which is the process's, follows the options while the
 /// server runs, and no longer once it has closed.

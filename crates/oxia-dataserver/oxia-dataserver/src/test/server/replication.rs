@@ -43,7 +43,7 @@ use super::fixtures::{
     value,
 };
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::slots::Server;
+use crate::server::Server;
 
 const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";

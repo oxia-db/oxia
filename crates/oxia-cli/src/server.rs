@@ -24,7 +24,7 @@ use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
 use oxia_dataserver::option::{Options, OptionsError};
 use oxia_dataserver::rpc::rpc_provider::ReplicationRpc;
-use oxia_dataserver::slots::Server;
+use oxia_dataserver::server::Server;
 use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;

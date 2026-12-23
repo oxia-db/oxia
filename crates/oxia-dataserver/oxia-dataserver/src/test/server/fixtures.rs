@@ -50,7 +50,7 @@ use roble::FileFs;
 use crate::manifest::Manifest;
 use crate::option::Options;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::slots::Server;
+use crate::server::Server;
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";

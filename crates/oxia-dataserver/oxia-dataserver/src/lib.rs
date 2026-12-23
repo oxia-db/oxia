@@ -15,11 +15,11 @@
 //! The Oxia data server, as `oxiad/dataserver` is in Go: the assembly of its
 //! control plane (`oxia-dscp`) and its data plane (`oxia-dsdp`). It owns the
 //! options and the services of the two gRPC ports, and it starts and closes the
-//! slots of a server, in a cluster or standalone ([`slots::Server`]).
+//! slots of a server, in a cluster or standalone ([`server::Server`]).
 
 pub mod option;
+pub mod server;
 mod service;
-pub mod slots;
 
 // What the binaries name the planes by
 pub use oxia_dscp::manifest;
