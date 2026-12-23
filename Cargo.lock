@@ -2746,6 +2746,7 @@ dependencies = [
  "oxia-auth",
  "oxia-error",
  "oxia-http",
+ "oxia-logging",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rt",

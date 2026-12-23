@@ -43,6 +43,7 @@ compio-tls.workspace = true
 compio-dst-tls.workspace = true
 
 [dev-dependencies]
+oxia-logging.workspace = true
 oxia-tls = { workspace = true, features = ["test-util"] }
 libc.workspace = true
 rcgen.workspace = true
