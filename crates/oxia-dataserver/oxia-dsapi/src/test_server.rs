@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use compio_tls::rustls::ServerConfig;
 use grpc_compio::Status;
-use grpc_compio::server::{Call, Listener, ListenerOptions, RequestSettings, Service};
+use grpc_compio::server::{Call, Listener, ListenerOptions, Service};
 use grpc_compio::service::CallType;
 use oxia_auth::AuthenticationProvider;
 use oxia_rt::{JoinHandle, Runtime};
@@ -44,10 +44,6 @@ impl<S: Service> Service for Kept<S> {
 
     fn call_type(&self, method: &str) -> Option<CallType> {
         self.0.call_type(method)
-    }
-
-    fn request_settings(&self) -> RequestSettings {
-        self.0.request_settings()
     }
 }
 

@@ -476,7 +476,7 @@ TestMustNewMeterProviderPanicsOnRegisterFailure = { not_applicable = "Go registe
 TestPrometheusMetrics = { ported = "oxia_metrics::metrics::metrics::tests::test_prometheus_metrics" }
 TestStartServesMetricsOverTLS = { ported = "oxia_metrics::metrics::metrics::tests::test_start_serves_metrics_over_tls" }
 TestStartRejectsTLSConfigWithoutCertificates = { not_applicable = "Go's tls.Config may have no certificate. A rustls ServerConfig always has its certificate's resolver, which try_into_server_tls_conf builds from the files." }
-TestStartReturnsListenError = { ported = "oxia_dsapi::server::tests::test_resolve_returns_listen_error" }
+TestStartReturnsListenError = { ported = "oxia_metrics::metrics::metrics::tests::test_start_returns_listen_error" }
 TestPrometheusMetricsServeLogsFailure = { not_applicable = "Go's Serve fails when its listener is closed under it. The Rust server's listener is its thread's own, which nothing else closes: close ends the accepts." }
 TestNoCardinalityLimit = { ported = "oxia_metrics::metrics::metrics::tests::test_no_cardinality_limit" }
 

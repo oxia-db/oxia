@@ -192,6 +192,21 @@ fn test_catch_signals_keeps_the_signals_caught_during_the_start() {
     assert!(signals.try_recv().is_err());
 }
 
+/// The failure of the server ends the wait for a signal, and is returned.
+#[test]
+fn test_signal_or_returns_the_failure_of_the_server() {
+    let (_sender, mut signals) = unbounded_channel();
+    let failure = || SlotError::Panicked {
+        slot: "data-0".to_owned(),
+        message: "a bug".to_owned(),
+    };
+    let ended = oxia_rt::Runtime::block_on_compio(|_| async {
+        signal_or(&mut signals, async { failure() }).await
+    });
+    let error = ended.unwrap().unwrap_err();
+    assert_eq!(error.to_string(), failure().to_string());
+}
+
 /// Replaces the file at `path` with `content` at once, as a rename, so that
 /// the watch never reads it truncated.
 fn replace(path: &std::path::Path, content: &str) {

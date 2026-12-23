@@ -39,7 +39,7 @@ pub enum ShardIn {
 }
 
 /// A method that is for one shard.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ShardMethod {
     /// The full name of its service, as `io.oxia.proto.v1.OxiaClient`.
     pub service: &'static str,
@@ -70,7 +70,7 @@ impl ShardMethod {
 
 /// The method of a shard that a call names with `path`, if it is one.
 #[must_use]
-pub fn find_method(path: &str) -> Option<&'static ShardMethod> {
+pub fn find_method(path: &str) -> Option<ShardMethod> {
     let (service, name) = path.strip_prefix('/')?.rsplit_once('/')?;
     // The clients that know `OxiaClient` by its former name
     let service = match service {
@@ -78,7 +78,13 @@ pub fn find_method(path: &str) -> Option<&'static ShardMethod> {
         service => service,
     };
     let mut methods = METHODS.iter();
-    methods.find(|method| method.name == name && method.service == service)
+    let method = methods.find(|method| (method.0, method.1) == (service, name));
+    method.map(|&(service, name, shard, opens)| ShardMethod {
+        service,
+        name,
+        shard,
+        opens,
+    })
 }
 
 /// The value of the `int64` field `number` of `message`, or None if the
@@ -119,47 +125,28 @@ const FIELD_2: ShardIn = ShardIn::Field {
     optional: false,
 };
 
-/// A method for a shard that a slot must run already.
-const fn on(service: &'static str, name: &'static str, shard: ShardIn) -> ShardMethod {
-    ShardMethod {
-        service,
-        name,
-        shard,
-        opens: false,
-    }
-}
-
-/// A method that opens its shard.
-const fn opening(service: &'static str, name: &'static str, shard: ShardIn) -> ShardMethod {
-    ShardMethod {
-        service,
-        name,
-        shard,
-        opens: true,
-    }
-}
-
-static METHODS: [ShardMethod; 20] = [
-    on(CLIENT, "Write", OPTIONAL_FIELD_1),
-    on(CLIENT, "WriteStream", ShardIn::Header),
-    on(CLIENT, "Read", OPTIONAL_FIELD_1),
-    on(CLIENT, "List", OPTIONAL_FIELD_1),
-    on(CLIENT, "RangeScan", OPTIONAL_FIELD_1),
-    on(CLIENT, "GetSequenceUpdates", FIELD_1),
-    on(CLIENT, "GetNotifications", FIELD_1),
-    on(CLIENT, "CreateSession", FIELD_1),
-    on(CLIENT, "KeepAlive", FIELD_1),
-    on(CLIENT, "CloseSession", FIELD_1),
-    opening(COORDINATION, "NewTerm", FIELD_2),
-    opening(COORDINATION, "BecomeLeader", FIELD_2),
-    opening(COORDINATION, "DeleteShard", FIELD_2),
-    on(COORDINATION, "AddFollower", FIELD_2),
-    on(COORDINATION, "RemoveObserver", FIELD_2),
-    on(COORDINATION, "FreezeShard", FIELD_2),
-    on(COORDINATION, "GetStatus", FIELD_1),
-    opening(REPLICATION, "Truncate", FIELD_2),
-    opening(REPLICATION, "Replicate", ShardIn::Header),
-    opening(REPLICATION, "SendSnapshot", ShardIn::Header),
+/// The fields of each [`ShardMethod`], in their order.
+static METHODS: [(&str, &str, ShardIn, bool); 20] = [
+    (CLIENT, "Write", OPTIONAL_FIELD_1, false),
+    (CLIENT, "WriteStream", ShardIn::Header, false),
+    (CLIENT, "Read", OPTIONAL_FIELD_1, false),
+    (CLIENT, "List", OPTIONAL_FIELD_1, false),
+    (CLIENT, "RangeScan", OPTIONAL_FIELD_1, false),
+    (CLIENT, "GetSequenceUpdates", FIELD_1, false),
+    (CLIENT, "GetNotifications", FIELD_1, false),
+    (CLIENT, "CreateSession", FIELD_1, false),
+    (CLIENT, "KeepAlive", FIELD_1, false),
+    (CLIENT, "CloseSession", FIELD_1, false),
+    (COORDINATION, "NewTerm", FIELD_2, true),
+    (COORDINATION, "BecomeLeader", FIELD_2, true),
+    (COORDINATION, "DeleteShard", FIELD_2, true),
+    (COORDINATION, "AddFollower", FIELD_2, false),
+    (COORDINATION, "RemoveObserver", FIELD_2, false),
+    (COORDINATION, "FreezeShard", FIELD_2, false),
+    (COORDINATION, "GetStatus", FIELD_1, false),
+    (REPLICATION, "Truncate", FIELD_2, true),
+    (REPLICATION, "Replicate", ShardIn::Header, true),
+    (REPLICATION, "SendSnapshot", ShardIn::Header, true),
 ];
 
 #[cfg(test)]

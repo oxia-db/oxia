@@ -107,6 +107,13 @@ impl Blocking {
         self.ports.metrics
     }
 
+    /// Waits until the server stops by itself, and returns why.
+    pub(crate) fn wait_failed(self) -> SlotError {
+        let failed = self.thread.join().unwrap().unwrap_err();
+        drop(self.close);
+        failed
+    }
+
     /// Closes the server, and returns why it stopped, if it stopped before.
     pub(crate) fn close(self) -> Result<(), SlotError> {
         // Fails if the server has stopped

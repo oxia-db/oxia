@@ -13,17 +13,20 @@
 // limitations under the License.
 
 use buffa::{Message, MessageView};
+use oxia_dsapi::stream::LocalClient;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListRequestView,
-    ListResponse, RangeScanRequest as PbRangeScanRequest, RangeScanRequestView, RangeScanResponse,
-    ReadRequest as PbReadRequest, ReadRequestView, ReadResponse,
+    ListResponse, NotificationsRequest, RangeScanRequest as PbRangeScanRequest,
+    RangeScanRequestView, RangeScanResponse, ReadRequest as PbReadRequest, ReadRequestView,
+    ReadResponse,
 };
 use oxia_proto::replication::Feature;
 
-use super::fixtures::{Calls, ToCaller, expected_keys, lead, many_keys, message};
+use super::fixtures::{Calls, SHARD, ToCaller, expected_keys, lead, many_keys, message};
 use crate::controller::shard_director::tests::simulate;
+use crate::handler::public;
 use crate::handler::public::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
@@ -521,6 +524,38 @@ fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
         let (responses, status) = calls.call(&led, "List", &list(&keys[1])).await;
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert_eq!(responses.len(), 1);
+        led.close_controller().await;
+    });
+}
+
+/// A read whose client is gone stops at its next reply.
+#[test]
+fn test_public_rpc_server_read_client_gone() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let write = puts(vec![put("a", "v")]);
+        Calls::new(&env).call(&led, "Write", &write).await;
+        let request = PbReadRequest {
+            shard: Some(SHARD),
+            gets: vec![GetRequest {
+                key: "a".into(),
+                ..GetRequest::default()
+            }],
+            ..PbReadRequest::default()
+        };
+        let (client, _requests, replies) = LocalClient::open(1);
+        drop(client);
+        let request = message(&request);
+        let read = public::read(&env.director, &request, &replies).await;
+        assert_eq!(read.unwrap_err().code(), Code::Cancelled);
+        // From the first entry on
+        let request = message(&NotificationsRequest {
+            shard: SHARD,
+            start_offset_exclusive: Some(-1),
+            ..NotificationsRequest::default()
+        });
+        let sent = public::get_notifications(&env.director, &request, &replies).await;
+        assert_eq!(sent.unwrap_err().code(), Code::Cancelled);
         led.close_controller().await;
     });
 }

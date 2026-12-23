@@ -19,8 +19,8 @@ use oxia_rt::Runtime;
 
 use super::fixtures::{
     FREEZE_SHARD, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, ID, NEW_TERM, PUSH, Push, READ,
-    REPLICATE, SEND_SNAPSHOT, TestServer, WRITE, WRITE_STREAM, assignments, on_one_slot_and_two,
-    run,
+    REPLICATE, SEND_SNAPSHOT, TRUNCATE, TestServer, WRITE, WRITE_STREAM, assignments,
+    on_one_slot_and_two, run,
 };
 
 #[test]
@@ -87,10 +87,12 @@ fn test_public_rpc_server_get_notifications_not_leader() {
     on_one_slot_and_two(|runtime, slots| async move {
         let server = TestServer::start(&runtime, slots, Some("cluster-a"), false).await;
         let client = server.public();
-        let path = "/io.oxia.proto.v1.OxiaClient/GetNotifications";
-        let (response, _send) = start(&client, path, &[], &[b""]).await;
-        let status = Status::from(ProtocolError::NodeIsNotLeader);
-        assert_eq!(answer(response).await, expected(&[], &status));
+        for name in ["GetNotifications", "GetSequenceUpdates"] {
+            let path = format!("/io.oxia.proto.v1.OxiaClient/{name}");
+            let (response, _send) = start(&client, &path, &[], &[b""]).await;
+            let status = Status::from(ProtocolError::NodeIsNotLeader);
+            assert_eq!(answer(response).await, expected(&[], &status), "{name}");
+        }
     });
 }
 
@@ -126,6 +128,7 @@ fn test_services_call_decodes_the_message_before_the_shard() {
             (&public, READ, &[][..], b"\x08\x05\x10\x00"),
             // The shard 5, then a term that isn't a varint
             (&internal, FREEZE_SHARD, &id, b"\x10\x05\x1a\x00"),
+            (&internal, TRUNCATE, &id, b"\x10\x05\x1a\x00"),
         ];
         for (client, path, fields, message) in cases {
             let (response, _send) = start(client, path, fields, &[message]).await;

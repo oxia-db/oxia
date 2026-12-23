@@ -13,23 +13,41 @@
 // limitations under the License.
 use std::rc::Rc;
 
-use grpc_compio::server::{Bridged, Mailbox, SlotContext};
+use std::net::{Ipv4Addr, SocketAddr};
+use std::pin::pin;
+
+use grpc_compio::BoxError;
+use grpc_compio::server::{HttpServer, SlotBridge, Slots};
+use oxia_db::tests::poll_now;
+use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
-use super::{DataSlot, InstanceId};
-use crate::controller::shard_director::tests::simulate;
+use super::*;
+use crate::controller::shard_director::tests::{Env, simulate};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use oxia_dsapi::messages::{SlotStatus, ToCtl};
 
-/// A ctl slot that nothing runs.
+/// A ctl slot that has every shard on the data slot 0, but for [`LOST`].
 struct Ctl;
+
+/// A shard whose question the ctl slot drops, as it does when it stops.
+const LOST: i64 = 9;
 
 type Slot = DataSlot<SimFs, ReplicationRpcProvider, Ctl>;
 
 impl Mailbox for Ctl {
     type Message = ToCtl;
 
-    async fn on_message(&self, _: &SlotContext<Self>, _: ToCtl) {}
+    async fn on_message(&self, _: &SlotContext<Self>, message: ToCtl) {
+        if let ToCtl::Find { shard, reply, .. } = message
+            && shard != LOST
+        {
+            let found = Found::Slot {
+                slot: SlotId::new(0),
+                instance_id: None,
+            };
+            reply.send(found).unwrap();
+        }
+    }
 }
 
 impl Bridged for Ctl {
@@ -57,4 +75,57 @@ fn test_data_slot_learn_keeps_the_first_instance() {
         assert_eq!(bound.instance_id(), Some("cluster-a"));
         assert_eq!(format!("{bound:?}"), "DataSlot { status: Serving, .. }");
     });
+}
+
+/// What a slot does with an answer that is old by the time that it reads it.
+#[test]
+fn test_data_slot_find_slot_races() {
+    async fn check(slot_ctx: SlotContext<Slot>) -> Result<HttpServer, BoxError> {
+        let find = |shard| Slot::find_slot(&slot_ctx, shard, true, None);
+        let here = Some(slot_ctx.id());
+        let director = slot_ctx.local().director();
+
+        // Two calls open the shard: the second finds the one that the first made
+        let (mut first, mut second) = (pin!(find(1)), pin!(find(1)));
+        assert!(poll_now(first.as_mut()).is_pending());
+        assert!(poll_now(second.as_mut()).is_pending());
+        assert_eq!(first.await, here);
+        let made = director.get(1).unwrap();
+        assert_eq!(second.await, here);
+        assert!(Rc::ptr_eq(&made, &director.get(1).unwrap()));
+
+        // A shard was deleted since the question: the call asks again
+        let mut call = pin!(find(2));
+        assert!(poll_now(call.as_mut()).is_pending());
+        director.remove(1);
+        assert_eq!(call.await, here);
+        assert!(director.get(2).is_some());
+
+        assert_eq!(find(LOST).await, None);
+        assert_eq!(slot_ctx.local().status(), SlotStatus::Closing);
+        let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+        Ok(HttpServer::builder().listen(address))
+    }
+
+    Runtime::block_on_compio(|_| async {
+        let mail = SlotBridge::<Ctl, Slot>::new();
+        let data = Slots::new("data", 1)
+            .mailbox(|_: SlotContext| {
+                let director = Env::new(Runtime::compio()).director;
+                Slot::new(director, Rc::default(), InstanceId::default())
+            })
+            .bridge(&mail)
+            .add_server(check)
+            .serve();
+        let ctl = grpc_compio::server::Slot::new("ctl")
+            .mailbox(|_: SlotContext| Ctl)
+            .bridge(&mail)
+            .serve();
+        data.ready().await.unwrap();
+        data.shutdown();
+        data.await.unwrap();
+        ctl.shutdown();
+        ctl.await.unwrap();
+    })
+    .unwrap();
 }

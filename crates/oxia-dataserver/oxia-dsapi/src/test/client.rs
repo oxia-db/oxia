@@ -152,6 +152,12 @@ fn test_client_pool_adds_its_headers() {
 #[test]
 fn test_client_pool_refuses_malformed_targets() {
     let pool = ClientPool::new(None, None);
+    let client = pool.connect("tls://localhost:1").unwrap();
+    assert_eq!(format!("{client:?}"), "Client { .. }");
+    assert_eq!(format!("{pool:?}"), "ClientPool { channels: 1, .. }");
+    // No name of a certificate
+    let status = pool.connect("tls://a..b:1").unwrap_err();
+    assert_eq!(status.code(), Code::Unavailable);
     for target in [
         "",
         "localhost",

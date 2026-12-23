@@ -48,6 +48,7 @@ pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnap
 pub(super) const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
 pub(super) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 
 /// The header with the id of the instance that the tests bind their server to.

@@ -642,7 +642,7 @@ pub fn simulate_once(test: impl AsyncFnOnce(Env)) {
 
 impl Env {
     /// The director of a core, on a new simulated filesystem.
-    fn new(runtime: Runtime) -> Self {
+    pub fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();
         let kv = Rc::new(kvstore::Factory::new(
             StoreEnv::new(fs.clone(), runtime.clone()),

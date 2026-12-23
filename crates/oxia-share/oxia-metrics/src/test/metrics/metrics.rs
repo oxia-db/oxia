@@ -39,6 +39,14 @@ use oxia_tls::tests::{Authority, TempDir};
 /// Prometheus drops, the order of the labels, and the bounds of the buckets,
 /// written as Rust writes a float, `1000000` where Go writes `1e+06`.
 #[test]
+fn test_start_returns_listen_error() {
+    let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = taken.local_addr().unwrap().to_string();
+    let error = Served::start(&address, None).unwrap_err();
+    assert!(error.contains("in use"), "{error}");
+}
+
+#[test]
 fn test_gather_matches_go() {
     let shard = labels_for_shard("default", 3);
     let meter = meter_provider().meter(METER_NAME);

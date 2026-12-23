@@ -97,6 +97,25 @@ fn test_replication_rpc_provider_truncate_error() {
 }
 
 #[test]
+fn test_replication_rpc_provider_ack_that_does_not_decode() {
+    run(|runtime| async move {
+        let (server, fake) = start(&runtime).await;
+        fake.fail.set(true);
+        let provider = ReplicationRpcProvider::new(None, String::new);
+        let follower = target(&server);
+        let stream = provider.get_replicate_stream(&follower, "ns", 1, 1, &[]);
+        let stream = stream.await.unwrap();
+        ReplicateClient::send(&stream, &Append::default())
+            .await
+            .unwrap();
+        let status = ReplicateClient::recv(&stream).await.unwrap_err();
+        assert_eq!(status.code(), Code::Internal);
+        provider.close().await;
+        server.close().await;
+    });
+}
+
+#[test]
 fn test_replication_rpc_provider_truncate_invalid_target() {
     run(|_| async move {
         let provider = ReplicationRpcProvider::new(None, String::new);

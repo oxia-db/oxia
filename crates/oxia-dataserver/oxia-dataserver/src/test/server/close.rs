@@ -124,7 +124,7 @@ fn test_server_stops_when_a_task_panics() {
         }
     })
     .unwrap();
-    let stopped = server.close().unwrap_err();
+    let stopped = server.wait_failed();
     assert_eq!(
         stopped.to_string(),
         "data-0 panicked: the call of follower:6649"

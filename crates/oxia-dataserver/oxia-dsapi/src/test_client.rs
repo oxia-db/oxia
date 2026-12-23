@@ -15,7 +15,6 @@
 //! 127.0.0.1, whose calls the tests see as they are on the wire.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
@@ -41,17 +40,6 @@ impl Client {
     pub fn with_authority(&self, authority: &str) -> Client {
         Client {
             channel: endpoint(self.port, authority).connect_lazy(),
-            ..self.clone()
-        }
-    }
-
-    /// A client of the same server, whose streams take `window` bytes of
-    /// their responses until the test reads them: a client that is slow to
-    /// read.
-    pub fn with_window(&self, window: u32) -> Client {
-        let endpoint = endpoint(self.port, "a:1").initial_stream_window_size(window);
-        Client {
-            channel: endpoint.connect_lazy(),
             ..self.clone()
         }
     }
@@ -161,28 +149,19 @@ pub fn framed(messages: &[&[u8]]) -> Bytes {
 }
 
 /// Starts a call to `path` with the headers `fields`, and leaves its request
-/// open. A field `grpc-timeout`, in seconds (`5S`), is the call's deadline.
+/// open.
 pub async fn start_open(
     client: &Client,
     path: &str,
     fields: &[(&str, &str)],
 ) -> (Response, Sending) {
     let mut headers = HeaderMap::new();
-    let mut timeout = None;
     for &(name, value) in fields {
-        if name == "grpc-timeout" {
-            let seconds = value.strip_suffix('S').unwrap().parse().unwrap();
-            timeout = Some(Duration::from_secs(seconds));
-            continue;
-        }
         let name = HeaderName::from_bytes(name.as_bytes()).unwrap();
         headers.append(name, HeaderValue::from_str(value).unwrap());
     }
     let mut request = grpc_compio::Request::new(());
     *request.metadata_mut() = MetadataMap::from_headers(headers);
-    if let Some(timeout) = timeout {
-        request.set_timeout(timeout);
-    }
     let cancel = request.cancellation_handle();
     let opened = client.channel.call(path, request, usize::MAX).await;
     let (messages, mut queued) = unbounded_channel::<Option<Bytes>>();
@@ -192,11 +171,8 @@ pub async fn start_open(
         let sending = async move {
             while let Some(message) = queued.recv().await {
                 match message {
-                    Some(message) => {
-                        if stream.send_message(message).await.is_err() {
-                            return;
-                        }
-                    }
+                    // The call may have ended
+                    Some(message) => drop(stream.send_message(message).await),
                     None => return stream.close_send(),
                 }
             }
@@ -223,10 +199,7 @@ type Details = (i32, String, Vec<(String, ErrorInfo)>);
 
 /// The answer of a call, once it ends.
 pub async fn answer(response: Response) -> Answer {
-    let stream = match response.0 {
-        Ok(stream) => stream,
-        Err(status) => return (Vec::new(), status_of(&status)),
-    };
+    let stream = response.0.expect("the call opens");
     let mut messages = Vec::new();
     loop {
         match stream.message().await {

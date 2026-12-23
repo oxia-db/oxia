@@ -132,8 +132,8 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         stream.send_last_message(request.encode_to_bytes()).await?;
         let response = stream.message().await?;
         let response = response.ok_or_else(|| Status::internal("no response"))?;
-        PbReadResponse::decode_from_slice(&response)
-            .map_err(|error| Status::internal(error.to_string()))
+        let decoded = PbReadResponse::decode_from_slice(&response);
+        decoded.map_err(|error| Status::internal(error.to_string()))
     }
 
     pub(super) async fn call<Res: buffa::Message + Default>(

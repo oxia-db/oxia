@@ -223,3 +223,9 @@ fn assert_unknown<T: std::fmt::Debug>(answer: Result<T, Status>) {
     assert_eq!(status.code(), Code::NotFound);
     assert_eq!(status.message(), "unknown service");
 }
+
+#[test]
+fn test_health_service_debug() {
+    let health = HealthService::new(Rc::default());
+    assert_eq!(format!("{health:?}"), "HealthService { .. }");
+}

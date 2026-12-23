@@ -88,11 +88,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         &self.shared.runtime
     }
 
-    /// Where the clients find the leader of a shard that the core doesn't lead.
-    pub fn assignments(&self) -> &dyn LeaderLookup {
-        &*self.shared.assignments
-    }
-
     /// The leader of the shard, as Go's `GetLeader`.
     ///
     /// # Errors

@@ -49,6 +49,8 @@ fn test_stream_replies() {
                 }
                 status
             });
+            let debug = format!("{stream:?}");
+            assert_eq!(debug, "ReplyStream { running: true, .. }");
             for expected in ["a", "b", "c"] {
                 assert_eq!(next(&mut stream).await, reply(expected));
             }

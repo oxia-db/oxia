@@ -161,12 +161,10 @@ where
             reply,
         };
         let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
-        let found = match ctl.mail(question.into()).await {
-            Ok(()) => answer.await.ok(),
-            Err(_) => None,
-        };
+        // Fails, as the answer then does, if the ctl slot has stopped
+        let _ = ctl.mail(question.into()).await;
         let state = slot_ctx.local();
-        let Some(found) = found else {
+        let Ok(found) = answer.await else {
             // The ctl slot has stopped, and so the server stops
             state.status.set(SlotStatus::Closing);
             return None;

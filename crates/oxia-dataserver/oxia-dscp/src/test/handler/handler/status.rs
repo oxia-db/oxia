@@ -114,3 +114,22 @@ fn test_internal_get_status_of_a_closed_follower() {
         director.close_controller().await;
     });
 }
+
+/// A slot that closes refuses the shards that it doesn't run as the others.
+#[test]
+fn test_internal_get_status_on_a_closed_slot() {
+    simulate(async |env| {
+        let director = env.shard(1);
+        env.director.close().await;
+        assert!(env.director.get_or_create(2).is_none());
+        let request = GetStatusRequest {
+            shard: 2,
+            ..GetStatusRequest::default()
+        };
+        let (_, status) = env.call(&director, GET_STATUS, &request).await;
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}

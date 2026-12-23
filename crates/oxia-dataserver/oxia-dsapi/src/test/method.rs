@@ -76,13 +76,9 @@ fn test_methods_match_the_protos() {
             }
         }
     }
-    let methods = METHODS.iter().map(|method| {
-        (
-            method.service.to_owned(),
-            method.name.to_owned(),
-            method.shard,
-        )
-    });
+    let methods = METHODS
+        .iter()
+        .map(|&(service, name, shard, _)| (service.to_owned(), name.to_owned(), shard));
     let mut methods: Vec<_> = methods.collect();
     methods.sort_by_key(|(service, name, _)| (service.clone(), name.clone()));
     declared.sort_by_key(|(service, name, _)| (service.clone(), name.clone()));

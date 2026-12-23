@@ -65,6 +65,7 @@ fn test_control_slot_find_before_the_handshake() {
 
         // The server closes: it places no more shards
         ctl.status.set(SlotStatus::Closing);
+        assert!(ctl.check_open().is_err());
         assert_eq!(ctl.find_shard(3, true, bound), none);
         assert_eq!(ctl.find_shard(2, true, bound), on(1, bound));
         assert!(format!("{ctl:?}").starts_with("CtlSlot { status: Closing"));

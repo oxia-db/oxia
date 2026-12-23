@@ -221,17 +221,12 @@ pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = GetStatusRequestView::decode_view(message).map_err(decode_error)?;
-    let controller = match director.get(request.shard) {
-        Some(controller) => controller,
+    let Some(controller) = director.get(request.shard) else {
         // Closed, or not here
-        None => {
-            let error = match director.leader(request.shard) {
-                Err(ProtocolError::NodeIsNotLeader) => ProtocolError::NodeIsNotMember,
-                Err(error) => error,
-                Ok(_) => unreachable!("checked: the slot doesn't run the shard"),
-            };
-            return Err(error.into());
-        }
+        return Err(match director.leader(request.shard).err() {
+            None | Some(ProtocolError::NodeIsNotLeader) => ProtocolError::NodeIsNotMember.into(),
+            Some(error) => error.into(),
+        });
     };
     controller.settle().await;
     match controller.follower() {
