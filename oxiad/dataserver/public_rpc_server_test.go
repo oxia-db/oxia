@@ -611,6 +611,22 @@ func TestResolveLeaderValidatesAuthorityBeforeLeaderLookup(t *testing.T) {
 	assert.Equal(t, codes.PermissionDenied, grpcstatus.Code(err))
 }
 
+func TestPublicRpcServerResolveLeaderFailsWhenDirectorClosed(t *testing.T) {
+	server := &publicRpcServer{
+		log: slog.Default(),
+		shardsDirector: &testShardsDirector{
+			getLeader: func(int64) (lead.LeaderController, error) {
+				return nil, constant.ErrResourceUnavailable
+			},
+		},
+	}
+
+	lc, err := server.resolveLeader(context.Background(), pb.Int64(1))
+	assert.Nil(t, lc)
+	assert.Equal(t, codes.Unavailable, grpcstatus.Code(err))
+	assertOxiaError(t, err, constant.ErrResourceUnavailable)
+}
+
 func TestLogFailure(t *testing.T) {
 	var buf bytes.Buffer
 	server := &publicRpcServer{
