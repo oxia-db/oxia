@@ -21,6 +21,7 @@
 pub mod option;
 pub mod router;
 pub mod server;
+pub mod service;
 pub mod standalone;
 
 // What the binaries name the planes by
