@@ -27,6 +27,7 @@ use grpc_compio::server::{
     Slots, SlotsHandle,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
+use oxia_dsapi::assignment::Assignments;
 use oxia_dsapi::messages::{Found, ToCtl};
 use oxia_dsapi::method::find_method;
 use oxia_dsapi::server::build_server;
@@ -38,13 +39,14 @@ use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
+use oxia_proto::services::v1::oxia_client_server::OxiaClientServer;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
 use crate::service::{
-    AuthorityCheck, CalledAuthority, CoordinationService, InstanceCheck, Placed,
+    AuthorityCheck, CalledAuthority, ClientService, CoordinationService, InstanceCheck, Placed,
     ReplicationService, route_call,
 };
 
@@ -85,7 +87,7 @@ pub(super) enum Start {
     Unbound,
     /// It is bound to the instance of [`ID`], and checks no authority.
     Bound,
-    /// As [`Bound`](Self::Bound), with the services of the internal port, which
+    /// As [`Bound`](Self::Bound), with the services of the two ports, which
     /// answer in place of [`Whereabouts`].
     Serving,
 }
@@ -125,7 +127,11 @@ impl TestServer {
                         assignments: Rc::clone(slot_ctx.local().assignments()),
                         validate,
                     };
-                    let router = serve(&slot_ctx, Port::Public, &ports).await?;
+                    let mut router = serve(&slot_ctx, Port::Public, &ports).await?;
+                    if matches!(start, Start::Serving) {
+                        let service = ClientService::new(slot_ctx.clone());
+                        router = router.add_service(OxiaClientServer::new(service));
+                    }
                     Ok::<_, BoxError>(router.layer(check))
                 }
             })
@@ -204,7 +210,12 @@ impl TestServer {
             allowed_authorities: vec![authority.into()],
             ..Default::default()
         };
-        let assignments = Box::new(message.into());
+        self.assign(message.into()).await;
+    }
+
+    /// Gives the data slots `assignments`, which they may not have read yet.
+    pub(super) async fn assign(&self, assignments: Assignments) {
+        let assignments = Box::new(assignments);
         let (reply, assigned) = oneshot::channel();
         let ctl = self.ctl.as_ref().unwrap().mailbox();
         let message = CtlMessage::Assign { assignments, reply };

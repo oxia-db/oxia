@@ -15,8 +15,7 @@
 //! A data server on grpc-compio's slots
 //! ([architecture](../../../../../docs/rust/2-architecture.md) §2): the start
 //! and the close of its threads. It takes the place of [`server`](crate::server),
-//! and nothing but its tests uses it yet: the public port serves only the
-//! health so far.
+//! and nothing but its tests uses it yet.
 //!
 //! [`Server::start`] opens the `MANIFEST`, checks both ports, and starts two
 //! sets of slots, joined by a bridge: the data slots

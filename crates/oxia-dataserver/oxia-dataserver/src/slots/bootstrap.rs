@@ -35,11 +35,13 @@ use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneSha
 use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
 use oxia_metrics::grpc::register;
+use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::health::health_server::{self, HealthServer};
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
 use oxia_proto::services::replication::oxia_log_replication_server::{
     self, OxiaLogReplicationServer,
 };
+use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rt::Runtime;
 use oxia_tls::rustls::ServerConfig;
@@ -54,7 +56,8 @@ use crate::option::{Options, PortOptions};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::server::new_director;
 use crate::service::{
-    AuthorityCheck, CoordinationService, InstanceCheck, Placed, ReplicationService, route_call,
+    AuthorityCheck, ClientService, CoordinationService, InstanceCheck, Placed, ReplicationService,
+    route_call,
 };
 
 impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<F, R> {
@@ -265,10 +268,19 @@ async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
         assignments: Rc::clone(&assignments),
         validate,
     };
+    let service = v1::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    // For the clients that know the service by its former name
+    let former = compat::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    register(v1::SERVICE_NAME);
+    register(compat::SERVICE_NAME);
     register(health_server::SERVICE_NAME);
     Ok(server
         .route_by(Placed(slot_ctx), route_call)
         .layer(check)
+        .add_service(service)
+        .add_service(former)
         .add_service(HealthServer::new(HealthService::new(assignments))))
 }
 
