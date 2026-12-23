@@ -22,7 +22,7 @@ use http::uri::Authority;
 use http::{HeaderMap, HeaderValue};
 
 use super::fixtures::*;
-use crate::connection::Connection;
+use crate::client::{Client, build_endpoint};
 use crate::grpc_server::GrpcServer;
 use oxia_error::Code;
 use oxia_http::bind;
@@ -164,7 +164,7 @@ fn test_grpc_server_start_serves_calls_over_tls() {
         };
         let tls = options.try_into_client_tls_conf().unwrap();
         let target = format!("127.0.0.1:{}", server.port());
-        let connection = Connection::new(&runtime, &target, tls, None, Rc::new(|_| {})).unwrap();
+        let connection = Client::new(build_endpoint(&target, tls).unwrap().connect_lazy());
         let message = Bytes::from_static(b"hello");
         let answered = connection
             .invoke(UNARY, message.clone(), HeaderMap::new(), None)

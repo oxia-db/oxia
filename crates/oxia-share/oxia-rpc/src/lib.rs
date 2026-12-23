@@ -16,15 +16,11 @@
 //! `oxiad/common/rpc` are in Go.
 //!
 //! Only the options of the authentication, gRPC's wire format, the server's
-//! side of a connection, and the client's, over TCP or TLS, with its unary
-//! calls, which grpc-go gives the Go code, and the pool of the clients'
-//! connections are ported yet. The checks of the authority and of the
-//! instance id of a call are in `oxia-dsapi`.
+//! side of a connection, and the clients, over TCP or TLS, with their pool, are
+//! ported yet. The checks of the authority and of the instance id of a call are
+//! in `oxia-dsapi`.
 
 pub mod client;
-pub mod client_pool;
-pub mod connection;
 pub mod grpc;
 pub mod grpc_server;
-pub mod metadata;
 mod proxy;

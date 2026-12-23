@@ -95,8 +95,8 @@ impl Server {
         options.fill_defaults();
         options.validate()?;
         let replication_tls = options.replication.tls.try_into_client_tls_conf()?;
-        Server::try_new_with_replication_rpc(options, move |runtime, instance_id| {
-            ReplicationRpcProvider::new(runtime.clone(), replication_tls.clone(), instance_id)
+        Server::try_new_with_replication_rpc(options, move |_, instance_id| {
+            ReplicationRpcProvider::new(replication_tls.clone(), instance_id)
         })
     }
 

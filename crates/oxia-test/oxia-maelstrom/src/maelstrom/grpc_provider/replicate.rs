@@ -21,11 +21,11 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use buffa::Message as _;
 use http::{HeaderMap, HeaderValue};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
 use oxia_metrics::grpc::RpcType;
-use oxia_rpc::connection::GenericClientStream;
 use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 
@@ -115,10 +115,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         stream: &ReplicateServerStream,
         mut requests: mpsc::Receiver<Append>,
     ) -> Result<(), String> {
-        let connection = self
-            .pool
-            .replication_rpc(&self.internal)
-            .map_err(status_text)?;
+        let client = self.pool.connect(&self.internal).map_err(status_text)?;
         let mut headers = HeaderMap::new();
         headers.insert(METADATA_SHARD_ID, HeaderValue::from_static("0"));
         headers.insert(
@@ -126,11 +123,8 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
             HeaderValue::from_static(DEFAULT_NAMESPACE),
         );
         headers.insert(METADATA_TERM, HeaderValue::from(stream.term));
-        let call = connection
-            .new_stream(REPLICATE, RpcType::BidiStream, headers, None)
-            .await
-            .map_err(status_text)?;
-        let call = GenericClientStream::<Append, Ack>::new(call);
+        let call = client.open(REPLICATE, RpcType::BidiStream, headers, None);
+        let call = call.await.map_err(status_text)?;
         let mut done = stream
             .done
             .borrow_mut()
@@ -145,11 +139,14 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
                 let Some(append) = next.await else {
                     return Ok(());
                 };
-                call.send(&append).await.map_err(status_text)?;
+                call.send_message(append.encode_to_bytes())
+                    .await
+                    .map_err(status_text)?;
             }
         };
         let acks = async {
-            while let Some(ack) = call.recv().await.map_err(status_text)? {
+            while let Some(ack) = call.message().await.map_err(status_text)? {
+                let ack = Ack::decode_from_slice(&ack).map_err(|error| error.to_string())?;
                 stream.send(&self.output, &ack)?;
             }
             Ok(())

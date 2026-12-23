@@ -189,7 +189,7 @@ pub(super) fn new_director<F: Fs + Clone + 'static>(
             ..wal::FactoryOptions::default()
         },
     );
-    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+    let rpc = ReplicationRpcProvider::new(None, String::new);
     ShardDirector::new(runtime, kv, wal, rpc, assignments)
 }
 

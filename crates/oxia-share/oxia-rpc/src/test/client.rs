@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use buffa::Message;
 use oxia_metrics::gather;
@@ -21,7 +22,6 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_rt::Runtime;
 
 use super::*;
-use crate::connection::tests::ports;
 use crate::grpc_server::{Call, GrpcServer, Service};
 
 /// Echoes each message.
@@ -115,6 +115,14 @@ impl Service for Fake {
 /// The name of `method` without its service.
 fn name_of(method: &str) -> &str {
     method.rsplit_once('/').unwrap().1
+}
+
+/// Held by the tests that need a port that they free to stay free, and by those
+/// that spawn a process: until the child runs its program, it has copies of this
+/// process's sockets, so that a port that is freed meanwhile stays bound.
+pub(crate) fn ports() -> MutexGuard<'static, ()> {
+    static PORTS: Mutex<()> = Mutex::new(());
+    PORTS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {

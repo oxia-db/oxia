@@ -29,7 +29,7 @@ use http::{HeaderMap, HeaderValue};
 use oxia_rt::Runtime;
 use rcgen::{CertificateParams, KeyPair};
 
-pub(super) use crate::connection::tests::ports;
+pub(super) use crate::client::tests::ports;
 use crate::grpc::MAX_GRPC_FRAME_SIZE;
 use crate::grpc_server::{Call, GrpcServer, Service};
 use oxia_auth::{
@@ -138,7 +138,7 @@ pub(super) const GATED: &str = "/test.Echo/Gated";
 /// The configuration of a server of TLS, as `TlsOptions` makes it, with a
 /// self-signed key pair made in memory: `TlsOptions` reads its key pair from
 /// files through std at each handshake, which compio-sim doesn't simulate, and
-/// the tests of `security` and `rpc::connection` cover those files.
+/// the tests of `oxia-tls` and of the CLI's `health` cover those files.
 pub(super) fn server_tls() -> Arc<ServerConfig> {
     let key = KeyPair::generate().unwrap();
     let params = CertificateParams::new(vec!["localhost".to_owned()]).unwrap();
@@ -247,7 +247,15 @@ where
     F: Fn(Runtime) -> Fut + Sync,
     Fut: Future<Output = ()>,
 {
-    crate::connection::tests::logging(|| Runtime::block_on_compio(test).expect("compio starts"));
+    // With a second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let subscriber = tracing_subscriber::fmt()
+        .with_max_level(tracing::Level::DEBUG)
+        .with_writer(io::sink)
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        Runtime::block_on_compio(test).expect("compio starts");
+    });
 }
 
 /// Runs `future` on a runtime of compio's, alone among the tests that bind

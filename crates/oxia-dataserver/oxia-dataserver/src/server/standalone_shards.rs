@@ -58,7 +58,7 @@ impl Server {
             let config = term_config.clone();
             Box::new(
                 move |runtime: &Runtime, _: &InstanceId, assignments: &Assignments| {
-                    let rpc = ReplicationRpcProvider::new(runtime.clone(), None, String::new);
+                    let rpc = ReplicationRpcProvider::new(None, String::new);
                     let director =
                         new_director(runtime, &FileFs, &storage, cores, &rpc, assignments);
                     let lead: Lead<StandaloneShard> = Box::new(move |shard| {

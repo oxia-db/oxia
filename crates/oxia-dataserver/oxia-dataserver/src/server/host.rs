@@ -137,7 +137,7 @@ impl Server {
                 move |runtime: &Runtime, instance_id: &InstanceId, assignments: &Assignments| {
                     let instance_id = Rc::clone(instance_id);
                     let instance_id = move || instance_id.get().cloned().unwrap_or_default();
-                    let rpc = ReplicationRpcProvider::new(runtime.clone(), tls, instance_id);
+                    let rpc = ReplicationRpcProvider::new(tls, instance_id);
                     let cores = count.get();
                     let (new_shard, close) = director_parts(
                         runtime,

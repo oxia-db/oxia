@@ -17,7 +17,7 @@ use std::ffi::OsString;
 use grpc_compio::client::Endpoint;
 
 use super::{can_use_proxy, connect_as_go};
-use crate::connection::tests::ports;
+use crate::client::tests::ports;
 
 #[test]
 fn test_can_use_proxy_as_go() {

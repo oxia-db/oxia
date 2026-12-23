@@ -143,14 +143,17 @@ and the code of its HTTP status for a response that isn't gRPC's. The texts of t
 statuses are the Rust server's own (D46). A connection makes unary calls and opens
 client, server and bidirectional streams; a message that doesn't decode ends its call
 with `INTERNAL`. As Go's `ClientPool`, a core keeps one connection per target, and a
-call without a deadline gets 30 s. A connection checks its server's health every 10 s,
-with a deadline of 10 s, and leaves the pool once the server answers that it doesn't
-serve, or after three checks in a row that fail; the next call dials again. A server
-that answers `UNIMPLEMENTED` isn't checked again. As the Go data server's pools, the
-Rust ones send no token. The replication's calls carry the `namespace`, `shard-id`,
-`term` and `instance-id` headers, and the split headers that the caller gives; a
-`Truncate` has 30 s. Their errors stay gRPC statuses, read with their `ErrorInfo`
-(§1, errors), where Go converts them with `FromGrpcError`.
+call without a deadline gets 30 s. A channel watches its server's health
+(`Health/Watch`), where Go's pool pings it every 10 s: the calls fail with
+`UNAVAILABLE` while the server says that it doesn't serve, and go again once it does. A
+server that answers `UNIMPLEMENTED` counts as healthy. Once its connection breaks, the
+channel dials again on its own, 100 ms after a dial that failed at first and 1 s at most,
+where gRPC's own backoff grows to 120 s. As the Go data server's pools, the
+Rust ones send no token, nor does the watch, which a port that requires one refuses. The
+replication's calls carry the `namespace`, `shard-id`, `term` and `instance-id` headers,
+and the split headers that the caller gives; a `Truncate` has 30 s. Their errors stay
+gRPC statuses, read with their `ErrorInfo` (§1, errors), where Go converts them with
+`FromGrpcError`.
 
 Three malformed or abnormal responses fail with gRPC C++'s codes, as grpc-compio gives
 them, where grpc-go's differ (D46). No server of Oxia's sends any of them:

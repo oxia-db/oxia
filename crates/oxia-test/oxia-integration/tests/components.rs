@@ -43,8 +43,7 @@ use oxia_proto::replication::{
     BecomeLeaderRequest, DeleteShardRequest, GetInfoRequest, GetStatusRequest, GetStatusResponse,
     HandshakeRequest, HandshakeResponse, HandshakeStatus, NewTermRequest, ServingStatus,
 };
-use oxia_rpc::client_pool::ClientPool;
-use oxia_rpc::connection::Connection;
+use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 
 /// The cores of the server.
@@ -87,9 +86,9 @@ const MISMATCH: HandshakeStatus = HandshakeStatus::HANDSHAKE_STATUS_MISMATCH;
 fn test_internal_handshake_binds_every_core_before_it_answers() {
     oxia_integration::test(
         "test_internal_handshake_binds_every_core_before_it_answers",
-        |runtime| async move {
+        |_| async move {
             let cluster = started().await;
-            let internal = connections(&runtime, &cluster.internal_address(0), CONNECTIONS);
+            let internal = connections(&cluster.internal_address(0), CONNECTIONS);
             for connection in &internal {
                 let status = get_info(connection, INSTANCE).await.unwrap_err();
                 let error = ProtocolError::from_status(&status);
@@ -122,7 +121,7 @@ fn test_internal_handshake_from_two_coordinators() {
                         let (runtime, target) = (runtime.clone(), target.clone());
                         runtime.clone().spawn(async move {
                             pause(&runtime).await;
-                            let connection = connect(&runtime, &target);
+                            let connection = connect(&target);
                             (id, handshake(&connection, id).await)
                         })
                     })
@@ -137,7 +136,7 @@ fn test_internal_handshake_from_two_coordinators() {
                 let (bound, _) = answers.remove(first.expect("a handshake binds the server"));
                 assert_eq!(*answers[0].1.as_ref().unwrap(), found);
 
-                for connection in connections(&runtime, &target, CONNECTIONS) {
+                for connection in connections(&target, CONNECTIONS) {
                     get_info(&connection, bound).await.unwrap();
                     if other != INSTANCE {
                         let refused = get_info(&connection, answers[0].0).await;
@@ -162,7 +161,7 @@ fn test_push_shard_assignments_in_one_order() {
         |runtime| async move {
             let cluster = started().await;
             let target = cluster.internal_address(0);
-            let bound = handshake(&connect(&runtime, &target), INSTANCE).await;
+            let bound = handshake(&connect(&target), INSTANCE).await;
             assert_eq!(bound.unwrap(), BOUND);
             let public = cluster.public_address(0);
             let pushes: Vec<_> = ["a", "b"]
@@ -171,19 +170,19 @@ fn test_push_shard_assignments_in_one_order() {
                     let (runtime, target, public) =
                         (runtime.clone(), target.clone(), public.clone());
                     runtime.clone().spawn(async move {
-                        let connection = connect(&runtime, &target);
+                        let connection = connect(&target);
                         let stream = connection
-                            .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
+                            .open(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
                             .await
                             .expect("the push opens");
                         for i in 0..5 {
                             pause(&runtime).await;
                             let leader = format!("{name}{i}");
-                            let pushed = stream.send_msg(assignments(&leader, &public)).await;
+                            let pushed = stream.send_message(assignments(&leader, &public)).await;
                             pushed.expect("the push goes through");
                         }
                         stream.close_send();
-                        while stream.recv_msg().await.expect("the push ends").is_some() {}
+                        while stream.message().await.expect("the push ends").is_some() {}
                     })
                 })
                 .collect();
@@ -193,7 +192,7 @@ fn test_push_shard_assignments_in_one_order() {
             settle(&runtime).await;
 
             let mut leaders = Vec::new();
-            for connection in connections(&runtime, &public, CONNECTIONS) {
+            for connection in connections(&public, CONNECTIONS) {
                 leaders.push(leader_of(&connection).await);
             }
             assert!(["a4", "b4"].contains(&&*leaders[0]), "{leaders:?}");
@@ -221,13 +220,13 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
             let cluster = started().await;
             let internal = cluster.internal_address(0);
             let public = cluster.public_address(0);
-            let coordinator = connect(&runtime, &internal);
+            let coordinator = connect(&internal);
             assert_eq!(handshake(&coordinator, INSTANCE).await.unwrap(), BOUND);
             let push = coordinator
-                .new_stream(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
+                .open(PUSH, RpcType::ClientStream, instance(INSTANCE), None)
                 .await
                 .expect("the push opens");
-            let pushed = push.send_msg(assignments(&public, &public)).await;
+            let pushed = push.send_message(assignments(&public, &public)).await;
             pushed.expect("the push goes through");
             settle(&runtime).await;
 
@@ -247,7 +246,7 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
             assert!(ended.is_ok(), "a call doesn't end");
             settle(&runtime).await;
 
-            let everywhere = connections(&runtime, &internal, CONNECTIONS);
+            let everywhere = connections(&internal, CONNECTIONS);
             for shard in 0..SHARDS {
                 let first = status(&everywhere[0], shard).await;
                 for connection in &everywhere {
@@ -275,8 +274,8 @@ fn test_router_call_finds_the_shards_that_come_and_go() {
 /// with a new term for those that take one, and checks the answer of each:
 /// one of Oxia's protocol, from a shard that the server opened once.
 async fn call_any(runtime: Runtime, (internal, public): (String, String), terms: Rc<Cell<i64>>) {
-    let internal = connect(&runtime, &internal);
-    let public = connect(&runtime, &public);
+    let internal = connect(&internal);
+    let public = connect(&public);
     for _ in 0..5 {
         let shard = i64::try_from(runtime.random_below(3)).expect("a shard");
         let term = terms.get() + 1;
@@ -326,19 +325,15 @@ async fn started() -> Cluster {
     cluster
 }
 
-/// A connection to `target`, from a pool of its own, so a connection of its
-/// own.
-fn connect(runtime: &Runtime, target: &str) -> Rc<Connection> {
-    ClientPool::new(runtime, None, None)
-        .replication_rpc(target)
-        .expect("a target of host:port")
+/// A client of `target`, on a connection of its own.
+fn connect(target: &str) -> Client {
+    let endpoint = build_endpoint(target, None).expect("a target of host:port");
+    Client::new(endpoint.connect_lazy())
 }
 
 /// `n` connections to `target`.
-fn connections(runtime: &Runtime, target: &str, n: usize) -> Vec<Rc<Connection>> {
-    iter::repeat_with(|| connect(runtime, target))
-        .take(n)
-        .collect()
+fn connections(target: &str, n: usize) -> Vec<Client> {
+    iter::repeat_with(|| connect(target)).take(n).collect()
 }
 
 /// Leaves the other tasks some time, or none.
@@ -362,18 +357,14 @@ fn instance(id: &str) -> HeaderMap {
 }
 
 /// Calls `method` with `request`, as the instance [`INSTANCE`].
-async fn call(
-    connection: &Connection,
-    method: &str,
-    request: &impl Message,
-) -> Result<Bytes, Status> {
+async fn call(connection: &Client, method: &str, request: &impl Message) -> Result<Bytes, Status> {
     let request = request.encode_to_bytes();
     connection
         .invoke(method, request, instance(INSTANCE), None)
         .await
 }
 
-async fn handshake(connection: &Connection, id: &str) -> Result<HandshakeStatus, Status> {
+async fn handshake(connection: &Client, id: &str) -> Result<HandshakeStatus, Status> {
     let request = HandshakeRequest {
         instance_id: id.into(),
         ..HandshakeRequest::default()
@@ -385,7 +376,7 @@ async fn handshake(connection: &Connection, id: &str) -> Result<HandshakeStatus,
     Ok(response.status.as_known().unwrap_or_default())
 }
 
-async fn get_info(connection: &Connection, id: &str) -> Result<(), Status> {
+async fn get_info(connection: &Client, id: &str) -> Result<(), Status> {
     let request = GetInfoRequest::default().encode_to_bytes();
     connection
         .invoke(GET_INFO, request, instance(id), None)
@@ -393,7 +384,7 @@ async fn get_info(connection: &Connection, id: &str) -> Result<(), Status> {
         .map(drop)
 }
 
-async fn new_term(connection: &Connection, shard: i64, term: i64) -> Result<(), Status> {
+async fn new_term(connection: &Client, shard: i64, term: i64) -> Result<(), Status> {
     let request = NewTermRequest {
         namespace: DEFAULT_NAMESPACE.into(),
         shard,
@@ -403,7 +394,7 @@ async fn new_term(connection: &Connection, shard: i64, term: i64) -> Result<(), 
     call(connection, NEW_TERM, &request).await.map(drop)
 }
 
-async fn become_leader(connection: &Connection, shard: i64, term: i64) -> Result<(), Status> {
+async fn become_leader(connection: &Client, shard: i64, term: i64) -> Result<(), Status> {
     let request = BecomeLeaderRequest {
         namespace: DEFAULT_NAMESPACE.into(),
         shard,
@@ -414,7 +405,7 @@ async fn become_leader(connection: &Connection, shard: i64, term: i64) -> Result
     call(connection, BECOME_LEADER, &request).await.map(drop)
 }
 
-async fn delete_shard(connection: &Connection, shard: i64, term: i64) -> Result<(), Status> {
+async fn delete_shard(connection: &Client, shard: i64, term: i64) -> Result<(), Status> {
     let request = DeleteShardRequest {
         namespace: DEFAULT_NAMESPACE.into(),
         shard,
@@ -425,7 +416,7 @@ async fn delete_shard(connection: &Connection, shard: i64, term: i64) -> Result<
 }
 
 /// The term and the status of `shard`, or the code of the refusal.
-async fn status(connection: &Connection, shard: i64) -> Result<(i64, ServingStatus), Code> {
+async fn status(connection: &Client, shard: i64) -> Result<(i64, ServingStatus), Code> {
     let request = GetStatusRequest {
         shard,
         ..GetStatusRequest::default()
@@ -440,7 +431,7 @@ async fn status(connection: &Connection, shard: i64) -> Result<(i64, ServingStat
 }
 
 /// Reads a key of `shard` on the public port.
-async fn read(connection: &Connection, shard: i64) -> Result<(), Status> {
+async fn read(connection: &Client, shard: i64) -> Result<(), Status> {
     let request = ReadRequest {
         shard: Some(shard),
         gets: vec![GetRequest {
@@ -450,11 +441,10 @@ async fn read(connection: &Connection, shard: i64) -> Result<(), Status> {
         ..ReadRequest::default()
     };
     let stream = connection
-        .new_stream(READ, RpcType::ServerStream, HeaderMap::new(), None)
+        .open(READ, RpcType::ServerStream, HeaderMap::new(), None)
         .await?;
-    stream.send_msg(request.encode_to_bytes()).await?;
-    stream.close_send();
-    while stream.recv_msg().await?.is_some() {}
+    stream.send_last_message(request.encode_to_bytes()).await?;
+    while stream.message().await?.is_some() {}
     Ok(())
 }
 
@@ -483,13 +473,13 @@ fn assignments(leader: &str, public: &str) -> Bytes {
 
 /// The leader of shard 0 in the first assignments that the server sends on
 /// `connection`, to the public port.
-async fn leader_of(connection: &Connection) -> String {
+async fn leader_of(connection: &Client) -> String {
     let request = ShardAssignmentsRequest {
         namespace: DEFAULT_NAMESPACE.into(),
         ..ShardAssignmentsRequest::default()
     };
     let stream = connection
-        .new_stream(
+        .open(
             GET_SHARD_ASSIGNMENTS,
             RpcType::ServerStream,
             HeaderMap::new(),
@@ -497,10 +487,10 @@ async fn leader_of(connection: &Connection) -> String {
         )
         .await
         .expect("the call opens");
-    let sent = stream.send_msg(request.encode_to_bytes()).await;
+    let sent = stream.send_message(request.encode_to_bytes()).await;
     sent.expect("the request goes");
     stream.close_send();
-    let message = stream.recv_msg().await.expect("the server answers");
+    let message = stream.message().await.expect("the server answers");
     let assignments = decode::<ShardAssignments>(&message.expect("the assignments"));
     let mut assignments = assignments.expect("assignments");
     let namespace = assignments
