@@ -27,10 +27,13 @@ use oxia_dsdp::slots::DataSlot;
 use oxia_error::{ProtocolError, Status};
 use roble::Fs;
 
-/// The authority that a call was sent to, if it names one, which its request
-/// carries.
+/// The authority that a call was sent to, if it names one, which the request of
+/// a `GetShardAssignments` carries: no other service needs it.
 #[derive(Debug, Clone)]
 pub struct CalledAuthority(pub Option<String>);
+
+/// The end of the path of the method, of the service under both of its names.
+const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
 
 /// Checks the authority that a call to the public port was sent to, when
 /// `validate` is on: it must be one that the assignments allow, and the call
@@ -53,8 +56,10 @@ impl Layer for AuthorityCheck {
                 return status;
             }
         }
-        let authority = CalledAuthority(call.authority().map(str::to_owned));
-        call.extensions_mut().insert(authority);
+        if call.path().ends_with(GET_SHARD_ASSIGNMENTS) {
+            let authority = CalledAuthority(call.authority().map(str::to_owned));
+            call.extensions_mut().insert(authority);
+        }
         next.run(call).await
     }
 }

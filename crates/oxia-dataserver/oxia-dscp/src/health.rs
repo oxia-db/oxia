@@ -26,7 +26,7 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
-use oxia_dsapi::stream::{ReplyStream, stream_replies};
+use oxia_dsapi::stream::{ReplySink, ReplyStream, stream_replies};
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{

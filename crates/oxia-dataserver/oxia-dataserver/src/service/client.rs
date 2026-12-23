@@ -21,7 +21,7 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
-use oxia_dsapi::stream::{Replies, ReplyStream, stream_apart, stream_replies};
+use oxia_dsapi::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
 use oxia_dscp::handler::get_shard_assignments;
 use oxia_dscp::slots::Data;
 use oxia_dsdp::controller::shard_director::ShardDirector;
@@ -54,7 +54,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ClientService<F, R> {
     /// takes them, and no more once the client is gone.
     fn stream<H>(&self, request: Request<Bytes>, handler: H) -> Response<ReplyStream>
     where
-        H: AsyncFnOnce(&ShardDirector<F, R>, &[u8], &Replies) -> Result<(), Status> + 'static,
+        H: AsyncFnOnce(&ShardDirector<F, R>, &[u8], &TaskReplies) -> Result<(), Status> + 'static,
     {
         let director = Rc::clone(self.slot_ctx.local().director());
         let message = request.into_inner();

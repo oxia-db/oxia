@@ -79,7 +79,7 @@ fn test_public_calls_name_an_allowed_authority() {
             assert_eq!(refused.code(), Code::Unavailable, "{path}: {message}");
         }
         let probed = invoke(&allowed, HEALTH_CHECK, &[], b"").await;
-        assert_eq!(probed.unwrap(), r#"slot 0 runs [] for Some("a:1")"#);
+        assert_eq!(probed.unwrap(), "slot 0 runs []");
 
         server.allow(AUTHORITY).await;
         // The slot may not have read them yet
@@ -91,6 +91,8 @@ fn test_public_calls_name_an_allowed_authority() {
                 answered => break answered,
             }
         };
+        assert_eq!(answered.unwrap(), "slot 0 runs []");
+        let answered = invoke(&allowed, GET_SHARD_ASSIGNMENTS, &[], b"").await;
         assert_eq!(answered.unwrap(), r#"slot 0 runs [] for Some("a:1")"#);
         let refused = invoke(&other, WRITE, &[], b"\x08\x01").await.unwrap_err();
         assert_eq!(refused.code(), Code::PermissionDenied);
@@ -99,12 +101,12 @@ fn test_public_calls_name_an_allowed_authority() {
     });
 }
 
-/// The service still gets the authority.
+/// The service still gets the authority, for the call that needs it.
 #[test]
 fn test_public_calls_name_any_authority_when_it_is_not_checked() {
     with_server(Start::Bound, async |server| {
         let client = server.client(1, Port::Public, "b:1");
-        let answered = invoke(&client, WRITE, &[], b"\x08\x01").await;
+        let answered = invoke(&client, GET_SHARD_ASSIGNMENTS, &[], b"").await;
         assert_eq!(answered.unwrap(), r#"slot 1 runs [] for Some("b:1")"#);
     });
 }
