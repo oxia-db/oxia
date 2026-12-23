@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use http::HeaderMap;
-use oxia_rpc::grpc::{
+use oxia_dsapi::headers::{
     METADATA_NAMESPACE, METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };

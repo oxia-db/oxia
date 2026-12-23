@@ -608,17 +608,17 @@ TestInternalHandshakeRejectsEmptyInstanceID = { ported = "oxia_dataserver::route
 TestInternalHandshakeAlreadyBound = { ported = "oxia_dataserver::router::no_shard::tests::handshake::test_internal_handshake_already_bound" }
 TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_dataserver::router::no_shard::tests::handshake::test_internal_handshake_fails_to_bind_instance_id" }
 TestInternalPushShardAssignmentsError = { ported = "oxia_dataserver::router::no_shard::tests::push_shard_assignments::test_internal_push_shard_assignments_error" }
-TestReadSplitHashRange = { ported = "oxia_stream::metadata::tests::test_read_split_hash_range" }
-TestReadSplitParentHashRange = { ported = "oxia_stream::metadata::tests::test_read_split_parent_hash_range" }
+TestReadSplitHashRange = { ported = "oxia_dsapi::headers::tests::test_read_split_hash_range" }
+TestReadSplitParentHashRange = { ported = "oxia_dsapi::headers::tests::test_read_split_parent_hash_range" }
 TestInternalReplicateInvalidMetadata = { ported = "oxia_dataserver::router::router::tests::test_internal_replicate_invalid_metadata" }
 # TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
 TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_dataserver::router::router::tests::test_internal_send_snapshot_invalid_metadata" }
 # TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dataserver::internal_rpc_server::tests::test_internal_replication_invalid_split_metadata.
 TestSetSplitHashRange = { ported = "oxia_dsdp::handler::replication::tests::test_set_split_hash_range" }
-TestReadHeader = { ported = "oxia_stream::metadata::tests::test_read_header" }
-TestReadHeaderInt64 = { ported = "oxia_stream::metadata::tests::test_read_header_int64" }
-TestReadTerm = { ported = "oxia_stream::metadata::tests::test_read_term" }
-TestReadHashRangeInvalidNumbers = { ported = "oxia_stream::metadata::tests::test_read_hash_range_invalid_numbers" }
+TestReadHeader = { ported = "oxia_dsapi::headers::tests::test_read_header" }
+TestReadHeaderInt64 = { ported = "oxia_dsapi::headers::tests::test_read_header_int64" }
+TestReadTerm = { ported = "oxia_dsapi::headers::tests::test_read_term" }
+TestReadHashRangeInvalidNumbers = { ported = "oxia_dsapi::headers::tests::test_read_hash_range_invalid_numbers" }
 TestPublicHealthCheck = { ported = "oxia_dataserver::standalone::tests::test_public_health_check" }
 TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_dataserver::router::router::tests::test_validate_authority_rejects_wrong_authority" }
 TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_dataserver::router::router::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }

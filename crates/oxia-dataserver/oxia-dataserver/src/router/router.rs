@@ -18,12 +18,12 @@ use buffa::types::decode_int64;
 use http::HeaderMap;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
-use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID};
 use oxia_rpc::{authority, instance_id};
 
+use super::health;
 use super::method::{Method, ShardIn, decode_status};
-use super::{health, metadata};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::headers::{self, METADATA_NAMESPACE, METADATA_SHARD_ID};
 
 /// Where a call goes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,8 +82,8 @@ pub fn route_public<'a>(
         }
         // `WriteStream`, which has no message yet
         ShardIn::Header => Route::Shard {
-            shard: metadata::read_header_int64(metadata, METADATA_SHARD_ID)?,
-            namespace: Some(metadata::read_header(metadata, METADATA_NAMESPACE)?),
+            shard: headers::read_header_int64(metadata, METADATA_SHARD_ID)?,
+            namespace: Some(headers::read_header(metadata, METADATA_NAMESPACE)?),
             term: None,
         },
     };
@@ -125,9 +125,9 @@ pub fn route_internal<'a>(
         },
         // `Replicate` and `SendSnapshot`, which have no message yet
         ShardIn::Header => Route::Shard {
-            shard: metadata::read_header_int64(metadata, METADATA_SHARD_ID)?,
-            namespace: Some(metadata::read_header(metadata, METADATA_NAMESPACE)?),
-            term: Some(metadata::read_term(metadata)?),
+            shard: headers::read_header_int64(metadata, METADATA_SHARD_ID)?,
+            namespace: Some(headers::read_header(metadata, METADATA_NAMESPACE)?),
+            term: Some(headers::read_term(metadata)?),
         },
     })
 }

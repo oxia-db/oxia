@@ -17,6 +17,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use http::{HeaderMap, HeaderName, HeaderValue};
+use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
 use oxia_error::{Code, Status};
 use oxia_metrics::grpc::RpcType;
 use oxia_proto::replication::{
@@ -24,7 +25,7 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client_pool::ClientPool;
 use oxia_rpc::connection::GenericClientStream;
-use oxia_rpc::grpc::{METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
+use oxia_rpc::grpc::METADATA_INSTANCE_ID;
 use oxia_rpc::metadata::MetadataValueSupplier;
 use oxia_rt::Runtime;
 use oxia_tls::ClientTlsConfig;
