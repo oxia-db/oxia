@@ -17,4 +17,4 @@
 /// `defaultClientMaxHeaderListSize`, which Oxia keeps, with no soft limit
 /// below it. grpc-compio's defaults are gRPC C++'s 16 KiB, and 8 KiB from
 /// which it refuses calls at random, which a large bearer token could reach.
-pub(crate) const MAX_HEADER_LIST_SIZE: u32 = 16 << 20;
+pub const MAX_HEADER_LIST_SIZE: u32 = 16 << 20;
