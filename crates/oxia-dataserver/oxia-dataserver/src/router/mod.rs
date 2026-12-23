@@ -27,7 +27,7 @@
 //! any refusal of the router's. The call of a client-streaming method is
 //! routed from its headers, before any message.
 
-mod director;
+pub mod director;
 pub mod inbox;
 pub mod no_shard;
 mod router;

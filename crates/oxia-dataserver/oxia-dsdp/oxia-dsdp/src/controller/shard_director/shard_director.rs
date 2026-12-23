@@ -16,7 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_error::ProtocolError;
@@ -24,8 +24,8 @@ use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
 
+use super::LeaderLookup;
 use super::shard_controller::ShardController;
-use super::{LeaderLookup, TableEntry};
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::kvstore;
@@ -42,8 +42,6 @@ mod tests;
 /// the shards across a wait.
 #[derive(Debug)]
 pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    /// Without those of [`new_shard`](Self::new_shard), which the data server
-    /// keeps.
     shards: RefCell<BTreeMap<i64, Rc<ShardController<F, R>>>>,
     deleted: Cell<u64>,
     /// Whether the server closes: the director makes no more shards.
@@ -61,9 +59,6 @@ pub(super) struct Shared<F: Fs, R> {
     pub(super) wal_factory: wal::Factory<F>,
     pub(super) rpc: Rc<R>,
     pub(super) assignments: Rc<dyn LeaderLookup>,
-    /// The leaders of the core's shards, by shard, as Go's director's
-    /// `leaders`: each shard's slot keeps its own entry.
-    pub(super) leaders: RefCell<BTreeMap<i64, Weak<LeaderController<F, R>>>>,
     /// The leaders and the followers of the core's shards, which the cores add
     /// up, as Go's director counts those of the server.
     pub(super) leaders_count: UpDownCounter,
@@ -88,7 +83,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             wal_factory,
             rpc,
             assignments,
-            leaders: RefCell::default(),
             leaders_count: new_up_down_counter(
                 "oxia_server_leaders_count",
                 "The number of leader controller in a dataserver",
@@ -130,7 +124,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         let mut shards = self.shards.borrow_mut();
         let controller = shards.entry(shard).or_insert_with(|| {
             let shared = Rc::clone(&self.shared);
-            Rc::new(ShardController::new(shared, shard, None))
+            Rc::new(ShardController::new(shared, shard))
         });
         Some(Rc::clone(controller))
     }
@@ -186,18 +180,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// The leaders of the core's shards, in the order of the shards, as Go's
     /// `GetAllLeaders`.
     pub fn all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
-        self.shared
-            .leaders
-            .borrow()
-            .values()
-            .filter_map(Weak::upgrade)
-            .collect()
-    }
-
-    /// The shard `shard`, which the data server places on the core and keeps
-    /// in its own table, which the shard leaves by `entry`.
-    pub fn new_shard(&self, shard: i64, entry: Box<dyn TableEntry>) -> ShardController<F, R> {
-        ShardController::new(Rc::clone(&self.shared), shard, Some(entry))
+        let shards = self.shards.borrow();
+        let leaders = shards.values().filter_map(|shard| shard.leader().ok());
+        leaders.collect()
     }
 }
 

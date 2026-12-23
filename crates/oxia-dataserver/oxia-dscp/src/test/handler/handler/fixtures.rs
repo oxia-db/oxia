@@ -31,7 +31,6 @@ use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsdp::controller::shard_director::tests::NoTable;
 use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
 use oxia_dsdp::controller::term::Leadership;
 use oxia_dsdp::handler::public::ok;
@@ -105,34 +104,27 @@ pub(super) type Sd<R = ReplicationRpcProvider> = ShardController<SimFs, R>;
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
-    director: Rc<ShardDirector<SimFs, R>>,
+    pub(super) director: Rc<ShardDirector<SimFs, R>>,
     pub(super) streams: Rc<Streams>,
     _inbox: Inbox<Letter>,
 }
 
-/// Serves `stream`, a call to the shard of `director`, with the handler of its
-/// method, as the data server does.
+/// Serves `stream`, a call of a leader to the shard of `director`, with the
+/// handler of its method, as the data server does.
 pub(super) async fn serve<R: ReplicationRpc + 'static>(director: &Sd<R>, stream: ShardEnd) {
     let status = match stream.head().method.name {
         "Replicate" => return replication::replicate(director, stream).await,
         "SendSnapshot" => return replication::send_snapshot(director, stream).await,
         "Truncate" => replication::truncate(director, &stream).await,
-        "NewTerm" => handler::new_term(director, &stream).await,
-        "BecomeLeader" => handler::become_leader(director, &stream).await,
-        "DeleteShard" => handler::delete_shard(director, &stream).await,
-        "AddFollower" => handler::add_follower(director, &stream).await,
-        "RemoveObserver" => handler::remove_observer(director, &stream).await,
-        "FreezeShard" => handler::freeze_shard(director, &stream).await,
-        "GetStatus" => handler::get_status(director, &stream).await,
-        name => unreachable!("{name} is not for a shard"),
+        name => unreachable!("{name} takes no stream"),
     };
     stream.close(status.err().unwrap_or_else(ok));
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
-    /// The director of `shard`, which the core runs.
+    /// The controller of `shard`, which the core runs.
     pub(super) fn shard(&self, shard: i64) -> Rc<Sd<R>> {
-        Rc::new(self.director.new_shard(shard, Box::new(NoTable)))
+        self.director.get_or_create(shard).unwrap()
     }
 
     /// The director of `shard`, whose leader leads `term` alone.
@@ -236,6 +228,25 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         answer
     }
 
+    /// The answer of the handler of `path`, a method of the coordinator, to
+    /// `message`.
+    pub(super) async fn answer(&self, path: &str, message: &[u8]) -> Result<Bytes, Status> {
+        let director = &*self.director;
+        match path {
+            NEW_TERM => handler::new_term(director, message).await,
+            BECOME_LEADER => handler::become_leader(director, message, pending()).await,
+            DELETE_SHARD => {
+                let leave = async |shard| director.remove(shard);
+                handler::delete_shard(director, message, leave).await
+            }
+            ADD_FOLLOWER => handler::add_follower(director, message).await,
+            REMOVE_OBSERVER => handler::remove_observer(director, message).await,
+            FREEZE_SHARD => handler::freeze_shard(director, message).await,
+            GET_STATUS => handler::get_status(director, message).await,
+            path => unreachable!("{path} is not the coordinator's"),
+        }
+    }
+
     /// Calls `path` of the shard of `director` with `request`: its response,
     /// if any, and the status it ends with.
     pub(super) async fn call(
@@ -244,6 +255,12 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         path: &str,
         request: &impl Message,
     ) -> (Option<Bytes>, Status) {
+        if path != TRUNCATE {
+            return match self.answer(path, &request.encode_to_vec()).await {
+                Ok(response) => (Some(response), ok()),
+                Err(status) => (None, status),
+            };
+        }
         let head = Open {
             method: find(Port::Internal, path).unwrap(),
             shard: director.shard(),

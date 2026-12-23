@@ -29,11 +29,11 @@ use std::rc::Rc;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dscp::handler::key_sorting;
 use oxia_dsdp::controller::term::{Leadership, TermConfig};
+use oxia_error::Status;
 use oxia_proto::replication::{Feature, KeySortingType};
 
 use crate::option::Options;
 use crate::server::{Server, StandaloneShard, StandaloneShards, StartError, ThreadError};
-use oxia_dsdp::controller::shard_director::DirectorError;
 
 #[cfg(test)]
 #[path = "test/standalone.rs"]
@@ -155,6 +155,7 @@ pub(crate) async fn lead_shard(
     let id = shard.shard();
     let led = async {
         let leader = shard
+            .controller()?
             .get_or_create_leader(DEFAULT_NAMESPACE, config.key_sorting)
             .await?;
         let term = leader.term().wrapping_add(1);
@@ -166,10 +167,10 @@ pub(crate) async fn lead_shard(
             features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
         };
         leader.become_leader(&leadership, pending()).await?;
-        Ok::<_, DirectorError>(())
+        Ok::<_, Status>(())
     };
     led.await.map_err(|error| StartError::Lead {
         shard: id,
-        source: error.into(),
+        source: error,
     })
 }

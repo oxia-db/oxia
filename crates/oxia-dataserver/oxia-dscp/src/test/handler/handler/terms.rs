@@ -12,26 +12,23 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::poll_fn;
-use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
-use std::task::Poll;
 
 use buffa::Message;
-use bytes::Bytes;
-use http::HeaderMap;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 
 use super::fixtures::NoProvider;
 use super::fixtures::{
-    BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, serve, simulate, simulate_with,
+    BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
+use crate::handler;
+use oxia_db::tests::poll_now;
 use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
-use oxia_stream::method::{Port, find};
-use oxia_stream::stream::Open;
 use oxia_wal as wal;
+use tokio::sync::oneshot;
 
 #[test]
 fn test_internal_new_term_follower_error() {
@@ -146,25 +143,18 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             follower_maps: [("f1".to_owned(), empty_head)].into_iter().collect(),
             ..become_leader(1, 2)
         };
-        let head = Open {
-            method: find(Port::Internal, BECOME_LEADER).unwrap(),
-            shard: 1,
-            term: None,
-            metadata: HeaderMap::new(),
-            deadline: None,
-        };
-        let request = Bytes::from(request.encode_to_vec());
-        let (caller, end) = env.streams.open_here(head, Some(request));
-        let mut served = env.runtime.spawn({
-            let director = Rc::clone(&director);
-            async move { serve(&director, end).await }
-        });
+        let request = request.encode_to_vec();
+        let (client, gone) = oneshot::channel::<()>();
+        let gone = async { gone.await.unwrap_or_default() };
+        let mut served = pin!(handler::become_leader(&env.director, &request, gone));
+        assert!(poll_now(served.as_mut()).is_pending());
         fake.append("f1", 0).await;
-        assert!(poll_fn(|cx| Poll::Ready(Pin::new(&mut served).poll(cx).is_pending())).await);
+        assert!(poll_now(served.as_mut()).is_pending());
         assert_eq!(fake.open.get(), 1);
 
-        drop(caller);
-        served.await;
+        drop(client);
+        let status = served.await.unwrap_err();
+        assert_eq!(status.code(), Code::Cancelled, "{status}");
 
         assert_eq!(
             director.leader().unwrap().role(),

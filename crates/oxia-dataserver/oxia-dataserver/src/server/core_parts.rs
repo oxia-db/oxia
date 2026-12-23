@@ -23,12 +23,13 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::option::StorageOptions;
+use crate::router::director::RoutedShard;
 use crate::router::shards::Entry;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::ChecksumScheduler;
-use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
+use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_wal::{self as wal, TrimmerOptions};
 
 use super::error::StartError;
@@ -121,15 +122,15 @@ pub(super) fn director_parts<F: Fs + Clone + 'static, R: ReplicationRpc + 'stati
     checksum_interval: Duration,
     rpc: Rc<R>,
     assignments: &Assignments,
-) -> (NewShard<ShardController<F, R>>, Option<CloseShared>) {
+) -> (NewShard<RoutedShard<F, R>>, Option<CloseShared>) {
     let director = new_director(runtime, fs, storage, cores, &rpc, assignments);
     if !checksum_interval.is_zero() {
         let scheduler = ChecksumScheduler::new(runtime.clone(), checksum_interval, &director);
         runtime.spawn(scheduler.run()).detach();
     }
     let close: CloseShared = Box::new(move || Box::pin(async move { rpc.close().await }));
-    let new_shard: NewShard<ShardController<F, R>> =
-        Box::new(move |shard, entry| director.new_shard(shard, Box::new(entry)));
+    let new_shard: NewShard<RoutedShard<F, R>> =
+        Box::new(move |shard, entry| RoutedShard::new(&director, shard, entry));
     (new_shard, Some(close))
 }
 

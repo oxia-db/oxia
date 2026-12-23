@@ -24,9 +24,9 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
+use super::LeaderLookup;
 use super::director_error::DirectorError;
 use super::shard_director::Shared;
-use super::{LeaderLookup, TableEntry};
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::term::TermConfig;
@@ -37,13 +37,11 @@ use oxia_db::Checkpoint;
 pub struct ShardController<F: Fs + 'static, R: ReplicationRpc + 'static> {
     shared: Rc<Shared<F, R>>,
     shard: i64,
-    /// What the shard leaves the data server's table by, once it is deleted.
-    /// A shard that its director keeps has none.
-    entry: Cell<Option<Box<dyn TableEntry>>>,
     controller: RefCell<Controller<F, R>>,
     /// The turn of the changes of the controller, as Go's director's lock.
     lock: Mutex<()>,
-    /// Whether the server shut down: the shard refuses every call.
+    /// Whether the server shut down, or the shard was deleted: it refuses every
+    /// call.
     closed: Cell<bool>,
     /// Whether the shard has removed the snapshots of a previous run, which it
     /// does before it opens anything.
@@ -68,17 +66,11 @@ pub(super) enum Controller<F: Fs + 'static, R: ReplicationRpc + 'static> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
     /// The shard `shard`, which has no controller yet, with what it shares
-    /// with the others of its core, and its `entry` in the data server's
-    /// table, if it is there.
-    pub(super) fn new(
-        shared: Rc<Shared<F, R>>,
-        shard: i64,
-        entry: Option<Box<dyn TableEntry>>,
-    ) -> Self {
+    /// with the others of its core.
+    pub(super) fn new(shared: Rc<Shared<F, R>>, shard: i64) -> Self {
         ShardController {
             shared,
             shard,
-            entry: Cell::new(entry),
             controller: RefCell::new(Controller::None),
             lock: Mutex::new(()),
             closed: Cell::new(false),
@@ -296,9 +288,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
 
     /// Deletes the shard of `namespace` in `term`, as Go's `DeleteShard`: its
     /// leader's, its follower's, or, if it has neither, those of a follower
-    /// opened to delete them. The shard then leaves the data server's table,
-    /// if it is there. If its director keeps it, the caller has the director
-    /// [remove](super::ShardDirector::remove) it.
+    /// opened to delete them. The shard refuses every call from then on, and
+    /// the caller has the director [remove](super::ShardDirector::remove) it.
     ///
     /// # Errors
     ///
@@ -330,9 +321,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
             return Err(error);
         }
         self.closed.set(true);
-        if let Some(entry) = self.entry.take() {
-            entry.leave();
-        }
         Ok(())
     }
 
@@ -349,19 +337,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
 
     fn set_controller(&self, controller: Controller<F, R>) -> Controller<F, R> {
         let shared = &*self.shared;
-        let mut leaders = shared.leaders.borrow_mut();
         match &controller {
-            Controller::Leader(leader) => {
-                leaders.insert(self.shard, Rc::downgrade(leader));
-                shared.leaders_count.inc();
-            }
-            Controller::Follower(_) => {
-                leaders.remove(&self.shard);
-                shared.followers_count.inc();
-            }
-            Controller::None => {
-                leaders.remove(&self.shard);
-            }
+            Controller::Leader(_) => shared.leaders_count.inc(),
+            Controller::Follower(_) => shared.followers_count.inc(),
+            Controller::None => {}
         }
         let replaced = self.controller.replace(controller);
         match &replaced {
@@ -410,7 +389,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
             }
             Controller::None => {}
         }
-        drop(self.entry.take());
     }
 }
 
