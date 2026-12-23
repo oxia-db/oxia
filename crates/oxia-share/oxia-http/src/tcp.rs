@@ -57,8 +57,8 @@ pub fn dial_with_go_keepalive(
 
 /// `server`, whose connections grpc-compio accepts with [`KEEPALIVE`].
 pub fn accept_with_go_keepalive(
-    server: grpc_compio::transport::Server,
-) -> grpc_compio::transport::Server {
+    server: grpc_compio::server::Server,
+) -> grpc_compio::server::Server {
     server
         .tcp_keepalive(KEEPALIVE_IDLE)
         .tcp_keepalive_interval(KEEPALIVE_INTERVAL)

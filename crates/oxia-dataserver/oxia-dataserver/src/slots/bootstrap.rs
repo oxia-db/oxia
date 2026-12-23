@@ -23,7 +23,9 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use grpc_compio::BoxError;
-use grpc_compio::server::{Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
+use grpc_compio::server::{
+    self, Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+};
 use grpc_compio::transport;
 use oxia_auth::oidc::http::HttpClient;
 use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider};
@@ -235,7 +237,7 @@ impl Port {
     }
 
     /// The server of the port on the data slot of `runtime`.
-    async fn build_server(self, runtime: &Runtime) -> Result<transport::Server, BoxError> {
+    async fn build_server(self, runtime: &Runtime) -> Result<server::Server, BoxError> {
         let mut provider: Option<Rc<dyn AuthenticationProvider>> = None;
         if self.authentication.is_enabled() {
             let (client, options) = (HttpClient::system(), &self.authentication);

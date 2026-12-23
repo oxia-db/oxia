@@ -102,10 +102,10 @@ futures-io = "0.3"
 futures-util = { version = "0.3", default-features = false }
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
-grpc-compio = { version = "0.12.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
+grpc-compio = { version = "0.13.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }
 # Its generator of the services that the servers implement. Its default features
 # are those of prost-build, which it is made on.
-grpc-compio-build = "0.12.0"
+grpc-compio-build = "0.13.0"
 # The parser of the heads of HTTP/1.1 messages, for the endpoint that serves the
 # metrics to Prometheus, as Go's net/http does. No dependencies.
 httparse = "1.10"

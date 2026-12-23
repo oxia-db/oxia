@@ -176,7 +176,7 @@ impl TestServer {
     pub(super) fn client(&self, slot: usize, port: Port, authority: &str) -> Client {
         let target = format!("127.0.0.1:{}", self.ports[slot][port as usize]);
         let endpoint = build_endpoint(&target, None).unwrap();
-        let endpoint = endpoint.authority(authority.parse().unwrap());
+        let endpoint = endpoint.origin(authority.parse().unwrap());
         Client::new(endpoint.connect_lazy())
     }
 

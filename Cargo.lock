@@ -1518,9 +1518,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3c6089d055f0c14644f192fc049d502c95c7d3ee235dcce87d63b99b47f78ae"
+checksum = "59e9963d28054ef01227f3d9062ce5c629d52972e2b6fea4d4476d70ae827019"
 dependencies = [
  "base64 0.23.1",
  "bytes",
@@ -1552,9 +1552,9 @@ dependencies = [
 
 [[package]]
 name = "grpc-compio-build"
-version = "0.12.0"
+version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3262c76d9f0bda7db3c3168d2551c038a193da2bf7aa4172cf1267d925cbae11"
+checksum = "36d0f871b2b2c78187a6a80b586eee71249693c685ec9e967f0fb9badd468a96"
 dependencies = [
  "prettyplease 0.3.0",
  "proc-macro2",
