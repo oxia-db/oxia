@@ -13,3 +13,7 @@ coverage.out
 
 # Rust
 /target
+*.profraw
+
+# Python
+__pycache__/
