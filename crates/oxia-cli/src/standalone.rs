@@ -21,7 +21,7 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
 use oxia_config::Duration;
 use oxia_dataserver::option::Options;
-use oxia_dataserver::standalone::{Standalone, StandaloneConfig};
+use oxia_dataserver::server::{Server, StandaloneShards};
 use oxia_proto::replication::KeySortingType;
 
 use crate::common::banner::{self, Field};
@@ -83,28 +83,28 @@ impl Cmd {
         &self,
         banner: Option<impl FnOnce() -> W>,
     ) -> io::Result<()> {
-        let config = self.config();
+        let options = self.options();
         if let Some(out) = banner {
-            print_banner(&mut out(), &config.data_server_options);
+            print_banner(&mut out(), &options);
         }
         let mut signals = catch_signals()?;
         version::register_metric(&Info::current());
-        let started = Standalone::start(config).await;
-        let mut standalone = started.map_err(io::Error::other)?;
+        let started = Server::start_standalone(options, self.shards()).await;
+        let mut server = started.map_err(io::Error::other)?;
         tracing::info!(
-            public_port = standalone.public_port(),
+            public_port = server.public_port(),
             wal_dir = %self.wal_dir.display(),
             data_dir = %self.data_dir.display(),
             "Started the standalone server"
         );
-        signal_or(&mut signals, standalone.failed())
+        signal_or(&mut signals, server.wait_failed())
             .await
             .map_err(io::Error::other)?;
         tracing::info!("Shutting down the standalone server");
-        standalone.close().await.map_err(io::Error::other)
+        server.close().await.map_err(io::Error::other)
     }
 
-    fn config(&self) -> StandaloneConfig {
+    fn options(&self) -> Options {
         let mut options = Options::default();
         options
             .server
@@ -122,11 +122,14 @@ impl Cmd {
         options.storage.notification.retention = self.notifications_retention_time;
         options.storage.database.dir.clone_from(&self.data_dir);
         options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
-        StandaloneConfig {
-            data_server_options: options,
-            num_shards: self.shards,
-            notifications_enabled: self.notifications_enabled,
+        options
+    }
+
+    fn shards(&self) -> StandaloneShards {
+        StandaloneShards {
+            count: self.shards,
             key_sorting: self.key_sorting,
+            notifications_enabled: self.notifications_enabled,
         }
     }
 }

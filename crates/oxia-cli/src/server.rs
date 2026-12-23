@@ -178,7 +178,7 @@ impl Cmd {
         );
         // A signal while it closes is caught too, and ignored, as Go's
         // NotifyContext until the process returns
-        signal_or(&mut signals, server.failed())
+        signal_or(&mut signals, server.wait_failed())
             .await
             .map_err(io::Error::other)?;
         tracing::info!("Shutting down the data server");

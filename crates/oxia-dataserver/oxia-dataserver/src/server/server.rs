@@ -74,21 +74,33 @@ impl Server {
         Server::start_on(options, FileFs).await
     }
 
-    /// Starts a standalone server with `options`, as Go's `NewStandalone`: it
-    /// serves no internal port and keeps no `MANIFEST`, and leads `shards`
-    /// itself, before it serves its public port.
+    /// Starts a server that serves the clients without a coordinator, as Go's
+    /// `NewStandalone`, for development and tests: it leads `shards`, all
+    /// those of the namespace `default`, with a replication factor of one,
+    /// and tells the clients that the authority they connected to leads them
+    /// all. It serves no internal port and keeps no `MANIFEST`, and its
+    /// shards lead before it serves its public port: once a client connects,
+    /// the server is ready.
     ///
     /// # Errors
     ///
-    /// Those of [`start`](Self::start), and [`StartError::Standalone`].
-    pub(crate) async fn start_standalone(
+    /// Those of [`start`](Self::start); and [`StartError::Standalone`] when a
+    /// shard can't be opened or refuses to lead, such as one whose log is
+    /// corrupted, one that has enabled a feature that this binary doesn't
+    /// support, or one at the last term.
+    pub async fn start_standalone(
         options: Options,
         shards: StandaloneShards,
     ) -> Result<Server, StartError> {
+        tracing::info!(?options, ?shards, "Starting Oxia standalone");
         let rpc = |runtime: &Runtime, _: Box<dyn Fn() -> String>| {
             ReplicationRpcProvider::new(runtime.clone(), None, String::new)
         };
-        Server::start_slots(options, FileFs, Some(shards), rpc).await
+        let shards = StandaloneShards {
+            count: shards.count.max(1),
+            ..shards
+        };
+        Server::bootstrap(options, FileFs, Some(shards), rpc).await
     }
 }
 
@@ -104,7 +116,7 @@ impl<F: Fs + Clone + Send + Sync + 'static> Server<F> {
         let rpc = move |runtime: &Runtime, instance_id: Box<dyn Fn() -> String>| {
             ReplicationRpcProvider::new(runtime.clone(), tls.clone(), instance_id)
         };
-        Server::start_slots(options, fs, None, rpc).await
+        Server::bootstrap(options, fs, None, rpc).await
     }
 }
 
@@ -124,7 +136,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         fs: F,
         new_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync + 'static,
     ) -> Result<Self, StartError> {
-        Server::start_slots(options, fs, None, new_rpc).await
+        Server::bootstrap(options, fs, None, new_rpc).await
     }
 
     /// The port that the public port listens on, as Go's `PublicPort`.
@@ -157,7 +169,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// Waits until the server stops by itself, if it does, and returns why: it
     /// takes a bug, such as a panic. It doesn't close in order then: every
     /// slot stops at once.
-    pub async fn failed(&mut self) -> SlotError {
+    pub async fn wait_failed(&mut self) -> SlotError {
         if self.stopped.is_none() {
             let error = poll_fn(|cx| self.poll_failed(cx)).await;
             tracing::error!(%error, "The data server stopped");
@@ -198,7 +210,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     }
 
     /// Waits until both sets of slots have ended, and returns the first error.
-    async fn ended(&mut self) -> Result<(), transport::Error> {
+    async fn wait_ended(&mut self) -> Result<(), transport::Error> {
         let mut first = Ok(());
         poll_fn(|cx| {
             loop {
@@ -226,7 +238,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     pub async fn close(mut self) -> Result<(), SlotError> {
         drop(self.options.take());
         self.shut_down(None);
-        let ended = self.ended().await.map_err(SlotError::from);
+        let ended = self.wait_ended().await.map_err(SlotError::from);
         self.stop_metrics().await;
         match (self.stopped.take(), self.failures.try_recv()) {
             (Some(error), _) | (None, Ok(Failure::Panicked(error))) => Err(error),
@@ -237,7 +249,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// Stops every slot at once, and waits for them.
     pub(super) async fn stop(&mut self) {
         self.shut_down(Some(Duration::ZERO));
-        let _ = self.ended().await;
+        let _ = self.wait_ended().await;
         self.stop_metrics().await;
     }
 

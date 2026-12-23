@@ -57,7 +57,7 @@ pub struct LeadError {
 
 /// Leads `shards` on the slot of `director`, in their order, each in a new
 /// term with `config`, as Go's `initializeShards`, until one fails.
-pub(super) async fn lead<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &Rc<ShardDirector<F, R>>,
     shards: Vec<i64>,
     config: &TermConfig,

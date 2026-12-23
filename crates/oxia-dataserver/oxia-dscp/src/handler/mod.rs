@@ -23,4 +23,4 @@ mod messages;
 pub use self::handler::{
     add_follower, become_leader, delete_shard, freeze_shard, get_status, new_term, remove_observer,
 };
-pub use self::messages::key_sorting;
+pub use self::messages::to_key_sorting;

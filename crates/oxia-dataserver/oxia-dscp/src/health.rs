@@ -63,9 +63,9 @@ fn check(
     assignments: &ShardAssignmentsDispatcher,
 ) -> Result<HealthCheckResponse, Status> {
     let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_status)?;
-    let status = serving_status(&request.service, assignments);
+    let status = get_serving_status(&request.service, assignments);
     let status = status.ok_or_else(|| Status::new(Code::NotFound, "unknown service"))?;
-    Ok(response(status))
+    Ok(build_response(status))
 }
 
 /// Serves `List`, whose request is `message`: answers with the status of each
@@ -76,8 +76,8 @@ fn list(
 ) -> Result<HealthListResponse, Status> {
     HealthListRequest::decode_from_slice(message).map_err(decode_status)?;
     let statuses = ["", READINESS].into_iter().filter_map(|service| {
-        let status = serving_status(service, assignments)?;
-        Some((service.to_owned(), response(status)))
+        let status = get_serving_status(service, assignments)?;
+        Some((service.to_owned(), build_response(status)))
     });
     Ok(HealthListResponse {
         statuses: statuses.collect(),
@@ -100,10 +100,10 @@ async fn watch(
     let request = HealthCheckRequest::decode_from_slice(message).map_err(decode_status)?;
     let mut sent = None;
     loop {
-        let status = serving_status(&request.service, assignments);
+        let status = get_serving_status(&request.service, assignments);
         let status = status.unwrap_or(ServingStatus::SERVICE_UNKNOWN);
         if sent != Some(status) {
-            let response = response(status).encode_to_vec();
+            let response = build_response(status).encode_to_vec();
             responses.send(response.into()).await?;
             sent = Some(status);
         } else if assignments.is_closed() {
@@ -118,7 +118,7 @@ async fn watch(
 /// readiness is known from the first assignments, which a standalone server
 /// has from the start. Once the server closes, neither serves: in Go, a
 /// readiness still unknown then stays so, even if the first assignments come.
-fn serving_status(
+fn get_serving_status(
     service: &str,
     assignments: &ShardAssignmentsDispatcher,
 ) -> Option<ServingStatus> {
@@ -131,7 +131,7 @@ fn serving_status(
     known.then_some(status)
 }
 
-fn response(status: ServingStatus) -> HealthCheckResponse {
+fn build_response(status: ServingStatus) -> HealthCheckResponse {
     HealthCheckResponse {
         status: status.into(),
         ..Default::default()

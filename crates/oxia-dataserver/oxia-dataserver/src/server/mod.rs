@@ -22,16 +22,17 @@
 //! the ports, and the ctl slot
 //! ([`CtlSlot`](oxia_dscp::slots::CtlSlot)).
 //!
-//! A [standalone](crate::standalone) server starts the same way, without the
+//! A [standalone](Server::start_standalone) server starts the same way, without the
 //! `MANIFEST` and the internal port: the ctl slot has each data slot lead
 //! its shards, before the public port serves.
 
+mod bootstrap;
 mod error;
 mod server;
-mod start;
 
 pub use self::error::{SlotError, StartError};
 pub use self::server::Server;
+pub use oxia_dscp::slots::StandaloneShards;
 
 #[cfg(test)]
 #[path = "../test/server/mod.rs"]

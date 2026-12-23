@@ -52,7 +52,11 @@ fn test_key_sorting() {
         (EnumValue::from(7), None),
     ];
     for (key_sorting, expected) in cases {
-        assert_eq!(super::key_sorting(key_sorting), expected, "{key_sorting:?}");
+        assert_eq!(
+            super::to_key_sorting(key_sorting),
+            expected,
+            "{key_sorting:?}"
+        );
     }
 }
 
@@ -65,7 +69,7 @@ fn test_term_config() {
         ..NewTermOptions::default()
     };
     let bytes = options.encode_to_vec();
-    let config = term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
+    let config = to_term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
     assert_eq!(
         config,
         TermConfig {
@@ -76,13 +80,13 @@ fn test_term_config() {
     );
 
     let bytes = NewTermOptions::default().encode_to_vec();
-    let config = term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
+    let config = to_term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
     assert_eq!(config, TermConfig::default());
 }
 
 #[test]
 fn test_new_term_response() {
-    let response = new_term_response(FencedHead {
+    let response = to_new_term_response(FencedHead {
         head_entry_id: entry(2, 9),
         features_enabled: vec![Feature::FEATURE_DB_CHECKSUM.into()],
         commit_offset: -1,
@@ -113,7 +117,7 @@ fn test_leadership() {
     let mut bytes = request("f1", entry(1, 4), Some(4)).encode_to_vec();
     bytes.extend(request("f2", entry(1, 7), None).encode_to_vec());
     bytes.extend(request("f1", entry(2, 9), Some(8)).encode_to_vec());
-    let leadership = leadership(&BecomeLeaderRequestView::decode_view(&bytes).unwrap());
+    let leadership = to_leadership(&BecomeLeaderRequestView::decode_view(&bytes).unwrap());
     assert_eq!(
         leadership,
         Leadership {
@@ -154,7 +158,7 @@ fn test_new_follower() {
         ..AddFollowerRequest::default()
     };
     let bytes = request.encode_to_vec();
-    let follower = new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
+    let follower = to_new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
     assert_eq!(
         follower,
         NewFollower {
@@ -180,7 +184,7 @@ fn test_new_follower() {
         ..AddFollowerRequest::default()
     };
     let bytes = request.encode_to_vec();
-    let follower = new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
+    let follower = to_new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
     assert_eq!(
         follower,
         NewFollower {
@@ -204,7 +208,7 @@ fn test_new_follower() {
         ..AddFollowerRequest::default()
     }
     .encode_to_vec();
-    let follower = new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
+    let follower = to_new_follower(&AddFollowerRequestView::decode_view(&bytes).unwrap());
     assert_eq!(follower.features_supported, None);
     assert_eq!(follower.observer, Some(Observer::default()));
 }
@@ -218,7 +222,7 @@ fn test_get_status_response() {
         (Role::Leader, ServingStatus::LEADER),
     ];
     for (role, status) in roles {
-        let response = get_status_response(ShardStatus {
+        let response = to_get_status_response(ShardStatus {
             term: 2,
             role,
             head_offset: 5,
@@ -239,7 +243,7 @@ fn test_get_status_response() {
         );
     }
 
-    let response = get_status_response(ShardStatus {
+    let response = to_get_status_response(ShardStatus {
         term: 2,
         role: Role::Leader,
         head_offset: 5,
@@ -265,7 +269,7 @@ fn test_get_status_response() {
     assert!(response.term_features.as_option().is_some());
     assert!(response.term_features.features.is_empty());
 
-    let response = get_status_response(ShardStatus {
+    let response = to_get_status_response(ShardStatus {
         term: 2,
         role: Role::Leader,
         head_offset: 5,

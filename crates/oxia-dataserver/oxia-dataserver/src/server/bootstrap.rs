@@ -63,7 +63,7 @@ struct Port {
 
 impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<F, R> {
     /// Starts the slots, and the server of the metrics once they serve.
-    pub(super) async fn start_slots(
+    pub(super) async fn bootstrap(
         mut options: Options,
         fs: F,
         standalone: Option<StandaloneShards>,
@@ -104,16 +104,17 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
                     };
                     let _ = panicked.send(Failure::Panicked(error));
                 });
-                data_slot(&slot_ctx, &runtime, &options, &fs, &new_rpc)
+                build_data_slot(&slot_ctx, &runtime, &options, &fs, &new_rpc)
             })
             .bridge(&mail)
             .add_server(move |slot| {
-                public_server(slot, public.clone(), validate_authority, link.clone())
+                build_public_server(slot, public.clone(), validate_authority, link.clone())
             });
         if let Some(internal) = internal {
             let calls = calls.clone();
-            data =
-                data.add_server(move |slot| internal_server(slot, internal.clone(), calls.clone()));
+            data = data.add_server(move |slot| {
+                build_internal_server(slot, internal.clone(), calls.clone())
+            });
         }
         let data = data.serve();
         let ctl = Slot::new("ctl")
@@ -133,7 +134,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             })
             .serve();
 
-        let ready = ready(&data, &ctl).await;
+        let ready = wait_ready(&data, &ctl).await;
         let ports = data.local_addrs();
         let port = |server: usize| ports.get(server).map_or(0, SocketAddr::port);
         let mut server = Server {
@@ -175,7 +176,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
 
 /// Waits until every slot serves, or one fails: either set may fail while
 /// the other waits for it.
-async fn ready<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn wait_ready<F: Fs + 'static, R: ReplicationRpc + 'static>(
     data: &SlotsHandle<Data<F, R>>,
     ctl: &SlotHandle<CtlSlot<F, R>>,
 ) -> Result<(), transport::Error> {
@@ -209,7 +210,7 @@ impl Port {
     }
 
     /// The server of the port on the data slot of `runtime`.
-    async fn server(self, runtime: &Runtime) -> Result<transport::Server, BoxError> {
+    async fn build_server(self, runtime: &Runtime) -> Result<transport::Server, BoxError> {
         let mut provider: Option<Rc<dyn AuthenticationProvider>> = None;
         if self.authentication.is_enabled() {
             let (client, options) = (HttpClient::system(), &self.authentication);
@@ -224,7 +225,7 @@ impl Port {
 }
 
 /// The state of a data slot with the storage of `options` on `fs`.
-fn data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
+fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: &SlotContext,
     runtime: &Runtime,
     options: &Options,
@@ -282,13 +283,15 @@ fn data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
 /// The server of the public port on a data slot. In a standalone server, it waits
 /// for the assignments, which come once the shards lead, and has the `link` of
 /// the ctl slot, which no call crosses.
-async fn public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     port: Port,
     validate_authority: bool,
     link: Option<ServerBridge>,
 ) -> Result<Router, BoxError> {
-    let mut server = port.server(slot_ctx.local().director().runtime()).await?;
+    let mut server = port
+        .build_server(slot_ctx.local().director().runtime())
+        .await?;
     if let Some(link) = &link {
         let assignments = slot_ctx.local().assignments();
         while !assignments.initialized() {
@@ -309,13 +312,15 @@ async fn public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// The server of the internal port on a data slot, whose calls for the whole server
 /// cross `link`.
-async fn internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     port: Port,
     link: ServerBridge,
 ) -> Result<Router, BoxError> {
     let routed = slot_ctx.clone();
-    let server = port.server(slot_ctx.local().director().runtime()).await?;
+    let server = port
+        .build_server(slot_ctx.local().director().runtime())
+        .await?;
     let server = server
         .route_by(
             Placed::new(slot_ctx.clone(), method::Port::Internal),

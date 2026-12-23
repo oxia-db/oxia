@@ -29,10 +29,10 @@ use oxia_proto::replication::{
     NewTermOptionsView, NewTermResponse, ServingStatus, ShardStats, TermFeatures,
 };
 
-/// The encoder of the keys of `key_sorting`, or none for one that the data
+/// The encoder of the keys of `to_key_sorting`, or none for one that the data
 /// server doesn't know, which leaves a database in its own.
 #[must_use]
-pub fn key_sorting(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
+pub fn to_key_sorting(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
     match key_sorting.as_known() {
         Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
         Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
@@ -40,15 +40,15 @@ pub fn key_sorting(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
     }
 }
 
-pub(super) fn term_config(options: &NewTermOptionsView<'_>) -> TermConfig {
+pub(super) fn to_term_config(options: &NewTermOptionsView<'_>) -> TermConfig {
     TermConfig {
         notifications_enabled: options.enable_notifications,
-        key_sorting: key_sorting(options.key_sorting),
+        key_sorting: to_key_sorting(options.key_sorting),
         features: options.features.iter().copied().collect(),
     }
 }
 
-pub(super) fn new_term_response(head: FencedHead) -> NewTermResponse {
+pub(super) fn to_new_term_response(head: FencedHead) -> NewTermResponse {
     NewTermResponse {
         head_entry_id: head.head_entry_id.into(),
         features_enabled: head.features_enabled,
@@ -57,7 +57,7 @@ pub(super) fn new_term_response(head: FencedHead) -> NewTermResponse {
     }
 }
 
-pub(super) fn leadership(request: &BecomeLeaderRequestView<'_>) -> Leadership {
+pub(super) fn to_leadership(request: &BecomeLeaderRequestView<'_>) -> Leadership {
     Leadership {
         term: request.term,
         replication_factor: request.replication_factor,
@@ -66,7 +66,7 @@ pub(super) fn leadership(request: &BecomeLeaderRequestView<'_>) -> Leadership {
             .iter_unique()
             .map(|(name, head_entry_id)| FollowerHead {
                 name: (*name).to_owned(),
-                head_entry_id: entry_id(head_entry_id),
+                head_entry_id: to_entry_id(head_entry_id),
                 commit_offset: request.follower_commit_offsets.get(name).copied(),
             })
             .collect(),
@@ -74,7 +74,7 @@ pub(super) fn leadership(request: &BecomeLeaderRequestView<'_>) -> Leadership {
     }
 }
 
-pub(super) fn new_follower(request: &AddFollowerRequestView<'_>) -> NewFollower {
+pub(super) fn to_new_follower(request: &AddFollowerRequestView<'_>) -> NewFollower {
     NewFollower {
         term: request.term,
         head: FollowerHead {
@@ -82,7 +82,7 @@ pub(super) fn new_follower(request: &AddFollowerRequestView<'_>) -> NewFollower 
             head_entry_id: request
                 .follower_head_entry_id
                 .as_option()
-                .map(entry_id)
+                .map(to_entry_id)
                 .unwrap_or_default(),
             commit_offset: request.follower_commit_offset,
         },
@@ -92,19 +92,22 @@ pub(super) fn new_follower(request: &AddFollowerRequestView<'_>) -> NewFollower 
             .map(|features| features.supported.to_vec()),
         observer: request.observer.then(|| Observer {
             target_shard: request.target_shard,
-            split_hash_range: request.split_hash_range.as_option().map(hash_range),
-            split_parent_hash_range: request.split_parent_hash_range.as_option().map(hash_range),
+            split_hash_range: request.split_hash_range.as_option().map(to_hash_range),
+            split_parent_hash_range: request
+                .split_parent_hash_range
+                .as_option()
+                .map(to_hash_range),
         }),
     }
 }
 
-pub(super) fn get_status_response(status: ShardStatus) -> GetStatusResponse {
+pub(super) fn to_get_status_response(status: ShardStatus) -> GetStatusResponse {
     GetStatusResponse {
         term: status.term,
-        status: serving_status(status.role).into(),
+        status: to_serving_status(status.role).into(),
         head_offset: status.head_offset,
         commit_offset: status.commit_offset,
-        shard_stats: status.stats.map(shard_stats).into(),
+        shard_stats: status.stats.map(to_shard_stats).into(),
         term_features: status
             .term_features
             .map(|features| TermFeatures {
@@ -116,7 +119,7 @@ pub(super) fn get_status_response(status: ShardStatus) -> GetStatusResponse {
     }
 }
 
-fn serving_status(role: Role) -> ServingStatus {
+fn to_serving_status(role: Role) -> ServingStatus {
     match role {
         Role::NotMember => ServingStatus::NOT_MEMBER,
         Role::Fenced => ServingStatus::FENCED,
@@ -125,7 +128,7 @@ fn serving_status(role: Role) -> ServingStatus {
     }
 }
 
-fn shard_stats(stats: Stats) -> ShardStats {
+fn to_shard_stats(stats: Stats) -> ShardStats {
     ShardStats {
         db_size_bytes: stats.db_size_bytes,
         read_ops_total: stats.read_ops_total,
@@ -135,7 +138,7 @@ fn shard_stats(stats: Stats) -> ShardStats {
     }
 }
 
-fn entry_id(view: &EntryIdView<'_>) -> EntryId {
+fn to_entry_id(view: &EntryIdView<'_>) -> EntryId {
     EntryId {
         term: view.term,
         offset: view.offset,
@@ -143,7 +146,7 @@ fn entry_id(view: &EntryIdView<'_>) -> EntryId {
     }
 }
 
-fn hash_range(view: &Int32HashRangeView<'_>) -> Int32HashRange {
+fn to_hash_range(view: &Int32HashRangeView<'_>) -> Int32HashRange {
     Int32HashRange {
         min_hash_inclusive: view.min_hash_inclusive,
         max_hash_inclusive: view.max_hash_inclusive,

@@ -61,11 +61,11 @@ fn test_standalone_pre_run_e_applies_flags() {
         "7",
     ])
     .unwrap();
-    let config = cmd.config();
-    assert_eq!(config.key_sorting, KeySortingType::NATURAL);
-    assert_eq!(config.num_shards, 4);
-    assert!(!config.notifications_enabled);
-    let options = &config.data_server_options;
+    let shards = cmd.shards();
+    assert_eq!(shards.key_sorting, KeySortingType::NATURAL);
+    assert_eq!(shards.count, 4);
+    assert!(!shards.notifications_enabled);
+    let options = &cmd.options();
     let minutes = |minutes: i64| Duration::from_secs(minutes * 60);
     assert_eq!(options.storage.wal.retention, minutes(5));
     assert_eq!(options.storage.notification.retention, minutes(7));
@@ -79,11 +79,12 @@ fn test_standalone_pre_run_e_applies_flags() {
 
 #[test]
 fn test_standalone_defaults() {
-    let config = parse(&[]).unwrap().config();
-    assert_eq!(config.key_sorting, KeySortingType::HIERARCHICAL);
-    assert_eq!(config.num_shards, 1);
-    assert!(config.notifications_enabled);
-    let options = &config.data_server_options;
+    let cmd = parse(&[]).unwrap();
+    let shards = cmd.shards();
+    assert_eq!(shards.key_sorting, KeySortingType::HIERARCHICAL);
+    assert_eq!(shards.count, 1);
+    assert!(shards.notifications_enabled);
+    let options = &cmd.options();
     assert_eq!(options.storage.wal.retention, Duration::from_secs(3600));
     assert_eq!(
         options.storage.notification.retention,

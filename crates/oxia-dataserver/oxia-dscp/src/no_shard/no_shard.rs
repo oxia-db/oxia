@@ -181,7 +181,7 @@ async fn handshake(message: &[u8], server: &impl Coordinated) -> Result<Handshak
     };
     Ok(HandshakeResponse {
         status: status.into(),
-        features_supported: features(),
+        features_supported: list_features(),
         ..Default::default()
     })
 }
@@ -192,14 +192,14 @@ fn get_info(message: &[u8]) -> Result<GetInfoResponse, Status> {
     GetInfoRequest::decode_from_slice(message).map_err(decode_status)?;
     tracing::info!("Received GetInfo request");
     Ok(GetInfoResponse {
-        features_supported: features(),
+        features_supported: list_features(),
         ..Default::default()
     })
 }
 
 /// The features that the server announces to the coordinator: those that the
 /// binary supports.
-fn features() -> Vec<EnumValue<Feature>> {
+fn list_features() -> Vec<EnumValue<Feature>> {
     feature::SUPPORTED.map(EnumValue::from).into()
 }
 

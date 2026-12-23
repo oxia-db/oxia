@@ -47,13 +47,13 @@ fn test_data_slot_learn_keeps_the_first_instance() {
         };
         let standalone = slot();
         assert_eq!(standalone.status(), SlotStatus::Pending);
-        standalone.learn(None);
+        standalone.learn_instance_id(None);
         assert_eq!(standalone.status(), SlotStatus::Serving);
         assert_eq!(standalone.instance_id(), None);
 
         let bound = slot();
-        bound.learn(Some("cluster-a".to_owned()));
-        bound.learn(Some("cluster-b".to_owned()));
+        bound.learn_instance_id(Some("cluster-a".to_owned()));
+        bound.learn_instance_id(Some("cluster-b".to_owned()));
         assert_eq!(bound.instance_id(), Some("cluster-a"));
         assert_eq!(format!("{bound:?}"), "DataSlot { status: Serving, .. }");
     });

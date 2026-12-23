@@ -31,7 +31,7 @@ use oxia_stream::stream::{ShardEnd, ToShard};
 use roble::Fs;
 
 use super::messages::{
-    get_status_response, leadership, new_follower, new_term_response, term_config,
+    to_get_status_response, to_leadership, to_new_follower, to_new_term_response, to_term_config,
 };
 use crate::slots::Data;
 
@@ -51,7 +51,7 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = NewTermRequestView::decode_view(&message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard = request.shard, term = request.term, "Received NewTerm request");
-    let config = request.options.as_option().map(term_config);
+    let config = request.options.as_option().map(to_term_config);
     controller.settle().await;
     match controller.follower() {
         Ok(follower) => {
@@ -61,7 +61,7 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
                 .inspect_err(|error| {
                     tracing::warn!(shard = request.shard, term = request.term, %error, "NewTerm of follower failed");
                 })?;
-            return respond(stream, new_term_response(head).encode_to_vec()).await;
+            return respond(stream, to_new_term_response(head).encode_to_vec()).await;
         }
         Err(DirectorError::ShardNotMember { .. }) => {}
         Err(error) => return Err(error.into()),
@@ -75,7 +75,7 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .inspect_err(|error| {
             tracing::warn!(shard = request.shard, term = request.term, %error, "New term processing of leader failed");
         })?;
-    respond(stream, new_term_response(head).encode_to_vec()).await
+    respond(stream, to_new_term_response(head).encode_to_vec()).await
 }
 
 /// Serves `BecomeLeader`: the leader of the shard, which it opens if it has
@@ -102,7 +102,7 @@ pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     // Go's leader waits for its followers with the context of the call
     let cancel = async { while !matches!(stream.next().await, ToShard::Cancel) {} };
     leader
-        .become_leader(&leadership(&request), cancel)
+        .become_leader(&to_leadership(&request), cancel)
         .await
         .inspect_err(|error| {
             tracing::warn!(shard = request.shard, term = request.term, %error, "BecomeLeader failed");
@@ -126,7 +126,7 @@ pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = DeleteShardRequestView::decode_view(&message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     controller.delete_shard(&namespace, request.term).await?;
-    DataSlot::leave(slot_ctx, controller.shard()).await;
+    DataSlot::release_shard(slot_ctx, controller.shard()).await;
     respond(stream, DeleteShardResponse::default().encode_to_vec()).await
 }
 
@@ -149,7 +149,7 @@ pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let leader = controller.leader().inspect_err(|error| {
         tracing::warn!(shard = request.shard, %follower, %error, "AddFollower failed: could not get leader controller");
     })?;
-    leader.add_follower(&new_follower(&request)).await.inspect_err(|error| {
+    leader.add_follower(&to_new_follower(&request)).await.inspect_err(|error| {
         tracing::warn!(shard = request.shard, term = request.term, %follower, %error, "AddFollower failed");
     })?;
     respond(stream, AddFollowerResponse::default().encode_to_vec()).await
@@ -242,7 +242,7 @@ pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     controller.settle().await;
     match controller.follower() {
         Ok(follower) => {
-            let status = get_status_response(follower.get_status()?);
+            let status = to_get_status_response(follower.get_status()?);
             return respond(stream, status.encode_to_vec()).await;
         }
         Err(DirectorError::ShardNotMember { .. }) => {}
@@ -251,7 +251,7 @@ pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let leader = controller
         .leader()
         .map_err(|_| ProtocolError::NodeIsNotMember)?;
-    let status = get_status_response(leader.get_status().await);
+    let status = to_get_status_response(leader.get_status().await);
     respond(stream, status.encode_to_vec()).await
 }
 

@@ -68,7 +68,7 @@ impl Blocking {
                 };
                 report.send(Ok(ports)).unwrap();
                 {
-                    let mut failed = std::pin::pin!(server.failed());
+                    let mut failed = std::pin::pin!(server.wait_failed());
                     let stopped = std::future::poll_fn(|cx| {
                         use std::task::Poll;
                         if let Poll::Ready(error) = failed.as_mut().poll(cx) {
@@ -105,10 +105,6 @@ impl Blocking {
 
     pub(crate) fn metrics_port(&self) -> Option<u16> {
         self.ports.metrics
-    }
-
-    pub(crate) fn service_addr(&self) -> String {
-        format!("localhost:{}", self.ports.public)
     }
 
     /// Closes the server, and returns why it stopped, if it stopped before.

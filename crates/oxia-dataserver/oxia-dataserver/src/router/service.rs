@@ -39,7 +39,7 @@ use oxia_stream::method::{self, Kind, Lookup, Method, Port};
 use oxia_stream::stream::{self, Open, ShardEnd};
 use roble::Fs;
 
-use super::{Route, refusal, route_internal, route_public};
+use super::{Route, make_refusal, route_internal, route_public};
 
 #[cfg(test)]
 #[path = "../test/router/service/mod.rs"]
@@ -56,7 +56,7 @@ pub(crate) struct PublicService<F: Fs + 'static, R: ReplicationRpc + 'static> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> PublicService<F, R> {
     /// The service of the calls that its slot runs.
     pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>, validate_authority: bool) -> Self {
-        register(Port::Public);
+        register_metrics(Port::Public);
         PublicService {
             slot_ctx,
             validate_authority,
@@ -66,7 +66,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> PublicService<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for PublicService<F, R> {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
-        rpc_type(Port::Public, method)
+        find_rpc_type(Port::Public, method)
     }
 
     async fn call(&self, mut call: Call) -> Status {
@@ -74,7 +74,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for PublicService<F, 
         let assignments = &**slot.assignments();
         let found = async {
             let method = method::find(Port::Public, call.method())?;
-            let message = request_message(method, &mut call.requests).await?;
+            let message = read_request_message(method, &mut call.requests).await?;
             let route = route_public(
                 method,
                 call.metadata(),
@@ -88,12 +88,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for PublicService<F, 
         match found.await {
             Ok((method, Some(target), message)) => {
                 let missing = || not_leader(target.shard, Some(assignments));
-                pass(&self.slot_ctx, method, &target, message, call, missing).await
+                pass_to_shard(&self.slot_ctx, method, &target, message, call, missing).await
             }
             Ok((method, None, message)) => {
                 let message = message.unwrap_or_default();
                 let served = no_shard::serve_public(method, &message, assignments, call);
-                status_of(served.await)
+                into_status(served.await)
             }
             Err(status) => status,
         }
@@ -108,21 +108,21 @@ pub(crate) struct InternalService<F: Fs + 'static, R: ReplicationRpc + 'static> 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> InternalService<F, R> {
     /// The service of the calls that its slot runs.
     pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
-        register(Port::Internal);
+        register_metrics(Port::Internal);
         InternalService { slot_ctx }
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for InternalService<F, R> {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
-        rpc_type(Port::Internal, method)
+        find_rpc_type(Port::Internal, method)
     }
 
     async fn call(&self, mut call: Call) -> Status {
         let slot = self.slot_ctx.local();
         let found = async {
             let method = method::find(Port::Internal, call.method())?;
-            let message = request_message(method, &mut call.requests).await?;
+            let message = read_request_message(method, &mut call.requests).await?;
             let route = route_internal(
                 method,
                 call.metadata(),
@@ -139,7 +139,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for InternalService<F
                         ProtocolError::NodeIsNotLeader.into()
                     }
                 };
-                pass(&self.slot_ctx, method, &target, message, call, missing).await
+                pass_to_shard(&self.slot_ctx, method, &target, message, call, missing).await
             }
             // The router sends those of the coordinator to the ctl slot,
             // until the server closes
@@ -150,7 +150,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for InternalService<F
                 let message = message.unwrap_or_default();
                 let assignments = slot.assignments();
                 let served = oxia_dscp::health::serve(method, &message, assignments, call);
-                status_of(served.await)
+                into_status(served.await)
             }
             Err(status) => status,
         }
@@ -172,33 +172,33 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlService<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Service for CtlService<F, R> {
     fn rpc_type(&self, method: &str) -> Option<RpcType> {
-        rpc_type(Port::Internal, method)
+        find_rpc_type(Port::Internal, method)
     }
 
     async fn call(&self, mut call: Call) -> Status {
         let slot = self.slot_ctx.local();
         let served = async {
             let method = method::find(Port::Internal, call.method())?;
-            let message = request_message(method, &mut call.requests).await?;
+            let message = read_request_message(method, &mut call.requests).await?;
             let bound = slot.instance_id();
             route_internal(method, call.metadata(), message.as_deref(), bound)?;
             let message = message.unwrap_or_default();
             let server = Coordinator(&self.slot_ctx);
             no_shard::serve_internal(method, &message, slot.assignments(), &server, call).await
         };
-        status_of(served.await)
+        into_status(served.await)
     }
 }
 
 /// How the messages of `method` stream, if `port` serves it, for the metrics
 /// of its calls.
-fn rpc_type(port: Port, method: &str) -> Option<RpcType> {
+fn find_rpc_type(port: Port, method: &str) -> Option<RpcType> {
     method::find(port, method)
         .ok()
-        .map(|method| rpc_type_of(method.kind))
+        .map(|method| to_rpc_type(method.kind))
 }
 
-fn rpc_type_of(kind: Kind) -> RpcType {
+fn to_rpc_type(kind: Kind) -> RpcType {
     match kind {
         Kind::Unary => RpcType::Unary,
         Kind::ServerStreaming => RpcType::ServerStream,
@@ -209,11 +209,11 @@ fn rpc_type_of(kind: Kind) -> RpcType {
 
 /// Makes the series of the methods of `port` on the slot, as Go's `Register`
 /// does for each gRPC server.
-fn register(port: Port) {
+fn register_metrics(port: Port) {
     let methods: Vec<(RpcType, String)> = method::all(port)
         .map(|method| {
             let name = format!("/{}/{}", method.service, method.name);
-            (rpc_type_of(method.kind), name)
+            (to_rpc_type(method.kind), name)
         })
         .collect();
     grpcmetrics::register(
@@ -224,7 +224,7 @@ fn register(port: Port) {
 }
 
 /// The status that ends a call that the slot served itself.
-fn status_of(served: Result<(), Status>) -> Status {
+fn into_status(served: Result<(), Status>) -> Status {
     match served {
         Ok(()) => Status::new(Code::Ok, ""),
         Err(status) => status,
@@ -250,7 +250,7 @@ impl Target {
 
 /// The message of the request of a call to `method`, if the method takes one
 /// message, as grpc-go reads it before the handler.
-async fn request_message(
+async fn read_request_message(
     method: &Method,
     requests: &mut Requests,
 ) -> Result<Option<Bytes>, Status> {
@@ -265,7 +265,7 @@ async fn request_message(
 /// took the call to the slot of the shard: if the shard isn't here, no slot
 /// has it, and the status is Go's, `missing`, or nothing can say, as the
 /// server closes.
-async fn pass<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn pass_to_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: &SlotContext<Data<F, R>>,
     method: &'static Method,
     target: &Target,
@@ -277,7 +277,7 @@ async fn pass<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let found = match director.get(target.shard) {
         // Another call deleted the shard since this one came to its slot: it
         // opens the shard again
-        None if method.lookup == Lookup::Open => reopen(slot_ctx, target.shard).await,
+        None if method.lookup == Lookup::Open => reopen_shard(slot_ctx, target.shard).await,
         found => found,
     };
     let Some(controller) = found else {
@@ -288,7 +288,7 @@ async fn pass<F: Fs + 'static, R: ReplicationRpc + 'static>(
         } else {
             missing()
         };
-        return refusal(method, message.as_deref(), status);
+        return make_refusal(method, message.as_deref(), status);
     };
     let head = Open {
         method,
@@ -300,7 +300,7 @@ async fn pass<F: Fs + 'static, R: ReplicationRpc + 'static>(
     stream::serve(head, message, call.requests, call.responses, |end| {
         // On a task of its own, which outlives the call: a client that goes
         // away doesn't stop a change of the shard halfway
-        let handled = handle(slot_ctx.clone(), controller, end);
+        let handled = handle_shard_call(slot_ctx.clone(), controller, end);
         director.runtime().spawn(handled).detach();
     })
     .await
@@ -308,19 +308,19 @@ async fn pass<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// The shard `shard`, for a call that opens it, if the ctl slot gives it
 /// to this slot once more.
-async fn reopen<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn reopen_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: &SlotContext<Data<F, R>>,
     shard: i64,
 ) -> Option<Rc<ShardController<F, R>>> {
     let state = slot_ctx.local();
     // The service has checked that the call is of this instance
     let instance_id = state.instance_id().map(str::to_owned);
-    DataSlot::find(slot_ctx, shard, true, instance_id).await?;
+    DataSlot::find_slot(slot_ctx, shard, true, instance_id).await?;
     state.director().get(shard)
 }
 
 /// Runs the handler of `stream`, a call to the shard of `controller`.
-async fn handle<F: Fs + 'static, R: ReplicationRpc + 'static>(
+async fn handle_shard_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     controller: Rc<ShardController<F, R>>,
     stream: ShardEnd,

@@ -30,7 +30,7 @@ fn test_standalone_shards_assignments() {
         notifications_enabled: true,
     };
     let dispatcher = ShardAssignmentsDispatcher::new();
-    dispatcher.update(Rc::new(shards.assignments()));
+    dispatcher.update(Rc::new(shards.build_assignments()));
     let updates = dispatcher.register_for_updates(b"", Some("localhost:6648"));
     let mut updates = updates.unwrap();
     let assignments = Runtime::block_on_compio(async |_| updates.next().await);

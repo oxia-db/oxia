@@ -41,7 +41,7 @@ use super::{Route as Target, route_internal, route_public};
 /// refuses the call by what it hears.
 const NO_SHARD: i64 = i64::MIN;
 
-fn key(shard: i64) -> Route {
+fn route_to_shard(shard: i64) -> Route {
     Route::Key(RouteKey::from(shard.cast_unsigned()))
 }
 
@@ -55,11 +55,11 @@ pub(crate) fn route_public_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let Ok(method) = method::find(Port::Public, request.path()) else {
         return Route::Here;
     };
-    let message = match first_message(method, request) {
+    let message = match read_first_message(method, request) {
         Ok(message) => message,
         Err(route) => return route,
     };
-    let metadata = headers(method, request);
+    let metadata = copy_shard_headers(method, request);
     let route = route_public(
         method,
         &metadata,
@@ -69,7 +69,7 @@ pub(crate) fn route_public_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
         validate,
     );
     match route {
-        Ok(Target::Shard { shard, .. }) => key(shard),
+        Ok(Target::Shard { shard, .. }) => route_to_shard(shard),
         Ok(Target::NoShard) | Err(_) => Route::Here,
     }
 }
@@ -91,19 +91,19 @@ pub(crate) fn route_internal_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
             _ => Route::Bridge,
         };
     }
-    let message = match first_message(method, request) {
+    let message = match read_first_message(method, request) {
         Ok(message) => message,
         Err(route) => return route,
     };
     let metadata = request.metadata().clone().into_headers();
     match route_internal(method, &metadata, message, slot.instance_id()) {
-        Ok(Target::Shard { shard, .. }) => key(shard),
+        Ok(Target::Shard { shard, .. }) => route_to_shard(shard),
         // The ctl slot knows which instance the server is bound to
         _ if slot.status() == SlotStatus::Pending => {
-            let named = instance_of(request);
+            let named = read_instance_id(request);
             match route_internal(method, &metadata, message, named) {
-                Ok(Target::Shard { shard, .. }) => key(shard),
-                _ => key(NO_SHARD),
+                Ok(Target::Shard { shard, .. }) => route_to_shard(shard),
+                _ => route_to_shard(NO_SHARD),
             }
         }
         Ok(Target::NoShard) | Err(_) => Route::Here,
@@ -113,7 +113,7 @@ pub(crate) fn route_internal_call<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The message of the request of a call to `method`, which its shard is in,
 /// or None when its headers name the shard. `Err` with how the call goes on
 /// before the message is read, or without one.
-fn first_message<'a>(
+fn read_first_message<'a>(
     method: &Method,
     request: &RouteRequest<'a>,
 ) -> Result<Option<&'a [u8]>, Route> {
@@ -123,9 +123,9 @@ fn first_message<'a>(
     // A client that names the shard in the headers saves the read. The shard
     // of the message counts, once the service reads it
     if request.message().is_none()
-        && let Some(shard) = shard_header(request)
+        && let Some(shard) = read_shard_header(request)
     {
-        return Err(key(shard));
+        return Err(route_to_shard(shard));
     }
     if request.message_missing() {
         return Err(Route::Here);
@@ -133,13 +133,13 @@ fn first_message<'a>(
     request.message().map(Some).ok_or(Route::ReadMessage)
 }
 
-fn shard_header(request: &RouteRequest<'_>) -> Option<i64> {
+fn read_shard_header(request: &RouteRequest<'_>) -> Option<i64> {
     let value = request.metadata().get(METADATA_SHARD_ID)?;
     value.to_str().ok()?.parse().ok()
 }
 
 /// The headers of a call to `method`, if its shard is there: a copy.
-fn headers(method: &Method, request: &RouteRequest<'_>) -> HeaderMap {
+fn copy_shard_headers(method: &Method, request: &RouteRequest<'_>) -> HeaderMap {
     match method.shard {
         ShardIn::Header => request.metadata().clone().into_headers(),
         ShardIn::None | ShardIn::Field { .. } => HeaderMap::new(),
@@ -147,7 +147,7 @@ fn headers(method: &Method, request: &RouteRequest<'_>) -> HeaderMap {
 }
 
 /// The instance that a call names.
-fn instance_of<'a>(request: &RouteRequest<'a>) -> Option<&'a str> {
+fn read_instance_id<'a>(request: &RouteRequest<'a>) -> Option<&'a str> {
     request.metadata().get(METADATA_INSTANCE_ID)?.to_str().ok()
 }
 
@@ -174,7 +174,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placed<F, R> {
         }
         let headers = request.metadata().clone().into_headers();
         // The ctl slot checks that the instance is the server's
-        let named = instance_of(request);
+        let named = read_instance_id(request);
         match method.shard {
             ShardIn::Header => route_internal(method, &headers, None, named).is_ok(),
             ShardIn::Field { .. } => metadata::read_header(&headers, METADATA_INSTANCE_ID).is_ok(),
@@ -212,11 +212,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<F, R> {
     ) -> Pin<Box<dyn Future<Output = Option<SlotId>>>> {
         let shard = key.get().cast_signed();
         let may_open = shard != NO_SHARD && self.may_open(request);
-        let instance_id = may_open.then(|| instance_of(request).map(str::to_owned));
+        let instance_id = may_open.then(|| read_instance_id(request).map(str::to_owned));
         let slot_ctx = self.slot_ctx.clone();
         Box::pin(async move {
             let instance_id = instance_id.flatten();
-            DataSlot::find(&slot_ctx, shard, may_open, instance_id).await
+            DataSlot::find_slot(&slot_ctx, shard, may_open, instance_id).await
         })
     }
 }

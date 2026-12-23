@@ -60,11 +60,11 @@ pub fn route_public<'a>(
     assignments: &ShardAssignmentsDispatcher,
     validate: bool,
 ) -> Result<Route<'a>, Status> {
-    let refuse = |status| refusal(method, message, status);
+    let refuse = |status| make_refusal(method, message, status);
     let route = match method.shard {
         ShardIn::None => Route::NoShard,
         ShardIn::Field { number, optional } => {
-            let shard = match shard_field(message.unwrap_or_default(), number) {
+            let shard = match read_shard_field(message.unwrap_or_default(), number) {
                 Ok(Some(shard)) => shard,
                 Ok(None) if optional => {
                     return Err(refuse(Status::new(
@@ -110,12 +110,12 @@ pub fn route_internal<'a>(
 ) -> Result<Route<'a>, Status> {
     let field = match method.shard {
         ShardIn::Field { number, .. } => {
-            shard_field(message.unwrap_or_default(), number).map_err(decode_status)?
+            read_shard_field(message.unwrap_or_default(), number).map_err(decode_status)?
         }
         ShardIn::None | ShardIn::Header => None,
     };
     instance_id::check(method.service, method.name, bound, metadata)
-        .map_err(|status| refusal(method, message, status))?;
+        .map_err(|status| make_refusal(method, message, status))?;
     Ok(match method.shard {
         ShardIn::None => Route::NoShard,
         // An `int64`, which is 0 when the request leaves it out
@@ -169,7 +169,7 @@ pub fn validate_authority(
 /// What the router answers a call to `method` that it refuses with `status`:
 /// Go decodes the request `message` before its checks, so a message that
 /// doesn't decode gets `Internal` instead.
-pub(super) fn refusal(method: &Method, message: Option<&[u8]>, status: Status) -> Status {
+pub(super) fn make_refusal(method: &Method, message: Option<&[u8]>, status: Status) -> Status {
     match message.map(|message| method.decode(message)) {
         Some(Err(decode)) => decode,
         _ => status,
@@ -184,7 +184,7 @@ pub(super) fn refusal(method: &Method, message: Option<&[u8]>, status: Status) -
 /// skipped: so the read fails only where the decode fails, and takes the last
 /// value of the field, as the decode does, from a message that has it more
 /// than once.
-fn shard_field(mut message: &[u8], number: u32) -> Result<Option<i64>, DecodeError> {
+fn read_shard_field(mut message: &[u8], number: u32) -> Result<Option<i64>, DecodeError> {
     let mut shard = None;
     while !message.is_empty() {
         let tag = Tag::decode(&mut message)?;

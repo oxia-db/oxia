@@ -30,13 +30,13 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::ctl::CtlSlot;
-use crate::handler::key_sorting;
+use crate::handler::to_key_sorting;
 use crate::sharding::generate_shards;
 
 /// The shards of a standalone server, which leads them from the start.
 #[derive(Debug, Clone, Copy)]
 pub struct StandaloneShards {
-    /// How many shards, from shard 0.
+    /// How many shards, from shard 0: 0 is taken as 1, as Go does.
     pub count: u32,
     /// How their keys sort.
     pub key_sorting: KeySortingType,
@@ -55,6 +55,18 @@ pub enum StandaloneError {
     Stopped,
 }
 
+impl Default for StandaloneShards {
+    /// The shards that `oxia standalone` takes without flags: one, with the
+    /// notifications, and the keys in hierarchical order.
+    fn default() -> Self {
+        StandaloneShards {
+            count: 1,
+            key_sorting: KeySortingType::HIERARCHICAL,
+            notifications_enabled: true,
+        }
+    }
+}
+
 impl StandaloneShards {
     /// The assignments of the server: the namespace `default` with its shards,
     /// as Go's `NewStandaloneShardAssignmentDispatcher`.
@@ -63,7 +75,7 @@ impl StandaloneShards {
     ///
     /// If there are no shards, as Go's.
     #[must_use]
-    pub fn assignments(&self) -> Assignments {
+    pub fn build_assignments(&self) -> Assignments {
         let assignments = generate_shards(0, self.count)
             .into_iter()
             .map(|shard| ShardAssignment {
@@ -109,7 +121,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
         let ctl = slot_ctx.local();
         let config = TermConfig {
             notifications_enabled: shards.notifications_enabled,
-            key_sorting: key_sorting(shards.key_sorting.into()),
+            key_sorting: to_key_sorting(shards.key_sorting.into()),
             features: Vec::new(),
         };
         let data_slots = ctl.routes.borrow().slots();
@@ -134,7 +146,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
         for answer in answers {
             answer.await.map_err(|_| StandaloneError::Stopped)??;
         }
-        ctl.publish(slot_ctx, &shards.assignments()).await;
+        ctl.publish(slot_ctx, &shards.build_assignments()).await;
         Ok(())
     }
 }

@@ -79,4 +79,5 @@ mod metrics;
 mod options;
 mod replication;
 mod security;
+mod standalone;
 mod start;

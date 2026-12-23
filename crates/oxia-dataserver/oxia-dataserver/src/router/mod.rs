@@ -39,4 +39,4 @@ pub(crate) use self::placement::{Placed, route_internal_call, route_public_call}
 pub use self::router::{Route, route_internal, route_public, validate_authority};
 
 // What the submodules use of the code of `router`, which was in this file
-use self::router::refusal;
+use self::router::make_refusal;

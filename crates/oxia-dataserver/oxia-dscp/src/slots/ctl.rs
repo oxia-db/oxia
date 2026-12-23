@@ -88,7 +88,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {
     /// it, and the call opens it (`may_open`), it goes to the slot with the
     /// fewest shards: only a call of the server's own instance, `instance_id`,
     /// changes anything.
-    fn find(&self, shard: i64, may_open: bool, instance_id: Option<&str>) -> Found {
+    fn find_shard(&self, shard: i64, may_open: bool, instance_id: Option<&str>) -> Found {
         if self.status.get() == SlotStatus::Pending {
             return Found::NotInitialized;
         }
@@ -211,7 +211,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for CtlSlot<F, R> {
                 instance_id,
                 reply,
             }) => {
-                let _ = reply.send(self.find(shard, may_open, instance_id.as_deref()));
+                let _ = reply.send(self.find_shard(shard, may_open, instance_id.as_deref()));
             }
             CtlMessage::Data(ToCtl::Left { shard }) => {
                 self.routes.borrow_mut().remove(shard);

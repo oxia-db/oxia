@@ -95,7 +95,7 @@ static PIPELINE: LazyLock<Collection> = LazyLock::new(|| {
         .expect("checked: the exporter's collector has no description to clash with");
     let provider = SdkMeterProvider::builder()
         .with_reader(exporter)
-        .with_resource(resource())
+        .with_resource(build_resource())
         .with_view(|_: &Instrument| {
             Stream::builder()
                 .with_cardinality_limit(CARDINALITY_LIMIT)
@@ -112,7 +112,7 @@ static PIPELINE: LazyLock<Collection> = LazyLock::new(|| {
 
 /// The resource of the process, which `target_info` gives: as Go's, it names
 /// an unknown service after its executable, unless `OTEL_SERVICE_NAME` names it.
-fn resource() -> Resource {
+fn build_resource() -> Resource {
     let resource = Resource::builder().build();
     let unknown = resource
         .get(&Key::from_static_str("service.name"))
@@ -165,7 +165,7 @@ pub async fn serve(
                 // A connection that a client keeps alive doesn't hold the close
                 .shutdown_grace(Duration::ZERO)
                 .add_service("/", async |request: Request<HttpBody>| {
-                    answer(request.uri().path())
+                    answer_request(request.uri().path())
                 });
             match tls {
                 Some(tls) => server.tls_config(ServerTlsConfig::from_rustls(tls)),
@@ -188,7 +188,7 @@ pub async fn serve(
 
 /// The metrics on `/metrics`, as promhttp's handler gives them, and Go's
 /// `404 page not found` on any other path.
-fn answer(path: &str) -> Response<HttpBody> {
+fn answer_request(path: &str) -> Response<HttpBody> {
     let (status, content_type, body) = if path == "/metrics" {
         (StatusCode::OK, TEXT_CONTENT_TYPE, gather())
     } else {

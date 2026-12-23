@@ -37,15 +37,16 @@ use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
 
-use super::*;
-use crate::server::tests::blocking::Blocking;
+use super::super::{Server, StandaloneShards, StartError};
+use super::blocking::Blocking;
+use crate::option::Options;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_db::tests::OnDisk;
 use oxia_db::{Db, NoOpCallback, TermOptions};
 use oxia_dscp::slots::StandaloneError;
 use oxia_dsdp::slots::LeadError;
-use oxia_proto::replication::Feature;
+use oxia_proto::replication::{Feature, KeySortingType};
 use oxia_wal::codec::Codec;
 
 const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
@@ -122,13 +123,8 @@ fn test_standalone_rejects_same_wal_and_data_dir() {
     let dir = TestDir::new("same-dirs");
     let same = dir.0.join("data");
     let mut config = dir.config();
-    config.data_server_options.storage.wal.dir.clone_from(&same);
-    config
-        .data_server_options
-        .storage
-        .database
-        .dir
-        .clone_from(&same);
+    config.options.storage.wal.dir.clone_from(&same);
+    config.options.storage.database.dir.clone_from(&same);
 
     let error = start_blocking(config).unwrap_err();
     assert!(
@@ -168,12 +164,12 @@ fn test_new_standalone_releases_what_it_started_on_error() {
     let public = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let public_address = public.local_addr().unwrap().to_string();
     let mut config = dir.config();
-    config.data_server_options.server.public.bind_address = public_address.clone();
-    config.data_server_options.server.cores = 2;
+    config.options.server.public.bind_address = public_address.clone();
+    config.options.server.cores = 2;
 
     let error = start_blocking(config.clone()).unwrap_err();
     assert!(error.to_string().contains(&public_address), "{error}");
-    config.data_server_options.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.options.server.public.bind_address = "127.0.0.1:0".to_owned();
     let standalone = start_blocking(config).unwrap();
     standalone.close().unwrap();
 }
@@ -183,7 +179,7 @@ fn test_new_standalone_fails_when_data_dir_is_file() {
     let dir = TestDir::new("data-file");
     let config = dir.config();
     fs::create_dir_all(&dir.0).unwrap();
-    fs::write(&config.data_server_options.storage.database.dir, b"").unwrap();
+    fs::write(&config.options.storage.database.dir, b"").unwrap();
 
     let error = start_blocking(config).unwrap_err();
     assert!(
@@ -251,8 +247,8 @@ fn test_new_standalone_fails_when_shard_is_at_last_term() {
 fn test_new_standalone_closes_the_shards_that_led_when_one_fails() {
     let dir = TestDir::new("one-fails");
     let mut config = dir.config();
-    config.num_shards = 2;
-    config.data_server_options.server.cores = 2;
+    config.shards.count = 2;
+    config.options.server.cores = 2;
     with_shard_db(&config, 1, async |db| {
         db.update_term(i64::MAX, &TermOptions::default(), 0)
             .await
@@ -267,7 +263,7 @@ fn test_new_standalone_closes_the_shards_that_led_when_one_fails() {
         ),
         "{error:?}"
     );
-    config.num_shards = 1;
+    config.shards.count = 1;
     let standalone = start_blocking(config).unwrap();
     let response = write(standalone.public_port(), 0, vec![put("key")]).unwrap();
     assert_eq!(response.puts[0].status, EnumValue::from(PbStatus::OK));
@@ -283,16 +279,16 @@ fn test_new_standalone_fails_when_tls_cert_is_missing() {
         key_file: format!("{}.key", missing.display()),
         ..TlsOptions::default()
     };
-    let public = |config: &mut StandaloneConfig| {
-        config.data_server_options.server.public.tls = tls.clone();
+    let public = |config: &mut Config| {
+        config.options.server.public.tls = tls.clone();
     };
-    let metrics = |config: &mut StandaloneConfig| {
-        let metric = &mut config.data_server_options.observability.metric;
+    let metrics = |config: &mut Config| {
+        let metric = &mut config.options.observability.metric;
         metric.enabled = Some(true);
         metric.bind_address = "127.0.0.1:0".to_owned();
         metric.tls = tls.clone();
     };
-    let configures: [&dyn Fn(&mut StandaloneConfig); 2] = [&public, &metrics];
+    let configures: [&dyn Fn(&mut Config); 2] = [&public, &metrics];
     for configure in configures {
         let mut config = dir.config();
         configure(&mut config);
@@ -316,7 +312,7 @@ fn test_new_standalone_authenticates_public_requests() {
         "issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}},
     });
     let mut config = dir.config();
-    config.data_server_options.server.public.auth = AuthOptions {
+    config.options.server.public.auth = AuthOptions {
         provider: PROVIDER_OIDC.to_owned(),
         provider_params: params.to_string(),
         ..AuthOptions::default()
@@ -354,13 +350,13 @@ fn test_new_standalone_fails_when_metrics_port_is_in_use() {
     let metrics = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
     let metrics_address = metrics.local_addr().unwrap().to_string();
     let mut config = dir.config();
-    let metric = &mut config.data_server_options.observability.metric;
+    let metric = &mut config.options.observability.metric;
     metric.enabled = Some(true);
     metric.bind_address.clone_from(&metrics_address);
 
     let error = start_blocking(config.clone()).unwrap_err();
     assert!(error.to_string().contains(&metrics_address), "{error}");
-    config.data_server_options.observability.metric.enabled = Some(false);
+    config.options.observability.metric.enabled = Some(false);
     let standalone = start_blocking(config).unwrap();
     standalone.close().unwrap();
 }
@@ -383,10 +379,6 @@ fn test_public_health_check() {
     );
     let response = HealthCheckResponse::decode_from_slice(&response.unwrap()).unwrap();
     assert_eq!(response.status, EnumValue::from(ServingStatus::SERVING));
-    assert_eq!(
-        standalone.service_addr(),
-        format!("localhost:{}", standalone.public_port())
-    );
     standalone.close().unwrap();
 }
 
@@ -394,10 +386,10 @@ fn test_public_health_check() {
 fn test_standalone_leads_every_shard_on_every_core() {
     let dir = TestDir::new("shards");
     let mut config = dir.config();
-    config.num_shards = 4;
-    config.key_sorting = KeySortingType::NATURAL;
-    config.notifications_enabled = false;
-    config.data_server_options.server.cores = 3;
+    config.shards.count = 4;
+    config.shards.key_sorting = KeySortingType::NATURAL;
+    config.shards.notifications_enabled = false;
+    config.options.server.cores = 3;
     for _ in 0..2 {
         let standalone = start_blocking(config.clone()).unwrap();
         let port = standalone.public_port();
@@ -507,15 +499,10 @@ fn test_compat_public_rpc_server() {
     standalone.close().unwrap();
 }
 #[test]
-fn test_standalone_config_default() {
-    let config = StandaloneConfig::default();
-    assert_eq!(config.num_shards, 1);
-    assert!(config.notifications_enabled);
-    assert_eq!(config.key_sorting, KeySortingType::HIERARCHICAL);
-
+fn test_standalone_takes_no_shards_as_one() {
     let dir = TestDir::new("no-shards");
     let mut config = dir.config();
-    config.num_shards = 0;
+    config.shards.count = 0;
     let standalone = start_blocking(config).unwrap();
     let response = write(standalone.public_port(), 0, vec![put("key")]).unwrap();
     assert_eq!(response.puts[0].status, EnumValue::from(PbStatus::OK));
@@ -558,12 +545,12 @@ fn call(port: u16, method: &str, request: &[u8], metadata: HeaderMap) -> Result<
     .unwrap()
 }
 
-fn with_db(config: &StandaloneConfig, run: impl AsyncFnOnce(&Db<FileFs>)) {
+fn with_db(config: &Config, run: impl AsyncFnOnce(&Db<FileFs>)) {
     with_shard_db(config, 0, run);
 }
 
-fn with_shard_db(config: &StandaloneConfig, shard: i64, run: impl AsyncFnOnce(&Db<FileFs>)) {
-    let dir = config.data_server_options.storage.database.dir.clone();
+fn with_shard_db(config: &Config, shard: i64, run: impl AsyncFnOnce(&Db<FileFs>)) {
+    let dir = config.options.storage.database.dir.clone();
     Runtime::block_on_compio(|runtime| async move {
         let factory = kvstore::Factory::new(
             StoreEnv::new(FileFs, runtime.clone()),
@@ -598,15 +585,15 @@ impl TestDir {
         TestDir(dir, OnDisk::new())
     }
 
-    fn config(&self) -> StandaloneConfig {
+    fn config(&self) -> Config {
         let mut options = Options::default();
         options.server.public.bind_address = "127.0.0.1:0".to_owned();
         options.observability.metric.enabled = Some(false);
         options.storage.database.dir = self.0.join("db");
         options.storage.wal.dir = self.0.join("wal");
-        StandaloneConfig {
-            data_server_options: options,
-            ..StandaloneConfig::default()
+        Config {
+            options,
+            shards: StandaloneShards::default(),
         }
     }
 }
@@ -617,12 +604,13 @@ impl Drop for TestDir {
     }
 }
 
+#[derive(Debug, Clone)]
+struct Config {
+    options: Options,
+    shards: StandaloneShards,
+}
+
 /// Starts a standalone server with `config`, on a thread of its own.
-fn start_blocking(config: StandaloneConfig) -> Result<Blocking, StartError> {
-    Blocking::run(move || async move {
-        let standalone = Standalone::start(config).await?;
-        let address = format!("localhost:{}", standalone.public_port());
-        assert_eq!(standalone.service_addr(), address);
-        Ok(standalone.server)
-    })
+fn start_blocking(config: Config) -> Result<Blocking, StartError> {
+    Blocking::run(move || Server::start_standalone(config.options, config.shards))
 }

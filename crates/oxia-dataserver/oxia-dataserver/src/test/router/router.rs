@@ -620,7 +620,7 @@ fn test_shard_field_as_the_decode() {
         ("groups 101 deep", group(101), Err(())),
     ];
     for (name, message, expected) in cases {
-        let read = shard_field(&message, 1);
+        let read = read_shard_field(&message, 1);
         assert_eq!(read.as_ref().copied().map_err(drop), expected, "{name}");
         let decoded = WriteRequest::decode_from_slice(&message).map(|request| request.shard);
         match (read, decoded) {

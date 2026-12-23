@@ -103,7 +103,7 @@ where
     ///
     /// None if no slot has the shard, or if nothing can say, as the server
     /// closes or isn't bound yet: the slot then refuses the call.
-    pub async fn find(
+    pub async fn find_slot(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
         may_open: bool,
@@ -112,7 +112,7 @@ where
         let director = &slot_ctx.local().director;
         loop {
             let deleted = director.deleted();
-            let owner = Self::ask(slot_ctx, shard, may_open, instance_id.clone()).await?;
+            let owner = Self::ask_ctl(slot_ctx, shard, may_open, instance_id.clone()).await?;
             if owner != slot_ctx.id() {
                 return Some(owner);
             }
@@ -132,7 +132,7 @@ where
         }
     }
 
-    async fn ask(
+    async fn ask_ctl(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
         may_open: bool,
@@ -158,11 +158,11 @@ where
         };
         match found {
             Found::Slot { slot, instance_id } => {
-                state.learn(instance_id);
+                state.learn_instance_id(instance_id);
                 Some(slot)
             }
             Found::None { instance_id } => {
-                state.learn(instance_id);
+                state.learn_instance_id(instance_id);
                 None
             }
             Found::NotInitialized => None,
@@ -177,7 +177,7 @@ where
     /// The other way round, a call in between would ask the ctl slot,
     /// hear that the shard is here, and make it again, while the ctl slot
     /// then gives it to another slot too.
-    pub async fn leave(slot_ctx: &SlotContext<Self>, shard: i64) {
+    pub async fn release_shard(slot_ctx: &SlotContext<Self>, shard: i64) {
         let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
         // Fails only once the ctl slot has stopped, and so the server
         let _ = ctl.mail(ToCtl::Left { shard }.into()).await;
@@ -186,7 +186,7 @@ where
 
     /// Keeps the instance of the server, which never changes once it has one.
     /// A standalone server has none.
-    fn learn(&self, instance_id: Option<String>) {
+    fn learn_instance_id(&self, instance_id: Option<String>) {
         if let Some(instance_id) = instance_id {
             let _ = self.instance_id.set(instance_id);
         }
@@ -212,7 +212,7 @@ where
                 config,
                 reply,
             } => {
-                let led = standalone::lead(&self.director, shards, &config).await;
+                let led = standalone::lead_shards(&self.director, shards, &config).await;
                 // The ctl slot may have stopped
                 let _ = reply.send(led);
             }
