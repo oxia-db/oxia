@@ -57,13 +57,13 @@ talk only through the messages of [routing](3-routing.md) §5.
   | The order of the assignments that the coordinators push: each core keeps a copy of the latest ([routing](3-routing.md) §9) | The assignment dispatcher. |
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
 
-  A thread of its own, `oxia-server`, starts the two sets of slots, waits for them, and
-  closes them. The endpoint of the metrics, grpc-compio's `HttpServer`, runs on another,
+  The server is a handle: it starts the two sets of slots, waits for them and closes them,
+  on the runtime of its caller, which is the main thread of the binary. The endpoint of the metrics, grpc-compio's `HttpServer`, runs on another,
   `oxia-metrics`, so a scrape runs on no slot ([compatibility](4-compatibility.md) §4), and
   the watch of the configuration file on `oxia-options`.
-- **Start and close.** The thread of the server opens the `MANIFEST` and binds both ports,
-  a socket of each for every data slot, before any slot serves: a port that can't be
-  bound fails the start, which frees the other. The close goes in the Go server's order on
+- **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
+  Then each data slot binds a socket of its own for each: a slot that can't fails the
+  start, which stops the others. The close goes in the Go server's order on
   each data slot: the dispatcher, which ends the health checks; the shards, which end
   their calls, while new ones are refused; then, once every slot has done it, the public
   port, and the internal one. The control slot ends the coordinator's streams meanwhile. A

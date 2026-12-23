@@ -8,8 +8,9 @@ back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44 and D4
 What a hop costs was measured on two cores of a virtual machine, by a spike of phase 0
 (§13).
 
-The crates ([implementation plan](implementation-plan.md) §2): the router (§2, §3, §7), the
-table of shards (§6) and the control slot are in `oxia-dataserver`. What a call is as it
+The crates ([implementation plan](implementation-plan.md) §2): the router (§2, §3, §7) and
+the start of the slots are in `oxia-dataserver`, the state of a data slot in `oxia-dsdp`,
+and the control slot, with the table of shards (§6), in `oxia-dscp`. What a call is as it
 crosses cores, its method (§3), its headers, its stream (§4, §8) and the queues (§5), is in
 `oxia-stream`, which every side uses. A shard reads its calls through its end of the
 stream: those of the clients and of the leaders in `oxia-dsdp`, the data plane, and those
@@ -128,6 +129,8 @@ the data slots. A mailbox takes its messages in the order they went in, whoever 
 |---|---|
 | `Find` | Where is this shard? With whether the call may open it, and the instance that the call names. The answer is the shard's slot, or none, and the instance that the server is bound to; or that no handshake has bound the server yet. |
 | `Left` | The shard was deleted on its slot. |
+| `Assign` | From the coordinator, through the service of the control slot itself: a new version of the assignments, for every data slot. |
+| `Bind` | The same: bind the server to an instance, from `Handshake`. |
 
 | To a data slot | |
 |---|---|
@@ -170,7 +173,8 @@ by shard id behind a read-write lock.
 1. **A deletion.** The shard's files are deleted first, under its lock. If that fails, the
    shard stays on its slot, and the coordinator's retry comes to it. Then the slot mails
    `Left`, and waits until the control slot's mailbox has it. Only then does the slot drop
-   the shard. In the other order, a call in between would ask, hear "here", and make the
+   the shard. It leaves once: a second deletion that waited for the first is refused, or its
+   `Left` would have the control slot forget where the shard went since. In the other order, a call in between would ask, hear "here", and make the
    shard again, while the control slot gives it to another slot.
 2. **An answer that is old.** After every answer, the slot looks again: another call may
    have made the shard, and if it deleted any shard since it asked, it asks again. Nothing
@@ -192,7 +196,7 @@ They must be the ones the Go server gives, with the same codes and details
 | `WriteStream`, `Replicate` or `SendSnapshot` without their headers | The error of `ReadHeaderInt64` or `readHeader`. | The accepting core. |
 | Authority validation is on, and the assignments haven't arrived | `ErrNotInitialized` (`validateAuthority`). | The accepting core, from its copy of the assignments (§9). |
 | An authority that isn't allowed | `PermissionDenied`, "unexpected authority". | The accepting core. |
-| A public request for a shard this server doesn't lead | `ErrNodeIsNotLeader`, with the leader that the assignments name as a hint (`resolveLeader`). | The accepting core when no core runs the shard, after asking the control thread. The shard's core when the shard is here as a follower. |
+| A public request for a shard this server doesn't lead | `ErrNodeIsNotLeader`, with the leader that the assignments name as a hint (`resolveLeader`). | The accepting core when no core runs the shard, after asking the control slot. The shard's core when the shard is here as a follower. |
 | A coordination request for a shard that isn't here in the role it needs | `ErrNodeIsNotLeader` from `GetLeader`, `ErrShardNotMember` from `GetFollower`, `ErrNodeIsNotMember` from `GetStatus` when the shard is in neither role, `ErrInvalidTerm` when a late request would close a leader of another term (`GetOrCreateFollower`). | The same. |
 | The server is closing | `ErrResourceUnavailable`. | The accepting core. |
 
@@ -241,9 +245,9 @@ others of its connection.
 | `grpc.health.v1` | The accepting core, from its copy of the assignments. |
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
-can push while the new one does, each through a slot of its own. The control slot takes
-one update at a time and mails it to every data slot, so they all end up with the same
-assignments. In the Go server, the dispatcher's lock does it.
+can push while the new one does, each through a slot of its own. The updates go
+through the control slot's mailbox, which it handles one message at a time: it mails each
+to every data slot, so they all end up with the same assignments. In the Go server, the dispatcher's lock does it.
 
 **A core can be behind.** As in the Go server, no answer tells the coordinator that an
 update was applied. Until a core reads it in its mailbox, the core answers as the Go server
@@ -252,8 +256,8 @@ the version before as the hint, and with `PermissionDenied` for an authority tha
 new version allows. A client of `GetShardAssignments` gets the version before, then the
 new one.
 
-**A handshake is answered once the `MANIFEST` has the id.** It takes its turn with the
-updates, as two coordinators can call at once. The data slots hear of the instance with
+**A handshake is answered once the `MANIFEST` has the id.** It goes through the
+same mailbox, as two coordinators can call at once. The data slots hear of the instance with
 the answer to their first question (§5): a slot can't have a shard before it has asked, and
 until then it asks for every call that names an instance. The id that the `MANIFEST` has
 when the server starts counts as a handshake.
@@ -268,7 +272,7 @@ Nothing keeps these statuses: a core tells them from its copy of the assignments
 learns of the first ones, and of the close. Nothing in the Go server makes it unhealthy
 from inside. With one loop per shard, a loop that is stuck stops every shard it owns
 while the other cores go on answering health checks, so §13 asks whether the control
-thread should ping the cores.
+slot should ping the cores.
 
 ## 10. Connections that a shard opens
 
