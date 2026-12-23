@@ -117,6 +117,78 @@ fn test_server_stops_on_sigterm() {
     assert_banner(&logs, &fields);
 }
 
+/// At info, the lines of the calls that no shard serves name their client
+/// themselves, as Go's do: no call has a span.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_server_names_the_client_of_a_call() {
+    use http::{HeaderMap, HeaderValue};
+    use oxia_rpc::client::{Client, build_endpoint};
+
+    let dir = TempDir::new("server-clients");
+    let server = RunningServer::start(&[
+        "server",
+        "-p",
+        "127.0.0.1:0",
+        "-i",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &dir.path("wal"),
+        "--data-dir",
+        &dir.path("db"),
+        "--db-cache-size-mb",
+        "1",
+    ]);
+    server.wait_for("Started the data server");
+    let (public, internal) = (server.public_port(), server.internal_port());
+    let instance = HeaderMap::from_iter([(
+        http::HeaderName::from_static("instance-id"),
+        HeaderValue::from_static("a"),
+    )]);
+    // The server has no assignments yet, and takes none that don't decode
+    let calls = [
+        (
+            public,
+            "/io.oxia.proto.v1.OxiaClient/GetShardAssignments",
+            &b""[..],
+        ),
+        (
+            internal,
+            "/replication.OxiaCoordination/Handshake",
+            b"\x0a\x01a",
+        ),
+        (internal, "/replication.OxiaCoordination/GetInfo", b""),
+        (
+            internal,
+            "/replication.OxiaCoordination/PushShardAssignments",
+            b"\xff",
+        ),
+    ];
+    oxia_rt::Runtime::block_on_compio(|_| async {
+        for (port, path, message) in calls {
+            let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+            let client = Client::new(endpoint.connect_lazy());
+            let answered = client.invoke(path, message.into(), instance.clone(), None);
+            let _ = answered.await;
+        }
+    })
+    .unwrap();
+    let logs = server.stop("TERM");
+    for line in [
+        "Failed to add client for shards assignments notifications",
+        "Received Handshake request",
+        "Received GetInfo request",
+        "Received shard assignment request from coordinator",
+        "Failed to provide shards assignments updates",
+    ] {
+        let line = format!("{line} peer=127.0.0.1:");
+        assert!(logs.contains(&line), "no {line:?} in {logs}");
+    }
+    assert!(!logs.contains("grpc.server"), "{logs}");
+}
+
 /// The data server of --sconfig takes the changes of the file, and leaves
 /// out those that don't parse; SIGINT stops it too.
 #[cfg(target_os = "linux")]
@@ -465,8 +537,17 @@ impl RunningServer {
     }
 
     fn public_port(&self) -> u16 {
+        self.port("public_port=")
+    }
+
+    fn internal_port(&self) -> u16 {
+        self.port("internal_port=")
+    }
+
+    /// The port that the output has after `field`.
+    fn port(&self, field: &str) -> u16 {
         let output = self.output.lock().unwrap();
-        let (_, rest) = output.split_once("public_port=").unwrap();
+        let (_, rest) = output.split_once(field).unwrap();
         let digits = rest.split(|c: char| !c.is_ascii_digit()).next().unwrap();
         digits.parse().unwrap()
     }
