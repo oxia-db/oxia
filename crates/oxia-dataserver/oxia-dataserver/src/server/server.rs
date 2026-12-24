@@ -167,7 +167,8 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// panicked goes on until then, with a shard that may be half-updated.
     ///
     /// Dropped while it waits, it loses nothing: the next call, or the
-    /// [close](Self::close), returns the error.
+    /// [close](Self::close), returns the error. Once it has returned it, or if
+    /// every slot has stopped without a failure, it returns [`SlotError::Stopped`].
     pub async fn wait_failed(&mut self) -> SlotError {
         if self.stopped.is_none() {
             let error = poll_fn(|cx| self.poll_failed(cx)).await;
@@ -183,8 +184,11 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         if let Poll::Ready(Some(panicked)) = self.panics.poll_recv(cx) {
             return Poll::Ready(panicked);
         }
-        let ended = self.poll_ended(cx);
-        ended.map_or_else(|error| Poll::Ready(error.into()), |_| Poll::Pending)
+        match self.poll_ended(cx) {
+            Ok(false) => Poll::Pending,
+            Ok(true) => Poll::Ready(SlotError::Stopped),
+            Err(error) => Poll::Ready(error.into()),
+        }
     }
 
     /// Whether both sets of slots have ended, or the error that one ended

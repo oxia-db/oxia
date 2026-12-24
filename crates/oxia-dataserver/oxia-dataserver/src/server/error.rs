@@ -62,4 +62,8 @@ pub enum SlotError {
     /// A slot failed.
     #[error(transparent)]
     Failed(#[from] transport::Error),
+    /// Every slot has stopped without a failure, or after one that a wait
+    /// returned already.
+    #[error("the data server has stopped")]
+    Stopped,
 }
