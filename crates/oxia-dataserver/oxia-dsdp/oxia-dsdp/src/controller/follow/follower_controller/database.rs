@@ -83,9 +83,7 @@ impl<F: Fs + 'static> FlushDatabase for FollowerFlush<F> {
         let Ok(_lock) = fc.rw_mutex.try_read() else {
             return Err(io::Error::other(FollowerError::Busy.to_string()));
         };
-        let db = fc.db().map_err(|e| io::Error::other(e.to_string()))?;
-        db.flush()
-            .await
-            .map_err(|e| io::Error::other(e.to_string()))
+        let db = fc.db().map_err(io::Error::other)?;
+        db.flush().await.map_err(io::Error::other)
     }
 }

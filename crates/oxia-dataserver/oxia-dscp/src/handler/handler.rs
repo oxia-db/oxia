@@ -57,18 +57,15 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     controller
         .replace_failed(&namespace, config.as_ref())
         .await?;
-    match controller.follower() {
-        Ok(follower) => {
-            let head = follower
-                .new_term(request.term, config.as_ref())
-                .await
-                .inspect_err(|error| {
-                    tracing::warn!(shard = request.shard, term = request.term, %error, "NewTerm of follower failed");
-                })?;
-            return Ok(new_term_response(head).encode_to_bytes());
-        }
-        Err(DirectorError::ShardNotMember { .. }) => {}
-        Err(error) => return Err(error.into()),
+    // Past `replace_failed`, the shard is open: it either follows or leads
+    if let Ok(follower) = controller.follower() {
+        let head = follower
+            .new_term(request.term, config.as_ref())
+            .await
+            .inspect_err(|error| {
+                tracing::warn!(shard = request.shard, term = request.term, %error, "NewTerm of follower failed");
+            })?;
+        return Ok(new_term_response(head).encode_to_bytes());
     }
     let leader = controller
         .get_or_create_leader(&namespace, config.as_ref().and_then(|c| c.key_sorting))

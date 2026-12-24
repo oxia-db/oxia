@@ -235,10 +235,9 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
         } else {
             // The entry is committed, and durable here: the log never drops it
             applying.wal.set_committed(applying.tracker.commit_offset());
-            let (mut result, crc) = match applying.read(offset).await {
-                Ok((entry, crc)) => (apply(&applying.db, &entry, &mut callback).await, crc),
-                Err(error) => (Err(error), 0),
-            };
+            let read = applying.read(offset).await;
+            let crc = read.as_ref().map_or(0, |(_, crc)| *crc);
+            let mut result = async { apply(&applying.db, &read?.0, &mut callback).await }.await;
             if !is_applied(&result) {
                 result = applying.retry_apply(offset, result, &mut callback).await;
             }

@@ -133,10 +133,7 @@ impl<F: Fs> Clone for DbFlush<F> {
 impl<F: Fs> FlushDatabase for DbFlush<F> {
     async fn flush_database(&self) -> io::Result<()> {
         match self.0.upgrade() {
-            Some(db) => db
-                .flush()
-                .await
-                .map_err(|e| io::Error::other(e.to_string())),
+            Some(db) => db.flush().await.map_err(io::Error::other),
             // The shard closed it, after the log
             None => Ok(()),
         }

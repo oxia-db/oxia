@@ -22,10 +22,16 @@ use std::future::ready;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::controller::term::Role;
 use oxia_db::tests::{feature_enable, get_value, put, put_raw, puts};
+use std::rc::Rc;
+
+use crate::controller::lead::session_manager::tests::{close_session, create_session};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::PutRequest;
 
 use super::fixtures::{Lc, SHARD, for_each_failing_op, simulate};
 use super::requests::{
-    become_leader, become_leader_request, get, head, new_term, read_all, read_value, write,
+    become_leader, become_leader_request, capture_logs, get, head, new_term, read_all, read_value,
+    write,
 };
 use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
 use crate::controller::lead::leader_controller::log::write_entry_value;
@@ -498,4 +504,38 @@ fn next_offset(lc: &Lc) -> i64 {
         .unwrap()
         .tracker
         .peek_next_offset()
+}
+
+/// A batch of deletes of the ephemeral records whose session is gone that
+/// doesn't fit in an entry fails: the leader logs it, and leads all the same.
+/// With the natural key sorting, the end of a session leaves its records.
+#[test]
+fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let env = env.with_segment_size(64 * 1024);
+            let lc = env.leader_with(Encoder::Natural, &[]).await;
+            let session = create_session(&lc, 60_000).await.unwrap();
+            for batch in 0..11 {
+                let records = (0..100)
+                    .map(|i| PutRequest {
+                        session_id: Some(session),
+                        ..put(format!("{:0100}", batch * 100 + i), "")
+                    })
+                    .collect();
+                lc.write(puts(records)).await.unwrap();
+            }
+            close_session(&lc, session).await.unwrap();
+            Rc::into_inner(lc).unwrap().close().await.unwrap();
+            let lc = env.open_with(Encoder::Natural).await;
+            new_term(&lc, 2).await.unwrap();
+            become_leader(&lc, 2, 1, &[]).await.unwrap();
+            Rc::into_inner(lc).unwrap().close().await.unwrap();
+        });
+    });
+    assert!(
+        logs.iter().any(|line| line
+            .contains("Failed to delete the ephemeral records of sessions that are gone")),
+        "{logs:#?}"
+    );
 }

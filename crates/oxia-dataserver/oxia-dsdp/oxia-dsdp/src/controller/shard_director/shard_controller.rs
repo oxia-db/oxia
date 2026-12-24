@@ -351,12 +351,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
             error = %failure,
             "Replacing the controller whose wal failed"
         );
-        match self.set_controller(Controller::None) {
-            Controller::Leader(leader) => {
-                if let Err(error) = leader.close().await {
-                    tracing::warn!(shard = self.shard, %error, "Failed to close the leader controller");
-                }
-                let leader = LeaderController::open(
+        let failed = self.set_controller(Controller::None);
+        let was_leader = matches!(failed, Controller::Leader(_));
+        self.close(failed).await;
+        let controller = if was_leader {
+            Controller::Leader(
+                LeaderController::open(
                     &self.shared.kv_factory,
                     &self.shared.wal_factory,
                     self.shared.runtime.clone(),
@@ -365,18 +365,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
                     self.shard,
                     config.and_then(|config| config.key_sorting),
                 )
-                .await?;
-                self.set_controller(Controller::Leader(leader));
-            }
-            Controller::Follower(follower) => {
-                if let Err(error) = follower.close().await {
-                    tracing::warn!(shard = self.shard, %error, "Failed to close the follower controller");
-                }
-                let follower = self.new_follower(namespace, config).await?;
-                self.set_controller(Controller::Follower(follower));
-            }
-            Controller::None => {}
-        }
+                .await?,
+            )
+        } else {
+            Controller::Follower(self.new_follower(namespace, config).await?)
+        };
+        self.set_controller(controller);
         Ok(())
     }
 
@@ -432,6 +426,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         let _lock = self.lock.lock().await;
         self.closed.set(true);
         let controller = self.set_controller(Controller::None);
+        self.close(controller).await;
+    }
+
+    /// Closes `controller`, logging a failure to close it.
+    async fn close(&self, controller: Controller<F, R>) {
         match controller {
             Controller::Leader(leader) => {
                 if let Err(error) = leader.close().await {

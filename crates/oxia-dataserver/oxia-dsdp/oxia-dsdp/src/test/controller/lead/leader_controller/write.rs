@@ -617,3 +617,21 @@ fn test_leader_controller_rewind_logs_a_truncation_below_the_commit_offset() {
     let failed = "Failed to drop the entries after a failed append";
     assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
 }
+
+/// A wait for an entry that the term ends before it is durable fails.
+#[test]
+fn test_leader_controller_wait_proposed_fails_once_the_term_ends() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (tracker, proposals) = {
+            let state = lc.state.borrow();
+            let leading = state.leading.as_ref().unwrap();
+            (Rc::clone(&leading.tracker), Rc::clone(&leading.proposals))
+        };
+        let _pending = tracker.next_offset();
+        proposals.close();
+        let err = lc.wait_proposed(lc.rewinds()).await.unwrap_err();
+        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        let _ = lc.close().await;
+    });
+}

@@ -106,9 +106,10 @@ impl<D: FlushDatabase + Clone + 'static> FollowerWal<D> {
             }
             Some(log) if log.head() == offset => log.close().await?,
             Some(log) => {
-                if log.delete().await.is_err() {
-                    self.factory.remove(&self.namespace, self.shard).await?;
-                }
+                // A failed log may not delete itself: its directory goes all
+                // the same
+                let _ = log.delete().await;
+                self.factory.remove(&self.namespace, self.shard).await?;
             }
             None => self.factory.remove(&self.namespace, self.shard).await?,
         }
