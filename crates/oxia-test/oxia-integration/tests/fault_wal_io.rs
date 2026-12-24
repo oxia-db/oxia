@@ -18,6 +18,7 @@
 
 #![cfg(compio_sim)]
 
+use oxia_dsdp::wal::{DEFAULT_SEGMENT_SIZE, RETAIN_SIZE};
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -40,6 +41,10 @@ const KV_READ_ERRORS: &str = "oxia_server_kv_read_errors_count_total";
 const WAL_FAULT: Duration = Duration::from_secs(12 * 60);
 
 const MIB: usize = 1024 * 1024;
+
+/// The writes of a MiB that fill a segment of the log and the bytes that it
+/// keeps after it, and a few more: the leader trims that segment.
+const TRIMMED_MIB: usize = ((DEFAULT_SEGMENT_SIZE + RETAIN_SIZE) as usize) / MIB + 6;
 
 const PADS: usize = 5;
 
@@ -225,8 +230,9 @@ fn test_wal_restarts_after_a_snapshot_install() {
             net::partition(cluster.machine(follower), others);
             let trims = counter(TRIMS);
             let value = vec![b'b'; MIB];
-            // More than a segment, which the leader trims once applied
-            for n in 0..70 {
+            // More than a segment, which the leader trims once RETAIN_SIZE of
+            // applied entries follow it
+            for n in 0..TRIMMED_MIB {
                 let key = format!("big-{n}");
                 let written = client.write(leader, &key, &value).await;
                 history.record(&key, &value, &written);
@@ -312,16 +318,15 @@ fn test_wal_goes_on_after_a_full_disk() {
     });
 }
 
-/// The disks of a follower, then of the leader, fail a write of their logs,
-/// which stop: the follower's log fails while the other follower keeps the
-/// writes committed, then the leader's fails its write. The next term
-/// replaces their controllers, which open their logs again, and the shard goes
-/// on: every acknowledged write survives.
+/// The disks of a follower, then of the leader, fail a write of their logs:
+/// fanwal fails the writes in flight, which the shard drops, and recovers the
+/// log by itself. The same leader goes on without a new term: every
+/// acknowledged write survives.
 #[test]
-fn test_wal_failed_logs_are_replaced_at_the_next_term() {
+fn test_wal_goes_on_after_a_write_error() {
     scenario(
-        "test_wal_failed_logs_are_replaced_at_the_next_term",
-        |_| async move {
+        "test_wal_goes_on_after_a_write_error",
+        |runtime| async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -340,13 +345,22 @@ fn test_wal_failed_logs_are_replaced_at_the_next_term() {
             for server in [leader, follower] {
                 cluster.disk(server).stop_failing();
             }
-            let leader = coordinator.elect_and_add_followers().await;
-            let written = client.write(leader, "after", b"a").await;
+            // The writes that the failed ones dropped fail too, until the leader
+            // has rewound: a client writes again
+            let mut written = client.write(leader, "after", b"a").await;
+            for _ in 0..50 {
+                if written.is_ok() {
+                    break;
+                }
+                history.record("after", b"a", &written);
+                runtime.sleep(Duration::from_millis(100)).await;
+                written = client.write(leader, "after", b"a").await;
+            }
             history.record("after", b"a", &written);
 
             let mut failures = Vec::new();
             if let Err(status) = &written {
-                failures.push(format!("the write of the next term failed: {status}"));
+                failures.push(format!("the write after the recovery failed: {status}"));
             }
             if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
                 failures.extend(caught_up);
