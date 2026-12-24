@@ -18,7 +18,6 @@
 
 mod apply;
 mod close;
-mod error;
 mod followers;
 mod leader_controller;
 mod log;
@@ -35,7 +34,6 @@ mod write;
 #[path = "../split_deferred_filter/mod.rs"]
 pub(super) mod split_deferred_filter;
 
-pub use self::error::LeaderError;
 pub use self::leader_controller::LeaderController;
 pub(crate) use self::log::log_state;
 

@@ -28,11 +28,11 @@ use oxia_proto::io::oxia::proto::v1::{
 use roble::Fs;
 use tokio::sync::Notify;
 
-use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use crate::controller::lead::secondary_indexes::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
 };
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::kvstore::GetBuf;
 use oxia_db::{NotificationBatches, SequenceWaiter};

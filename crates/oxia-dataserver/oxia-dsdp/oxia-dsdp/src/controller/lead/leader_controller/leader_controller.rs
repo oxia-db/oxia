@@ -32,13 +32,13 @@ use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 
 use super::apply::Proposals;
-use super::error::LeaderError;
 use super::log::{DbProvider, invalid_entry_id};
 use super::read::Reads;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 use oxia_wal::{self as wal, Wal};

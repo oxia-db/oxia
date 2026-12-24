@@ -26,8 +26,8 @@ use super::requests::{
     become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features,
     read_value, write,
 };
-use crate::controller::lead::leader_controller::error::LeaderError;
-use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
+use crate::error::LeaderError;
+use crate::error::QuorumAckError;
 use buffa::EnumValue;
 use oxia_db::DbError;
 use oxia_proto::replication::Feature;

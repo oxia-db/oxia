@@ -32,10 +32,10 @@ use oxia_wal::codec::Codec;
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::leader_controller::LeaderController;
 use crate::controller::lead::session_manager::Sessions;
 use crate::controller::statemachine::apply_log_entry;
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use buffa::MessageView;
 use oxia_db::{Db, TermOptions};

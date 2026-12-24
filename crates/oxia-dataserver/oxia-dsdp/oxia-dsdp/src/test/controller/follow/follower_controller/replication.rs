@@ -14,9 +14,9 @@
 
 use oxia_error::Code;
 
-use super::super::error::FollowerError;
 use super::fixtures::*;
 use crate::controller::term::Role;
+use crate::error::FollowerError;
 use oxia_db::{INVALID_TERM, TermOptions};
 use oxia_wal::INVALID_OFFSET;
 

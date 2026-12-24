@@ -20,11 +20,11 @@ use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::EntryId;
 use roble::Fs;
 
-use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::term::{NewFollower, Observer};
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {

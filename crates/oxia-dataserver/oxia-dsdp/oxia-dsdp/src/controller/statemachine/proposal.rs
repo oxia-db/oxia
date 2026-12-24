@@ -23,7 +23,7 @@ use oxia_proto::proto::{ControlRequestView, LogEntryValueView};
 use oxia_proto::replication::LogEntry;
 use roble::Fs;
 
-use super::StateMachineError;
+use crate::error::StateMachineError;
 use oxia_db::{Db, DbError, UpdateCallback};
 
 /// A request of a leader at an offset of its log, as Go's `Proposal`.

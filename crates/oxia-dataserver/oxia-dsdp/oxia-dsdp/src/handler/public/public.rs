@@ -20,10 +20,9 @@ use buffa::DecodeError;
 use oxia_error::{Code, LeaderHint, ProtocolError, Status};
 use roble::Fs;
 
-use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shard_director::{LeaderLookup, ShardDirector};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsapi::error::Cancelled;
 
 /// The leader of `shard`, as Go's `resolveLeader`, for a call that must name
 /// its shard, or else the error with the leader that the assignments name.
@@ -45,12 +44,6 @@ pub fn decode_error(error: DecodeError) -> Status {
         Code::Internal,
         format!("error decoding the request message: {error}"),
     )
-}
-
-impl From<Cancelled> for LeaderError {
-    fn from(_: Cancelled) -> Self {
-        LeaderError::Cancelled
-    }
 }
 
 /// The status of `error`, which is logged, as Go's `complain`: not at all

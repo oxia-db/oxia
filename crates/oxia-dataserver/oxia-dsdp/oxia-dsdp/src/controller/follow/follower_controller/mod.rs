@@ -16,13 +16,11 @@
 
 mod apply;
 mod database;
-mod error;
 mod follower_controller;
 mod replication;
 mod snapshot;
 mod term;
 
-pub use self::error::FollowerError;
 pub use self::follower_controller::FollowerController;
 
 #[cfg(test)]

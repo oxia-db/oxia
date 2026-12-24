@@ -21,10 +21,10 @@ use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
 use roble::Fs;
 
 use super::database::{close_db, init_database};
-use super::error::{FollowerError, unavailable};
 use super::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::log_state;
 use crate::controller::term::{FencedHead, Role, TermConfig};
+use crate::error::{FollowerError, unavailable};
 use oxia_db::{INVALID_TERM, TermOptions};
 
 impl<F: Fs + 'static> FollowerController<F> {

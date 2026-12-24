@@ -27,8 +27,8 @@ use super::requests::{
     become_leader, become_leader_request, become_leader_with, capture_logs, feature_enable_values,
     new_term, new_term_with_features, read_value, write,
 };
-use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::log::write_entry_value;
+use crate::error::LeaderError;
 use buffa::EnumValue;
 use oxia_db::INVALID_TERM;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};

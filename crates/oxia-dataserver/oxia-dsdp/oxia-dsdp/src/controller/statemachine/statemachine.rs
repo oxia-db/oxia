@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use buffa::{DecodeError, MessageView};
+use buffa::MessageView;
 use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
@@ -21,6 +21,8 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
 use oxia_db::{self as db, Db, UpdateCallback, filter_write_request_for_split};
+
+use crate::error::StateMachineError;
 
 /// Applies the requests of `entry` to `db`, with `callback`, as Go's
 /// `ApplyLogEntry`. A control request returns the checksum that the database
@@ -118,26 +120,6 @@ pub async fn apply_log_entry_with_split_filter<F: Fs>(
         }
         None => Err(StateMachineError::UnknownEntryType),
     }
-}
-
-/// Why a log entry doesn't apply.
-#[derive(Debug, thiserror::Error)]
-pub enum StateMachineError {
-    /// The value of the entry doesn't decode.
-    #[error("invalid log entry: {0}")]
-    InvalidEntry(#[source] DecodeError),
-    /// The value of the entry holds no request that this version knows.
-    // Go's message
-    #[error("unknown proposal type")]
-    UnknownEntryType,
-    /// The entry of a leader holds other than one write request, as a
-    /// leader appends one per entry.
-    // Go's message
-    #[error("expected a single write request in the log entry, found {0}")]
-    WriteRequestCount(usize),
-    /// The database failed to apply a request of the entry.
-    #[error("{0}")]
-    Db(#[from] db::DbError),
 }
 
 #[cfg(any(test, feature = "test-util"))]

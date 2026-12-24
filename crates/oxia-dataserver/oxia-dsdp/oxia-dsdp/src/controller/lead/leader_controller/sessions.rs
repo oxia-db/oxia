@@ -22,9 +22,9 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use crate::controller::lead::session_manager::Sessions;
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -40,7 +40,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///   the timeout is out of bounds.
     /// - Those of [`write`](Self::write).
     ///
-    /// [`SessionError::InvalidSessionTimeout`]: crate::controller::lead::session_manager::SessionError::InvalidSessionTimeout
+    /// [`SessionError::InvalidSessionTimeout`]: crate::error::SessionError::InvalidSessionTimeout
     pub async fn create_session(
         &self,
         request: &CreateSessionRequestView<'_>,

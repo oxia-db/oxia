@@ -23,6 +23,7 @@ use crate::quorum::majority;
 use oxia_metrics::SyncGauge;
 
 use crate::controller::lead::bitset::BitSet;
+use crate::error::QuorumAckError;
 
 /// The offsets of a leader's log, as Go's `QuorumAckTracker`: the head offset,
 /// the commit offset, and the offset of the next entry, which runs ahead of the
@@ -395,29 +396,4 @@ impl Drop for ProgressWaiter {
             .borrow_mut()
             .retain(|slot| !Rc::ptr_eq(slot, &self.slot));
     }
-}
-
-/// Why the tracker refuses a cursor, or fails a wait.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum QuorumAckError {
-    /// The leader has a cursor for each of its followers already, as Go's
-    /// `ErrInvalidArgument`.
-    #[error("too many cursors for a replication factor of {replication_factor}")]
-    TooManyCursors {
-        /// The number of the replicas, the leader's included.
-        replication_factor: u32,
-    },
-    /// A cursor would start past the head offset, from an entry that the
-    /// leader didn't write, as Go's `ErrInvalidArgument`.
-    #[error("the ack offset {ack_offset} is past the head offset {head_offset}")]
-    AckOffsetPastHead {
-        /// The offset of the last entry that the follower holds.
-        ack_offset: i64,
-        /// The offset of the last entry that the leader synced.
-        head_offset: i64,
-    },
-    /// The tracker is closed: its term ended, as Go's
-    /// `ErrResourceUnavailable`.
-    #[error("the tracker of the acknowledgments is closed")]
-    Closed,
 }

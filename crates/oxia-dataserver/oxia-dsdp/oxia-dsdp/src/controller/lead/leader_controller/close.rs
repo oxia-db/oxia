@@ -18,9 +18,9 @@ use std::rc::Rc;
 
 use roble::Fs;
 
-use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {

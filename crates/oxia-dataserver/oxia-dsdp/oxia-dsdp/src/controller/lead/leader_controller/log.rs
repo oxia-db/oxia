@@ -23,10 +23,11 @@ use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::{EntryId, LogEntryView};
 use roble::Fs;
 
-use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::statemachine::{StateMachineError, apply_log_entry};
+use crate::controller::statemachine::apply_log_entry;
+use crate::error::LeaderError;
+use crate::error::StateMachineError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::{Db, DbError, INVALID_TERM};
 use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET, Wal, WalError};

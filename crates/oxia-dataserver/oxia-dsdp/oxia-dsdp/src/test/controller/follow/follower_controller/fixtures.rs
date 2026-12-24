@@ -33,11 +33,11 @@ use oxia_proto::replication::{EntryId, SnapshotResponse, TruncateRequestView, Tr
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{FencedHead, ShardStatus, TermConfig};
+use crate::error::FollowerError;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};

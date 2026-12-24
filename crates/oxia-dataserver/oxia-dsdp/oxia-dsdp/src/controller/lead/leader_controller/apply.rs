@@ -29,12 +29,12 @@ use oxia_rt::{Instant, Runtime};
 use roble::Fs;
 use tokio::sync::{Notify, oneshot};
 
-use super::error::LeaderError;
 use super::leader_controller::Metrics;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
-use crate::controller::statemachine::StateMachineError;
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
+use crate::error::LeaderError;
+use crate::error::StateMachineError;
 use oxia_db::{Db, DbError};
 use oxia_wal::Wal;
 

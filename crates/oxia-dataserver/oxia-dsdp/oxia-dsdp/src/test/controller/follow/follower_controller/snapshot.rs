@@ -21,9 +21,9 @@ use std::rc::Rc;
 
 use oxia_error::Code;
 
-use super::super::error::FollowerError;
 use super::fixtures::*;
 use crate::controller::term::Role;
+use crate::error::FollowerError;
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_dsapi::stream::LocalClient;
