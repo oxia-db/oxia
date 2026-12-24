@@ -298,18 +298,17 @@ impl<F: Fs + 'static> FollowerController<F> {
         let Some(wal) = self.wal.get().filter(|wal| !wal.is_empty()) else {
             return Ok(INVALID_OFFSET);
         };
-        if let Err(error) = wal.truncate_after(head_offset).await {
-            if let WalError::Log(fanwal::Error::BelowCommit { commit }) = &error {
-                tracing::error!(
-                    namespace = self.namespace,
-                    shard = self.shard,
-                    head_offset,
-                    commit,
-                    "Bug: the leader truncates entries that a quorum committed"
-                );
-            }
-            return Err(error);
+        let truncated = wal.truncate_after(head_offset).await;
+        if let Err(WalError::Log(fanwal::Error::BelowCommit { commit })) = &truncated {
+            tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                head_offset,
+                commit,
+                "Bug: the leader truncates entries that a quorum committed"
+            );
         }
+        truncated?;
         Ok(wal.last_offset())
     }
 }

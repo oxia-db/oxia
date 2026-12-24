@@ -91,6 +91,8 @@ pub(super) struct LogSynchronizer<D> {
     /// Whether the stream appended an entry yet: a log that holds none starts
     /// over at the first.
     started: Cell<bool>,
+    /// Whether an append failed: the stream appends no more.
+    broken: Cell<bool>,
     encoded: RefCell<Vec<u8>>,
 }
 
@@ -121,6 +123,7 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             pending: RefCell::default(),
             durable_offset: Cell::new(durable_offset),
             started: Cell::new(false),
+            broken: Cell::new(false),
             encoded: RefCell::default(),
         });
         let appender = {
@@ -263,6 +266,10 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             });
         }
 
+        if self.broken.get() {
+            return Err(FollowerError::Canceled);
+        }
+
         let entry = LogEntry {
             term: entry.term,
             offset: entry.offset,
@@ -348,7 +355,7 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             offset,
             "Failed to append an entry: dropping the entries after it"
         );
-        self.cancel.send_replace(true);
+        self.broken.set(true);
         while let Some(Pending { append, .. }) = self.pop_pending() {
             let _ = append.await;
         }

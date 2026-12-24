@@ -237,6 +237,43 @@ fn test_log_synchronizer_sync_fails_when_append_fails() {
     });
 }
 
+/// An append that the log puts at another offset than its entry's ends the
+/// stream, and the log drops it and the entries after it.
+#[test]
+fn test_log_synchronizer_drops_a_misplaced_append() {
+    simulate(async |env| {
+        env.append_and_sync(0..1).await;
+        let ls = env.log_synchronizer(0);
+        let wal = env.wal.get().unwrap();
+        wal.append(&entry(1), &mut Vec::new()).await.unwrap();
+        env.add_request(Append {
+            term: 1,
+            entry: entry(1).into(),
+            commit_offset: INVALID_OFFSET,
+            ..Append::default()
+        })
+        .await;
+        let err = ls.sync().await.unwrap_err();
+        let misplaced = FollowerError::Wal(WalError::Misplaced {
+            expected: 1,
+            actual: 2,
+        });
+        assert_eq!(err.to_string(), misplaced.to_string());
+        // The stream appends no more
+        env.add_request(Append {
+            term: 1,
+            entry: entry(1).into(),
+            commit_offset: INVALID_OFFSET,
+            ..Append::default()
+        })
+        .await;
+        ls.close().await;
+        assert_eq!(wal.last_offset(), 0);
+        assert_eq!(env.last_appended_offset.get(), 0);
+        assert!(env.responses().await.is_empty());
+    });
+}
+
 #[test]
 fn test_log_synchronizer_logs_requests_at_debug_level() {
     simulate(async move |env| {
