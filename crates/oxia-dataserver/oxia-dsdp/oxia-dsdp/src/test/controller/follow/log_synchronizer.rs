@@ -267,6 +267,9 @@ fn test_log_synchronizer_drops_a_misplaced_append() {
             ..Append::default()
         })
         .await;
+        // The appender takes the request before the close cancels it
+        env.runtime.sleep(Duration::from_millis(10)).await;
+        assert_eq!(env.last_appended_offset.get(), 0);
         ls.close().await;
         assert_eq!(wal.last_offset(), 0);
         assert_eq!(env.last_appended_offset.get(), 0);
