@@ -15,6 +15,7 @@
 use std::pin::pin;
 
 use buffa::Message;
+use http::HeaderMap;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::{
@@ -25,6 +26,7 @@ use super::fixtures::{
     AHEAD, Calls, ToCaller, finish, lead, lead_with, message, serve, settle, within, write_on,
 };
 use crate::controller::shard_director::tests::{simulate, simulate_once};
+use crate::handler::public;
 use crate::handler::public::writes::MAX_WRITE_STREAM_PENDING_WRITES;
 use oxia_db::tests::{poll_now, put, puts};
 
@@ -117,6 +119,36 @@ fn test_write_client_close() {
         served.await;
         led.close_controller().await;
     });
+}
+
+/// A `WriteStream` names its shard, and its namespace, in its headers, which
+/// are read before anything else.
+#[test]
+fn test_write_stream_shard_reads_the_headers() {
+    let headers = |pairs: &[(&'static str, &str)]| {
+        let mut headers = HeaderMap::new();
+        for &(key, value) in pairs {
+            headers.append(key, value.parse().unwrap());
+        }
+        headers
+    };
+    let named = headers(&[("shard-id", "7"), ("namespace", "default")]);
+    assert_eq!(public::write_stream_shard(&named).unwrap(), 7);
+
+    let refused = [
+        headers(&[("namespace", "default")]),
+        headers(&[("shard-id", "7")]),
+        headers(&[("shard-id", "x"), ("namespace", "default")]),
+        headers(&[
+            ("shard-id", "7"),
+            ("shard-id", "8"),
+            ("namespace", "default"),
+        ]),
+    ];
+    for headers in refused {
+        let status = public::write_stream_shard(&headers).unwrap_err();
+        assert_eq!(status.code(), Code::Unknown, "{headers:?}: {status:?}");
+    }
 }
 
 #[test]
