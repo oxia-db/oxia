@@ -236,6 +236,14 @@ repository = "https://github.com/oxia-db/oxia"
 # Nothing is shipped before the first release (D14).
 publish = false
 
+# The profile of the image's `oxia-rs`: `release`, optimized across the crates,
+# which a small read crosses many times. Not `release` itself, as the link then
+# takes minutes, and CI builds Maelstrom's node with it for each pull request.
+[profile.image]
+inherits = "release"
+lto = "fat"
+codegen-units = 1
+
 [workspace.lints.rust]
 # Denied rather than forbidden, so that a call site that needs it can allow it
 # and say why (docs/rust/implementation-plan.md §2).
