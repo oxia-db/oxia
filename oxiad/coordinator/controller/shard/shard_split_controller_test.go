@@ -59,6 +59,7 @@ var testSplit = &proto.SplitMetadata{
 type mockShardSplitEventListener struct {
 	completions chan splitEvent
 	aborts      chan splitEvent
+	deletions   chan int64
 }
 
 type splitEvent struct {
@@ -71,6 +72,7 @@ func newMockShardSplitEventListener() *mockShardSplitEventListener {
 	return &mockShardSplitEventListener{
 		completions: make(chan splitEvent, 10),
 		aborts:      make(chan splitEvent, 10),
+		deletions:   make(chan int64, 10),
 	}
 }
 
@@ -80,6 +82,10 @@ func (m *mockShardSplitEventListener) SplitComplete(parentShard int64, leftChild
 
 func (m *mockShardSplitEventListener) SplitAborted(parentShard int64, leftChild int64, rightChild int64) {
 	m.aborts <- splitEvent{parentShard, leftChild, rightChild}
+}
+
+func (m *mockShardSplitEventListener) SplitDeleted(parentShard int64) {
+	m.deletions <- parentShard
 }
 
 var (
@@ -2702,6 +2708,105 @@ func TestSplitControllerRunStopsFinalizeWhenChildIsRemoved(t *testing.T) {
 	assert.Equal(t, proto.SplitPhaseFinalize, shards[0].GetSplit().GetPhaseOrDefault())
 }
 
+// A split whose namespace is deleted ends in any phase, without a request to the
+// children. They stay in the status, for their shard controllers to delete them.
+func TestSplitControllerRunEndsSplitOfDeletedNamespace(t *testing.T) {
+	for _, phase := range []proto.SplitPhase{
+		proto.SplitPhaseBootstrap, proto.SplitPhaseCatchUp, proto.SplitPhaseCutover, proto.SplitPhaseFinalize,
+	} {
+		t.Run(phase.String(), func(t *testing.T) {
+			rpcMock, metadata, listener := setupSplitTest(t, phase)
+			setBootstrappedState(t, metadata)
+			for range 6 {
+				rpcMock.GetNode(ps1).RemoveObserverResponse(nil)
+			}
+			rpcMock.GetNode(ps1).FreezeShardResponse(0, nil)
+			metadata.DeleteNamespaceStatus(constant.DefaultNamespace)
+
+			newUnstartedSplitController(t, metadata, rpcMock, listener).run()
+
+			assertSplitDeleted(t, metadata, listener, 0, 1, 2)
+			for _, member := range []*proto.DataServerIdentity{ps1, ls1, rs1} {
+				assert.Empty(t, drainNewTermRequests(rpcMock.GetNode(member)))
+			}
+			if phase != proto.SplitPhaseFinalize {
+				// The parent is still there: its leader stops sending its data
+				// to the children, which would create them again
+				rpcMock.GetNode(ps1).ExpectRemoveObserverRequest(t, 0, 5)
+			}
+		})
+	}
+	t.Run("parent removed", func(t *testing.T) {
+		rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseCatchUp)
+		setBootstrappedState(t, metadata)
+		metadata.DeleteNamespaceStatus(constant.DefaultNamespace)
+		require.NoError(t, metadata.DeleteShardStatus(constant.DefaultNamespace, 0))
+
+		newUnstartedSplitController(t, metadata, rpcMock, listener).run()
+
+		assertSplitDeleted(t, metadata, listener, 1, 2)
+	})
+}
+
+// A namespace can be deleted in the middle of a step of the split: the status
+// writes of the step must not revert the deletion of the shards.
+func TestSplitControllerRunKeepsShardsDeletingDuringStep(t *testing.T) {
+	for _, test := range []struct {
+		name  string
+		phase proto.SplitPhase
+		// write is the status write of the split that the deletion precedes
+		write   int32
+		prepare func(t *testing.T, rpcMock *rpctest.RpcProvider, metadata coordmetadata.Metadata)
+	}{
+		{name: "fence of a child", phase: proto.SplitPhaseBootstrap, write: 2,
+			prepare: func(_ *testing.T, rpcMock *rpctest.RpcProvider, _ coordmetadata.Metadata) {
+				queueNewTermResponses(rpcMock, ls1, ls2, ls3)
+				queueChildResetResponses(rpcMock, ls1, ls2, ls3)
+			}},
+		{name: "point of no return", phase: proto.SplitPhaseCutover, write: 1,
+			prepare: func(t *testing.T, rpcMock *rpctest.RpcProvider, metadata coordmetadata.Metadata) {
+				t.Helper()
+				setBootstrappedState(t, metadata)
+				queueCutoverDrainResponses(rpcMock)
+				for range 6 {
+					rpcMock.GetNode(ps1).RemoveObserverResponse(nil)
+				}
+			}},
+		{name: "detachment of the children", phase: proto.SplitPhaseFinalize, write: 3,
+			prepare: func(t *testing.T, rpcMock *rpctest.RpcProvider, metadata coordmetadata.Metadata) {
+				t.Helper()
+				setBootstrappedState(t, metadata)
+				queueNewTermResponses(rpcMock, ps1, ps2, ps3)
+				queueChildrenReelectionResponses(rpcMock)
+			}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			rpcMock, metadata, listener := setupSplitTest(t, test.phase)
+			test.prepare(t, rpcMock, metadata)
+			rpcMock.GetNode(ps1).FreezeShardResponse(0, nil)
+			var writes atomic.Int32
+			deleting := &hookedMetadata{
+				Metadata: metadata,
+				patchNamespaceStatus: func(namespace string, modify func(*proto.NamespaceStatus) (bool, error)) error {
+					if writes.Add(1) == test.write {
+						metadata.DeleteNamespaceStatus(namespace)
+					}
+					return metadata.PatchNamespaceStatus(namespace, modify)
+				},
+			}
+
+			newUnstartedSplitController(t, deleting, rpcMock, listener).run()
+
+			// One more write ends the split
+			assert.Equal(t, test.write+1, writes.Load())
+			assertSplitDeleted(t, metadata, listener, 0, 1, 2)
+			// The members of the child accept its deletion in the term that
+			// they were fenced in
+			assert.GreaterOrEqual(t, requireShardMetadata(t, metadata, constant.DefaultNamespace, 1).GetTerm(), int64(5))
+		})
+	}
+}
+
 // An abort that fails for good is logged, and leaves the split to resume from
 // its persisted state after a restart.
 func TestSplitControllerRunLogsAbortFailure(t *testing.T) {
@@ -2819,7 +2924,8 @@ func TestSplitControllerRunBootstrapReturnsBootstrapRecordErrors(t *testing.T) {
 }
 
 // A child is recorded as fenced, with its leader, only once every step of its
-// fence succeeded: Bootstrap fences it again otherwise.
+// fence succeeded: Bootstrap fences it again otherwise. Its term is recorded
+// before its data servers are fenced with it.
 func TestSplitControllerFenceAndResetChildReturnsErrors(t *testing.T) {
 	queueFence := func(rpcMock *rpctest.RpcProvider) {
 		for _, member := range []*proto.DataServerIdentity{ls1, ls2, ls3} {
@@ -2830,6 +2936,7 @@ func TestSplitControllerFenceAndResetChildReturnsErrors(t *testing.T) {
 		name    string
 		prepare func(t *testing.T, rpcMock *rpctest.RpcProvider, metadata coordmetadata.Metadata) coordmetadata.Metadata
 		err     string
+		term    int64
 	}{
 		{name: "status load", err: "status unavailable",
 			prepare: func(_ *testing.T, _ *rpctest.RpcProvider, metadata coordmetadata.Metadata) coordmetadata.Metadata {
@@ -2845,7 +2952,20 @@ func TestSplitControllerFenceAndResetChildReturnsErrors(t *testing.T) {
 			prepare: func(_ *testing.T, _ *rpctest.RpcProvider, metadata coordmetadata.Metadata) coordmetadata.Metadata {
 				return &hookedMetadata{Metadata: metadata, getNamespaceTermOptions: failingTermOptionsLoad(metadata, 1)}
 			}},
-		{name: "member deletion", err: "failed to reset member",
+		{name: "term write", err: "store unavailable",
+			prepare: func(_ *testing.T, _ *rpctest.RpcProvider, metadata coordmetadata.Metadata) coordmetadata.Metadata {
+				failing := &patchFailingMetadata{Metadata: metadata}
+				failing.failures.Store(1)
+				return failing
+			}},
+		{name: "fence", err: "failed to fence child shard 1", term: 5,
+			prepare: func(_ *testing.T, rpcMock *rpctest.RpcProvider, metadata coordmetadata.Metadata) coordmetadata.Metadata {
+				rpcMock.GetNode(ls1).NewTermResponse(0, 0, nil)
+				rpcMock.FailNode(ls2, errors.New("node down"))
+				rpcMock.FailNode(ls3, errors.New("node down"))
+				return metadata
+			}},
+		{name: "member deletion", err: "failed to reset member", term: 5,
 			prepare: func(_ *testing.T, rpcMock *rpctest.RpcProvider, metadata coordmetadata.Metadata) coordmetadata.Metadata {
 				queueFence(rpcMock)
 				for _, member := range []*proto.DataServerIdentity{ls1, ls2, ls3} {
@@ -2853,7 +2973,7 @@ func TestSplitControllerFenceAndResetChildReturnsErrors(t *testing.T) {
 				}
 				return metadata
 			}},
-		{name: "member term options", err: "options unavailable",
+		{name: "member term options", err: "options unavailable", term: 5,
 			prepare: func(_ *testing.T, rpcMock *rpctest.RpcProvider, metadata coordmetadata.Metadata) coordmetadata.Metadata {
 				queueFence(rpcMock)
 				for _, member := range []*proto.DataServerIdentity{ls1, ls2, ls3} {
@@ -2861,13 +2981,20 @@ func TestSplitControllerFenceAndResetChildReturnsErrors(t *testing.T) {
 				}
 				return &hookedMetadata{Metadata: metadata, getNamespaceTermOptions: failingTermOptionsLoad(metadata, 2)}
 			}},
-		{name: "status write", err: "store unavailable",
+		{name: "leader write", err: "store unavailable", term: 5,
 			prepare: func(_ *testing.T, rpcMock *rpctest.RpcProvider, metadata coordmetadata.Metadata) coordmetadata.Metadata {
 				queueFence(rpcMock)
 				queueChildResetResponses(rpcMock, ls1, ls2, ls3)
-				failing := &patchFailingMetadata{Metadata: metadata}
-				failing.failures.Store(1)
-				return failing
+				var patches atomic.Int32
+				return &hookedMetadata{
+					Metadata: metadata,
+					patchNamespaceStatus: func(namespace string, modify func(*proto.NamespaceStatus) (bool, error)) error {
+						if patches.Add(1) == 2 {
+							return errors.New("store unavailable")
+						}
+						return metadata.PatchNamespaceStatus(namespace, modify)
+					},
+				}
 			}},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -2877,7 +3004,7 @@ func TestSplitControllerFenceAndResetChildReturnsErrors(t *testing.T) {
 			assert.ErrorContains(t, sc.fenceAndResetChild(1, 5), test.err)
 			if child, exists := testShardMetadata(metadata, constant.DefaultNamespace, 1); exists {
 				assert.Nil(t, child.GetLeader())
-				assert.EqualValues(t, 0, child.GetTerm())
+				assert.Equal(t, test.term, child.GetTerm())
 			}
 		})
 	}
@@ -2913,6 +3040,12 @@ func TestSplitControllerRunCatchUpRequiresSplitMetadata(t *testing.T) {
 
 		assert.ErrorContains(t, newUnstartedSplitController(t, metadata, rpcMock, listener).runCatchUp(),
 			"parent or split metadata missing")
+	})
+	t.Run("namespace deleted", func(t *testing.T) {
+		rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseCatchUp)
+		metadata.DeleteNamespaceStatus(constant.DefaultNamespace)
+
+		assert.ErrorIs(t, newUnstartedSplitController(t, metadata, rpcMock, listener).runCatchUp(), errNamespaceDeleted)
 	})
 }
 
@@ -3109,6 +3242,16 @@ func TestSplitControllerRunFinalizeSkipsCompletedSplit(t *testing.T) {
 	assert.Empty(t, listener.completions)
 }
 
+// Fencing a parent that is being deleted could create it again on a data server.
+func TestSplitControllerRunFinalizeStopsWhenNamespaceIsDeleted(t *testing.T) {
+	rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseFinalize)
+	metadata.DeleteNamespaceStatus(constant.DefaultNamespace)
+
+	assert.ErrorIs(t, newUnstartedSplitController(t, metadata, rpcMock, listener).runFinalize(), errNamespaceDeleted)
+	assert.Empty(t, drainNewTermRequests(rpcMock.GetNode(ps1)))
+	assert.Empty(t, listener.completions)
+}
+
 // The split completes only once its status records the children as
 // independent shards: Finalize is retried otherwise.
 func TestSplitControllerRunFinalizeReturnsDetachError(t *testing.T) {
@@ -3213,6 +3356,23 @@ func TestSplitControllerAbortRemovesSplitWithoutParentLeader(t *testing.T) {
 	})
 }
 
+// The namespace can be deleted while the split is being aborted: the children
+// are then kept for their shard controllers, which delete them.
+func TestSplitControllerAbortKeepsDeletingChildren(t *testing.T) {
+	rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseCutover)
+	deleting := &hookedMetadata{
+		Metadata: metadata,
+		patchNamespaceStatus: func(namespace string, modify func(*proto.NamespaceStatus) (bool, error)) error {
+			metadata.DeleteNamespaceStatus(namespace)
+			return metadata.PatchNamespaceStatus(namespace, modify)
+		},
+	}
+	rpcMock.GetNode(ps1).FreezeShardResponse(0, nil)
+
+	require.NoError(t, newUnstartedSplitController(t, deleting, rpcMock, listener).abort())
+	assertSplitDeleted(t, metadata, listener, 0, 1, 2)
+}
+
 // An abort keeps the split until it can load the children and store its
 // removal: it is retried otherwise.
 func TestSplitControllerAbortReturnsStatusErrors(t *testing.T) {
@@ -3256,8 +3416,23 @@ func TestSplitControllerRemoveSplitSkipsMissingNamespaceStatus(t *testing.T) {
 	rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseBootstrap)
 	missing := &hookedMetadata{Metadata: metadata, getNamespaceStatus: missingNamespaceStatusLoad}
 
-	require.NoError(t, newUnstartedSplitController(t, missing, rpcMock, listener).removeSplit())
+	deleting, err := newUnstartedSplitController(t, missing, rpcMock, listener).removeSplit()
+	require.NoError(t, err)
+	assert.False(t, deleting)
 	assert.Contains(t, loadTestStatus(t, metadata).Namespaces[constant.DefaultNamespace].GetShards(), int64(1))
+}
+
+// A child that is already gone doesn't keep the rest of the split in the status.
+func TestSplitControllerRemoveSplitSkipsMissingChild(t *testing.T) {
+	rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseBootstrap)
+	require.NoError(t, metadata.DeleteShardStatus(constant.DefaultNamespace, 1))
+
+	deleting, err := newUnstartedSplitController(t, metadata, rpcMock, listener).removeSplit()
+	require.NoError(t, err)
+	assert.False(t, deleting)
+	shards := loadTestStatus(t, metadata).Namespaces[constant.DefaultNamespace].GetShards()
+	assert.Len(t, shards, 1)
+	assert.Nil(t, shards[0].GetSplit())
 }
 
 // The shards of a split are updated along with their namespace status: without
@@ -3423,4 +3598,20 @@ func assertSplitAborted(t *testing.T, metadata coordmetadata.Metadata, listener 
 	default:
 		assert.Fail(t, "the split abort was not notified")
 	}
+}
+
+// assertSplitDeleted checks that the split ended because its namespace was
+// deleted: the given shards are left Deleting, without their split metadata.
+func assertSplitDeleted(t *testing.T, metadata coordmetadata.Metadata, listener *mockShardSplitEventListener,
+	expected ...int64) {
+	t.Helper()
+	shards := loadTestStatus(t, metadata).Namespaces[constant.DefaultNamespace].GetShards()
+	assert.Len(t, shards, len(expected))
+	for _, shard := range expected {
+		assert.Equal(t, proto.ShardStatusDeleting, shards[shard].GetStatusOrDefault(), "shard %d", shard)
+		assert.Nil(t, shards[shard].GetSplit(), "shard %d", shard)
+	}
+	assert.Len(t, listener.deletions, 1)
+	assert.Empty(t, listener.aborts)
+	assert.Empty(t, listener.completions)
 }
