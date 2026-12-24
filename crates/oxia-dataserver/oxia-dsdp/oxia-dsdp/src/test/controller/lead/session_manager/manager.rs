@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_error::ProtocolError;
-
 use oxia_metrics::labels_for_shard;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
@@ -90,34 +88,6 @@ fn test_session_manager_stop() {
         SessionError::NodeIsNotLeader.to_string(),
         "oxia: node is not leader"
     );
-}
-
-/// The status of an error has the code and the reason of its protocol error,
-/// and the error's own text.
-#[test]
-fn test_error_status() {
-    for (error, protocol) in [
-        (
-            SessionError::InvalidSessionTimeout { timeout_ms: 1 },
-            ProtocolError::InvalidSessionTimeout,
-        ),
-        (
-            SessionError::SessionNotFound,
-            ProtocolError::SessionNotFound,
-        ),
-        (
-            SessionError::NodeIsNotLeader,
-            ProtocolError::NodeIsNotLeader,
-        ),
-    ] {
-        let status = oxia_error::Status::from(error);
-        assert_eq!(
-            format!("{status:?}"),
-            format!("{:?}", protocol.status(error.to_string(), None)),
-            "{error}"
-        );
-        assert_eq!(ProtocolError::from_status(&status), Some(protocol));
-    }
 }
 
 /// The manager logs the starts and the closes of the sessions at the debug

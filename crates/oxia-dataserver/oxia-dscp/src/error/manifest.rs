@@ -57,3 +57,7 @@ pub enum ManifestError {
         bound: String,
     },
 }
+
+#[cfg(test)]
+#[path = "../test/error/manifest.rs"]
+mod tests;

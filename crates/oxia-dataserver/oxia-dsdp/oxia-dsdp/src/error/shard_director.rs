@@ -67,3 +67,7 @@ impl From<DirectorError> for oxia_error::Status {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../test/error/shard_director.rs"]
+mod tests;

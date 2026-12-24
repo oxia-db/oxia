@@ -48,3 +48,7 @@ impl From<SessionError> for oxia_error::Status {
         protocol.status(error.to_string(), None)
     }
 }
+
+#[cfg(test)]
+#[path = "../test/error/session_manager.rs"]
+mod tests;
