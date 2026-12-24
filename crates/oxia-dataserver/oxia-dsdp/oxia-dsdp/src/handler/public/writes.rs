@@ -20,6 +20,7 @@ use std::task::Poll;
 
 use buffa::Message;
 use bytes::Bytes;
+use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
@@ -29,6 +30,7 @@ use super::public::{complain, decode_error, resolve_leader};
 use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_dsapi::stream::{Cancelled, Replies, Requests};
 
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
@@ -50,6 +52,19 @@ pub async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .await
         .map_err(|error| complain("Failed to perform write operation", error))?;
     Ok(response.encode_to_bytes())
+}
+
+/// The shard of a `WriteStream` whose call carries `headers`: its `shard-id`
+/// header. As Go, which reads it for its logs, the call must also name its
+/// `namespace`.
+///
+/// # Errors
+///
+/// If either header is missing, repeated, or the shard isn't an integer.
+pub fn write_stream_shard(headers: &HeaderMap) -> Result<i64, Status> {
+    let shard = read_header_int64(headers, METADATA_SHARD_ID)?;
+    read_header(headers, METADATA_NAMESPACE)?;
+    Ok(shard)
 }
 
 /// Serves `WriteStream`: the changes of `shard` that `requests` hold, which are
