@@ -25,7 +25,6 @@ use std::time::Duration;
 
 use compio_sim::fs::{DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
-use oxia_dataserver::option::Options;
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
     counter, join, join_all, scenario, wait_caught_up,
@@ -183,7 +182,7 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
         "test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow",
         |runtime| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::with_options(3, cores, short_retention);
+            let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -256,7 +255,7 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
         "test_follower_discards_the_entries_it_read_before_a_snapshot_installs",
         |runtime| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::with_options(3, cores, short_retention);
+            let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -327,10 +326,6 @@ const SLOW_READ: Duration = Duration::from_secs(20);
 
 const MIB: usize = 1024 * 1024;
 
-fn short_retention(options: &mut Options) {
-    options.storage.wal.retention = oxia_config::Duration::from_secs(60);
-}
-
 async fn put_small(client: &Client<'_>, leader: usize, count: usize, history: &mut History) {
     for n in 0..count {
         let (key, value) = (format!("small-{n}"), format!("{n}"));
@@ -368,4 +363,5 @@ async fn lag_behind_trimmed_log(
         .head_offset
 }
 
-const TRIMS: &str = "oxia_server_wal_trim_count_total";
+// fanwal's, which trims a sealed segment once the database applied it
+const TRIMS: &str = "fanwal_trims_total";

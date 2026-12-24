@@ -341,6 +341,7 @@ fn test_options_fill_defaults_keeps_what_is_set() {
     options.storage.wal.dir = PathBuf::from("wal");
     options.storage.wal.sync = Some(false);
     options.storage.wal.retention = Duration::from_secs(1);
+    options.storage.wal.cache_size_mb = 9;
     options.storage.database.dir = PathBuf::from("db");
     options.storage.database.read_cache_size_mb = 7;
     options.storage.notification.retention = Duration::from_secs(2);
