@@ -24,7 +24,7 @@ use super::fixtures::run;
 use crate::handler::cluster::decode_error;
 
 /// The features that the server announces, as their encoding lists them.
-const FEATURES: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
+const FEATURES: [u8; 14] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14];
 
 /// The status of an answer to a handshake, as its encoding has it.
 const BOUND: u8 = 1;
@@ -33,7 +33,7 @@ const MISMATCH: u8 = 3;
 
 /// The answer to a handshake with the `status`, as Go encodes it.
 fn shaken(status: u8) -> Bytes {
-    [&[0x08, status, 0x12, 13][..], &FEATURES].concat().into()
+    [&[0x08, status, 0x12, 14][..], &FEATURES].concat().into()
 }
 
 /// Checks that `answer` is the status `expected`, details included.
@@ -134,7 +134,7 @@ fn test_handshake_fails_to_write_the_manifest() {
 fn test_get_info() {
     run(|server| async move {
         let response = server.call("GetInfo", &b""[..]).await;
-        assert_eq!(response.unwrap(), [&b"\x0a\x0d"[..], &FEATURES].concat());
+        assert_eq!(response.unwrap(), [&b"\x0a\x0e"[..], &FEATURES].concat());
         assert_refused(server.call("GetInfo", &b"\xff"[..]).await, &not_decoded());
         assert_eq!(
             server.logs(),

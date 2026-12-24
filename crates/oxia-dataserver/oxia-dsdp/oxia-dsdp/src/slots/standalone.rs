@@ -35,7 +35,7 @@ const NAMESPACE: &str = "default";
 /// The features that a standalone server enables on its shards, as Go's: those
 /// that are safe on one node, without those of a cluster, such as the
 /// checksums of the databases.
-const FEATURES: [Feature; 10] = [
+const FEATURES: [Feature; 11] = [
     Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION,
     Feature::FEATURE_ORDERED_WRITES,
     Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP,
@@ -46,6 +46,7 @@ const FEATURES: [Feature; 10] = [
     Feature::FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED,
     Feature::FEATURE_RANGE_END_INCLUSIVE,
     Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
+    Feature::FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS,
 ];
 
 /// Leads `shards` on the slot of `director`, in their order, each in a new
