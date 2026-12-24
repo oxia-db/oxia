@@ -24,7 +24,7 @@ use crate::controller::follow::appended_entries::MAX_APPENDED_ENTRIES;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::Role;
-use crate::error::FollowerError;
+use crate::error::{FollowerError, WalError};
 use crate::wal::INVALID_OFFSET;
 use oxia_db::tests::{delete_range, list, put, puts};
 use oxia_db::{Db, INVALID_TERM};
@@ -511,6 +511,78 @@ fn test_follower_controller_process_committed_entries_loop_stops_at_wal_end() {
             .await
             .unwrap();
         assert_eq!(fc.commit_offset(), 1);
+        fc.close().await.unwrap();
+    });
+}
+
+/// The entries read before a snapshot installed are discarded: the snapshot
+/// holds them, and set its own commit offset.
+#[test]
+fn test_follower_controller_apply_wal_entries_discards_the_entries_read_before_a_snapshot() {
+    simulate(async |env| {
+        let logs = capture_logs();
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 2).await;
+        let generation = fc.snapshot_generation.get();
+        fc.snapshot_generation.set(generation + 1);
+        let mut callback = WrapperUpdateCallback::default();
+        fc.apply_wal_entries(generation, 1, &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
+        fc.close().await.unwrap();
+        let logs = logs.lines("follower_controller");
+        let discarded = "Discarded the committed entries read before the snapshot install";
+        assert!(
+            logs.iter().any(|line| line.contains(discarded)),
+            "{logs:#?}"
+        );
+    });
+}
+
+/// A follower without a log, as a snapshot leaves it until the next entry,
+/// has no entry to apply.
+#[test]
+fn test_follower_controller_apply_wal_entries_without_a_log() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 2).await;
+        fc.wal.delete().await.unwrap();
+        let generation = fc.snapshot_generation.get();
+        let mut callback = WrapperUpdateCallback::default();
+        fc.apply_wal_entries(generation, 1, &mut callback)
+            .await
+            .unwrap();
+        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
+        fc.close().await.unwrap();
+    });
+}
+
+/// An entry that the log put at another offset than its own, as after a
+/// failed append, fails its apply: the stream drops it.
+#[test]
+fn test_follower_controller_apply_wal_entries_fails_on_a_misplaced_entry() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        let wal = fc.wal.get().unwrap();
+        wal.append(&entry(1, 7), &mut Vec::new()).await.unwrap();
+        let generation = fc.snapshot_generation.get();
+        let mut callback = WrapperUpdateCallback::default();
+        let err = fc
+            .apply_wal_entries(generation, 0, &mut callback)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                FollowerError::Wal(WalError::Misplaced {
+                    expected: 7,
+                    actual: 0
+                })
+            ),
+            "{err}"
+        );
+        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
     });
 }

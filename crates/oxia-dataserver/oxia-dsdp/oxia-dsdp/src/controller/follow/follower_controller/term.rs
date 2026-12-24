@@ -130,19 +130,9 @@ impl<F: Fs + 'static> FollowerController<F> {
         // be durable: the head covers them
         self.state_applier_cond.notify_one();
         let (head_entry_id, db_commit_offset) =
-            match log_state::<F, FollowerError>(self.wal.get().as_ref(), &db).await {
-                Ok(state) => state,
-                Err(error) => {
-                    tracing::warn!(
-                        namespace = self.namespace,
-                        shard = self.shard,
-                        %error,
-                        new_term,
-                        "Failed to get the head entry"
-                    );
-                    return Err(unavailable("get head entry failed", error));
-                }
-            };
+            log_state::<F, FollowerError>(self.wal.get().as_ref(), &db)
+                .await
+                .map_err(|error| unavailable("get head entry failed", error))?;
         let commit_offset = self.advertised_commit_offset.get().max(db_commit_offset);
         tracing::info!(
             namespace = self.namespace,

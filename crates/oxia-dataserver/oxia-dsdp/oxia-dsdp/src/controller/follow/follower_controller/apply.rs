@@ -132,19 +132,9 @@ impl<F: Fs + 'static> FollowerController<F> {
             (reader, commit_offset + 1, max_inclusive)
         };
         while offset <= max_inclusive {
-            let read = match reader.next().await {
-                Ok(Some(read)) => read,
-                Ok(None) => return Ok(()),
-                Err(error) => {
-                    tracing::error!(
-                        namespace = self.namespace,
-                        shard = self.shard,
-                        %error,
-                        "Error reading committed entry"
-                    );
-                    return Err(WalError::from(error).into());
-                }
-            };
+            // The state applier logs an error, and tries again
+            let read = reader.next().await.map_err(WalError::from)?;
+            let Some(read) = read else { return Ok(()) };
             let entry =
                 LogEntryView::decode_view(&read).map_err(StateMachineError::InvalidEntry)?;
             tracing::debug!(

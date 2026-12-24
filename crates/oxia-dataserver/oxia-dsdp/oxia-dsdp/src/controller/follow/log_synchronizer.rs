@@ -91,8 +91,6 @@ pub(super) struct LogSynchronizer<D> {
     /// Whether the stream appended an entry yet: a log that holds none starts
     /// over at the first.
     started: Cell<bool>,
-    /// Whether an append failed: the stream appends no more.
-    broken: Cell<bool>,
     encoded: RefCell<Vec<u8>>,
 }
 
@@ -123,7 +121,6 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             pending: RefCell::default(),
             durable_offset: Cell::new(durable_offset),
             started: Cell::new(false),
-            broken: Cell::new(false),
             encoded: RefCell::default(),
         });
         let appender = {
@@ -265,9 +262,6 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
                 last: last_appended_offset,
             });
         }
-        if self.broken.get() {
-            return Err(FollowerError::Canceled);
-        }
 
         let entry = LogEntry {
             term: entry.term,
@@ -337,7 +331,7 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
                     self.appended.borrow_mut().add(entry, crc);
                 }
                 Err(error) => {
-                    self.rewind(entry.offset).await;
+                    self.rewind(entry.offset).await?;
                     return Err(error.into());
                 }
             }
@@ -345,32 +339,27 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
         Ok(())
     }
 
-    /// Drops the entries from `offset` on, after their append failed.
-    async fn rewind(&self, offset: i64) {
+    /// Drops the entries from `offset` on, after their append failed, and
+    /// stops the stream: it appends no more.
+    async fn rewind(&self, offset: i64) -> Result<(), FollowerError> {
         tracing::warn!(
             namespace = self.namespace,
             shard = self.shard,
             offset,
             "Failed to append an entry: dropping the entries after it"
         );
-        self.broken.set(true);
+        self.cancel.send_replace(true);
         while let Some(Pending { append, .. }) = self.pop_pending() {
             let _ = append.await;
         }
+        self.last_appended_offset.set(offset - 1);
         if let Some(wal) = self.wal.get()
             && wal.check().is_ok()
             && wal.head() > offset
-            && let Err(error) = wal.truncate_after(offset - 1).await
         {
-            tracing::error!(
-                namespace = self.namespace,
-                shard = self.shard,
-                offset,
-                %error,
-                "Failed to drop the entries after a failed append"
-            );
+            wal.truncate_after(offset - 1).await?;
         }
-        self.last_appended_offset.set(offset - 1);
+        Ok(())
     }
 
     fn pop_pending(&self) -> Option<Pending> {
