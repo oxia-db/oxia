@@ -26,7 +26,7 @@
 //! [`Fs`]: roble::Fs
 
 pub mod codec;
-mod error;
+pub mod error;
 mod factory;
 mod file_io;
 mod log;
@@ -40,8 +40,8 @@ mod segment_config;
 mod trimmer;
 mod wal;
 
+pub use self::error::WalError;
 pub use self::wal::INVALID_OFFSET;
-pub use error::WalError;
 pub use factory::{Factory, FactoryOptions};
 pub use log::{CommitOffset, Wal};
 pub use options::Options;

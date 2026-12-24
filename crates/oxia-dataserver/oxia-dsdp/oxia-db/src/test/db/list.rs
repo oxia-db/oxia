@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::error::DbError;
 
 #[test]
 fn test_db_list_fails_when_scan_fails() {

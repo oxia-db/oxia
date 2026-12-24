@@ -19,7 +19,7 @@ use buffa::Message;
 use oxia_proto::replication::LogEntry;
 
 use super::*;
-use crate::codec::{self, RecoveryError};
+use crate::error::{CodecError, RecoveryError};
 
 #[test]
 fn test_error_display() {
@@ -57,7 +57,7 @@ fn test_error_display() {
             WalError::Record {
                 path: "wal/0.txnx".into(),
                 offset: 3,
-                error: codec::CodecError::EmptyPayload,
+                error: CodecError::EmptyPayload,
             },
             "read record failed in wal/0.txnx. entryOffset: 3: empty payload",
             true,
@@ -67,7 +67,7 @@ fn test_error_display() {
                 path: "wal/0.txnx".into(),
                 error: RecoveryError {
                     entry_offset: 2,
-                    error: codec::CodecError::EmptyPayload,
+                    error: CodecError::EmptyPayload,
                 },
             },
             "failed to rebuild the index of segment file wal/0.txnx: entry 2: empty payload",

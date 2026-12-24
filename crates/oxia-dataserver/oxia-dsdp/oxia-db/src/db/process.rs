@@ -25,9 +25,9 @@ use roble::Fs;
 
 use super::callback::UpdateCallback;
 use super::db::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, Db, LAST_VERSION_ID_KEY, Scratch};
-use super::error::{DbError, Rejection};
 use super::records::{feature_flag_key, put_number};
 use super::write::Write;
+use crate::error::{DbError, Rejection};
 use crate::kvstore::WriteBatch;
 use crate::{DeferredSplitFilter, split_notifications};
 

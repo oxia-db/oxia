@@ -23,7 +23,8 @@ use roble::sim::SimFs;
 
 use crate::INVALID_OFFSET;
 use crate::WalError;
-use crate::codec::{self, Codec};
+use crate::codec::Codec;
+use crate::error::CodecError;
 use crate::readwrite_segment::ReadWriteSegment;
 use crate::readwrite_segment::tests::fixtures::{TXN, open, poll_now, run_with_disk_waits};
 use crate::segment_config::tests::{DIR, append_entries, corrupt_payload, poke, read_text};
@@ -160,7 +161,7 @@ fn test_read_write_segment_read_reports_corrupted_record() {
                 err,
                 WalError::Record {
                     offset: 0,
-                    error: codec::CodecError::Corrupted { .. },
+                    error: CodecError::Corrupted { .. },
                     ..
                 }
             ),
@@ -186,7 +187,7 @@ fn test_read_write_segment_read_reports_empty_record() {
             matches!(
                 err,
                 WalError::Record {
-                    error: codec::CodecError::EmptyPayload,
+                    error: CodecError::EmptyPayload,
                     ..
                 }
             ),

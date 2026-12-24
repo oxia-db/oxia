@@ -25,11 +25,11 @@ use roble::Fs;
 
 use super::callback::UpdateCallback;
 use super::db::{DELETE_RANGE_THRESHOLD, LOG_TARGET, Scratch};
-use super::error::{DbError, Rejection};
 use super::records::{decode_entry, decode_record, put_entry, set_bytes};
+use crate::error::SequenceError;
+use crate::error::{DbError, Rejection};
 use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
-use crate::sequences::SequenceError;
 use crate::{DeferredSplitFilter, sequences};
 
 /// A write request being applied to its batch.

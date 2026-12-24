@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::error::{DbError, Rejection};
 
 /// Each range deletion of a write deletes the keys from its start up to its
 /// end, with the operations before it applied.

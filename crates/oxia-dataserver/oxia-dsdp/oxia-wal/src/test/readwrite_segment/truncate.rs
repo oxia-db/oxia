@@ -18,7 +18,8 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use crate::WalError;
-use crate::codec::{self, Codec};
+use crate::codec::Codec;
+use crate::error::CodecError;
 use crate::readwrite_segment::tests::fixtures::{TXN, open};
 use crate::segment_config::tests::{
     Crash, append_entries, corrupt_payload, crash, create_file, entry_position, file_bytes,
@@ -180,7 +181,7 @@ fn test_read_write_segment_truncate_fails_on_corrupted_record() {
             matches!(
                 err,
                 WalError::Record {
-                    error: codec::CodecError::Corrupted { .. },
+                    error: CodecError::Corrupted { .. },
                     ..
                 }
             ),

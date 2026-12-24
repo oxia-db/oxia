@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::error::DbError;
 
 /// A get returns the client identity of the put, with the value or without.
 #[test]
