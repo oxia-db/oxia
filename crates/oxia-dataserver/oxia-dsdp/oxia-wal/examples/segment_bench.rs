@@ -17,7 +17,7 @@
 //! one flush in flight per shard, as a shard's log syncs.
 //!
 //! ```text
-//! cargo run --release -p oxia-dataserver --example segment_bench -- \
+//! cargo run --release -p oxia-wal --example segment_bench -- \
 //!     <dir> <shards> <payload bytes> <entries per flush> <seconds> <fsync|fdatasync|dsync>
 //! ```
 //!
