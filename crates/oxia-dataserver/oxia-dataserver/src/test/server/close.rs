@@ -16,7 +16,7 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::task::{Context, Wake, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 use std::time::Duration;
 
 use buffa::Message;
@@ -35,7 +35,7 @@ use super::fixtures::{
     assert_ready, bind, connect, coordinate, health, new_term_request, options, ports, run, start,
     start_panicking,
 };
-use crate::server::Server;
+use crate::server::{Server, SlotError};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server
@@ -144,6 +144,28 @@ fn test_server_stops_when_a_task_panics() {
         let server = start_panicking(options(2, &dir)).await;
         call_follower(server.internal_port()).await;
         assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
+    });
+}
+
+/// Once a wait has said why the server stopped, the next one has nothing left to
+/// wait for, and says so at once.
+#[test]
+fn test_server_wait_failed_returns_once_the_server_has_stopped() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-wait-again");
+    run(async |_| {
+        let mut server = start_panicking(options(2, &dir)).await;
+        call_follower(server.internal_port()).await;
+        assert!(matches!(
+            server.wait_failed().await,
+            SlotError::Panicked { .. }
+        ));
+        let again = poll_now(pin!(server.wait_failed()));
+        assert!(
+            matches!(again, Poll::Ready(SlotError::Stopped)),
+            "{again:?}"
+        );
+        server.close().await.unwrap();
     });
 }
 
