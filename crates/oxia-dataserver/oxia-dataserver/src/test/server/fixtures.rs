@@ -34,8 +34,10 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_db::tests::{OnDisk, output, put, puts};
 use oxia_db::{Db, NoOpCallback};
+use oxia_dscp::manifest::Manifest;
 use oxia_dsdp::controller::statemachine::apply_log_entry;
 use oxia_dsdp::controller::statemachine::tests::write_entry;
+use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_error::Status;
 use oxia_key::compare::Encoder;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
@@ -47,9 +49,7 @@ use oxia_rt::Runtime;
 use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 use roble::FileFs;
 
-use crate::manifest::Manifest;
 use crate::option::Options;
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::server::Server;
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";

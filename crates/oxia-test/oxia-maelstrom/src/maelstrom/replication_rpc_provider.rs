@@ -23,7 +23,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oxia_dataserver::rpc::rpc_provider::{
+use oxia_dsdp::rpc::rpc_provider::{
     ReplicateClient, ReplicateStreamProvider, ReplicationRpc, TypedStream,
 };
 use oxia_error::{Code, Status};
