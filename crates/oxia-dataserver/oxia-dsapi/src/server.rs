@@ -40,6 +40,8 @@ use oxia_rpc::grpc::{
 use oxia_rt::Runtime;
 use socket2::{Domain, Protocol, Socket, Type};
 
+use crate::error::BindError;
+
 #[cfg(test)]
 #[path = "test/server.rs"]
 mod tests;
@@ -184,12 +186,3 @@ const ANY: IpAddr = IpAddr::V6(Ipv6Addr::UNSPECIFIED);
 
 /// Every address of a host without IPv6.
 const ANY_IPV4: IpAddr = IpAddr::V4(Ipv4Addr::UNSPECIFIED);
-
-/// A port that can't be bound.
-#[derive(Debug, thiserror::Error)]
-#[error("failed to start the {name} server on {bind_address}: {source}")]
-pub struct BindError {
-    name: String,
-    bind_address: String,
-    source: io::Error,
-}

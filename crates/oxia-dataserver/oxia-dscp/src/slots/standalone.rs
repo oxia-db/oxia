@@ -19,7 +19,8 @@
 
 use grpc_compio::server::SlotContext;
 use oxia_dsapi::assignment::Assignments;
-use oxia_dsapi::messages::{LeadError, ToData};
+use oxia_dsapi::error::LeadError;
+use oxia_dsapi::messages::ToData;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_proto::replication::KeySortingType;
 use roble::Fs;

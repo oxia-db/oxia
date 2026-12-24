@@ -17,13 +17,14 @@ use std::sync::Arc;
 use std::task::Context;
 
 use buffa::Message;
+use oxia_error::{Code, Status};
 use oxia_metrics::gather;
 use oxia_proto::io::oxia::proto::v1::KeySorting;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
-use crate::authority::Problem;
+use crate::error::{AuthorityError, Problem};
 use oxia_db::tests::{WakeCounter, poll_now};
 
 /// The log of a new version shows the leaders of the shards, and the
@@ -67,7 +68,7 @@ fn test_shard_assignment_dispatcher_standalone_register_without_authority() {
     let err = dispatcher.register_for_updates(b"", None).unwrap_err();
     assert_eq!(
         err,
-        AssignmentError::Authority(authority::AuthorityError::NotIdentified)
+        AssignmentError::Authority(AuthorityError::NotIdentified)
     );
     assert_eq!(err.to_string(), "oxia: authority not identified");
     assert_eq!(Status::from(err).code(), Code::Internal);
@@ -319,7 +320,7 @@ fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
     let problem = Problem::Scheme;
     assert_eq!(
         err,
-        AssignmentError::Authority(authority::AuthorityError::Invalid { address, problem })
+        AssignmentError::Authority(AuthorityError::Invalid { address, problem })
     );
     assert_eq!(
         err.to_string(),
@@ -602,57 +603,6 @@ fn assignments_with_authorities(leader: &str, allowed: &[&str]) -> ShardAssignme
         allowed_authorities: allowed.iter().map(|a| a.as_bytes().to_vec()).collect(),
         ..single_shard_assignments(leader)
     }
-}
-
-/// The status of an error has the code and the reason of its protocol error,
-/// or for the authority, Go's code with no reason.
-#[test]
-fn test_error_status() {
-    for (error, protocol) in [
-        (
-            AssignmentError::NotInitialized,
-            ProtocolError::NotInitialized,
-        ),
-        (
-            AssignmentError::NamespaceNotFound,
-            ProtocolError::NamespaceNotFound,
-        ),
-    ] {
-        let status = Status::from(error.clone());
-        assert_eq!(
-            format!("{status:?}"),
-            format!("{:?}", protocol.status(error.to_string(), None)),
-            "{error}"
-        );
-        assert_eq!(ProtocolError::from_status(&status), Some(protocol));
-    }
-
-    let status = Status::from(AssignmentError::Authority(
-        authority::AuthorityError::NotIdentified,
-    ));
-    assert_eq!(
-        format!("{status:?}"),
-        format!(
-            "{:?}",
-            Status::new(Code::Internal, "oxia: authority not identified")
-        )
-    );
-    let invalid = authority::AuthorityError::Invalid {
-        address: "h".to_owned(),
-        problem: Problem::EmptyHost,
-    };
-    let status = Status::from(AssignmentError::Authority(invalid.clone()));
-    assert_eq!(
-        format!("{status:?}"),
-        format!(
-            "{:?}",
-            Status::new(
-                Code::InvalidArgument,
-                format!("oxia: invalid authority address: {invalid}")
-            )
-        )
-    );
-    assert_eq!(ProtocolError::from_status(&status), None);
 }
 
 /// Applies `assignments` to `dispatcher`, as the version that the control

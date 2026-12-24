@@ -22,7 +22,7 @@ use std::sync::Arc;
 use grpc_compio::BoxError;
 use grpc_compio::server::{Routes, Server, Slot as SingleSlot, SlotBridge, Slots};
 use oxia_db::tests::poll_now;
-use oxia_dsapi::messages::LeadError;
+use oxia_dsapi::error::LeadError;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rt::Runtime;

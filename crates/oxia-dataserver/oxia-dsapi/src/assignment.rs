@@ -29,10 +29,9 @@ use std::rc::Rc;
 use std::task::{Poll, Waker};
 
 use crate::authority;
+use crate::error::AssignmentError;
 use crate::sharding::generate_shards;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_error::ProtocolError;
-use oxia_error::{Code, Status};
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
@@ -422,51 +421,6 @@ impl Drop for ClientUpdates {
             .borrow_mut()
             .retain(|slot| !Rc::ptr_eq(slot, &self.slot));
         self.shared.active_clients.0.dec();
-    }
-}
-
-/// Why the dispatcher refuses the stream of a client.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum AssignmentError {
-    /// The assignments haven't arrived yet, as Go's `ErrNotInitialized`:
-    /// `UNAVAILABLE`, which the clients retry.
-    #[error("{}", ProtocolError::NotInitialized)]
-    NotInitialized,
-    /// The assignments have no such namespace, as Go's
-    /// `ErrNamespaceNotFound`: `NOT_FOUND`.
-    #[error("{}", ProtocolError::NamespaceNotFound)]
-    NamespaceNotFound,
-    /// A standalone server can't tell the authority that the client connected
-    /// to, which its assignments name as the leader: `INTERNAL` if the request
-    /// has none, else `INVALID_ARGUMENT`, as in Go.
-    #[error("{}", authority_message(.0))]
-    Authority(authority::AuthorityError),
-}
-
-fn authority_message(error: &authority::AuthorityError) -> String {
-    match error {
-        authority::AuthorityError::NotIdentified => "oxia: authority not identified".to_owned(),
-        error => format!("oxia: invalid authority address: {error}"),
-    }
-}
-
-/// The status of the error, as Go gives it: the code and the reason of its
-/// protocol error, or a status of its own, with no reason, for the authority.
-impl From<AssignmentError> for Status {
-    fn from(error: AssignmentError) -> Self {
-        let message = error.to_string();
-        match error {
-            AssignmentError::NotInitialized => ProtocolError::NotInitialized.status(message, None),
-            AssignmentError::NamespaceNotFound => {
-                ProtocolError::NamespaceNotFound.status(message, None)
-            }
-            AssignmentError::Authority(authority::AuthorityError::NotIdentified) => {
-                Status::new(Code::Internal, message)
-            }
-            AssignmentError::Authority(authority::AuthorityError::Invalid { .. }) => {
-                Status::new(Code::InvalidArgument, message)
-            }
-        }
     }
 }
 
