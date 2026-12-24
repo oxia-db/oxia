@@ -15,7 +15,7 @@
 use std::any::Any;
 use std::cell::{Cell, OnceCell, RefCell};
 use std::future::{Future, poll_fn};
-use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
+use std::panic::{AssertUnwindSafe, resume_unwind};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
@@ -23,6 +23,7 @@ use std::time::{Duration, SystemTime};
 use std::{fmt, io};
 
 use compio::runtime::ResumeUnwind;
+use futures_util::FutureExt;
 
 use crate::error::Elapsed;
 use crate::rng::Rng;
@@ -206,15 +207,16 @@ impl fmt::Debug for Runtime {
 
 /// `future`, whose panic `panics` records before it goes on to compio's
 /// executor, which keeps it for the task's handle.
-async fn recorded<F: Future>(panics: Rc<Panics>, future: F) -> F::Output {
-    let mut future = pin!(future);
-    poll_fn(|cx| {
-        catch_unwind(AssertUnwindSafe(|| future.as_mut().poll(cx))).unwrap_or_else(|panic| {
+///
+/// An `async fn` would hold `future` twice, as its argument and where it polls
+/// it, and compio copies a task several times as it starts.
+fn recorded<F: Future>(panics: Rc<Panics>, future: F) -> impl Future<Output = F::Output> {
+    AssertUnwindSafe(future).catch_unwind().map(move |output| {
+        output.unwrap_or_else(|panic| {
             panics.record(&*panic);
             resume_unwind(panic)
         })
     })
-    .await
 }
 
 /// What takes the message of a panic.

@@ -30,6 +30,7 @@ use std::task::{Context, Poll};
 
 use bytes::Bytes;
 use futures_core::Stream;
+use futures_util::FutureExt;
 use grpc_compio::codec::Streaming;
 use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
@@ -148,12 +149,12 @@ fn run_apart<T: 'static>(
     handler: impl Future<Output = Result<T, Status>> + 'static,
 ) -> oneshot::Receiver<Result<T, Status>> {
     let (reply, answer) = oneshot::channel();
-    runtime
-        .spawn(async move {
-            // The client may be gone
-            let _ = reply.send(handler.await);
-        })
-        .detach();
+    // Not an `async` block, which would hold `handler` twice
+    let answered = handler.map(|answer| {
+        // The client may be gone
+        let _ = reply.send(answer);
+    });
+    runtime.spawn(answered).detach();
     answer
 }
 
