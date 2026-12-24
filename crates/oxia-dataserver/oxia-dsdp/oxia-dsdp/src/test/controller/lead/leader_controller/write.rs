@@ -525,6 +525,32 @@ fn test_leader_controller_write_rewinds_after_a_misplaced_append() {
     });
 }
 
+/// A proposal that no client waits for, as the leader's own, is dropped with
+/// the others when the log puts it at another offset. Not in the Go tests.
+#[test]
+fn test_leader_controller_rewind_drops_a_proposal_without_a_client() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let next = lc.wal.head_offset();
+        let stray = LogEntry {
+            term: 1,
+            offset: next,
+            value: b"stray".to_vec(),
+            ..LogEntry::default()
+        };
+        lc.wal.append_entry(&stray, &mut Vec::new()).await.unwrap();
+
+        let value = write_entry_value(puts(vec![put("b", "b")]));
+        lc.propose(|_| value, None).await.unwrap();
+        env.eventually(|| lc.rewinds() == 1).await;
+        assert_eq!(lc.wal.last_offset(), next - 1);
+        write(&lc, "c").await.unwrap();
+        assert_eq!(read_value(&lc, "b").await, None);
+        lc.close().await.unwrap();
+    });
+}
+
 /// The writes that the log fails to append fail with its error, as when the
 /// log is closed under the leader. Not in the Go tests.
 #[test]

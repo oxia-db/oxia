@@ -211,9 +211,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             None => apply_log_entry(&db, entry, callback, response).await?,
         };
         self.commit_offset.set(entry.offset);
-        if self.wal.borrow().is_some() {
-            set_applied(&self.applied, &self.quorum, entry.offset);
-        }
+        set_applied(&self.applied, &self.quorum, entry.offset);
         if let Some(checksum) = checksum {
             self.metrics.checksum.record(i64::from(checksum.0));
             self.metrics.wal_checksum.record(i64::from(entry_crc));
