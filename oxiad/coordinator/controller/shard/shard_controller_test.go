@@ -635,8 +635,7 @@ func TestNewControllerRetriesShardStatusLoadError(t *testing.T) {
 	assert.Equal(t, s2.GetNameOrDefault(), leader)
 }
 
-// The periodic tasks skip a round whose shard status load fails, instead of
-// panicking as if the shard was missing.
+// The periodic tasks skip a round whose shard status load fails.
 func TestControllerHandlePeriodicTasksSkipsShardStatusLoadError(t *testing.T) {
 	metadata := &shardStatusFailingMetadata{
 		Metadata: newTestMetadata(t, memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""),
@@ -2885,6 +2884,117 @@ func TestControllerDeleteRetriesStatusDeletion(t *testing.T) {
 	assert.False(t, exists)
 }
 
+// A shard deletion whose status deletion is applied, but returns an error, e.g.
+// because the response of the write is lost, completes when it is retried, and
+// the runtime is told to close the shard controller.
+func TestControllerDeleteCompletesAppliedStatusDeletion(t *testing.T) {
+	var shard int64 = 5
+	rpc := rpctest.NewRpcProvider()
+	base := newTestMetadata(t, memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""),
+		&proto.ClusterConfiguration{})
+	deletions := 0
+	metadata := &hookedMetadata{
+		Metadata: base,
+		deleteShardStatus: func(namespace string, shard int64) error {
+			deletions++
+			if err := base.DeleteShardStatus(namespace, shard); err != nil || deletions > 1 {
+				return err
+			}
+			return errors.New("response lost")
+		},
+	}
+	leader := testDataServer("s1")
+	storeTestShardMetadata(t, metadata, constant.DefaultNamespace, shard, namespaceConfig, &proto.ShardMetadata{
+		Status:   proto.ShardStatusDeleting,
+		Term:     1,
+		Leader:   leader,
+		Ensemble: []*proto.DataServerIdentity{leader},
+	})
+
+	listener := &shardDeletedListener{deleted: make(chan int64, 1)}
+	s := &controller{
+		namespace:     constant.DefaultNamespace,
+		shard:         shard,
+		metadataStore: metadata,
+		rpc:           rpc,
+		eventListener: listener,
+		deleteOp:      make(chan any, chanBufferSize),
+		ctx:           t.Context(),
+		logger:        slog.Default(),
+	}
+
+	rpc.GetNode(leader).DeleteShardResponse(nil)
+	s.deleteShardWithRetries()
+	rpc.GetNode(leader).ExpectDeleteShardRequest(t, shard, 1)
+	_, exists := testShardMetadata(metadata, constant.DefaultNamespace, shard)
+	require.False(t, exists, "the status deletion was applied")
+	assert.False(t, s.terminating.Load())
+	assert.Empty(t, listener.deleted)
+
+	select {
+	case <-s.deleteOp:
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the shard deletion was not sent again")
+	}
+
+	require.NotPanics(t, s.deleteShardWithRetries)
+	assert.True(t, s.terminating.Load())
+	select {
+	case deleted := <-listener.deleted:
+		assert.Equal(t, shard, deleted)
+	case <-time.After(10 * time.Second):
+		require.FailNow(t, "the deletion of the shard was not notified")
+	}
+}
+
+// The event loop can get work after the status deletion of the shard was
+// applied but returned an error, and before the deletion is retried.
+func TestControllerRunHandlersSkipDeletedShard(t *testing.T) {
+	var shard int64 = 5
+	s1 := testDataServer("s1")
+	for name, handle := range map[string]func(t *testing.T, s *controller){
+		"data server failure": func(_ *testing.T, s *controller) {
+			s.handleDataServerFailureWithRetries(s1)
+		},
+		"discovered features": func(t *testing.T, s *controller) {
+			t.Helper()
+			s.handleFeaturesDiscoveredWithRetries()
+			assert.False(t, s.termFeaturesCheckPending)
+		},
+		"election": func(t *testing.T, s *controller) {
+			t.Helper()
+			electionAction := action.NewElectionAction(shard)
+			s.handleElectionWithRetries(electionAction)
+			_, err := requireElectionCompleted(t, electionAction)
+			assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+		},
+		"change of the ensemble": func(t *testing.T, s *controller) {
+			t.Helper()
+			changeEnsemble := action.NewChangeEnsembleAction(shard, s1, testDataServer("s2"))
+			s.onChangeEnsemble(changeEnsemble)
+			_, err := changeEnsemble.Wait(t.Context())
+			assert.ErrorIs(t, err, constant.ErrResourceUnavailable)
+		},
+		"periodic tasks": func(_ *testing.T, s *controller) {
+			s.handlePeriodicTasks()
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			s := &controller{
+				namespace: constant.DefaultNamespace,
+				shard:     shard,
+				metadataStore: newTestMetadata(t,
+					memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""),
+					&proto.ClusterConfiguration{}),
+				discoveredDataServers: map[string]*proto.DataServerIdentity{s1.GetNameOrDefault(): s1},
+				logger:                slog.Default(),
+			}
+			require.NotPanics(t, func() { handle(t, s) })
+			assert.Nil(t, s.currentElection)
+		})
+	}
+}
+
 // A shard deletion cancels the current election, whose fences would create the
 // shard again, and deletes the copies of the retained and pending-delete data
 // servers too: a failure there leaves the copy, and doesn't block the deletion.
@@ -4608,6 +4718,7 @@ type hookedMetadata struct {
 	getNamespaceTermOptions func(namespace string) (*proto.NewTermOptions, error)
 	patchNamespaceStatus    func(namespace string, modify func(*proto.NamespaceStatus) (bool, error)) error
 	patchShardStatus        func(namespace string, shard int64, modify func(*proto.ShardMetadata) (bool, error)) error
+	deleteShardStatus       func(namespace string, shard int64) error
 }
 
 func (m *hookedMetadata) GetDataServerStatus(name string) (commonobject.Borrowed[*proto.DataServerStatus], bool, error) {
@@ -4667,6 +4778,25 @@ func (m *hookedMetadata) PatchShardStatus(namespace string, shard int64,
 		return m.patchShardStatus(namespace, shard, modify)
 	}
 	return m.Metadata.PatchShardStatus(namespace, shard, modify)
+}
+
+func (m *hookedMetadata) DeleteShardStatus(namespace string, shard int64) error {
+	if m.deleteShardStatus != nil {
+		return m.deleteShardStatus(namespace, shard)
+	}
+	return m.Metadata.DeleteShardStatus(namespace, shard)
+}
+
+// shardDeletedListener sends the shards whose deletion is notified to deleted.
+type shardDeletedListener struct {
+	deleted chan int64
+}
+
+func (*shardDeletedListener) LeaderElected(int64, *proto.DataServerIdentity, []*proto.DataServerIdentity) {
+}
+
+func (l *shardDeletedListener) ShardDeleted(shard int64) {
+	l.deleted <- shard
 }
 
 // recordingBackOff is a backoff that records whether it was reset.
