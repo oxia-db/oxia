@@ -14,7 +14,7 @@
 
 use std::time::Duration;
 
-use super::{Elapsed, Instant};
+use super::Instant;
 
 #[test]
 fn test_instant_sub_is_zero_for_a_later_instant() {
@@ -22,9 +22,4 @@ fn test_instant_sub_is_zero_for_a_later_instant() {
     let later = earlier + Duration::from_secs(1);
     assert_eq!(later - earlier, Duration::from_secs(1));
     assert_eq!(earlier - later, Duration::ZERO);
-}
-
-#[test]
-fn test_elapsed_display() {
-    assert_eq!(Elapsed.to_string(), "deadline elapsed");
 }

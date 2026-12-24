@@ -28,6 +28,7 @@ use ring::signature::{RSA_PKCS1_SHA256, RsaEncoding, RsaKeyPair};
 use serde_json::{Value, json};
 
 use super::*;
+use crate::error::OidcError;
 use oxia_tls::tests::TempDir;
 
 #[test]

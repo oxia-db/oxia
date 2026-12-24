@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::io::ErrorKind;
+use std::path::PathBuf;
 
 use super::*;
 

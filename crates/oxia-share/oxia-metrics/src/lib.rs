@@ -28,6 +28,7 @@
 
 mod collector;
 mod counter;
+mod error;
 mod gauge;
 pub mod grpc;
 mod histogram;
@@ -36,12 +37,13 @@ mod metrics;
 mod unit;
 
 pub use counter::{Counter, UpDownCounter, new_counter, new_up_down_counter};
+pub use error::StartError;
 pub use gauge::{Gauge, SyncGauge, new_gauge, new_sync_gauge};
 pub use histogram::{
     Histogram, LatencyHistogram, new_bytes_histogram, new_count_histogram, new_latency_histogram,
 };
 pub use meters::{METER_NAME, labels_for_shard, meter};
-pub use metrics::{PrometheusMetrics, StartError, gather, meter_provider};
+pub use metrics::{PrometheusMetrics, gather, meter_provider};
 pub use opentelemetry::KeyValue;
 pub use unit::Unit;
 

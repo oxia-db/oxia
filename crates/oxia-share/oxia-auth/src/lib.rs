@@ -19,14 +19,16 @@
 //! provider.
 
 mod auth;
+pub mod error;
 mod interceptor;
 pub mod oidc;
 mod token_cache;
 
 pub use self::auth::{
-    AuthError, AuthOptions, Authenticated, AuthenticationProvider, PROVIDER_OIDC, ProviderError,
-    SendProvider, new_authentication_provider,
+    AuthOptions, Authenticated, AuthenticationProvider, PROVIDER_OIDC, SendProvider,
+    new_authentication_provider,
 };
+pub use self::error::{AuthError, ProviderError};
 pub use interceptor::{GrpcAuthenticationDelegator, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
 
 // The tests of `auth`, whose helpers the tests of other modules use

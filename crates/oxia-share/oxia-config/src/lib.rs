@@ -17,10 +17,12 @@
 
 mod defaults;
 mod duration;
+mod error;
 mod option;
 
 pub use self::defaults::{DEFAULT_INTERNAL_PORT, DEFAULT_NAMESPACE, DEFAULT_PUBLIC_PORT};
 pub use self::option::{
     DEFAULT_LOG_LEVEL, DEFAULT_METRICS_PORT, LogOptions, MetricOptions, ObservabilityOptions,
 };
-pub use duration::{Duration, ParseDurationError};
+pub use duration::Duration;
+pub use error::ParseDurationError;
