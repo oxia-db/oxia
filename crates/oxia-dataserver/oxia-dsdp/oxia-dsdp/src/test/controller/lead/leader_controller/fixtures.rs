@@ -34,10 +34,12 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::tests::{CountFlush, TempDir, open_watched, wal_factory, wal_factory_with};
-use crate::wal::{INVALID_OFFSET, LogStart, ShardLog, WalFactory};
+use crate::wal::tests::{
+    CountFlush, TempDir, open_watched, wal_buffer, wal_options, wal_options_with,
+};
+use crate::wal::{INVALID_OFFSET, LogStart, ShardLog, WalOptions};
 use buffa::MessageView;
-use fanwal::Log;
+use fanwal::{Buffer, Log};
 use oxia_db::{Db, TermOptions};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationsRequestView, WriteResponse};
@@ -56,7 +58,8 @@ pub(crate) type Lc<F = SimFs> = LeaderController<F, FakeReplicationRpc>;
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
-    pub(in crate::controller::lead::leader_controller) wal: WalFactory,
+    pub(in crate::controller::lead::leader_controller) wal: WalOptions,
+    pub(in crate::controller::lead::leader_controller) wal_buffer: Buffer,
     /// The directory of the logs, which the copies of the environment share.
     pub(crate) wal_dir: Rc<TempDir>,
     pub(crate) runtime: Runtime,
@@ -73,7 +76,7 @@ impl Env {
     pub(crate) async fn open_in(&self, namespace: &str) -> Rc<Lc> {
         LeaderController::open(
             &self.kv,
-            &self.wal,
+            (&self.wal, &self.wal_buffer),
             self.runtime.clone(),
             Rc::clone(&self.rpc),
             namespace,
@@ -87,7 +90,7 @@ impl Env {
     pub(crate) async fn open_with(&self, key_sorting: Encoder) -> Rc<Lc> {
         LeaderController::open(
             &self.kv,
-            &self.wal,
+            (&self.wal, &self.wal_buffer),
             self.runtime.clone(),
             Rc::clone(&self.rpc),
             NAMESPACE,
@@ -110,7 +113,7 @@ impl Env {
         );
         LeaderController::open(
             &Rc::new(kv),
-            &self.wal,
+            (&self.wal, &self.wal_buffer),
             self.runtime.clone(),
             Rc::clone(&self.rpc),
             NAMESPACE,
@@ -287,7 +290,8 @@ impl Env {
         Env {
             kv: Rc::new(kv),
             fs,
-            wal: wal_factory(&wal_dir.0),
+            wal: wal_options(&wal_dir.0),
+            wal_buffer: wal_buffer(),
             wal_dir,
             runtime,
             rpc: Rc::default(),
@@ -452,7 +456,7 @@ impl Env {
     pub(super) async fn try_open(&self) -> Result<Rc<Lc>, LeaderError> {
         LeaderController::open(
             &self.kv,
-            &self.wal,
+            (&self.wal, &self.wal_buffer),
             self.runtime.clone(),
             Rc::clone(&self.rpc),
             NAMESPACE,
@@ -469,7 +473,7 @@ impl Env {
         segment_size: u64,
     ) -> Env {
         Env {
-            wal: wal_factory_with(&self.wal_dir.0, segment_size),
+            wal: wal_options_with(&self.wal_dir.0, segment_size),
             ..self
         }
     }
@@ -487,7 +491,8 @@ impl Env {
         Env {
             kv: Rc::new(kv),
             fs: self.fs.clone(),
-            wal: wal_factory(&self.wal_dir.0),
+            wal: wal_options(&self.wal_dir.0),
+            wal_buffer: self.wal_buffer.clone(),
             wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
             rpc: Rc::clone(&self.rpc),

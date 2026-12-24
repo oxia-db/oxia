@@ -42,7 +42,7 @@ use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
-use oxia_dsdp::wal::{WalFactory, WalOptions};
+use oxia_dsdp::wal::WalOptions;
 use oxia_metrics::{self as metric, PrometheusMetrics};
 use oxia_rt::Runtime;
 use oxia_tls::rustls::ServerConfig;
@@ -305,17 +305,15 @@ fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     )
     .notifications_retention(storage.notification.retention.to_duration())
     .meter_provider(Arc::new(metric::meter_provider().clone()));
-    let wal_factory = WalFactory::new(
-        WalOptions {
-            base_dir: storage.wal.dir.clone(),
-            ..WalOptions::default()
-        },
-        slot_buffer(permits),
-    );
+    let wal_options = WalOptions {
+        base_dir: storage.wal.dir.clone(),
+        ..WalOptions::default()
+    };
     ShardDirector::new(
         runtime.clone(),
         Rc::new(kv_factory),
-        Rc::new(wal_factory),
+        wal_options,
+        slot_buffer(permits),
         Rc::clone(rpc),
         Rc::<ShardAssignmentsDispatcher>::clone(assignments),
     )

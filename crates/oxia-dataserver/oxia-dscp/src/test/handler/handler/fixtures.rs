@@ -36,7 +36,7 @@ use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
 use oxia_dsdp::controller::term::Leadership;
 use oxia_dsdp::handler::replication;
 use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
-use oxia_dsdp::wal::tests::{TempDir, wal_factory};
+use oxia_dsdp::wal::tests::{TempDir, wal_buffer, wal_options};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -275,9 +275,9 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             },
         ));
         let wal_dir = TempDir::new("handler");
-        let wal = Rc::new(wal_factory(&wal_dir.0));
+        let wal = wal_options(&wal_dir.0);
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-        let director = ShardDirector::new(runtime.clone(), kv, wal, rpc, assignments);
+        let director = ShardDirector::new(runtime.clone(), kv, wal, wal_buffer(), rpc, assignments);
         Env {
             runtime,
             fs,

@@ -17,8 +17,8 @@ use crate::wal::ShardLog;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::wal::INVALID_OFFSET;
-use crate::wal::tests::{CountFlush, TempDir, append_all, open_watched, wal_factory_with};
-use crate::wal::{LogStart, WalFactory};
+use crate::wal::tests::{CountFlush, TempDir, append_all, open_watched, wal_options_with};
+use crate::wal::{LogStart, WalOptions};
 use fanwal::Log;
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
@@ -46,7 +46,7 @@ pub(super) const SHARD: i64 = 2;
 pub(super) struct Env {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
-    pub(super) wal_factory: Rc<WalFactory>,
+    pub(super) wal_options: WalOptions,
     pub(super) wal: Log,
     /// The directory of the log, removed with the environment.
     pub(super) _wal_dir: Rc<TempDir>,
@@ -152,7 +152,7 @@ impl Env {
             previous_crc: Some(previous_crc),
         };
         let opened = open_watched(
-            &self.wal_factory,
+            &self.wal_options,
             NAMESPACE,
             SHARD,
             start,
@@ -205,7 +205,7 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
 async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     let fs = SimFs::new();
     let wal_dir = Rc::new(TempDir::new("cursor"));
-    let factory = Rc::new(wal_factory_with(&wal_dir.0, 128 * 1024));
+    let factory = wal_options_with(&wal_dir.0, 128 * 1024);
     let kv_factory = kvstore::Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
         kvstore::FactoryOptions {
@@ -226,7 +226,7 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     test(Env {
         runtime: runtime.clone(),
         fs,
-        wal_factory: Rc::clone(&factory),
+        wal_options: factory.clone(),
         wal: wal.clone(),
         _wal_dir: wal_dir,
         db: Rc::clone(&db),
@@ -240,7 +240,7 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
 }
 
 /// Opens the log of the shard, which starts at 0.
-pub(super) async fn open_wal(factory: &WalFactory) -> Log {
+pub(super) async fn open_wal(factory: &WalOptions) -> Log {
     let start = LogStart::after(INVALID_OFFSET);
     let opened = open_watched(factory, NAMESPACE, SHARD, start, CountFlush::default());
     opened.await.unwrap().0

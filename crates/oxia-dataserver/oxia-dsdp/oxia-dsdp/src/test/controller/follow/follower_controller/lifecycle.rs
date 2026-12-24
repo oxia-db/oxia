@@ -166,7 +166,7 @@ fn test_follower_invalid_namespace_does_not_escape_data_dir() {
     simulate(async |env| {
         let err = FollowerController::new(
             Rc::clone(&env.kv),
-            Rc::clone(&env.wal),
+            (&env.wal, &env.wal_buffer),
             env.runtime.clone(),
             "../escaped-ns",
             7,
@@ -199,7 +199,7 @@ fn test_follower_closes_database_on_wal_failure() {
                 env.fs.fail_at(n);
                 let opened = FollowerController::new(
                     Rc::clone(&env.kv),
-                    Rc::clone(&env.wal),
+                    (&env.wal, &env.wal_buffer),
                     env.runtime.clone(),
                     NAMESPACE,
                     SHARD,
@@ -230,7 +230,7 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
             };
             let fc = FollowerController::new(
                 Rc::clone(&env.kv),
-                Rc::clone(&env.wal),
+                (&env.wal, &env.wal_buffer),
                 env.runtime.clone(),
                 NAMESPACE,
                 SHARD,
@@ -256,7 +256,7 @@ fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
 
             let err = FollowerController::new(
                 Rc::clone(&env.kv),
-                Rc::clone(&env.wal),
+                (&env.wal, &env.wal_buffer),
                 env.runtime.clone(),
                 NAMESPACE,
                 SHARD,
@@ -483,7 +483,7 @@ fn test_follower_controller_new_follower_controller_applies_new_term_options() {
         };
         let fc = FollowerController::new(
             Rc::clone(&env.kv),
-            Rc::clone(&env.wal),
+            (&env.wal, &env.wal_buffer),
             env.runtime.clone(),
             NAMESPACE,
             SHARD,
@@ -509,7 +509,7 @@ fn test_follower_controller_new_follower_controller_fails_when_database_open_fai
         env.fs.fail_at(1);
         let opened = FollowerController::new(
             Rc::clone(&env.kv),
-            Rc::clone(&env.wal),
+            (&env.wal, &env.wal_buffer),
             env.runtime.clone(),
             NAMESPACE,
             SHARD,
@@ -533,7 +533,7 @@ fn test_follower_controller_new_fails_when_the_log_cant_open() {
         std::fs::write(shards.join(format!("shard-{SHARD}")), b"").unwrap();
         let opened = FollowerController::new(
             Rc::clone(&env.kv),
-            Rc::clone(&env.wal),
+            (&env.wal, &env.wal_buffer),
             env.runtime.clone(),
             NAMESPACE,
             SHARD,

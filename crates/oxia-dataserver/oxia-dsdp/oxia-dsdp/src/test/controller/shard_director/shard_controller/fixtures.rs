@@ -180,9 +180,16 @@ pub(super) fn new_director<F: Fs + Clone + 'static>(
             sync_data: false,
         },
     ));
-    let wal = Rc::new(crate::wal::tests::wal_factory(wal_dir));
+    let wal = crate::wal::tests::wal_options(wal_dir);
     let rpc = ReplicationRpcProvider::new(None, String::new);
-    ShardDirector::new(runtime, kv, wal, rpc, assignments)
+    ShardDirector::new(
+        runtime,
+        kv,
+        wal,
+        crate::wal::tests::wal_buffer(),
+        rpc,
+        assignments,
+    )
 }
 
 /// The leaders that the clients are told of, which a test sets.

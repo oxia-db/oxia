@@ -126,12 +126,13 @@ fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Director> {
             sync_data: false,
         },
     );
-    let wal = Rc::new(crate::wal::tests::wal_factory(wal_dir));
+    let wal = crate::wal::tests::wal_options(wal_dir);
     let rpc = ReplicationRpcProvider::new(None, String::new);
     ShardDirector::new(
         runtime.clone(),
         Rc::new(kv),
         wal,
+        crate::wal::tests::wal_buffer(),
         rpc,
         Rc::new(Leaders::default()),
     )

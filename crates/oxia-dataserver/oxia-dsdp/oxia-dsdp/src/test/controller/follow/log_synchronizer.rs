@@ -17,10 +17,11 @@ use std::time::Duration;
 use oxia_proto::replication::Append;
 
 use super::*;
-use crate::controller::follow::follower_wal::FollowerWal;
+use crate::controller::follow::log::{close_log, last_offset};
 use crate::error::WalError;
-use crate::wal::INVALID_OFFSET;
-use crate::wal::tests::{CountFlush, TempDir, append_all, wal_factory};
+use crate::wal::tests::{CountFlush, TempDir, append_all, open_watched, wal_buffer, wal_options};
+use crate::wal::{INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalFailure, WalOptions};
+use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::tests::{CapturedLogs, logged_test};
 use oxia_dsapi::stream::LocalClient;
 
@@ -60,7 +61,7 @@ fn test_log_synchronizer_duplicate_ack_only_synced() {
         })
         .await;
         assert_eq!(env.get_response().await, 4);
-        assert_eq!(env.wal.last_offset(), 4);
+        assert_eq!(last_offset(&env.wal), 4);
         ls.close().await;
     });
 }
@@ -71,7 +72,7 @@ fn test_log_synchronizer_duplicate_ack_only_synced() {
 fn test_log_synchronizer_close_ends_the_acks_that_wait_for_room() {
     simulate(async |env| {
         let count = 10_000;
-        append_all(&env.wal.get().unwrap(), (0..count).map(entry)).await;
+        append_all(&env.log(), (0..count).map(entry)).await;
         let ls = env.log_synchronizer(count - 1);
         env.add_request(Append {
             term: 1,
@@ -81,7 +82,7 @@ fn test_log_synchronizer_close_ends_the_acks_that_wait_for_room() {
         })
         .await;
         env.runtime.sleep(Duration::from_secs(1)).await;
-        assert_eq!(env.wal.last_offset(), count - 1);
+        assert_eq!(last_offset(&env.wal), count - 1);
 
         ls.close().await;
         let acks = env.responses().await;
@@ -114,7 +115,7 @@ fn test_log_synchronizer_reject_gap_on_empty_wal() {
             "{err}"
         );
         ls.close().await;
-        assert_eq!(env.wal.last_offset(), INVALID_OFFSET);
+        assert_eq!(last_offset(&env.wal), INVALID_OFFSET);
         assert_eq!(env.last_appended_offset.get(), INVALID_OFFSET);
         assert!(env.responses().await.is_empty());
     });
@@ -158,7 +159,7 @@ fn test_log_synchronizer_keeps_the_wal_crc_of_the_entries() {
             .await;
             assert_eq!(env.get_response().await, offset);
         }
-        let wal = env.wal.get().unwrap();
+        let wal = env.log();
         for offset in 10..50 {
             let read = wal.read(offset).await.unwrap();
             let (kept, _) = ls.appended.borrow_mut().take(offset);
@@ -209,7 +210,7 @@ fn test_log_synchronizer_sync_fails_when_append_fails() {
     simulate(async |env| {
         env.append_and_sync(0..1).await;
         let ls = env.log_synchronizer(0);
-        env.wal.get().unwrap().close().await.unwrap();
+        env.log().close().await.unwrap();
         // Two appends in flight: the second goes with the first that fails
         for offset in 1..3 {
             env.add_request(Append {
@@ -244,8 +245,8 @@ fn test_log_synchronizer_drops_a_misplaced_append() {
     simulate(async |env| {
         env.append_and_sync(0..1).await;
         let ls = env.log_synchronizer(0);
-        let wal = env.wal.get().unwrap();
-        wal.append(&entry(1), &mut Vec::new()).await.unwrap();
+        let wal = env.log();
+        wal.append_entry(&entry(1), &mut Vec::new()).await.unwrap();
         env.add_request(Append {
             term: 1,
             entry: entry(1).into(),
@@ -349,7 +350,11 @@ const AHEAD: usize = 16;
 
 struct Env {
     runtime: Runtime,
-    wal: Rc<FollowerWal<CountFlush>>,
+    wal: Rc<RefCell<Option<Log>>>,
+    wal_options: WalOptions,
+    wal_buffer: Buffer,
+    applied: CommitWatch,
+    quorum: CommitWatch,
     commit_offset: Rc<Cell<i64>>,
     _wal_dir: TempDir,
     advertised_commit_offset: Rc<Cell<i64>>,
@@ -360,6 +365,11 @@ struct Env {
 }
 
 impl Env {
+    /// The follower's log, which the test opened.
+    fn log(&self) -> Log {
+        self.wal.borrow().clone().unwrap()
+    }
+
     fn log_synchronizer(&self, last_appended_offset: i64) -> Rc<LogSynchronizer<CountFlush>> {
         self.last_appended_offset.set(last_appended_offset);
         let (requests, replies) = self.end.borrow_mut().take().unwrap();
@@ -369,6 +379,12 @@ impl Env {
             term: 1,
             runtime: self.runtime.clone(),
             wal: Rc::clone(&self.wal),
+            wal_options: self.wal_options.clone(),
+            wal_buffer: self.wal_buffer.clone(),
+            wal_hooks: ShardHooks::new("test", 0, CountFlush::default(), WalFailure::default()),
+            applied: self.applied.clone(),
+            quorum: self.quorum.clone(),
+            wal_failure: WalFailure::default(),
             commit_offset: Rc::clone(&self.commit_offset),
             advertised_commit_offset: Rc::clone(&self.advertised_commit_offset),
             last_appended_offset: Rc::clone(&self.last_appended_offset),
@@ -385,7 +401,7 @@ impl Env {
     }
 
     async fn append_and_sync(&self, offsets: std::ops::Range<i64>) {
-        append_all(&self.wal.get().unwrap(), offsets.map(entry)).await;
+        append_all(&self.log(), offsets.map(entry)).await;
     }
 
     async fn add_request(&self, append: Append) {
@@ -425,14 +441,19 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
         let test = test.clone();
         async move {
             let wal_dir = TempDir::new("synchronizer");
-            let factory = Rc::new(wal_factory(&wal_dir.0));
+            let wal_options = wal_options(&wal_dir.0);
             let (caller, requests, replies) = LocalClient::open(AHEAD);
-            let opened =
-                FollowerWal::open(factory, "test", 0, INVALID_OFFSET, CountFlush::default());
-            let wal = Rc::new(opened.await.unwrap());
+            let start = LogStart::after(INVALID_OFFSET);
+            let opened = open_watched(&wal_options, "test", 0, start, CountFlush::default());
+            let (log, applied, quorum) = opened.await.unwrap();
+            let wal = Rc::new(RefCell::new(Some(log)));
             let env = Env {
                 runtime,
                 wal: Rc::clone(&wal),
+                wal_options,
+                wal_buffer: wal_buffer(),
+                applied,
+                quorum,
                 commit_offset: Rc::new(Cell::new(INVALID_OFFSET)),
                 _wal_dir: wal_dir,
                 advertised_commit_offset: Rc::new(Cell::new(INVALID_OFFSET)),
@@ -442,7 +463,7 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
                 end: RefCell::new(Some((requests, replies))),
             };
             test(env).await;
-            let _ = wal.close().await;
+            let _ = close_log(&wal).await;
         }
     });
 }

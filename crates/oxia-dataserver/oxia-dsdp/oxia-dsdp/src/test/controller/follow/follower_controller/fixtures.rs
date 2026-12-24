@@ -38,8 +38,9 @@ use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{FencedHead, ShardStatus, TermConfig};
 use crate::error::FollowerError;
-use crate::wal::tests::{TempDir as WalDir, append_all, wal_factory_with};
-use crate::wal::{INVALID_OFFSET, WalFactory};
+use crate::wal::tests::{TempDir as WalDir, append_all, wal_buffer, wal_options_with};
+use crate::wal::{INVALID_OFFSET, WalOptions};
+use fanwal::Buffer;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
@@ -58,7 +59,8 @@ pub(super) const AHEAD: usize = 16;
 pub(super) struct Env<F: Fs = DirFs> {
     pub(super) kv: Rc<Factory<F>>,
     pub(super) leader_kv: Factory<F>,
-    pub(super) wal: Rc<WalFactory>,
+    pub(super) wal: WalOptions,
+    pub(super) wal_buffer: Buffer,
     /// The directory of the logs, on the disk: fanwal writes no other.
     pub(super) wal_dir: Rc<WalDir>,
     pub(super) runtime: Runtime,
@@ -85,7 +87,8 @@ impl<F: Fs + 'static> Env<F> {
         Env {
             kv,
             leader_kv,
-            wal: Rc::new(wal_factory_with(&wal_dir.0, 128 * 1024)),
+            wal: wal_options_with(&wal_dir.0, 128 * 1024),
+            wal_buffer: wal_buffer(),
             wal_dir,
             runtime,
             fs,
@@ -99,7 +102,7 @@ impl<F: Fs + 'static> Env<F> {
     pub(super) async fn open_in(&self, namespace: &str) -> Rc<FollowerController<F>> {
         FollowerController::new(
             Rc::clone(&self.kv),
-            Rc::clone(&self.wal),
+            (&self.wal, &self.wal_buffer),
             self.runtime.clone(),
             namespace,
             SHARD,
@@ -550,7 +553,8 @@ impl Env<DirFs> {
                     sync_data: false,
                 },
             )),
-            wal: Rc::new(wal_factory_with(&self.wal_dir.0, 128 * 1024)),
+            wal: wal_options_with(&self.wal_dir.0, 128 * 1024),
+            wal_buffer: wal_buffer(),
             _wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
         }
@@ -559,7 +563,8 @@ impl Env<DirFs> {
 
 pub(super) struct Crashed {
     pub(super) kv: Rc<Factory<DirFs>>,
-    pub(super) wal: Rc<WalFactory>,
+    pub(super) wal: WalOptions,
+    pub(super) wal_buffer: Buffer,
     pub(super) _wal_dir: Rc<WalDir>,
     pub(super) runtime: Runtime,
 }
@@ -568,7 +573,7 @@ impl Crashed {
     pub(super) async fn open(&self) -> Rc<FollowerController<DirFs>> {
         FollowerController::new(
             Rc::clone(&self.kv),
-            Rc::clone(&self.wal),
+            (&self.wal, &self.wal_buffer),
             self.runtime.clone(),
             NAMESPACE,
             SHARD,
