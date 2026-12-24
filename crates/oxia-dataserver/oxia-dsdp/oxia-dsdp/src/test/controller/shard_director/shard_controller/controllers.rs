@@ -30,10 +30,10 @@ use oxia_wal::INVALID_OFFSET;
 use super::fixtures::{
     INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate, simulate_once,
 };
-use crate::controller::follow::follower_controller::FollowerError;
-use crate::controller::lead::leader_controller::LeaderError;
-use crate::controller::shard_director::director_error::DirectorError;
 use crate::controller::term::{Leadership, Role};
+use crate::error::DirectorError;
+use crate::error::FollowerError;
+use crate::error::LeaderError;
 
 #[test]
 fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller() {

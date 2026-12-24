@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::error::{DbError, Rejection};
 
 /// The callback validates each put before it applies: once the feature that
 /// validates the names of the secondary indexes is enabled, Go's

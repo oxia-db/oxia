@@ -22,11 +22,9 @@
 //! as Go's `GetOrCreateLeader` and `GetOrCreateFollower` do, one at a time, as
 //! Go's director's lock has them.
 
-mod director_error;
 mod shard_controller;
 mod shard_director;
 
-pub use self::director_error::DirectorError;
 pub use self::shard_controller::ShardController;
 pub use self::shard_director::ShardDirector;
 

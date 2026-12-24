@@ -15,6 +15,7 @@
 use oxia_key::url::path_escape;
 
 use super::*;
+use crate::error::{DbError, Rejection};
 
 pub const NAMESPACE: &str = "default";
 

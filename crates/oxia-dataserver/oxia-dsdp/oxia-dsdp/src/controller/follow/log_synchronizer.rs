@@ -27,7 +27,7 @@ use roble::Fs;
 use tokio::sync::{Notify, watch};
 
 use super::appended_entries::AppendedEntries;
-use super::follower_controller::FollowerError;
+use crate::error::FollowerError;
 use oxia_db::INVALID_TERM;
 use oxia_dsapi::stream::{Replies, Requests};
 use oxia_wal::Wal;

@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::oneshot;

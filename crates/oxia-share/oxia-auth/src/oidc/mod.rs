@@ -24,4 +24,4 @@ pub mod key_set;
 mod oidc;
 pub mod verifier;
 
-pub use self::oidc::{DEFAULT_USER_NAME_CLAIM, IssuerConfig, OidcError, OidcOptions, OidcProvider};
+pub use self::oidc::{DEFAULT_USER_NAME_CLAIM, IssuerConfig, OidcOptions, OidcProvider};

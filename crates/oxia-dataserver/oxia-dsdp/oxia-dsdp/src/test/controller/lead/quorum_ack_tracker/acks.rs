@@ -19,6 +19,7 @@ use oxia_metrics::{KeyValue, Unit, gather, new_sync_gauge};
 
 use super::fixtures::counting_waker;
 use crate::controller::lead::quorum_ack_tracker::quorum_ack_tracker::*;
+use crate::error::QuorumAckError;
 use oxia_db::INVALID_OFFSET;
 
 #[test]

@@ -25,9 +25,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Mutex, oneshot};
 
-use super::super::AuthError;
 use super::http::HttpClient;
 use super::verifier::{IdToken, IdTokenVerifier};
+use crate::error::AuthError;
 
 #[cfg(test)]
 #[path = "../test/oidc/key_set.rs"]

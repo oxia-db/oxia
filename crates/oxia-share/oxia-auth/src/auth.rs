@@ -20,8 +20,9 @@ use serde::Deserialize;
 
 use oxia_yaml::null_as_default;
 
+use super::oidc::OidcProvider;
 use super::oidc::http::HttpClient;
-use super::oidc::{OidcError, OidcProvider};
+use crate::error::{AuthError, ProviderError};
 
 /// The name of the OIDC provider in [`AuthOptions::provider`]: Go's
 /// `ProviderOIDC`.
@@ -54,19 +55,6 @@ pub async fn new_authentication_provider(
         }
         _ => Err(ProviderError::NotImplemented),
     }
-}
-
-/// Why [`new_authentication_provider`] can't make the provider of the
-/// options.
-#[derive(Debug, thiserror::Error)]
-pub enum ProviderError {
-    /// The options name no provider that Oxia has: Go's `ErrNotImplemented`,
-    /// with its message.
-    #[error("not implemented: authentication provider")]
-    NotImplemented,
-    /// The OIDC provider can't be made of its parameters.
-    #[error(transparent)]
-    Oidc(#[from] OidcError),
 }
 
 #[cfg(test)]
@@ -106,15 +94,4 @@ pub trait AuthenticationProvider {
     /// core of `runtime`, whose clock it reads, and on which it fetches what
     /// it needs.
     fn authenticate<'a>(&'a self, runtime: &'a Runtime, token: &'a str) -> Authenticated<'a>;
-}
-
-/// Why a provider refused a token. The messages are Go's.
-#[derive(Debug, thiserror::Error)]
-pub enum AuthError {
-    /// The token is refused: Go's `ErrUnauthenticated`, with its message.
-    #[error("{0}")]
-    Unauthenticated(String),
-    /// The verifier of an issuer refuses the token.
-    #[error("{0}")]
-    Verify(String),
 }

@@ -24,12 +24,12 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::apply::{Answer, Proposal, Proposals};
-use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use super::log::write_entry_value;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_wal::Wal;
 

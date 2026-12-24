@@ -22,8 +22,9 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
+use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::{DeferredSplitFilter, PrefixIter};
 

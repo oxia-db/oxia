@@ -19,6 +19,7 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Command, Output};
 
 use oxia_config::{LogOptions, MetricOptions};
+use oxia_yaml::CodecError;
 
 use super::*;
 

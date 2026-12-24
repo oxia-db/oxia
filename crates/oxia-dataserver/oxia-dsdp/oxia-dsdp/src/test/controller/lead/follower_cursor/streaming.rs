@@ -14,8 +14,8 @@
 
 use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
-use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
+use crate::error::QuorumAckError;
 use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MAX;
 use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 use oxia_error::Code;

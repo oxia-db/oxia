@@ -21,13 +21,13 @@ use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
 
-use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::follow::appended_entries::MAX_APPENDED_ENTRIES;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::Role;
+use crate::error::FollowerError;
 use oxia_db::tests::{delete_range, list, put, puts};
 use oxia_db::{Db, INVALID_TERM};
 use oxia_wal::{self as wal, INVALID_OFFSET};

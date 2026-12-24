@@ -23,9 +23,9 @@ use buffa::EnumValue;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 
-use super::super::error::FollowerError;
 use super::fixtures::*;
 use crate::controller::term::Role;
+use crate::error::FollowerError;
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::Op;
 use oxia_wal::INVALID_OFFSET;

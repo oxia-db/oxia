@@ -36,6 +36,7 @@
 
 mod checkpoint;
 mod db;
+mod error;
 pub mod feature;
 pub mod index_keys;
 pub mod kvstore;
@@ -49,10 +50,11 @@ mod term;
 
 pub use self::checkpoint::{Checkpoint, read_checkpoint};
 pub use self::db::{
-    DELETE_RANGE_THRESHOLD, Db, DbError, INVALID_OFFSET, ListIter, ListPrefixIter, NoOpCallback,
-    PrefixIter, RangeScanIter, Rejection, Stats, UpdateCallback,
+    DELETE_RANGE_THRESHOLD, Db, INVALID_OFFSET, ListIter, ListPrefixIter, NoOpCallback, PrefixIter,
+    RangeScanIter, Stats, UpdateCallback,
 };
 pub use self::db::{decode_entry, decode_record, push_hex16, set_not_found};
+pub use self::error::{DbError, Rejection};
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
 pub use self::split_deferred_filter::{DeferredSplitFilter, KeptRecordsIter};

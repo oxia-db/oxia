@@ -15,8 +15,8 @@
 //! What the ctl slot and the data slots tell each other.
 
 use crate::assignment::Assignments;
+use crate::error::LeadError;
 use grpc_compio::routing::SlotId;
-use oxia_error::Status;
 use oxia_key::compare::Encoder;
 use tokio::sync::oneshot;
 
@@ -99,14 +99,4 @@ pub enum ToData {
         /// Gets the first failure, or that all of them lead.
         reply: oneshot::Sender<Result<(), LeadError>>,
     },
-}
-
-/// A data slot failed to lead one of its shards.
-#[derive(Debug, thiserror::Error)]
-#[error("failed to lead shard {shard}: {source}")]
-pub struct LeadError {
-    /// The shard.
-    pub shard: i64,
-    /// Why: the status that the error of the shard is to the clients.
-    pub source: Status,
 }

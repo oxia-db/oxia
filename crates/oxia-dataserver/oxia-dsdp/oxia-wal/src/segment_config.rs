@@ -23,8 +23,9 @@ use std::path::{Path, PathBuf};
 use roble::{Access, Disk, Fs};
 
 use super::WalError;
-use super::codec::{self, Codec, Record, Recovery, RecoveryError};
+use super::codec::{Codec, Record, Recovery};
 use super::file_io::{io_error, is_not_found, read_buf, read_exact, read_file, write_file};
+use crate::error::{CodecError, RecoveryError};
 
 /// How much of a segment's file the recovery reads at once: a segment is
 /// 64 MiB, of which its records usually fill a part, and the Go log maps it
@@ -178,7 +179,7 @@ impl SegmentConfig {
             return Err(WalError::Record {
                 path: self.txn_path.clone(),
                 offset,
-                error: codec::CodecError::Overflow {
+                error: CodecError::Overflow {
                     end: header_size,
                     len: available,
                 },
@@ -222,7 +223,7 @@ impl SegmentConfig {
                     recovery.last_crc = record.payload_crc;
                     recovery.last_entry_offset += 1;
                 }
-                Err(codec::CodecError::Overflow { end, .. })
+                Err(CodecError::Overflow { end, .. })
                     if window_start + (window.len() as u64) < len =>
                 {
                     // The record goes on past the window: read on, from
@@ -238,7 +239,7 @@ impl SegmentConfig {
                         .map_err(io_error("failed to read segment file", &self.txn_path))?;
                     window.extend_from_slice(&more);
                 }
-                Err(codec::CodecError::EmptyPayload) => break None,
+                Err(CodecError::EmptyPayload) => break None,
                 Err(error) => break Some(error),
             }
         };

@@ -23,7 +23,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::db::{FEATURE_FLAG_PREFIX, INVALID_OFFSET};
-use super::error::{DbError, Rejection};
+use crate::error::{DbError, Rejection};
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, SnapshotReader, WriteBatch};
 use crate::notifications::NOTIFICATIONS_PREFIX;
 use crate::{SplitFilter, split_filter};

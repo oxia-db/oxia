@@ -20,7 +20,8 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::super::token_cache::TokenCache;
-use super::super::{AuthError, Authenticated, AuthenticationProvider};
+use super::super::{Authenticated, AuthenticationProvider};
+use crate::error::{AuthError, OidcError};
 
 #[cfg(test)]
 #[path = "../test/oidc/oidc.rs"]
@@ -108,33 +109,6 @@ impl OidcOptions {
         urls.map(|url| (url.trim().to_owned(), config.clone()))
             .collect()
     }
-}
-
-/// Why the provider can't be made of its parameters.
-#[derive(Debug, thiserror::Error)]
-pub enum OidcError {
-    /// The parameters aren't JSON.
-    #[error(transparent)]
-    Json(#[from] serde_json::Error),
-    /// The parameters miss what Go's `Validate` requires.
-    #[error("{0}: invalid argument")]
-    InvalidArgument(String),
-    /// The file of an issuer's keys can't be read or parsed, or has no key.
-    #[error("failed to load static key file for issuer {issuer}: {reason}")]
-    StaticKeyFile {
-        /// The issuer.
-        issuer: String,
-        /// Why.
-        reason: String,
-    },
-    /// The discovery document of an issuer can't be fetched, or isn't one.
-    #[error("failed to create OIDC provider for issuer {issuer}: {reason}")]
-    Discovery {
-        /// The issuer.
-        issuer: String,
-        /// Why.
-        reason: String,
-    },
 }
 
 #[derive(Debug)]

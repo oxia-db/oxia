@@ -23,9 +23,9 @@ use oxia_error::Status;
 use oxia_rt::Runtime;
 
 use super::fixtures::{NAMESPACE, new_director};
-use crate::controller::shard_director::director_error::DirectorError;
 use crate::controller::shard_director::shard_controller::ShardController;
 use crate::controller::shard_director::shard_director::ShardDirector;
+use crate::error::DirectorError;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 
 /// A shard removes the snapshots that a previous run left of it, and of no

@@ -22,6 +22,7 @@ use oxia_rt::allocation::allocated_bytes;
 use super::fixtures::{cold_leader, counting_waker};
 use crate::controller::lead::leader_controller::tests::simulate as leader_simulate;
 use crate::controller::lead::quorum_ack_tracker::quorum_ack_tracker::*;
+use crate::error::QuorumAckError;
 use oxia_db::INVALID_OFFSET;
 use oxia_db::tests::{WakeCounter, poll_now, put, puts};
 

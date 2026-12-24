@@ -17,6 +17,7 @@
 //! options and the services of the two gRPC ports, and it starts and closes the
 //! slots of a server, in a cluster or standalone ([`server::Server`]).
 
+pub mod error;
 pub mod option;
 pub mod server;
 mod service;

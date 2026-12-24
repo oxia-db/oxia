@@ -16,15 +16,14 @@
 
 use buffa::EnumValue;
 use bytes::Bytes;
+use oxia_dsapi::error::Cancelled;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::Feature;
 
 use crate::controller::term::Role;
 
-use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
-use crate::controller::lead::session_manager::SessionError;
-use crate::controller::statemachine::StateMachineError;
+use crate::error::{QuorumAckError, SessionError, StateMachineError};
 use oxia_db::DbError;
 use oxia_wal::WalError;
 
@@ -205,6 +204,12 @@ impl From<LeaderError> for Status {
     }
 }
 
+impl From<Cancelled> for LeaderError {
+    fn from(_: Cancelled) -> Self {
+        LeaderError::Cancelled
+    }
+}
+
 #[cfg(test)]
-#[path = "../../../test/controller/lead/leader_controller/error.rs"]
+#[path = "../test/error/leader.rs"]
 mod tests;

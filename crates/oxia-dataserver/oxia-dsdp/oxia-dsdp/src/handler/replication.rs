@@ -27,8 +27,9 @@ use oxia_error::Status;
 use oxia_proto::replication::TruncateRequestView;
 use roble::Fs;
 
-use crate::controller::follow::follower_controller::{FollowerController, FollowerError};
+use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::shard_director::ShardDirector;
+use crate::error::FollowerError;
 use crate::handler::public::decode_error;
 use crate::rpc::rpc_provider::ReplicationRpc;
 

@@ -19,11 +19,11 @@ use oxia_proto::replication::Feature;
 
 use crate::controller::term::Role;
 
-use crate::controller::statemachine::StateMachineError;
+use crate::error::StateMachineError;
 use oxia_db::DbError;
 use oxia_wal::WalError;
 
-pub(super) fn unavailable(
+pub(crate) fn unavailable(
     context: impl Into<String>,
     source: impl Into<FollowerError>,
 ) -> FollowerError {
@@ -184,5 +184,5 @@ impl From<FollowerError> for Status {
 }
 
 #[cfg(test)]
-#[path = "../../../test/controller/follow/follower_controller/error.rs"]
+#[path = "../test/error/follower.rs"]
 mod tests;

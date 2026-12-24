@@ -186,19 +186,6 @@ fn test_read_hash_range_needs_both_bounds() {
     }
 }
 
-#[test]
-fn test_error_status() {
-    let status = Status::from(MetadataError::Missing(METADATA_SHARD_ID));
-
-    // grpc-go answers an error that isn't a status as `Unknown`
-    assert_eq!(status.code(), Code::Unknown);
-    assert_eq!(
-        status.message(),
-        "Request must include 'shard-id' metadata field"
-    );
-    assert!(status.details().is_empty());
-}
-
 /// An input, and the `int64` and the `uint32` that it is, if any.
 type Number = (&'static [u8], Option<i64>, Option<u32>);
 

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::controller::lead::session_manager::SessionError;
+use crate::error::SessionError;
 
 /// A keep-alive moves the deadline of the session to its time plus the
 /// timeout of the session, and leaves the session where it is queued.

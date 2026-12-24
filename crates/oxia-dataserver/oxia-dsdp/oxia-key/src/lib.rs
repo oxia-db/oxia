@@ -16,6 +16,7 @@
 //! inside another, and the checks of names and values.
 
 pub mod compare;
+pub mod error;
 pub mod hash;
 mod internal_key;
 pub mod url;

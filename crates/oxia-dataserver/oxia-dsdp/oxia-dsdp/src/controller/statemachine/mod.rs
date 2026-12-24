@@ -24,9 +24,7 @@
 pub mod proposal;
 mod statemachine;
 
-pub use self::statemachine::{
-    StateMachineError, apply_log_entry, apply_log_entry_with_split_filter,
-};
+pub use self::statemachine::{apply_log_entry, apply_log_entry_with_split_filter};
 
 // The tests of `statemachine`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]

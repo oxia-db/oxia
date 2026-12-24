@@ -22,6 +22,7 @@
 
 pub mod assignment;
 pub mod authority;
+pub mod error;
 pub mod headers;
 pub mod instance_id;
 pub mod messages;

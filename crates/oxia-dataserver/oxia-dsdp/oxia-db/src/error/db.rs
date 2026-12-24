@@ -16,7 +16,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use buffa::{DecodeError, EnumValue};
-use oxia_key::validation::InvalidNamespace;
+use oxia_key::error::InvalidNamespace;
 use oxia_proto::replication::Feature;
 
 use crate::kvstore::Comparison;

@@ -41,8 +41,9 @@ use super::fixtures::{
     coordinate, get_metrics, health, new_term_request, options, ports, run, run_alone, start,
     value,
 };
+use crate::error::StartError;
 use crate::option::Options;
-use crate::server::{Server, StandaloneShards, StartError};
+use crate::server::{Server, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.

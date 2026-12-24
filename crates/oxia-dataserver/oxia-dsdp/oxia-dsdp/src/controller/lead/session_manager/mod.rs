@@ -32,7 +32,7 @@ mod sessions;
 mod timeouts;
 mod write;
 
-pub use self::manager::{SessionError, SessionManager};
+pub use self::manager::SessionManager;
 pub use self::read::read_sessions;
 pub(super) use self::sessions::Sessions;
 pub use self::timeouts::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};

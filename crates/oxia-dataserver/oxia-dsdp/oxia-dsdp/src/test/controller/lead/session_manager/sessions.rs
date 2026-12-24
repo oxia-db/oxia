@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use oxia_proto::replication::Feature;
 use std::rc::Rc;
 use std::time::Duration;
@@ -29,8 +29,8 @@ use oxia_proto::io::oxia::proto::v1::{
 use crate::controller::lead::leader_controller::tests::{
     Lc, become_leader, capture_logs as leader_capture_logs, new_term, simulate as leader_simulate,
 };
-use crate::controller::lead::session_manager::manager::*;
 use crate::controller::lead::session_manager::tests::*;
+use crate::error::SessionError;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{index, put, puts};
 use oxia_db::tests::{index_key_of, session_of, shadow_of};

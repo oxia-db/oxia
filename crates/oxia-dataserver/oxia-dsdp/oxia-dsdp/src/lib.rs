@@ -28,6 +28,7 @@
 
 mod checksum_scheduler;
 pub mod controller;
+pub mod error;
 pub mod handler;
 pub mod quorum;
 pub mod rpc;

@@ -12,8 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::io;
-
 use buffa_types::google::protobuf::Int64Value;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -22,6 +20,7 @@ use super::{
     BaseMessageBody, Cas, ErrorResponse, Init, Message, MsgType, OxiaMessage, OxiaStreamMessage,
     Read, ReadResponse, Write,
 };
+use crate::error::MessageError;
 use crate::proto::io::oxia::proto::v1::ShardAssignments;
 use crate::proto::replication::{
     Ack, AddFollowerRequest, AddFollowerResponse, Append, BecomeLeaderRequest,
@@ -110,41 +109,6 @@ impl OxiaProto {
         };
         Some(parser)
     }
-}
-
-/// Why a message couldn't be written or read.
-#[derive(Debug, thiserror::Error)]
-pub enum MessageError {
-    /// The message can't be written as JSON.
-    #[error("failed to serialize json: {0}")]
-    Serialize(#[source] serde_json::Error),
-    /// The output refused the message.
-    #[error("failed to write the message: {0}")]
-    Write(#[source] io::Error),
-    /// The line is no message.
-    #[error("failed to unmarshal {line:?}: {source}")]
-    Unmarshal {
-        /// The line.
-        line: String,
-        /// Why.
-        source: serde_json::Error,
-    },
-    /// The message isn't one of its type.
-    #[error("failed to unmarshal the {msg_type} message: {source}")]
-    UnmarshalMessage {
-        /// Its type.
-        msg_type: MsgType,
-        /// Why.
-        source: serde_json::Error,
-    },
-    /// The protobuf message that it carries isn't one of its type.
-    #[error("failed to unmarshal the proto json of the {msg_type} message: {source}")]
-    UnmarshalProto {
-        /// Its type.
-        msg_type: MsgType,
-        /// Why.
-        source: serde_json::Error,
-    },
 }
 
 /// Reads the message of `line`, as Go's `parseRequest`: its type, the message

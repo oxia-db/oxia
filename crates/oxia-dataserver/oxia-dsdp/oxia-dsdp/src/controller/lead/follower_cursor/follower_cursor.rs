@@ -27,7 +27,6 @@ use oxia_dsapi::headers::{
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
 use oxia_error::ProtocolError;
-use oxia_error::Status;
 use oxia_metrics::{
     Counter, KeyValue, LatencyHistogram, SyncGauge, Unit, new_counter, new_latency_histogram,
 };
@@ -38,11 +37,12 @@ use tokio::sync::oneshot;
 
 use super::cursor::Cursor;
 use crate::controller::lead::quorum_ack_tracker::{
-    CursorAcker, QuorumAckError, QuorumAckTracker, new_no_op_cursor_acker,
+    CursorAcker, QuorumAckTracker, new_no_op_cursor_acker,
 };
+use crate::error::{CursorError, QuorumAckError};
 use crate::rpc::rpc_provider::ReplicateStreamProvider;
-use oxia_db::{Db, DbError};
-use oxia_wal::{Wal, WalError};
+use oxia_db::Db;
+use oxia_wal::Wal;
 
 /// The cursor of a follower on the leader's log, as Go's `FollowerCursor`: it
 /// sends the entries of the log to the follower, from the last one that the
@@ -391,33 +391,6 @@ pub(super) fn split_metadata(
         ));
     }
     metadata
-}
-
-/// Why an attempt of a cursor fails: the cursor retries it.
-#[derive(Debug, thiserror::Error)]
-pub enum CursorError {
-    /// A call to the follower failed.
-    #[error("{0}")]
-    Rpc(#[from] Status),
-    /// The log failed.
-    #[error("{0}")]
-    Wal(#[from] WalError),
-    /// An entry of the log doesn't decode.
-    #[error("invalid log entry: {0}")]
-    InvalidEntry(#[from] buffa::DecodeError),
-    /// The tracker closed: the term ended.
-    #[error("{0}")]
-    Tracker(#[from] QuorumAckError),
-    /// The database failed to take or read the snapshot.
-    #[error("{0}")]
-    Db(#[from] DbError),
-    /// The cursor closed while it sent a snapshot.
-    #[error("the follower cursor closed")]
-    Closed,
-    /// The snapshot that seeded a split child holds no entry of the parent:
-    /// the database had not applied the committed one yet.
-    #[error("the snapshot sent to the split child holds no entry of the parent")]
-    SnapshotWithoutEntry,
 }
 
 impl CursorError {

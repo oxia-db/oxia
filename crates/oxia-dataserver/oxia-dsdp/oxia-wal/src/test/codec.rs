@@ -297,36 +297,6 @@ fn test_codec_recover_index_fails_at_committed_corruption() {
 }
 
 #[test]
-fn test_error_display() {
-    let overflow = CodecError::Overflow { end: 20, len: 16 };
-    assert_eq!(
-        overflow.to_string(),
-        "offset overflow: the record ends at 20, past the end of the buffer at 16"
-    );
-    assert_eq!(CodecError::EmptyPayload.to_string(), "empty payload");
-    let corrupted = CodecError::Corrupted {
-        stored: 0xa282_ead8,
-        computed: 1,
-    };
-    assert_eq!(
-        corrupted.to_string(),
-        "data corrupted: stored CRC 0xa282ead8, computed 0x00000001"
-    );
-    assert_eq!(
-        CodecError::EmptyIndex { len: 4 }.to_string(),
-        "data corrupted: an index file of 4 bytes has no entries"
-    );
-    let recovery_error = RecoveryError {
-        entry_offset: 12,
-        error: overflow,
-    };
-    assert_eq!(
-        recovery_error.to_string(),
-        "entry 12: offset overflow: the record ends at 20, past the end of the buffer at 16"
-    );
-}
-
-#[test]
 fn test_v1_get_header_size() {
     assert_eq!(Codec::V1.header_size(), 4);
 }

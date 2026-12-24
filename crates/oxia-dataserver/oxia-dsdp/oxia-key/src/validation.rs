@@ -17,6 +17,8 @@
 //! that name, so a name must stay inside the data directory, and not take the
 //! name of what the data server keeps beside the namespaces.
 
+use crate::error::{InvalidNamespace, Reason};
+
 /// The file a data server keeps its manifest in.
 pub const KEYWORD_NAMESPACE_MANIFEST: &str = "MANIFEST";
 
@@ -53,49 +55,6 @@ fn has_valid_characters(namespace: &str) -> bool {
     let mut bytes = namespace.bytes();
     bytes.next().is_some_and(|b| b.is_ascii_alphanumeric())
         && bytes.all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
-}
-
-/// A namespace that can't name a directory of the data directory.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("{}", .reason.message(.namespace))]
-pub struct InvalidNamespace {
-    namespace: String,
-    reason: Reason,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Reason {
-    Empty,
-    PathTraversal,
-    PathSeparator,
-    InvalidCharacters,
-    ReservedManifest,
-    ReservedSnapshots,
-}
-
-impl Reason {
-    /// The messages of the Go errors, which say what the name collides with.
-    fn message(self, namespace: &str) -> String {
-        match self {
-            Reason::Empty => "namespace must not be empty".to_owned(),
-            Reason::PathTraversal => {
-                format!("namespace {namespace:?} contains invalid path traversal sequence")
-            }
-            Reason::PathSeparator => {
-                format!("namespace {namespace:?} contains invalid path separator")
-            }
-            Reason::InvalidCharacters => {
-                format!("namespace {namespace:?} contains invalid characters")
-            }
-            Reason::ReservedManifest => format!(
-                "namespace {namespace:?} is reserved: it collides with the data server manifest file"
-            ),
-            Reason::ReservedSnapshots => format!(
-                "namespace {namespace:?} is reserved: it collides with the data server snapshots \
-                 directory"
-            ),
-        }
-    }
 }
 
 /// Whether `part` is a value of a sequence key, as the data server writes it:

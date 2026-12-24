@@ -22,8 +22,8 @@ use oxia_db::read_checkpoint;
 
 use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{become_leader, delete_shard, get, new_term, write};
-use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use oxia_db::{DbError, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::lead::leader_controller::LeaderError;
+use crate::error::LeaderError;
 use oxia_proto::proto::ControlRequest;
 use oxia_proto::replication::Feature;
 

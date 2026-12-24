@@ -24,7 +24,7 @@ use oxia_error::ProtocolError;
 use oxia_wal::INVALID_OFFSET;
 
 use super::fixtures::{INVALID_NAMESPACE, NAMESPACE, lead, simulate};
-use crate::controller::shard_director::director_error::DirectorError;
+use crate::error::DirectorError;
 
 #[test]
 fn test_shards_director_delete_shard_leader() {

@@ -21,12 +21,12 @@ use oxia_db::feature;
 use oxia_proto::replication::{EntryId, Feature, TruncateRequest};
 use roble::Fs;
 
-use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use super::log::{get_highest_entry_of_term, invalid_entry_id};
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::term::{NewFollower, Role};
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::INVALID_TERM;
 use oxia_wal::INVALID_OFFSET;
