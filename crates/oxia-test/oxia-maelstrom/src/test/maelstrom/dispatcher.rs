@@ -15,7 +15,7 @@
 use std::future::Future;
 use std::time::Duration;
 
-use oxia_dataserver::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
+use oxia_dsdp::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider};
 use oxia_error::Code;
 use oxia_proto::replication as pb;
 use oxia_rpc::tests::TestServer;

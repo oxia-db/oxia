@@ -15,9 +15,9 @@
 use grpc_compio::transport;
 use oxia_dsapi::messages::LeadError;
 use oxia_dsapi::server::BindError;
+use oxia_dscp::manifest::ManifestError;
 use oxia_tls::TlsError;
 
-use crate::manifest::ManifestError;
 use crate::option::OptionsError;
 
 /// Why a server couldn't start.

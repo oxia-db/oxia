@@ -21,9 +21,5 @@ pub mod option;
 pub mod server;
 mod service;
 
-// What the binaries name the planes by
-pub use oxia_dscp::manifest;
-pub use oxia_dsdp::rpc;
-
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

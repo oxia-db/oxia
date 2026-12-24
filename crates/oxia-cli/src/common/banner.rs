@@ -19,7 +19,7 @@ use std::io::Write;
 use std::path::Path;
 
 use oxia_config::MetricOptions;
-use oxia_dataserver::manifest::read_instance_id;
+use oxia_dscp::manifest::read_instance_id;
 use oxia_rt::Runtime;
 use roble::FileFs;
 
