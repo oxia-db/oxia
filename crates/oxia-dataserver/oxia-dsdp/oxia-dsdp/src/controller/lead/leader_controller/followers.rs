@@ -134,7 +134,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 .any(|f| f.as_known() == Some(Feature::FEATURE_COMMIT_ADVERTISEMENT));
             (state.term, advertise)
         };
-        let head = self
+        let truncated_head = self
             .truncate_follower_if_needed(tracker, follower, self.shard, &head, commit_offset)
             .await
             .inspect_err(|error| {
@@ -149,6 +149,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                     "Failed to truncate follower"
                 );
             })?;
+        // The snapshot replaces the entries of the follower, which would keep
+        // them if it tailed the log instead. A follower without any can do
+        // either
+        let needs_snapshot = head.term != INVALID_TERM && truncated_head.term == INVALID_TERM;
+        let head = truncated_head;
         let cursor = FollowerCursor::new(
             &self.runtime,
             follower,
@@ -161,6 +166,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             self.db()?,
             head.offset,
             advertise_commit,
+            needs_snapshot,
         )
         .inspect_err(|error| {
             tracing::error!(
@@ -194,7 +200,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 
     /// The head of `follower`'s log once it is truncated where it diverges
     /// from the leader's, as Go's `truncateFollowerIfNeeded`: the invalid
-    /// entry id when the follower can only get a snapshot.
+    /// entry id for a follower that has entries when it can only get a
+    /// snapshot.
     pub(super) async fn truncate_follower_if_needed(
         &self,
         tracker: &QuorumAckTracker,

@@ -802,10 +802,14 @@ func (lc *leaderController) addFollower(follower string, followerHeadEntryId *pr
 		)
 		return err
 	}
+	// The snapshot replaces the entries of the follower, which would keep them
+	// if it tailed the wal instead. A follower without any can do either.
+	needsSnapshot := followerHeadEntryId.Term != wal.InvalidTerm && truncatedHeadEntryId.Term == wal.InvalidTerm
 	followerHeadEntryId = truncatedHeadEntryId
 
 	cursor, err := NewFollowerCursor(follower, term, lc.namespace, lc.shardId, lc.rpcClient, lc.quorumAckTracker, lc.wal, lc.db,
-		followerHeadEntryId.Offset, slices.Contains(lc.termOptions.Features, proto.Feature_FEATURE_COMMIT_ADVERTISEMENT))
+		followerHeadEntryId.Offset, slices.Contains(lc.termOptions.Features, proto.Feature_FEATURE_COMMIT_ADVERTISEMENT),
+		needsSnapshot)
 	if err != nil {
 		lc.log.Error(
 			"Failed to create follower cursor",
@@ -921,6 +925,10 @@ func (lc *leaderController) applyAllEntriesIntoDB() error {
 	return nil
 }
 
+// truncateFollowerIfNeeded returns the head of the follower's wal, once it is
+// truncated where it diverges from the leader's: the invalid entry id for a
+// follower that has entries when it can only get a snapshot.
+//
 //nolint:revive // cyclomatic complexity justified by the sequential cases
 func (lc *leaderController) truncateFollowerIfNeeded(follower string, shardId int64, followerHeadEntryId *proto.EntryId,
 	followerCommitOffset *int64) (*proto.EntryId, error) {

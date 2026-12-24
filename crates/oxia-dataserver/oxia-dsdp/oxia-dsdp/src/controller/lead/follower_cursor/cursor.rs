@@ -53,6 +53,10 @@ pub(super) struct Cursor<F: Fs, R> {
     pub(super) back_off: RefCell<ExponentialBackoff>,
     pub(super) closing: Cell<bool>,
     pub(super) sending_snapshot: Cell<bool>,
+    /// Whether the follower can't tail the log until it installs a snapshot,
+    /// even if the log has every entry: it isn't a member of the shard, or a
+    /// snapshot has to replace its entries.
+    pub(super) needs_snapshot: Cell<bool>,
     pub(super) snapshot_metrics: SnapshotMetrics,
 }
 
@@ -72,6 +76,9 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                     follower = self.follower,
                     "Follower reported not-member status, resetting ack offset to trigger snapshot"
                 );
+                // It rejects the entries until it has the term, which the
+                // snapshot holds
+                self.needs_snapshot.set(true);
                 self.offsets.set_ack_offset(INVALID_OFFSET);
                 self.offsets.last_pushed.set(INVALID_OFFSET);
             }
@@ -119,7 +126,17 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         let ack_offset = self.offsets.ack_offset.get();
         let wal_first_offset = self.wal.first_offset();
         let commit_offset = self.tracker.commit_offset();
-        if ack_offset == INVALID_OFFSET && commit_offset >= 0 {
+        if self.needs_snapshot.get() {
+            tracing::info!(
+                namespace = self.namespace,
+                shard = self.shard,
+                term = self.term,
+                follower = self.follower,
+                leader_commit_offset = commit_offset,
+                "Sending snapshot to a follower that can't tail the log"
+            );
+            true
+        } else if ack_offset == INVALID_OFFSET && commit_offset >= 0 {
             // A split child must be seeded with a snapshot instead
             if wal_first_offset == 0 && !self.role.observer {
                 return false;
@@ -240,6 +257,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
             "Successfully sent snapshot to follower"
         );
         self.offsets.set_ack_offset(response.ack_offset);
+        self.needs_snapshot.set(false);
         self.snapshot_metrics.completed.inc();
         Ok(())
     }

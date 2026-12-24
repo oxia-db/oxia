@@ -171,7 +171,9 @@ impl FollowerCursor {
     /// one gets a snapshot of `db` first. With
     /// `advertise_commit`, it also sends the advances of the commit offset
     /// once the follower has every entry, as the term pins
-    /// `FEATURE_COMMIT_ADVERTISEMENT`.
+    /// `FEATURE_COMMIT_ADVERTISEMENT`. With `needs_snapshot`, the follower
+    /// gets a snapshot even if `wal` has every entry, to replace the ones it
+    /// has.
     ///
     /// # Errors
     ///
@@ -190,6 +192,7 @@ impl FollowerCursor {
         db: Rc<Db<F>>,
         ack_offset: i64,
         advertise_commit: bool,
+        needs_snapshot: bool,
     ) -> Result<Self, QuorumAckError> {
         let acker = tracker.new_cursor_acker(ack_offset)?;
         let role = Role {
@@ -198,8 +201,19 @@ impl FollowerCursor {
             split_metadata: Vec::new(),
         };
         Ok(Self::start(
-            runtime, follower, term, namespace, shard, provider, tracker, wal, db, ack_offset,
-            acker, role,
+            runtime,
+            follower,
+            term,
+            namespace,
+            shard,
+            provider,
+            tracker,
+            wal,
+            db,
+            ack_offset,
+            acker,
+            role,
+            needs_snapshot,
         ))
     }
 
@@ -244,6 +258,8 @@ impl FollowerCursor {
             ack_offset,
             new_no_op_cursor_acker(),
             role,
+            // An observer without entries always gets one
+            false,
         )
     }
 
@@ -261,6 +277,7 @@ impl FollowerCursor {
         ack_offset: i64,
         acker: CursorAcker,
         role: Role,
+        needs_snapshot: bool,
     ) -> Self {
         let offsets = Rc::new(Offsets {
             last_pushed: Cell::new(ack_offset),
@@ -284,6 +301,7 @@ impl FollowerCursor {
             back_off: RefCell::new(new_back_off(runtime)),
             closing: Cell::new(false),
             sending_snapshot: Cell::new(false),
+            needs_snapshot: Cell::new(needs_snapshot),
             snapshot_metrics,
         };
         let (close, closed) = oneshot::channel();
