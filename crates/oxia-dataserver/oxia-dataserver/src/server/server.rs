@@ -21,6 +21,7 @@ use std::time::Duration;
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
 use oxia_dscp::slots::{CtlSlot, Data, StandaloneShards};
+use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_logging::reconfigure_logger;
 use oxia_metrics::PrometheusMetrics;
 use oxia_rt::{JoinHandle, Runtime};
@@ -30,7 +31,6 @@ use tokio::sync::watch;
 
 use super::error::{SlotError, StartError};
 use crate::option::Options;
-use crate::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 
 /// A data server, which serves until it is closed: its data slots, its ctl
 /// slot, and the server of the metrics.

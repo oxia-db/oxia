@@ -26,9 +26,9 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::thread;
 
-use oxia_dataserver::manifest::{Manifest, ManifestError};
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::{Server, SlotError, StartError};
+use oxia_dscp::manifest::{Manifest, ManifestError};
 use oxia_rt::Runtime;
 use roble::FileFs;
 use tokio::sync::mpsc;

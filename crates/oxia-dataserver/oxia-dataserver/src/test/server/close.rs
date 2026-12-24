@@ -24,6 +24,7 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::poll_now;
 use oxia_dsapi::messages::ToCtl;
 use oxia_dscp::slots::CtlMessage;
+use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
 use roble::FileFs;
@@ -34,7 +35,6 @@ use super::fixtures::{
     assert_ready, bind, connect, coordinate, health, new_term_request, options, ports, run, start,
     start_panicking,
 };
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::server::Server;
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the

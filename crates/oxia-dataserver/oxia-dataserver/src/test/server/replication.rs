@@ -21,6 +21,7 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::Db;
 use oxia_db::kvstore::{self, GetBuf, StoreEnv};
 use oxia_db::tests::put;
+use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
@@ -42,7 +43,6 @@ use super::fixtures::{
     coordinate, get_metrics, new_term_request, open_shard, options, ports, run, seed_shard, start,
     value,
 };
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::server::Server;
 
 const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";

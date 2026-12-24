@@ -35,9 +35,11 @@ use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::messages::LeadError;
 use oxia_dsapi::server::{build_server, resolve};
 use oxia_dscp::health::HealthService;
+use oxia_dscp::manifest::Manifest;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::controller::shard_director::ShardDirector;
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
 use oxia_metrics::grpc::register;
 use oxia_metrics::{self as metric, PrometheusMetrics};
@@ -58,9 +60,7 @@ use tokio::sync::oneshot;
 
 use super::error::{SlotError, StartError};
 use super::server::Server;
-use crate::manifest::Manifest;
 use crate::option::{Options, PortOptions, StorageOptions};
-use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::service::{
     AuthorityCheck, ClientService, CoordinationService, InstanceCheck, Placed, ReplicationService,
     route_call,
