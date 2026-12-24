@@ -41,8 +41,10 @@ fn test_server_watch_options_changes_the_level_of_the_logs() {
         assert!(!tracing::enabled!(Level::DEBUG));
         assert!(publish_level("debug"));
         eventually(&runtime, || tracing::enabled!(Level::DEBUG)).await;
-        // The same one, written in another way
+        // The same one, written in another way, which the task sees before the
+        // next change
         assert!(publish_level("DEBUG"));
+        runtime.spawn(async {}).await;
         assert!(publish_level("error"));
         eventually(&runtime, || !tracing::enabled!(Level::DEBUG)).await;
         server.close().await.unwrap();
