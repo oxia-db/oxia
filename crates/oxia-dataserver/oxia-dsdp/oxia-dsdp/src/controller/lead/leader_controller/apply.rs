@@ -37,8 +37,9 @@ use crate::controller::lead::quorum_ack_tracker::{ProgressWaiter, QuorumAckTrack
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
 use crate::error::LeaderError;
 use crate::error::{StateMachineError, WalError};
-use crate::wal::ShardWal;
+use crate::wal::{ShardLog, set_applied, set_committed};
 use fanwal::Cursor as LogCursor;
+use fanwal::{CommitWatch, Log};
 use oxia_db::{Db, DbError};
 
 pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
@@ -202,7 +203,9 @@ pub(super) struct Applying<F: Fs> {
     pub(super) shard: i64,
     pub(super) term: i64,
     pub(super) runtime: Runtime,
-    pub(super) wal: ShardWal,
+    pub(super) wal: Log,
+    pub(super) applied: CommitWatch,
+    pub(super) quorum: CommitWatch,
     pub(super) db: Rc<Db<F>>,
     pub(super) proposals: Rc<Proposals>,
     pub(super) tracker: Rc<QuorumAckTracker>,
@@ -234,7 +237,7 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
             Err(LeaderError::NotApplied { offset })
         } else {
             // The entry is committed, and durable here: the log never drops it
-            applying.wal.set_committed(applying.tracker.commit_offset());
+            set_committed(&applying.quorum, applying.tracker.commit_offset());
             let read = applying.read(offset).await;
             let crc = read.as_ref().map_or(0, |(_, crc)| *crc);
             let mut result = async { apply(&applying.db, &read?.0, &mut callback).await }.await;
@@ -243,7 +246,7 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
             }
             if is_applied(&result) {
                 applying.applied_offset.set(offset);
-                applying.wal.set_applied(offset);
+                set_applied(&applying.applied, &applying.quorum, offset);
                 if let Ok(ApplyResponse {
                     checksum: Some(checksum),
                     ..
@@ -283,7 +286,7 @@ impl<F: Fs> Applying<F> {
         let position = u64::try_from(offset).unwrap_or(0);
         let cursor = match &mut self.cursor {
             Some(cursor) if cursor.offset() == position => cursor,
-            cursor => cursor.insert(self.wal.log().cursor(position).map_err(WalError::from)?),
+            cursor => cursor.insert(self.wal.cursor(position).map_err(WalError::from)?),
         };
         let read = cursor.next().await;
         let read = read.map_err(WalError::from)?;

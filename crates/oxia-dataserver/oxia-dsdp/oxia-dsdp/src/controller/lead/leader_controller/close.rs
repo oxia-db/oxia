@@ -20,7 +20,7 @@ use roble::Fs;
 
 use super::leader_controller::LeaderController;
 use crate::controller::term::Role;
-use crate::error::LeaderError;
+use crate::error::{LeaderError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -29,10 +29,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`ShardWal::close`] and of [`Db::close`]. The database is closed
+    /// Those of [`Log::close`] and of [`Db::close`]. The database is closed
     /// even when the log fails to.
     ///
-    /// [`ShardWal::close`]: crate::wal::ShardWal::close
+    /// [`Log::close`]: fanwal::Log::close
     /// [`Db::close`]: oxia_db::Db::close
     pub async fn close(&self) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
@@ -47,9 +47,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - [`LeaderError::Closed`]: the shard is closed.
     /// - [`LeaderError::InvalidTerm`]: the term is before the shard's, which
     ///   closes it.
-    /// - Those of [`ShardWal::delete`] and of [`Db::delete`].
+    /// - Those of [`Log::delete`] and of [`Db::delete`].
     ///
-    /// [`ShardWal::delete`]: crate::wal::ShardWal::delete
+    /// [`Log::delete`]: fanwal::Log::delete
     /// [`Db::delete`]: oxia_db::Db::delete
     pub async fn delete_shard(&self, term: i64) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
@@ -104,6 +104,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             shard = self.shard,
             "Closed leader controller"
         );
-        Ok(wal?)
+        Ok(wal.map_err(WalError::from)?)
     }
 }

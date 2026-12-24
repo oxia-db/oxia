@@ -21,6 +21,8 @@ use std::sync::Arc;
 
 use fanwal::{Hooks, Recovery};
 
+use crate::error::WalError;
+
 /// Makes durable what the database applied, before the log trims the entries:
 /// the database keeps no log of its own (`use_wal: false`), and applies the
 /// entries after its last flush again from the log after a crash.
@@ -29,17 +31,64 @@ pub(crate) trait FlushDatabase {
     async fn flush_database(&self) -> io::Result<()>;
 }
 
-/// The hooks of the log of a shard: it flushes the database before a trim,
-/// and keeps the cause of a failure, which stops the shard.
-#[derive(Clone)]
-pub(super) struct ShardHooks<D> {
-    pub(super) namespace: String,
-    pub(super) shard: i64,
-    pub(super) flush: D,
-    /// The cause of the failure of the log, which [`ShardWal`] reads.
+/// Why the log of a shard stopped, if it did, which its hooks record: every
+/// call of the log fails from then on, and only a new log goes on. Its clones
+/// share it.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct WalFailure(Rc<RefCell<Option<Arc<io::Error>>>>);
+
+impl WalFailure {
+    /// The cause of the failure, if the log failed.
+    pub(crate) fn cause(&self) -> Option<Arc<io::Error>> {
+        self.0.borrow().clone()
+    }
+
+    /// Fails with the cause once the log failed.
     ///
-    /// [`ShardWal`]: super::ShardWal
-    pub(super) failure: Rc<RefCell<Option<Arc<io::Error>>>>,
+    /// # Errors
+    ///
+    /// [`WalError::Log`] with [`fanwal::Error::Failed`].
+    pub(crate) fn check(&self) -> Result<(), WalError> {
+        match &*self.0.borrow() {
+            Some(cause) => Err(WalError::Log(fanwal::Error::Failed(Arc::clone(cause)))),
+            None => Ok(()),
+        }
+    }
+
+    fn record(&self, cause: Arc<io::Error>) {
+        *self.0.borrow_mut() = Some(cause);
+    }
+}
+
+/// The hooks of the log of a shard: they flush the database before a trim,
+/// and record a failure, which stops the shard.
+#[derive(Clone)]
+pub(crate) struct ShardHooks<D> {
+    namespace: String,
+    shard: i64,
+    flush: D,
+    failure: WalFailure,
+}
+
+impl<D> ShardHooks<D> {
+    /// The hooks of the log of `shard` of `namespace`, which flush the
+    /// database with `flush`, and record a failure in `failure`.
+    pub(crate) fn new(namespace: &str, shard: i64, flush: D, failure: WalFailure) -> Self {
+        ShardHooks {
+            namespace: namespace.to_owned(),
+            shard,
+            flush,
+            failure,
+        }
+    }
+
+    pub(crate) fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    pub(crate) fn shard(&self) -> i64 {
+        self.shard
+    }
 }
 
 impl<D: FlushDatabase> Hooks for ShardHooks<D> {
@@ -81,6 +130,6 @@ impl<D: FlushDatabase> Hooks for ShardHooks<D> {
             %error,
             "The wal failed: the shard stops until it is opened again"
         );
-        *self.failure.borrow_mut() = Some(error);
+        self.failure.record(error);
     }
 }

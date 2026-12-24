@@ -22,6 +22,7 @@ use roble::Fs;
 
 use super::database::{close_db, init_database};
 use super::follower_controller::FollowerController;
+use crate::controller::follow::log::delete_log;
 use crate::controller::term::Role;
 use crate::error::{FollowerError, unavailable};
 use crate::wal::INVALID_OFFSET;
@@ -103,8 +104,7 @@ impl<F: Fs + 'static> FollowerController<F> {
 
         self.snapshot_generation
             .set(self.snapshot_generation.get() + 1);
-        self.wal
-            .delete()
+        delete_log(&self.wal, &self.wal_factory, &self.wal_hooks)
             .await
             .map_err(|e| unavailable("failed to delete WAL", e))?;
         self.last_appended_offset.set(INVALID_OFFSET);

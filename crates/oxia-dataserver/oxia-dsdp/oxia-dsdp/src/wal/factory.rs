@@ -14,17 +14,15 @@
 
 //! Where the logs of a data slot are, and how they open.
 
-use std::cell::RefCell;
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 
 use fanwal::{Buffer, CommitWatch, Format, Log};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 
 use super::hooks::{FlushDatabase, ShardHooks};
-use super::shard_wal::ShardWal;
+use super::log::set_applied;
 use crate::error::WalError;
 
 /// The size of a segment of a log, as Go's default.
@@ -132,40 +130,32 @@ impl WalFactory {
         Ok(fanwal::remove(self.dir(namespace, shard)?).await?)
     }
 
-    /// Opens the log of `shard` of `namespace`, or creates it at `start`, and
+    /// Opens the log of the shard of `hooks`, or creates it at `start`, and
     /// recovers it: a damaged tail past `start.commit_offset`, which a crash
     /// cut short, is discarded. A log that ends before `start.next_offset`, as
-    /// one whose entries a snapshot replaced, starts over there. `flush` makes
-    /// the database durable before the log trims its entries.
+    /// one whose entries a snapshot replaced, starts over there. The log trims
+    /// the entries up to `applied`, and never drops those up to `quorum`; the
+    /// shard sets both, from `start.commit_offset` on.
     pub(crate) async fn open<D>(
         &self,
-        namespace: &str,
-        shard: i64,
+        hooks: ShardHooks<D>,
         start: LogStart,
-        flush: D,
-    ) -> Result<ShardWal, WalError>
+        applied: &CommitWatch,
+        quorum: &CommitWatch,
+    ) -> Result<Log, WalError>
     where
         D: FlushDatabase + Clone + 'static,
     {
-        let dir = self.dir(namespace, shard)?;
-        let committed = u64::try_from(start.commit_offset).ok();
+        let (namespace, shard) = (hooks.namespace().to_owned(), hooks.shard());
+        let dir = self.dir(&namespace, shard)?;
+        set_applied(applied, quorum, start.commit_offset);
         let next_offset = u64::try_from(start.next_offset).unwrap_or(0);
-        let applied = CommitWatch::new(committed);
-        let quorum = CommitWatch::new(committed);
-        let failure = Rc::new(RefCell::new(None));
-        let hooks = ShardHooks {
-            namespace: namespace.to_owned(),
-            shard,
-            flush,
-            failure: Rc::clone(&failure),
-        };
         let open = |hooks| {
             self.open_log(
                 &dir,
-                namespace,
+                &namespace,
                 shard,
-                &applied,
-                &quorum,
+                (applied, quorum),
                 next_offset,
                 start.previous_crc,
                 hooks,
@@ -183,23 +173,15 @@ impl WalFactory {
             log.delete().await?;
             log = open(hooks).await?;
         }
-        Ok(ShardWal::new(
-            log,
-            applied,
-            quorum,
-            failure,
-            self.max_entry_size(),
-        ))
+        Ok(log)
     }
 
-    #[allow(clippy::too_many_arguments)]
     async fn open_log<D: FlushDatabase + 'static>(
         &self,
         dir: &Path,
         namespace: &str,
         shard: i64,
-        applied: &CommitWatch,
-        quorum: &CommitWatch,
+        (applied, quorum): (&CommitWatch, &CommitWatch),
         next_offset: u64,
         previous_crc: Option<u32>,
         hooks: ShardHooks<D>,
@@ -222,7 +204,7 @@ impl WalFactory {
 
     /// The size of the largest entry, encoded, that a log appends: a segment
     /// less what the entry takes beyond its bytes.
-    fn max_entry_size(&self) -> usize {
+    pub(crate) fn max_entry_size(&self) -> usize {
         let size = self.options.segment_size - ENTRY_OVERHEAD;
         usize::try_from(size).unwrap_or(usize::MAX)
     }

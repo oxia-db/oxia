@@ -26,6 +26,7 @@ use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::term::{NewFollower, Observer};
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::ShardLog;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Attaches an observer, as Go's `addObserverFollower`: the member of the

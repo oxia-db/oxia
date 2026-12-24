@@ -42,7 +42,8 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{LogStart, ShardWal, WalFactory};
+use crate::wal::{LogStart, ShardHooks, WalFactory, WalFailure, commit_watch};
+use fanwal::{CommitWatch, Log};
 use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 
 /// The value of a log entry with no operation: a write request without any,
@@ -89,7 +90,16 @@ pub struct LeaderController<F: Fs, R> {
     kv_factory: Rc<kvstore::Factory<F>>,
     /// The database, until the shard closes.
     pub(super) db: RefCell<Option<Rc<Db<F>>>>,
-    pub(super) wal: ShardWal,
+    pub(super) wal: Log,
+    /// The offset that the database applied, which the log trims up to.
+    pub(super) applied: CommitWatch,
+    /// The offset that a quorum committed, below which the log never drops an
+    /// entry.
+    pub(super) quorum: CommitWatch,
+    /// Why the log stopped, if it did, which its hooks record.
+    pub(super) wal_failure: WalFailure,
+    /// The size of the largest entry, encoded, that the log appends.
+    pub(super) max_entry_size: usize,
     /// The buffer that the proposals encode their entries in.
     pub(super) encoded: RefCell<Vec<u8>>,
     /// The offset of the last entry applied to the database, which the log
@@ -213,9 +223,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         // with its trimming running
         let (term, term_options) = db.read_term().await?;
         let flush = DbFlush(Rc::downgrade(&db));
-        let wal = wal_factory
-            .open(namespace, shard, LogStart::after(commit_offset), flush)
-            .await?;
+        let (applied, quorum) = (commit_watch(commit_offset), commit_watch(commit_offset));
+        let wal_failure = WalFailure::default();
+        let hooks = ShardHooks::new(namespace, shard, flush, wal_failure.clone());
+        let start = LogStart::after(commit_offset);
+        let wal = wal_factory.open(hooks, start, &applied, &quorum).await?;
         db.enable_notifications(term_options.notifications_enabled);
         let role = if term == INVALID_TERM {
             Role::NotMember
@@ -232,6 +244,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             kv_factory: Rc::clone(kv_factory),
             db: RefCell::new(Some(db)),
             wal,
+            applied,
+            quorum,
+            wal_failure,
+            max_entry_size: wal_factory.max_entry_size(),
             encoded: RefCell::default(),
             applied_offset,
             role: RwLock::new(()),
@@ -279,7 +295,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Why the log stopped, if it did: the shard refuses the writes, and takes
     /// a new controller to open its log again.
     pub fn wal_failure(&self) -> Option<Arc<io::Error>> {
-        self.wal.failure()
+        self.wal_failure.cause()
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's

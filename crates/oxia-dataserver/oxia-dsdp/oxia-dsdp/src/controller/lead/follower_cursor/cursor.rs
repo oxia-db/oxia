@@ -35,7 +35,8 @@ use crate::controller::lead::quorum_ack_tracker::{CursorAcker, ProgressWaiter, Q
 use crate::error::WalError;
 use crate::error::{CursorError, QuorumAckError};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
-use crate::wal::{INVALID_OFFSET, ShardWal};
+use crate::wal::{INVALID_OFFSET, ShardLog};
+use fanwal::Log;
 use oxia_db::Db;
 use oxia_db::kvstore::Snapshot;
 
@@ -48,7 +49,7 @@ pub(super) struct Cursor<F: Fs, R> {
     pub(super) provider: Rc<R>,
     pub(super) tracker: Rc<QuorumAckTracker>,
     pub(super) acker: RefCell<CursorAcker>,
-    pub(super) wal: ShardWal,
+    pub(super) wal: Log,
     pub(super) db: Rc<Db<F>>,
     pub(super) offsets: Rc<Offsets>,
     pub(super) role: Role,
@@ -138,7 +139,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
 
     fn should_send_snapshot(&self) -> bool {
         let ack_offset = self.offsets.ack_offset.get();
-        let wal_first_offset = self.wal.first_offset();
+        let wal_first_offset = self.wal.first_entry_offset();
         let commit_offset = self.tracker.commit_offset();
         if ack_offset == INVALID_OFFSET && commit_offset >= 0 {
             // A split child must be seeded with a snapshot instead
@@ -278,7 +279,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
             .await?;
         let current_offset = self.offsets.ack_offset.get();
         let first = u64::try_from(current_offset + 1).unwrap_or(0);
-        let mut reader = self.wal.log().cursor(first).map_err(WalError::from)?;
+        let mut reader = self.wal.cursor(first).map_err(WalError::from)?;
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
@@ -305,7 +306,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     /// the leader drops after a failed append holds another offset than its
     /// position, which the follower refuses.
     fn has_next(&self, reader: &LogCursor) -> bool {
-        reader.offset() < self.wal.log().head()
+        reader.offset() < self.wal.head()
     }
 
     async fn stream_entries_loop(

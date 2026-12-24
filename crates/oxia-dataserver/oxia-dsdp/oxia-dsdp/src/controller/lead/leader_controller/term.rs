@@ -38,6 +38,7 @@ use crate::controller::lead::session_manager::{Sessions, read_sessions};
 use crate::controller::term::{FencedHead, Leadership, Role, TermConfig};
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::{ShardLog, appended_crc, set_committed};
 use oxia_db::TermOptions;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -247,8 +248,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 timestamp: self.now_millis(),
                 ..LogEntry::default()
             };
-            let append = self.wal.append(&entry, &mut self.encoded.borrow_mut());
-            self.wal.appended_crc(append.await, commit_offset)?;
+            let append = self
+                .wal
+                .append_entry(&entry, &mut self.encoded.borrow_mut());
+            appended_crc(append.await, commit_offset)?;
             tracker.advance_head_offset(commit_offset);
         }
         let mut committed = pin!(waiter.wait_for_commit_offset(commit_offset));
@@ -263,7 +266,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 .map(|()| Err(LeaderError::Cancelled))
         })
         .await?;
-        self.wal.set_committed(commit_offset);
+        set_committed(&self.quorum, commit_offset);
         self.apply_all_entries(db_commit_offset).await?;
         let stored_sessions = read_sessions(&*self.db()?).await.inspect_err(|error| {
             tracing::error!(
@@ -296,6 +299,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         let proposals = Rc::new(Proposals::default());
         let durability = self.runtime.spawn(make_durable(
             self.wal.clone(),
+            self.wal_failure.clone(),
             Rc::clone(&tracker),
             Rc::clone(&proposals),
             self.runtime.clone(),
@@ -307,6 +311,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             term,
             runtime: self.runtime.clone(),
             wal: self.wal.clone(),
+            applied: self.applied.clone(),
+            quorum: self.quorum.clone(),
             db: self.db()?,
             proposals: Rc::clone(&proposals),
             tracker: Rc::clone(&tracker),

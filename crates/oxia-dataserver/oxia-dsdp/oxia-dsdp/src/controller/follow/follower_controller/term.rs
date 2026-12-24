@@ -22,10 +22,11 @@ use roble::Fs;
 
 use super::database::{close_db, init_database};
 use super::follower_controller::FollowerController;
+use crate::controller::follow::log::last_offset;
 use crate::controller::lead::leader_controller::log_state;
 use crate::controller::term::{FencedHead, Role, TermConfig};
 use crate::error::{FollowerError, WalError, unavailable};
-use crate::wal::INVALID_OFFSET;
+use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::{INVALID_TERM, TermOptions};
 
 impl<F: Fs + 'static> FollowerController<F> {
@@ -129,10 +130,10 @@ impl<F: Fs + 'static> FollowerController<F> {
         // Closing the replication stream waited for the entries it appended to
         // be durable: the head covers them
         self.state_applier_cond.notify_one();
-        let (head_entry_id, db_commit_offset) =
-            log_state::<F, FollowerError>(self.wal.get().as_ref(), &db)
-                .await
-                .map_err(|error| unavailable("get head entry failed", error))?;
+        let wal = self.wal.borrow().clone();
+        let (head_entry_id, db_commit_offset) = log_state::<F, FollowerError>(wal.as_ref(), &db)
+            .await
+            .map_err(|error| unavailable("get head entry failed", error))?;
         let commit_offset = self.advertised_commit_offset.get().max(db_commit_offset);
         tracing::info!(
             namespace = self.namespace,
@@ -269,7 +270,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         let head_offset = self.truncate_wal(head_offset).await.map_err(|e| {
             let context = format!(
                 "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {}",
-                self.wal.last_offset()
+                last_offset(&self.wal)
             );
             unavailable(context, e)
         })?;
@@ -295,7 +296,12 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// with [`fanwal::Error::BelowCommit`]: the leader of the term chose a head
     /// before the commit offset that it advertised, a bug, which it logs.
     async fn truncate_wal(&self, head_offset: i64) -> Result<i64, WalError> {
-        let Some(wal) = self.wal.get().filter(|wal| !wal.is_empty()) else {
+        let Some(wal) = self
+            .wal
+            .borrow()
+            .clone()
+            .filter(|wal| !ShardLog::is_empty(wal))
+        else {
             return Ok(INVALID_OFFSET);
         };
         let truncated = wal.truncate_after(head_offset).await;

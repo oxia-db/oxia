@@ -29,7 +29,8 @@ use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::error::{StateMachineError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{FlushDatabase, INVALID_OFFSET, ShardWal};
+use crate::wal::{FlushDatabase, INVALID_OFFSET, ShardLog, set_applied};
+use fanwal::Log;
 use oxia_db::{Db, DbError, INVALID_TERM};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -42,7 +43,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             return Ok(());
         }
         let first = u64::try_from(commit_offset + 1).unwrap_or(0);
-        let mut cursor = self.wal.log().cursor(first).map_err(WalError::from)?;
+        let mut cursor = self.wal.cursor(first).map_err(WalError::from)?;
         let mut callback = WrapperUpdateCallback::default();
         let mut response = WriteResponse::default();
         for offset in commit_offset + 1..=last {
@@ -57,7 +58,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             let checksum =
                 apply_log_entry(&*self.db()?, &view, &mut callback, &mut response).await?;
             self.applied_offset.set(offset);
-            self.wal.set_applied(offset);
+            set_applied(&self.applied, &self.quorum, offset);
             if let Some(checksum) = checksum {
                 let crc = entry.meta().checksum.unwrap_or_default();
                 self.metrics.record_checksums(checksum, crc);
@@ -78,7 +79,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 /// The head of the log, and the commit offset of the database, as Go's
 /// `GetLogState`: with an empty log, or none, the head is at the commit
 /// offset, of no term. A follower reports them for its election too.
-pub(crate) async fn log_state<F, E>(wal: Option<&ShardWal>, db: &Db<F>) -> Result<(EntryId, i64), E>
+pub(crate) async fn log_state<F, E>(wal: Option<&Log>, db: &Db<F>) -> Result<(EntryId, i64), E>
 where
     F: Fs,
     E: From<WalError> + From<DbError>,

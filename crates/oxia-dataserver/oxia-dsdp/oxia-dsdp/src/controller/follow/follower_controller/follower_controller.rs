@@ -33,11 +33,12 @@ use tokio::sync::{Notify, RwLock, watch};
 
 use super::apply::state_applier;
 use super::database::{FollowerFlush, close_db, init_database};
-use crate::controller::follow::follower_wal::FollowerWal;
+use crate::controller::follow::log::{close_log, delete_log, last_offset};
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
 use crate::controller::term::{Role, ShardStatus, TermConfig};
 use crate::error::{FollowerError, unavailable};
-use crate::wal::{INVALID_OFFSET, WalFactory};
+use crate::wal::{INVALID_OFFSET, LogStart, ShardHooks, WalFactory, WalFailure, commit_watch};
+use fanwal::{CommitWatch, Log};
 use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
 
 /// The follower of a shard, as Go's `followerController`: it appends to its
@@ -67,7 +68,18 @@ pub struct FollowerController<F: Fs> {
     pub(super) advertised_commit_offset: Rc<Cell<i64>>,
     /// The offset of the last entry appended, and not synced yet maybe.
     pub(super) last_appended_offset: Rc<Cell<i64>>,
-    pub(super) wal: Rc<FollowerWal<FollowerFlush<F>>>,
+    /// The log: none from a snapshot to the next entry. The replication stream
+    /// shares it, and opens it again with what follows.
+    pub(super) wal: Rc<RefCell<Option<Log>>>,
+    pub(super) wal_factory: Rc<WalFactory>,
+    pub(super) wal_hooks: ShardHooks<FollowerFlush<F>>,
+    /// The offset that the database applied, which the log trims up to.
+    pub(super) applied: CommitWatch,
+    /// The offset that a quorum committed, below which the log never drops an
+    /// entry.
+    pub(super) quorum: CommitWatch,
+    /// Why the log stopped, if it did, which its hooks record.
+    pub(super) wal_failure: WalFailure,
     /// None while a snapshot replaces it, or once closed.
     pub(super) db: RefCell<Option<Rc<Db<F>>>>,
     pub(super) log_synchronizer: RefCell<Option<Rc<LogSynchronizer<FollowerFlush<F>>>>>,
@@ -161,15 +173,22 @@ impl<F: Fs + 'static> FollowerController<F> {
         let flush = FollowerFlush {
             controller: Rc::clone(&controller),
         };
-        let opened = FollowerWal::open(wal_factory, namespace, shard, raw_commit_offset, flush);
+        let wal_failure = WalFailure::default();
+        let wal_hooks = ShardHooks::new(namespace, shard, flush, wal_failure.clone());
+        let (applied, quorum) = (
+            commit_watch(raw_commit_offset),
+            commit_watch(raw_commit_offset),
+        );
+        let start = LogStart::after(raw_commit_offset);
+        let opened = wal_factory.open(wal_hooks.clone(), start, &applied, &quorum);
         let wal = match opened.await {
-            Ok(wal) => Rc::new(wal),
+            Ok(wal) => Rc::new(RefCell::new(Some(wal))),
             Err(err) => {
                 let _ = db.close().await;
                 return Err(err.into());
             }
         };
-        let mut last_appended_offset = wal.last_offset();
+        let mut last_appended_offset = last_offset(&wal);
         if last_appended_offset == INVALID_OFFSET {
             last_appended_offset = raw_commit_offset;
         }
@@ -192,6 +211,11 @@ impl<F: Fs + 'static> FollowerController<F> {
             advertised_commit_offset: Rc::new(Cell::new(raw_commit_offset)),
             last_appended_offset: Rc::new(Cell::new(last_appended_offset)),
             wal,
+            wal_factory,
+            wal_hooks,
+            applied,
+            quorum,
+            wal_failure,
             db: RefCell::new(Some(Rc::new(db))),
             log_synchronizer: RefCell::new(None),
             snapshot_generation: Cell::new(0),
@@ -258,14 +282,14 @@ impl<F: Fs + 'static> FollowerController<F> {
         }
         let db = self.db.borrow_mut().take();
         let (wal, db) = if delete {
-            let wal = self.wal.delete().await;
+            let wal = delete_log(&self.wal, &self.wal_factory, &self.wal_hooks).await;
             let db = match db.and_then(Rc::into_inner) {
                 Some(db) => db.delete().await,
                 None => Ok(()),
             };
             (wal, db)
         } else {
-            (self.wal.close().await, close_db(db).await)
+            (close_log(&self.wal).await, close_db(db).await)
         };
         wal?;
         db?;
@@ -290,7 +314,7 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// Why the log stopped, if it did: the shard takes a new controller to
     /// open its log again.
     pub fn wal_failure(&self) -> Option<Arc<io::Error>> {
-        self.wal.get().and_then(|wal| wal.failure())
+        self.wal_failure.cause()
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's

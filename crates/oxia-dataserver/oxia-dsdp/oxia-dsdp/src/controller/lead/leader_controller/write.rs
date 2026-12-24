@@ -33,7 +33,8 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
 use crate::error::{LeaderError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::ShardWal;
+use crate::wal::{ShardLog, WalFailure, appended_crc};
+use fanwal::Log;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Writes `request`, as Go's `Write`: it appends it to the log, and
@@ -166,7 +167,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         value: impl FnOnce(i64) -> Vec<u8>,
         answer: Option<Answer>,
     ) -> Result<i64, LeaderError> {
-        self.wal.check()?;
+        self.wal_failure.check()?;
         let _turn = self.proposing.lock().await;
         let proposed_at = self.runtime.now();
         let (entry, tracker, proposals) = {
@@ -206,12 +207,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             timestamp = entry.timestamp,
             "Appending proposal to WAL"
         );
-        let (size, max) = (entry.encoded_len() as usize, self.wal.max_entry_size());
+        let (size, max) = (entry.encoded_len() as usize, self.max_entry_size);
         if size > max {
             return Err(LeaderError::EntryTooLarge { size, max });
         }
         // The log gives the entry the next offset now, the one it holds
-        let append = self.wal.append(&entry, &mut self.encoded.borrow_mut());
+        let append = self
+            .wal
+            .append_entry(&entry, &mut self.encoded.borrow_mut());
         let offset = tracker.next_offset();
         proposals.append(Appended {
             append,
@@ -272,7 +275,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 /// put at another offset, as when one before it failed, drops it and the
 /// entries appended after it (see [`rewind`]).
 pub(super) async fn make_durable(
-    wal: ShardWal,
+    wal: Log,
+    wal_failure: WalFailure,
     tracker: Rc<QuorumAckTracker>,
     proposals: Rc<Proposals>,
     runtime: Runtime,
@@ -280,7 +284,7 @@ pub(super) async fn make_durable(
 ) {
     while let Some(Appended { append, proposal }) = proposals.next_appended().await {
         let offset = proposal.offset;
-        match wal.appended_crc(append.await, offset) {
+        match appended_crc(append.await, offset) {
             Ok(_) => {
                 tracker.advance_head_offset(offset);
                 proposals.push(proposal);
@@ -288,6 +292,7 @@ pub(super) async fn make_durable(
             Err(error) => {
                 let durable = Durable {
                     wal: &wal,
+                    wal_failure: &wal_failure,
                     tracker: &tracker,
                     proposals: &proposals,
                     runtime: &runtime,
@@ -302,7 +307,8 @@ pub(super) async fn make_durable(
 }
 
 struct Durable<'a> {
-    wal: &'a ShardWal,
+    wal: &'a Log,
+    wal_failure: &'a WalFailure,
     tracker: &'a QuorumAckTracker,
     proposals: &'a Proposals,
     runtime: &'a Runtime,
@@ -323,8 +329,8 @@ impl Durable<'_> {
             let _ = append.await;
             self.fail(proposal, LeaderError::Rewinding);
         }
-        if self.wal.check().is_ok()
-            && self.wal.head() > offset
+        if self.wal_failure.check().is_ok()
+            && self.wal.head_offset() > offset
             && let Err(error) = self.wal.truncate_after(offset - 1).await
         {
             // The entries up to the head offset are the only durable ones,

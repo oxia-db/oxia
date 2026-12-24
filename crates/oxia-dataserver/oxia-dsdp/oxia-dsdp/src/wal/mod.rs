@@ -17,22 +17,88 @@
 //! and every shard can go back to the Go server.
 //!
 //! A [`WalFactory`] opens the logs of a data slot, which share the slot's
-//! [`fanwal::Buffer`]. A [`ShardWal`] is the log of a shard with what the
-//! shard tells it: the offset that its database applied, which the log trims
-//! up to by itself, and the offset that a quorum committed, below which the log
-//! never drops an entry. The offsets of the shard are `i64`, with
-//! [`INVALID_OFFSET`] for none, as in Go; fanwal's are `u64`.
+//! [`fanwal::Buffer`]. The shard holds the log, and the two watches that it
+//! sets: the offset that its database applied, which the log trims up to by
+//! itself, and the offset that a quorum committed, below which the log never
+//! drops an entry. [`ShardLog`] reads and writes the log in the shard's terms:
+//! [`LogEntry`]s, and offsets that are `i64`, with [`INVALID_OFFSET`] for none,
+//! as in Go; fanwal's are `u64`.
 
 mod factory;
 mod hooks;
+mod log;
 mod read;
-mod shard_wal;
+
+use fanwal::{Append, Entry};
+use oxia_proto::replication::{EntryId, LogEntry};
+
+use crate::error::WalError;
 
 pub(crate) use self::factory::LogStart;
 pub use self::factory::{DEFAULT_SEGMENT_SIZE, WalFactory, WalOptions};
-pub(crate) use self::hooks::FlushDatabase;
-pub use self::shard_wal::{INVALID_OFFSET, ShardWal};
+pub(crate) use self::hooks::{FlushDatabase, ShardHooks, WalFailure};
+pub use self::log::INVALID_OFFSET;
+pub(crate) use self::log::{appended_crc, commit_watch, set_applied, set_committed};
 
 // The fixtures of the logs, which the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
-pub use self::shard_wal::tests;
+pub use self::log::tests;
+
+/// A shard's view of its [`fanwal::Log`]: its entries are [`LogEntry`]s, at
+/// the offsets of the shard.
+pub(crate) trait ShardLog {
+    /// The offset of the first entry, or [`INVALID_OFFSET`] when there is
+    /// none.
+    fn first_entry_offset(&self) -> i64;
+
+    /// The offset of the last durable entry, or [`INVALID_OFFSET`] when there
+    /// is none. The entries appended after it are not durable yet.
+    fn last_offset(&self) -> i64;
+
+    /// The offset that the next durable entry gets.
+    fn head_offset(&self) -> i64;
+
+    /// Whether the log holds no entry.
+    fn is_empty(&self) -> bool;
+
+    /// Appends `entry`, encoded in `buf`: the future resolves once it is
+    /// durable, to the offset that the log gave it and its CRC. The entries
+    /// get their offsets in the order of the appends.
+    fn append_entry(&self, entry: &LogEntry, buf: &mut Vec<u8>) -> Append;
+
+    /// Drops the entries after `last_safe_offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`fanwal::Error::BelowCommit`] when that drops an entry that a quorum
+    /// committed: a bug of the caller. [`fanwal::Error::OutOfRange`] past the
+    /// head, and the failures of the log.
+    async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), WalError>;
+
+    /// The durable entry at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`fanwal::Error::Trimmed`] below the first entry,
+    /// [`fanwal::Error::OutOfRange`] at or past the head, and the failures of
+    /// the log.
+    async fn read(&self, offset: i64) -> Result<Entry, WalError>;
+
+    /// The id of the last durable entry, or the invalid one if the log holds
+    /// none, as Go's `getLastEntryIdInWal`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`read`](Self::read), and [`WalError::Decode`].
+    async fn last_entry_id(&self) -> Result<EntryId, WalError>;
+
+    /// The id of the last entry of `term` or of an earlier one, or the invalid
+    /// one if the log has none, as Go's `getHighestEntryOfTerm`. The terms of
+    /// the entries never go down, so it finds it by a binary search, which
+    /// reads the entries forward.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`read`](Self::read), and [`WalError::Decode`].
+    async fn highest_entry_of_term(&self, term: i64) -> Result<EntryId, WalError>;
+}

@@ -21,11 +21,13 @@ use oxia_proto::replication::{LogEntry, LogEntryView};
 use roble::Fs;
 
 use super::follower_controller::FollowerController;
+use crate::controller::follow::log::last_offset;
 use crate::controller::follow::log_synchronizer::unless_canceled;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::{apply_log_entry, apply_log_entry_with_split_filter};
 use crate::error::FollowerError;
 use crate::error::{StateMachineError, WalError};
+use crate::wal::{ShardLog, set_applied};
 
 /// How long the state applier first waits to retry an entry that fails, as
 /// Go's `DefaultInitialInterval`; it waits half as long again after each
@@ -44,7 +46,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             shard = self.shard,
             min_exclusive = self.commit_offset.get(),
             max_inclusive,
-            head_offset = self.wal.last_offset(),
+            head_offset = last_offset(&self.wal),
             "Apply committed entries"
         );
         if max_inclusive <= self.commit_offset.get() {
@@ -54,7 +56,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             let _lock = self.rw_mutex.read().await;
             (
                 self.snapshot_generation.get(),
-                max_inclusive.min(self.wal.last_offset()),
+                max_inclusive.min(last_offset(&self.wal)),
             )
         };
         let mut progressed = true;
@@ -113,14 +115,14 @@ impl<F: Fs + 'static> FollowerController<F> {
     ) -> Result<(), FollowerError> {
         let (mut reader, mut offset, max_inclusive) = {
             let _lock = self.rw_mutex.read().await;
-            let Some(wal) = self.wal.get() else {
+            let Some(wal) = self.wal.borrow().clone() else {
                 return Ok(());
             };
             // A cursor waits at the head: it reads the durable entries only
             let max_inclusive = max_inclusive.min(wal.last_offset());
             let commit_offset = self.commit_offset.get();
             let first = u64::try_from(commit_offset + 1).unwrap_or(0);
-            let reader = wal.log().cursor(first).map_err(|error| {
+            let reader = wal.cursor(first).map_err(|error| {
                 tracing::error!(
                     namespace = self.namespace,
                     shard = self.shard,
@@ -209,8 +211,8 @@ impl<F: Fs + 'static> FollowerController<F> {
             None => apply_log_entry(&db, entry, callback, response).await?,
         };
         self.commit_offset.set(entry.offset);
-        if let Some(wal) = self.wal.get() {
-            wal.set_applied(entry.offset);
+        if self.wal.borrow().is_some() {
+            set_applied(&self.applied, &self.quorum, entry.offset);
         }
         if let Some(checksum) = checksum {
             self.metrics.checksum.record(i64::from(checksum.0));

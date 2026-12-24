@@ -28,7 +28,7 @@ use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::term::{NewFollower, Role};
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::INVALID_OFFSET;
+use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::INVALID_TERM;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -261,7 +261,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         if let Some(commit_offset) = commit_offset {
             let follower_committed_offset = commit_offset.min(head.offset);
             if follower_committed_offset > last_entry_in_follower_term.offset {
-                let wal_first_offset = self.wal.first_offset();
+                let wal_first_offset = self.wal.first_entry_offset();
                 if follower_committed_offset + 1 < wal_first_offset {
                     tracing::info!(
                         namespace = self.namespace,
@@ -284,7 +284,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 };
             }
         } else if last_entry_in_follower_term.offset == INVALID_OFFSET
-            && self.wal.first_offset() != 0
+            && self.wal.first_entry_offset() != 0
             && tracker.commit_offset() != INVALID_OFFSET
         {
             tracing::info!(
@@ -292,7 +292,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 shard = self.shard,
                 term,
                 follower,
-                wal_first_offset = self.wal.first_offset(),
+                wal_first_offset = self.wal.first_entry_offset(),
                 "Follower is behind the wal of the leader, sending a snapshot"
             );
             return Ok(invalid_entry_id());
@@ -326,7 +326,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         if offset == INVALID_OFFSET || offset > commit_offset {
             return false;
         }
-        let wal_first_offset = self.wal.first_offset();
+        let wal_first_offset = self.wal.first_entry_offset();
         if wal_first_offset == INVALID_OFFSET {
             return offset == commit_offset;
         }

@@ -31,9 +31,13 @@ use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{Notify, watch};
 
 use super::appended_entries::AppendedEntries;
-use super::follower_wal::FollowerWal;
+use super::log::{last_offset, start_log};
 use crate::error::{FollowerError, WalError};
-use crate::wal::{FlushDatabase, ShardWal};
+use crate::wal::{
+    FlushDatabase, LogStart, ShardHooks, ShardLog, WalFactory, WalFailure, appended_crc,
+    set_committed,
+};
+use fanwal::{CommitWatch, Log};
 use oxia_db::INVALID_TERM;
 use oxia_dsapi::stream::{Replies, Requests};
 
@@ -42,7 +46,13 @@ pub(super) struct LogSynchronizerParams<D> {
     pub(super) shard: i64,
     pub(super) term: i64,
     pub(super) runtime: Runtime,
-    pub(super) wal: Rc<FollowerWal<D>>,
+    /// The log, which the follower shares, and what opens it again.
+    pub(super) wal: Rc<RefCell<Option<Log>>>,
+    pub(super) wal_factory: Rc<WalFactory>,
+    pub(super) wal_hooks: ShardHooks<D>,
+    pub(super) applied: CommitWatch,
+    pub(super) quorum: CommitWatch,
+    pub(super) wal_failure: WalFailure,
     /// The offset of the last entry applied to the database.
     pub(super) commit_offset: Rc<Cell<i64>>,
     pub(super) advertised_commit_offset: Rc<Cell<i64>>,
@@ -58,15 +68,18 @@ pub(super) struct LogSynchronizerParams<D> {
 struct Pending {
     append: Append,
     entry: LogEntry,
-    /// The log it was appended to.
-    wal: ShardWal,
 }
 
 pub(super) struct LogSynchronizer<D> {
     namespace: String,
     shard: i64,
     term: i64,
-    wal: Rc<FollowerWal<D>>,
+    wal: Rc<RefCell<Option<Log>>>,
+    wal_factory: Rc<WalFactory>,
+    wal_hooks: ShardHooks<D>,
+    applied: CommitWatch,
+    quorum: CommitWatch,
+    wal_failure: WalFailure,
     commit_offset: Rc<Cell<i64>>,
     advertised_commit_offset: Rc<Cell<i64>>,
     last_appended_offset: Rc<Cell<i64>>,
@@ -98,12 +111,17 @@ pub(super) struct LogSynchronizer<D> {
 
 impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
     pub(super) fn new(params: LogSynchronizerParams<D>) -> Rc<Self> {
-        let durable_offset = params.wal.last_offset();
+        let durable_offset = last_offset(&params.wal);
         let ls = Rc::new(LogSynchronizer {
             namespace: params.namespace,
             shard: params.shard,
             term: params.term,
             wal: params.wal,
+            wal_factory: params.wal_factory,
+            wal_hooks: params.wal_hooks,
+            applied: params.applied,
+            quorum: params.quorum,
+            wal_failure: params.wal_failure,
             commit_offset: params.commit_offset,
             advertised_commit_offset: params.advertised_commit_offset,
             last_appended_offset: params.last_appended_offset,
@@ -278,21 +296,29 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             ..LogEntry::default()
         };
         let wal = if self.started.replace(true) {
-            self.wal.get()
+            self.wal.borrow().clone()
         } else {
-            let start = self.wal.start_at(
-                self.commit_offset.get(),
-                entry.offset,
-                req.previous_entry_crc,
+            let start = LogStart {
+                commit_offset: self.commit_offset.get(),
+                next_offset: entry.offset,
+                previous_crc: Some(req.previous_entry_crc.unwrap_or_default()),
+            };
+            let watches = (&self.applied, &self.quorum);
+            let started = start_log(
+                &self.wal,
+                &self.wal_factory,
+                &self.wal_hooks,
+                watches,
+                start,
             );
-            Some(start.await?)
+            Some(started.await?)
         };
         let wal = wal.ok_or(WalError::Log(fanwal::Error::Closed))?;
-        let append = wal.append(&entry, &mut self.encoded.borrow_mut());
+        let append = wal.append_entry(&entry, &mut self.encoded.borrow_mut());
         let offset = entry.offset;
         self.pending
             .borrow_mut()
-            .push_back(Pending { append, entry, wal });
+            .push_back(Pending { append, entry });
 
         self.advertised_commit_offset.set(req.commit_offset);
         self.last_appended_offset.set(offset);
@@ -312,11 +338,11 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             let old_head_offset = self.durable_offset.get();
             self.make_durable().await?;
             let new_head_offset = self.durable_offset.get();
-            if let Some(wal) = self.wal.get() {
+            if self.wal.borrow().is_some() {
                 // The leader committed the entries up to its commit offset:
                 // those that are durable here the log never drops
                 let committed = self.advertised_commit_offset.get().min(new_head_offset);
-                wal.set_committed(committed);
+                set_committed(&self.quorum, committed);
             }
             self.send_acks(replies, old_head_offset, new_head_offset)
                 .await?;
@@ -331,8 +357,8 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
     /// ones after it: the stream fails, and the leader sends them again on the
     /// next one.
     async fn make_durable(&self) -> Result<(), FollowerError> {
-        while let Some(Pending { append, entry, wal }) = self.pop_pending() {
-            match wal.appended_crc(append.await, entry.offset) {
+        while let Some(Pending { append, entry }) = self.pop_pending() {
+            match appended_crc(append.await, entry.offset) {
                 Ok(crc) => {
                     self.durable_offset.set(entry.offset);
                     self.appended.borrow_mut().add(entry, crc);
@@ -360,9 +386,10 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             let _ = append.await;
         }
         self.last_appended_offset.set(offset - 1);
-        if let Some(wal) = self.wal.get()
-            && wal.check().is_ok()
-            && wal.head() > offset
+        let wal = self.wal.borrow().clone();
+        if let Some(wal) = wal
+            && self.wal_failure.check().is_ok()
+            && wal.head_offset() > offset
         {
             wal.truncate_after(offset - 1).await?;
         }
