@@ -48,4 +48,10 @@ pub enum OptionsError {
         /// The directory of the database, as the options give it.
         data_dir: PathBuf,
     },
+    /// The cache of the WAL has a negative size, as Go's `Validate` rejects.
+    #[error("wal cacheSizeMB must be positive, got {cache_size_mb}")]
+    InvalidWalCacheSize {
+        /// The size, in MiB.
+        cache_size_mb: i64,
+    },
 }

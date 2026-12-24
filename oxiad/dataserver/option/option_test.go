@@ -34,6 +34,21 @@ func TestWALOptionsIsSyncEnabled(t *testing.T) {
 	assert.True(t, (&WALOptions{Sync: &enabled}).IsSyncEnabled())
 }
 
+func TestWALOptionsCacheSizeMB(t *testing.T) {
+	// Unset, it is the default; the Go data server accepts it, and ignores it
+	options := WALOptions{}
+	options.WithDefault()
+	assert.Equal(t, DefaultWALCacheSizeMB, options.CacheSizeMB)
+	assert.NoError(t, options.Validate())
+
+	options = WALOptions{CacheSizeMB: 64}
+	options.WithDefault()
+	assert.Equal(t, int64(64), options.CacheSizeMB)
+	assert.NoError(t, options.Validate())
+
+	assert.Error(t, (&WALOptions{CacheSizeMB: -1}).Validate())
+}
+
 func TestFeatureFlagsOptionsIsAuthorityValidationEnabled(t *testing.T) {
 	// Unset, the authority is validated
 	assert.True(t, (&FeatureFlagsOptions{}).IsAuthorityValidationEnabled())

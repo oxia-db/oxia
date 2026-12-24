@@ -67,6 +67,9 @@ pub(crate) struct Cmd {
     /// Retention time for the entries in the write-ahead-log
     #[arg(long, default_value = "1h")]
     wal_retention_time: DurationFlag,
+    /// Memory in MB that the write-ahead-logs cache their entries in
+    #[arg(long, default_value_t = 256)]
+    wal_cache_size_mb: i64,
     /// Retention time for the db notifications to clients
     #[arg(long, default_value = "1h")]
     notifications_retention_time: DurationFlag,
@@ -205,6 +208,7 @@ impl Cmd {
         options.storage.wal.dir.clone_from(&self.wal_dir);
         options.storage.wal.sync = Some(self.wal_sync_data);
         options.storage.wal.retention = self.wal_retention_time;
+        options.storage.wal.cache_size_mb = self.wal_cache_size_mb;
         options.storage.notification.retention = self.notifications_retention_time;
         options.storage.database.dir.clone_from(&self.data_dir);
         options.storage.database.read_cache_size_mb = self.db_cache_size_mb;
@@ -268,6 +272,7 @@ fn fill_from_flags(options: &mut Options, flags: Options) {
     fill(&mut wal.dir, flags.storage.wal.dir);
     fill(&mut wal.sync, flags.storage.wal.sync);
     fill(&mut wal.retention, flags.storage.wal.retention);
+    fill(&mut wal.cache_size_mb, flags.storage.wal.cache_size_mb);
     fill(&mut database.dir, flags.storage.database.dir);
     fill(
         &mut database.read_cache_size_mb,

@@ -78,6 +78,8 @@ func init() {
 	Cmd.Flags().StringVar(&storageWal.Dir, "wal-dir", "./data/wal", "Directory for write-ahead-logs, different from --data-dir")
 	Cmd.Flags().BoolVar(storageWal.Sync, "wal-sync-data", true, "Whether to sync data in write-ahead-log")
 	Cmd.Flags().DurationVar(&walRetention, "wal-retention-time", 1*time.Hour, "Retention time for the entries in the write-ahead-log")
+	Cmd.Flags().Int64Var(&storageWal.CacheSizeMB, "wal-cache-size-mb", option.DefaultWALCacheSizeMB,
+		"Memory in MB that the write-ahead-logs cache their entries in (Rust data server only; ignored here)")
 
 	Cmd.Flags().DurationVar(&notificationRetention, "notifications-retention-time", 1*time.Hour, "Retention time for the db notifications to clients")
 

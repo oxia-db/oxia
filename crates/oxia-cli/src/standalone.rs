@@ -63,6 +63,9 @@ pub(crate) struct Cmd {
     /// Retention time for the entries in the write-ahead-log
     #[arg(long, default_value = "1h")]
     wal_retention_time: Duration,
+    /// Memory in MB that the write-ahead-logs cache their entries in
+    #[arg(long, default_value_t = 256)]
+    wal_cache_size_mb: i64,
     /// Whether to sync data in write-ahead-logs
     #[arg(long, default_value_t = true, action = ArgAction::Set, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
     wal_sync_data: bool,
@@ -122,6 +125,7 @@ impl Cmd {
             .clone_from(&self.metrics_addr);
         options.storage.wal.dir.clone_from(&self.wal_dir);
         options.storage.wal.retention = self.wal_retention_time;
+        options.storage.wal.cache_size_mb = self.wal_cache_size_mb;
         options.storage.wal.sync = Some(self.wal_sync_data);
         options.storage.notification.retention = self.notifications_retention_time;
         options.storage.database.dir.clone_from(&self.data_dir);

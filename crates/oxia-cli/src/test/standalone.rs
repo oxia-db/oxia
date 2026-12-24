@@ -59,6 +59,8 @@ fn test_standalone_pre_run_e_applies_flags() {
         "/tmp/db",
         "--db-cache-size-mb",
         "7",
+        "--wal-cache-size-mb",
+        "9",
     ])
     .unwrap();
     let (options, shards) = (cmd.options(), cmd.shards());
@@ -74,6 +76,7 @@ fn test_standalone_pre_run_e_applies_flags() {
     assert_eq!(options.storage.wal.dir, PathBuf::from("/tmp/wal"));
     assert_eq!(options.storage.database.dir, PathBuf::from("/tmp/db"));
     assert_eq!(options.storage.database.read_cache_size_mb, 7);
+    assert_eq!(options.storage.wal.cache_size_mb, 9);
 }
 
 #[test]
@@ -94,6 +97,7 @@ fn test_standalone_defaults() {
     assert_eq!(options.storage.wal.dir, PathBuf::from("./data/wal"));
     assert_eq!(options.storage.database.dir, PathBuf::from("./data/db"));
     assert_eq!(options.storage.database.read_cache_size_mb, 100);
+    assert_eq!(options.storage.wal.cache_size_mb, 256);
     let cmd = parse(&["--notifications-enabled", "--wal-sync-data"]).unwrap();
     assert!(cmd.notifications_enabled && cmd.wal_sync_data);
 }

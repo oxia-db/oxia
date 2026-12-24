@@ -53,6 +53,7 @@ storage:
     dir: "/tmp/wal"
     sync: true
     retention: "2h"
+    cacheSizeMB: 64
   database:
     dir: "/tmp/db"
     readCacheSizeMB: 512
@@ -102,6 +103,7 @@ observability:
                 dir: PathBuf::from("/tmp/wal"),
                 sync: Some(true),
                 retention: Duration::from_secs(2 * 60 * 60),
+                cache_size_mb: 64,
             },
             database: DatabaseOptions {
                 dir: PathBuf::from("/tmp/db"),
@@ -299,6 +301,7 @@ fn test_options_fill_defaults() {
                 dir: PathBuf::from("./data/wal"),
                 sync: Some(true),
                 retention: Duration::from_secs(60 * 60),
+                cache_size_mb: DEFAULT_WAL_CACHE_SIZE_MB,
             },
             database: DatabaseOptions {
                 dir: PathBuf::from("./data/db"),
@@ -358,6 +361,19 @@ fn test_options_fill_defaults_keeps_what_is_set() {
 #[test]
 fn test_options_validate() {
     assert!(defaults().validate().is_ok());
+}
+
+/// The cache of the WAL can't have a negative size, as in Go.
+#[test]
+fn test_options_validate_rejects_a_negative_wal_cache_size() {
+    let mut options = defaults();
+    options.storage.wal.cache_size_mb = -1;
+    let err = options.validate().unwrap_err();
+    assert!(
+        matches!(err, OptionsError::InvalidWalCacheSize { cache_size_mb: -1 }),
+        "{err}"
+    );
+    assert_eq!(err.to_string(), "wal cacheSizeMB must be positive, got -1");
 }
 
 /// The cases of Go's `TestStorageOptionsRejectsSameWalAndDataDir`, and more.

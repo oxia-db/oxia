@@ -261,7 +261,7 @@ impl Options {
         if wal.retention == Duration::ZERO {
             wal.retention = Duration::from_secs(60 * 60);
         }
-        if wal.cache_size_mb <= 0 {
+        if wal.cache_size_mb == 0 {
             wal.cache_size_mb = DEFAULT_WAL_CACHE_SIZE_MB;
         }
         if database.dir.as_os_str().is_empty() {
@@ -287,10 +287,16 @@ impl Options {
     ///
     /// # Errors
     ///
-    /// If the WAL and the database have the same directory, or if a relative
+    /// If the WAL cache has a negative size, if the WAL and the database have
+    /// the same directory, or if a relative
     /// directory can't be resolved.
     pub fn validate(&self) -> Result<(), OptionsError> {
         let StorageOptions { wal, database, .. } = &self.storage;
+        if wal.cache_size_mb < 0 {
+            return Err(OptionsError::InvalidWalCacheSize {
+                cache_size_mb: wal.cache_size_mb,
+            });
+        }
         let wal_dir = resolve_dir(&wal.dir)?;
         let data_dir = resolve_dir(&database.dir)?;
         // Different paths can still name the same directory, such as through

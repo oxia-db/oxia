@@ -10,6 +10,9 @@ storage:
     dir: "./data/wal"
     sync: true
     retention: "1h"
+    # The memory that the WAL caches its entries in: read by the Rust data
+    # server only
+    cacheSizeMB: 256
   database:
     dir: "./data/db"
     readCacheSizeMB: 100
