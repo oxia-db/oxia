@@ -966,9 +966,10 @@ func (lc *leaderController) truncateFollowerIfNeeded(follower string, shardId in
 		return followerHeadEntryId, nil
 	}
 
-	// Coordinator should never send us a follower with an invalid term.
-	// Checking for sanity here.
-	if followerHeadEntryId.Term > lc.leaderElectionHeadEntryId.Term {
+	// A follower that led a term after the leader's head, without a quorum for
+	// its entries, gets them truncated below: only a term past the leader's own
+	// is invalid, or any term when the leader's wal has none to compare.
+	if followerHeadEntryId.Term > term || lc.leaderElectionHeadEntryId.Term == wal.InvalidTerm {
 		return nil, constant.ErrInvalidTerm
 	}
 
@@ -991,9 +992,14 @@ func (lc *leaderController) truncateFollowerIfNeeded(follower string, shardId in
 		return followerHeadEntryId, nil
 	}
 
+	termMismatch := lastEntryInFollowerTerm.Term != followerHeadEntryId.Term
+	if followerCommitOffset == nil && termMismatch && followerHeadEntryId.Term > lc.leaderElectionHeadEntryId.Term {
+		return nil, constant.ErrInvalidTerm
+	}
+
 	if followerCommitOffset != nil {
 		followerCommittedOffset := min(*followerCommitOffset, followerHeadEntryId.Offset)
-		if followerCommittedOffset > lastEntryInFollowerTerm.Offset {
+		if followerCommittedOffset > lastEntryInFollowerTerm.Offset || termMismatch {
 			leaderFirstOffset := lc.wal.FirstOffset()
 			// The leader streams the follower from its next entry, if its wal has it
 			followerNextOffset := followerCommittedOffset + 1

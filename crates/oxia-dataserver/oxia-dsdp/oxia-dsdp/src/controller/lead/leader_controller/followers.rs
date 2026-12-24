@@ -239,10 +239,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         if head.term == leader_head.term && head.offset <= leader_head.offset {
             return Ok(head.clone());
         }
-        if head.term > leader_head.term {
+        if head.term > term || leader_head.term == INVALID_TERM {
             return Err(LeaderError::InvalidTerm {
                 term: head.term,
-                current: leader_head.term,
+                current: term,
             });
         }
         let mut last_entry_in_follower_term =
@@ -259,9 +259,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             );
             return Ok(head.clone());
         }
+        let term_mismatch = last_entry_in_follower_term.term != head.term;
+        if commit_offset.is_none() && term_mismatch && head.term > leader_head.term {
+            return Err(LeaderError::InvalidTerm {
+                term: head.term,
+                current: term,
+            });
+        }
         if let Some(commit_offset) = commit_offset {
             let follower_committed_offset = commit_offset.min(head.offset);
-            if follower_committed_offset > last_entry_in_follower_term.offset {
+            if follower_committed_offset > last_entry_in_follower_term.offset || term_mismatch {
                 let wal_first_offset = self.wal.first_offset();
                 if follower_committed_offset + 1 < wal_first_offset {
                     tracing::info!(

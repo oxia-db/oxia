@@ -162,6 +162,77 @@ fn test_leader_controller_add_follower_truncate() {
     });
 }
 
+/// A follower that led a term whose entries never reached a quorum, and missed
+/// the election of the leader, gets its uncommitted entries truncated.
+#[test]
+fn test_leader_controller_add_follower_truncates_a_deposed_leader() {
+    simulate(async |env| {
+        for offset in 0..10 {
+            let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
+            entry.term = 5;
+            env.append(&entry).await;
+        }
+        env.update_term(5).await;
+        let lc = env.open().await;
+        new_term(&lc, 7).await.unwrap();
+        become_leader_with(&lc, &become_leader_request(7, 3, &[("f1", 5, 9)]))
+            .await
+            .unwrap();
+
+        let err = add_follower(&lc, 7, "f2", (8, 10), None).await.unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+
+        let err = add_follower(&lc, 7, "f2", (6, 10), None).await.unwrap_err();
+        assert!(matches!(err, LeaderError::InvalidTerm { .. }), "{err}");
+
+        truncate_to(&env.rpc, 5, 9);
+        add_follower(&lc, 7, "f2", (6, 10), Some(9)).await.unwrap();
+        let truncates = env.rpc.truncates.borrow().clone();
+        assert_eq!(truncates.len(), 1);
+        let (follower, request) = &truncates[0];
+        assert_eq!(follower, "f2");
+        assert_eq!(request.term, 7);
+        assert_eq!(
+            (request.head_entry_id.term, request.head_entry_id.offset),
+            (INVALID_TERM, 9)
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_add_follower_truncates_an_entry_of_another_term_to_the_commit_offset() {
+    for (follower_offset, follower_commit_offset) in [(9, 8), (8, 7)] {
+        simulate(async |env| {
+            let lc = env.leader_with_wal_after(0, 10).await;
+            truncate_to(&env.rpc, 1, follower_commit_offset);
+            become_leader_with(&lc, &become_leader_request(3, 3, &[]))
+                .await
+                .unwrap();
+            add_follower(
+                &lc,
+                3,
+                "f1",
+                (2, follower_offset),
+                Some(follower_commit_offset),
+            )
+            .await
+            .unwrap();
+
+            let truncates = env.rpc.truncates.borrow().clone();
+            assert_eq!(truncates.len(), 1);
+            let head = &truncates[0].1.head_entry_id;
+            assert_eq!(
+                (head.term, head.offset),
+                (INVALID_TERM, follower_commit_offset)
+            );
+            env.check_first_append("f1", follower_commit_offset + 1)
+                .await;
+            lc.close().await.unwrap();
+        });
+    }
+}
+
 #[test]
 fn test_leader_controller_add_follower_check_term() {
     simulate(async |env| {
