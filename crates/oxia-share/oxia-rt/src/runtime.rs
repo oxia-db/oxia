@@ -24,10 +24,11 @@ use std::{fmt, io};
 
 use compio::runtime::ResumeUnwind;
 
+use crate::error::Elapsed;
 use crate::rng::Rng;
+use crate::time::Instant;
 #[cfg(compio_sim)]
 use crate::time::start_date;
-use crate::time::{Elapsed, Instant};
 
 /// A core's clock, random numbers and tasks.
 ///

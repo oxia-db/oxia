@@ -27,7 +27,8 @@ use grpc_compio::service::Interceptor;
 use grpc_compio::{Request, Status};
 use oxia_rt::Runtime;
 
-use super::{AuthError, AuthenticationProvider};
+use super::AuthenticationProvider;
+use crate::error::AuthError;
 
 #[cfg(test)]
 #[path = "test/interceptor.rs"]

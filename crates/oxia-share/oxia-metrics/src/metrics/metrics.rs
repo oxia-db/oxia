@@ -29,6 +29,7 @@ use prometheus::{Registry, TextEncoder};
 
 use super::super::collector::HistogramCollector;
 use super::process::ProcessCollector;
+use crate::error::StartError;
 
 /// The target of the logs here: that of the module before it moved into a
 /// file of its own, so that the filters on it still apply.
@@ -147,17 +148,6 @@ fn resource() -> Resource {
 pub struct PrometheusMetrics {
     port: u16,
     slot: SlotHandle,
-}
-
-/// Why the server of the metrics couldn't start: its address couldn't be
-/// bound.
-#[derive(Debug, thiserror::Error)]
-#[error("failed to start the metrics server on {address}: {source}")]
-pub struct StartError {
-    /// The address that it was to bind.
-    pub address: SocketAddr,
-    /// Why the system refused it.
-    pub source: io::Error,
 }
 
 impl PrometheusMetrics {

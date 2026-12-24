@@ -23,7 +23,7 @@ use jsonwebtoken::jwk::JwkSet;
 use jsonwebtoken::{Algorithm, AlgorithmFamily, DecodingKey, Validation};
 use serde_json::{Map, Value};
 
-use super::super::AuthError;
+use crate::error::AuthError;
 
 #[cfg(test)]
 #[path = "../test/oidc/verifier.rs"]

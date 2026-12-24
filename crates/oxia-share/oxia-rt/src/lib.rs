@@ -35,15 +35,17 @@
 // Not on MSVC, which jemalloc doesn't support (`allocation`).
 #[cfg(all(any(test, feature = "test-util"), not(target_env = "msvc")))]
 pub mod allocation;
+mod error;
 mod rng;
 mod runtime;
 mod test_global_allocator;
 mod time;
 
+pub use error::Elapsed;
 pub use runtime::{JoinHandle, Runtime, panic_message};
+pub use time::Instant;
 #[cfg(compio_sim)]
 pub use time::start_date;
-pub use time::{Elapsed, Instant};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 crate::test_global_allocator!();

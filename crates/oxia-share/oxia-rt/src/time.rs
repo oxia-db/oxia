@@ -74,12 +74,6 @@ impl Sub for Instant {
     }
 }
 
-/// What [`Runtime::timeout`](crate::Runtime::timeout) returns when its future
-/// doesn't finish in time.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("deadline elapsed")]
-pub struct Elapsed;
-
 /// The wall-clock date that a simulation starts at, 2026-01-01: its
 /// [`Runtime::system_time`](crate::Runtime::system_time) is this date plus the
 /// simulated time, as std's clock reads it there.
