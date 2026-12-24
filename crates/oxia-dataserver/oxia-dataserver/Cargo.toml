@@ -23,10 +23,8 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-buffa.workspace = true
 bytes.workspace = true
 grpc-compio.workspace = true
-http.workspace = true
 num_cpus.workspace = true
 oxia-auth.workspace = true
 oxia-config.workspace = true
@@ -50,6 +48,8 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
+buffa.workspace = true
+http.workspace = true
 oxia-dsdp = { workspace = true, features = ["test-util"] }
 oxia-key.workspace = true
 serde_json.workspace = true
