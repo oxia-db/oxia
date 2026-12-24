@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
 use std::path::Path;
 use std::pin::Pin;
@@ -30,7 +30,7 @@ use roble::Fs;
 use tokio::sync::{Notify, RwLock, watch};
 
 use super::apply::state_applier;
-use super::database::{close_db, init_database};
+use super::database::{close_db, follower_flush, init_database};
 use crate::controller::follow::log::{close_log, delete_log, last_offset};
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
 use crate::controller::term::{Role, ShardStatus, TermConfig};
@@ -166,7 +166,9 @@ impl<F: Fs + 'static> FollowerController<F> {
         let (raw_term, raw_commit_offset, db) =
             init_database(&kv_factory, namespace, shard, config).await?;
         let commit_offset = Rc::new(Cell::new(raw_commit_offset));
-        let wal_hooks = ShardHooks::new(namespace, shard);
+        let controller = Rc::new(OnceCell::new());
+        let flush = follower_flush(Rc::clone(&controller));
+        let wal_hooks = ShardHooks::new(namespace, shard, flush);
         let (applied, quorum) = (
             commit_watch(raw_commit_offset),
             commit_watch(raw_commit_offset),
@@ -224,6 +226,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             split_parent_hash_range: RefCell::new(None),
             metrics: Metrics::new(namespace, shard),
         });
+        let _ = controller.set(Rc::downgrade(&fc));
         tracing::info!(
             namespace,
             shard,

@@ -15,9 +15,11 @@
 //! The tests of the log of a shard, on the format of the Go WAL, and the
 //! fixtures of the logs of the other tests.
 
+use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -32,10 +34,9 @@ use oxia_rt::Runtime;
 
 use super::*;
 use crate::error::WalError;
-use crate::wal::RETAIN_SIZE;
 use crate::wal::{
-    LogStart, ShardHooks, ShardLog, WalOptions, appended_crc, max_entry_size, remove, set_applied,
-    set_committed,
+    FlushDatabase, LogStart, ShardHooks, ShardLog, WalOptions, appended_crc, max_entry_size,
+    remove, set_applied, set_committed,
 };
 use fanwal::{CommitWatch, Log};
 
@@ -91,6 +92,22 @@ pub fn wal_options_with(dir: &Path, segment_size: u64) -> WalOptions {
         base_dir: dir.to_path_buf(),
         segment_size,
     }
+}
+
+/// A flush of the database that succeeds, and how many times it ran.
+pub fn count_flush() -> (FlushDatabase, Rc<Cell<u32>>) {
+    let count = Rc::new(Cell::new(0));
+    let counted = Rc::clone(&count);
+    let flush: FlushDatabase = Rc::new(move || {
+        counted.set(counted.get() + 1);
+        Box::pin(async { Ok(()) })
+    });
+    (flush, count)
+}
+
+/// A flush of the database that fails.
+pub fn fail_flush() -> FlushDatabase {
+    Rc::new(|| Box::pin(async { Err(io::Error::other("the store failed")) }))
 }
 
 /// A cache of the entries of the logs of a test.
@@ -151,7 +168,7 @@ pub(crate) async fn open_watched(
     start: LogStart,
 ) -> Result<(Log, CommitWatch, CommitWatch), WalError> {
     let (applied, quorum) = (CommitWatch::default(), CommitWatch::default());
-    let hooks = ShardHooks::new(namespace, shard);
+    let hooks = ShardHooks::new(namespace, shard, count_flush().0);
     let log = crate::wal::open(options, &wal_buffer(), hooks, start, &applied, &quorum).await?;
     Ok((log, applied, quorum))
 }
@@ -454,32 +471,39 @@ fn test_shard_log_set_applied_commits() {
     });
 }
 
-/// The log removes the segments that the database applied once the applied
-/// entries after them take `RETAIN_SIZE`: their writes have left the
-/// database's memtables.
+/// The log removes the segments that the database applied, once it flushed
+/// the database, and none while the flush fails.
 #[test]
-fn test_shard_log_trims_the_applied_segments_it_retains_no_more() {
-    const ENTRY_SIZE: usize = 16 * 1024;
-    run("trim", async |runtime, dir| {
-        let options = wal_options_with(&dir, 1 << 20);
-        let start = LogStart::after(INVALID_OFFSET);
-        let (wal, applied, quorum) = open_watched(&options, NAMESPACE, 0, start).await.unwrap();
-        let count = (RETAIN_SIZE as usize / ENTRY_SIZE) as i64 + 256;
-        append_all(&wal, (0..count).map(|o| entry(1, o, ENTRY_SIZE))).await;
-        assert_eq!(wal.first_entry_offset(), 0);
-        set_applied(&applied, &quorum, count - 1);
-        for _ in 0..500 {
-            if wal.first_entry_offset() > 0 {
-                break;
+fn test_shard_log_trims_the_applied_segments_after_a_flush() {
+    for fails in [false, true] {
+        run("trim", async |runtime, dir| {
+            let options = wal_options_with(&dir, SEGMENT_SIZE);
+            let start = LogStart::after(INVALID_OFFSET);
+            let (flush, flushes) = count_flush();
+            let flush = if fails { fail_flush() } else { flush };
+            let (applied, quorum) = (CommitWatch::default(), CommitWatch::default());
+            let hooks = ShardHooks::new(NAMESPACE, 0, flush);
+            let wal = crate::wal::open(&options, &wal_buffer(), hooks, start, &applied, &quorum)
+                .await
+                .unwrap();
+            append_all(&wal, (0..40).map(|o| entry(1, o, 8 * 1024))).await;
+            assert_eq!(wal.first_entry_offset(), 0);
+            set_applied(&applied, &quorum, 39);
+            for _ in 0..100 {
+                if wal.first_entry_offset() > 0 {
+                    break;
+                }
+                runtime.sleep(Duration::from_millis(10)).await;
             }
-            runtime.sleep(Duration::from_millis(10)).await;
-        }
-        let first = wal.first_entry_offset();
-        assert!(first > 0, "{wal:?}");
-        let retained = (count - first) as u64 * ENTRY_SIZE as u64;
-        assert!(retained >= RETAIN_SIZE, "{retained}");
-        wal.close().await.unwrap();
-    });
+            if fails {
+                assert_eq!(wal.first_entry_offset(), 0);
+            } else {
+                assert!(wal.first_entry_offset() > 0, "{wal:?}");
+                assert!(flushes.get() > 0);
+            }
+            wal.close().await.unwrap();
+        });
+    }
 }
 
 /// A log that ends before the entries that the database holds, as after a
@@ -611,13 +635,16 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
 
     let logs = oxia_db::tests::CapturedLogs::new(tracing::Level::INFO);
     run("hooks", async |_, _| {
-        let hooks = ShardHooks::new(NAMESPACE, 0);
+        let hooks = ShardHooks::new(NAMESPACE, 0, fail_flush());
+        let flushed = hooks.before_trim(0).await.unwrap_err();
+        assert_eq!(flushed.to_string(), "the store failed");
         hooks.on_disk_full().await;
         let cause = std::sync::Arc::new(io::Error::other("the disk failed"));
         hooks.on_write_error(std::sync::Arc::clone(&cause)).await;
         hooks.on_failed(cause).await;
     });
     for expected in [
+        "Failed to flush the database before trimming the wal",
         "The disk has no room for the next segment of the wal",
         "A write of the wal failed: it fails the writes until the disk recovers",
         "The wal stopped for good: the shard fails its writes until the server restarts",

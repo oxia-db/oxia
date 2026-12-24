@@ -12,12 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::lead::leader_controller::log::log_state;
+use crate::controller::lead::leader_controller::log::{db_flush, log_state};
 use crate::controller::lead::leader_controller::tests::{
     NAMESPACE, for_each_failing_op, simulate, write,
 };
 use crate::error::LeaderError;
 use oxia_db::TermOptions;
+use std::rc::Rc;
+
+/// The leader flushes its database before the log trims, while it has one.
+#[test]
+fn test_db_flush() {
+    simulate(async |env| {
+        let db = Rc::new(env.open_db().await);
+        let flush = db_flush(Rc::downgrade(&db));
+        flush().await.unwrap();
+        Rc::into_inner(db).unwrap().close().await.unwrap();
+        flush().await.unwrap();
+    });
+}
 
 #[test]
 fn test_get_log_state_fails_when_the_commit_offset_cant_be_read() {

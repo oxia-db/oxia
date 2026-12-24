@@ -35,12 +35,10 @@ use oxia_proto::replication::{EntryId, LogEntry};
 
 use crate::error::WalError;
 
-pub(crate) use self::hooks::ShardHooks;
+pub(crate) use self::hooks::{FlushDatabase, ShardHooks};
 pub use self::log::INVALID_OFFSET;
 pub(crate) use self::log::{appended_crc, commit_watch, set_applied, set_committed};
-pub use self::open::{
-    DEFAULT_SEGMENT_SIZE, RETAIN_SIZE, WalOptions, max_entry_size, remove, shard_dir,
-};
+pub use self::open::{DEFAULT_SEGMENT_SIZE, WalOptions, max_entry_size, remove, shard_dir};
 pub(crate) use self::open::{LogStart, open};
 
 // The fixtures of the logs, which the tests of other modules use

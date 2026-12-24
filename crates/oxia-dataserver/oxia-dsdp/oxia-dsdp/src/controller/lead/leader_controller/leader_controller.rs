@@ -32,7 +32,7 @@ use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 
 use super::apply::Proposals;
-use super::log::invalid_entry_id;
+use super::log::{db_flush, invalid_entry_id};
 use super::read::Reads;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
@@ -219,7 +219,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         // with its trimming running
         let (term, term_options) = db.read_term().await?;
         let (applied, quorum) = (commit_watch(commit_offset), commit_watch(commit_offset));
-        let hooks = ShardHooks::new(namespace, shard);
+        let hooks = ShardHooks::new(namespace, shard, db_flush(Rc::downgrade(&db)));
         let start = LogStart::after(commit_offset);
         let wal = wal::open(wal_options, wal_buffer, hooks, start, &applied, &quorum).await?;
         db.enable_notifications(term_options.notifications_enabled);

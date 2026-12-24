@@ -18,7 +18,7 @@
 
 #![cfg(compio_sim)]
 
-use oxia_dsdp::wal::{DEFAULT_SEGMENT_SIZE, RETAIN_SIZE};
+use oxia_dsdp::wal::DEFAULT_SEGMENT_SIZE;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -42,9 +42,9 @@ const WAL_FAULT: Duration = Duration::from_secs(12 * 60);
 
 const MIB: usize = 1024 * 1024;
 
-/// The writes of a MiB that fill a segment of the log and the bytes that it
-/// keeps after it, and a few more: the leader trims that segment.
-const TRIMMED_MIB: usize = ((DEFAULT_SEGMENT_SIZE + RETAIN_SIZE) as usize) / MIB + 6;
+/// The writes of a MiB that fill a segment of the log, and a few more: the
+/// leader trims that segment once applied.
+const TRIMMED_MIB: usize = DEFAULT_SEGMENT_SIZE as usize / MIB + 6;
 
 const PADS: usize = 5;
 
@@ -230,8 +230,7 @@ fn test_wal_restarts_after_a_snapshot_install() {
             net::partition(cluster.machine(follower), others);
             let trims = counter(TRIMS);
             let value = vec![b'b'; MIB];
-            // More than a segment, which the leader trims once RETAIN_SIZE of
-            // applied entries follow it
+            // More than a segment, which the leader trims once applied
             for n in 0..TRIMMED_MIB {
                 let key = format!("big-{n}");
                 let written = client.write(leader, &key, &value).await;

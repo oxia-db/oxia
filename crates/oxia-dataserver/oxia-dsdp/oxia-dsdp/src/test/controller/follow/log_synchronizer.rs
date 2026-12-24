@@ -19,7 +19,7 @@ use oxia_proto::replication::Append;
 use super::*;
 use crate::controller::follow::log::{close_log, last_offset};
 use crate::error::WalError;
-use crate::wal::tests::{TempDir, append_all, open_watched, wal_buffer, wal_options};
+use crate::wal::tests::{TempDir, append_all, count_flush, open_watched, wal_buffer, wal_options};
 use crate::wal::{INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalOptions};
 use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::tests::{CapturedLogs, logged_test};
@@ -381,7 +381,7 @@ impl Env {
             wal: Rc::clone(&self.wal),
             wal_options: self.wal_options.clone(),
             wal_buffer: self.wal_buffer.clone(),
-            wal_hooks: ShardHooks::new("test", 0),
+            wal_hooks: ShardHooks::new("test", 0, count_flush().0),
             applied: self.applied.clone(),
             quorum: self.quorum.clone(),
             commit_offset: Rc::clone(&self.commit_offset),

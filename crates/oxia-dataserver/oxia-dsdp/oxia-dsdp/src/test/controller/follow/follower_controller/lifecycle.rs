@@ -31,6 +31,7 @@ use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use super::super::database::follower_flush;
 use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
@@ -42,6 +43,7 @@ use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
 use oxia_db::{DbError, INVALID_TERM, TermOptions};
 use oxia_dsapi::stream::LocalClient;
+use std::cell::OnceCell;
 
 #[test]
 fn test_follower_restore_commit_offset() {
@@ -270,6 +272,28 @@ fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
             kv.close().await.unwrap();
         });
     }
+}
+
+#[test]
+fn test_follower_controller_flush_database_fails_while_busy() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let flush = follower_flush(Rc::new(OnceCell::from(Rc::downgrade(&fc))));
+        {
+            let _lock = fc.rw_mutex.write().await;
+            let err = flush().await.unwrap_err();
+            assert_eq!(
+                err.to_string(),
+                "the follower is busy: oxia: resource conflict"
+            );
+        }
+        flush().await.unwrap();
+        fc.close().await.unwrap();
+        flush().await.unwrap_err();
+        drop(fc);
+        flush().await.unwrap();
+    });
 }
 
 #[test]

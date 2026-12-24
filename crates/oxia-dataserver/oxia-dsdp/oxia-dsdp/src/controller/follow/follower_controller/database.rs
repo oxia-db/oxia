@@ -12,12 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::rc::Rc;
+use std::cell::OnceCell;
+use std::io;
+use std::rc::{Rc, Weak};
 
 use roble::Fs;
 
+use super::follower_controller::FollowerController;
 use crate::controller::term::TermConfig;
 use crate::error::FollowerError;
+use crate::wal::FlushDatabase;
 use oxia_db::{Db, DbError, TermOptions, kvstore};
 
 pub(super) async fn init_database<F: Fs>(
@@ -54,4 +58,26 @@ pub(super) async fn close_db<F: Fs>(db: Option<Rc<Db<F>>>) -> Result<(), DbError
         Some(db) => db.close().await,
         None => Ok(()),
     }
+}
+
+/// Flushes the follower's database before the log trims the entries it
+/// applied, unless a change of term, of log or of database holds the lock:
+/// that trim is skipped, and fanwal tries again later. A snapshot replaces the
+/// database, so it flushes the one the follower holds then.
+pub(super) fn follower_flush<F: Fs + 'static>(
+    controller: Rc<OnceCell<Weak<FollowerController<F>>>>,
+) -> FlushDatabase {
+    Rc::new(move || {
+        let controller = Rc::clone(&controller);
+        Box::pin(async move {
+            let Some(fc) = controller.get().and_then(Weak::upgrade) else {
+                return Ok(());
+            };
+            let Ok(_lock) = fc.rw_mutex.try_read() else {
+                return Err(io::Error::other(FollowerError::Busy.to_string()));
+            };
+            let db = fc.db().map_err(io::Error::other)?;
+            db.flush().await.map_err(io::Error::other)
+        })
+    })
 }

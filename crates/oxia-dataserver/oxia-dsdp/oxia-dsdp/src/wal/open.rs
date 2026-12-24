@@ -36,16 +36,6 @@ const WAL_FORMAT: Format = Format::V1;
 /// turning it on changes this too.
 const ENTRY_OVERHEAD: u64 = 12;
 
-/// The bytes of applied entries that a log keeps after a segment before it
-/// trims it. The database keeps no log of its own (`use_wal: false`), and its
-/// applied writes are durable only once a memtable is written out: roble holds
-/// at most its memtable budget unflushed, 4 MiB by default, every memtable
-/// counted. Eight times that covers what fanwal leaves out of the count (the
-/// end of a segment, up to a 32 KiB block and a record) and entries whose
-/// writes to the database are smaller than their record, as a put that its
-/// version check rejects.
-pub const RETAIN_SIZE: u64 = 32 << 20;
-
 /// Where the logs of the shards are, and the size of their segments.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct WalOptions {
@@ -144,7 +134,6 @@ pub(crate) async fn open(
             .format(WAL_FORMAT)
             .segment_size(options.segment_size)
             .buffer(buffer)
-            .retain_size(RETAIN_SIZE)
             .commit_watch(applied)
             .quorum_commit_watch(quorum)
             .initial_offset(next_offset)

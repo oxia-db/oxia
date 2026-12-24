@@ -12,26 +12,38 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard logs when things happen to its log.
+//! What a shard does when things happen to its log.
 
+use std::future::Future;
 use std::io;
+use std::pin::Pin;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use fanwal::{Hooks, Recovery};
 
-/// The hooks of the log of a shard, which log what happens to it.
-#[derive(Clone, Debug)]
+/// Makes durable what the database applied, before the log trims the entries:
+/// the database keeps no log of its own (`use_wal: false`), and a crash loses
+/// what its memtables hold, which it applies again from the log.
+pub(crate) type FlushDatabase = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = io::Result<()>>>>>;
+
+/// The hooks of the log of a shard: they flush the database before a trim,
+/// and log what happens to the log.
+#[derive(Clone)]
 pub(crate) struct ShardHooks {
     namespace: String,
     shard: i64,
+    flush: FlushDatabase,
 }
 
 impl ShardHooks {
-    /// The hooks of the log of `shard` of `namespace`.
-    pub(crate) fn new(namespace: &str, shard: i64) -> Self {
+    /// The hooks of the log of `shard` of `namespace`, which flush the
+    /// database with `flush` before a trim.
+    pub(crate) fn new(namespace: &str, shard: i64, flush: FlushDatabase) -> Self {
         ShardHooks {
             namespace: namespace.to_owned(),
             shard,
+            flush,
         }
     }
 
@@ -45,6 +57,20 @@ impl ShardHooks {
 }
 
 impl Hooks for ShardHooks {
+    /// A trim waits for the flush, and a failed flush skips it: fanwal tries
+    /// again on the next seal or move of the applied offset.
+    async fn before_trim(&self, offset: u64) -> io::Result<()> {
+        (self.flush)().await.inspect_err(|error| {
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                offset,
+                %error,
+                "Failed to flush the database before trimming the wal"
+            );
+        })
+    }
+
     async fn on_recover(&self, recovery: Recovery) {
         tracing::info!(
             namespace = self.namespace,

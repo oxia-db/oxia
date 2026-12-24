@@ -14,7 +14,6 @@
 
 //! The tests of the recovery of the shard from its log.
 
-use crate::wal::RETAIN_SIZE;
 use crate::wal::ShardLog;
 use std::future::ready;
 
@@ -27,14 +26,50 @@ use super::requests::{become_leader, become_leader_request, head, new_term, read
 use crate::error::{LeaderError, WalError};
 use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
+use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::replication::LogEntry;
+
+/// The log keeps the entries whose writes the database hasn't flushed: puts
+/// that their version check rejects fill the log and not the memtable, and a
+/// crash after the log trims loses no acknowledged write. Not in the Go tests.
+#[test]
+fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
+    // A few segments of 1 MiB
+    let count = 64;
+    simulate(async |env| {
+        let env = env.with_segment_size(1 << 20);
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let value = "r".repeat(64 * 1024);
+        for _ in 0..count {
+            let rejected = PutRequest {
+                expected_version_id: Some(999),
+                ..put("r", &value)
+            };
+            lc.write(puts(vec![rejected])).await.unwrap();
+        }
+        env.eventually(|| lc.wal.first_offset() > 0).await;
+
+        // The log is on the disk, which the crash of the store doesn't reach
+        lc.wal.clone().close().await.unwrap();
+        env.fs.crash();
+        std::mem::forget(lc);
+        let env = env.cold();
+        let env = env.with_segment_size(1 << 20);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+        lc.close().await.unwrap();
+    });
+}
 
 /// The log trims the segments that the database applied once it flushed it:
 /// a crash of the database after the trim loses none of their entries.
 #[test]
 fn test_leader_controller_crash_after_wal_trim() {
-    // The log trims a segment once RETAIN_SIZE of applied entries follow it
-    let count = (RETAIN_SIZE / (64 * 1024)) as usize + 32;
+    // A few segments of 1 MiB
+    let count = 64;
     simulate(async |env| {
         let env = env.with_segment_size(1 << 20);
         let lc = env.leader(1).await;

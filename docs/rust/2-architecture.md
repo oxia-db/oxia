@@ -236,11 +236,12 @@ on top of it.
   which fanwal trims up to, and the quorum offset, below which a truncation or a
   recovery never drops an entry. A follower's quorum offset is the leader's commit
   offset, at most what the follower holds.
-- **Trimming.** fanwal removes a sealed segment once 32 MiB of applied entries follow
-  it (`retain_size`): the database keeps no log of its own, and roble holds at most
-  its 4 MiB memtable budget unflushed, so the writes of a trimmed segment are on disk,
-  with no flush. There is no retention by time: `storage.wal.retention` is ignored,
-  with a warning, and a follower further behind than the log gets a snapshot.
+- **Trimming.** fanwal removes a sealed segment once the applied offset passes its
+  last entry, after the shard flushes its database (`before_trim`): the database
+  keeps no log of its own, so the entries leave the log only once their writes are on
+  disk. A flush that fails skips the trim, which fanwal tries again later. There is
+  no retention by time: `storage.wal.retention` is ignored, with a warning, and a
+  follower further behind than the log gets a snapshot.
 - **Snapshots.** Installing one deletes the follower's log; the first entry after it
   creates the log again at its offset, chained after the CRC the leader sends.
 - **Divergence.** The highest entry of a term is found by a binary search on the terms
@@ -253,7 +254,7 @@ on top of it.
   core has a buffer that the logs of its shards share.
 - **One log per shard, as today.**
 
-**Measured** (fanwal 0.6, before `retain_size`): the append p99 goes from 2.7 ms to 4.2 ms while a trim
+**Measured** (fanwal 0.6): the append p99 goes from 2.7 ms to 4.2 ms while a trim
 removes files.
 
 ## 5. The database

@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use crate::controller::follow::log::{close_log, current_log, delete_log};
-use crate::wal::RETAIN_SIZE;
 use crate::wal::ShardLog;
 use std::time::Duration;
 
@@ -325,8 +324,8 @@ fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
 /// a crash of the database after the trim loses none of their entries.
 #[test]
 fn test_follower_crash_after_wal_trim() {
-    // The log trims a segment once RETAIN_SIZE of applied entries follow it
-    let last = (RETAIN_SIZE / (64 * 1024)) as i64 + 32;
+    // A few segments of 128 KiB
+    let last = 20;
     simulate(async move |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
