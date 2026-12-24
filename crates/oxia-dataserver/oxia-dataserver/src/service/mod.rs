@@ -21,18 +21,21 @@
 //! [`InstanceCheck`]) checks it before its service gets it. The services
 //! ([`ClientService`] on the public port, [`CoordinationService`] and
 //! [`ReplicationService`] on the internal one) pass it to its handler.
+//! [`public_routes`] and [`internal_routes`] are the services of each port.
 
 mod change;
 mod checks;
 mod client;
 mod coordination;
 mod placement;
+mod ports;
 mod replication;
 
 pub(crate) use self::checks::{AuthorityCheck, InstanceCheck};
 pub(crate) use self::client::ClientService;
 pub(crate) use self::coordination::CoordinationService;
 pub(crate) use self::placement::{Placed, route_call};
+pub(crate) use self::ports::{internal_routes, public_routes};
 pub(crate) use self::replication::ReplicationService;
 
 #[cfg(test)]

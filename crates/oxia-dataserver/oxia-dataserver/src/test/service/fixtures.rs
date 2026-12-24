@@ -37,9 +37,6 @@ use oxia_dsdp::controller::shard_director::tests::{Env, NAMESPACE};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
-use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
-use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplicationServer;
-use oxia_proto::services::v1::oxia_client_server::OxiaClientServer;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
@@ -47,8 +44,7 @@ use tokio::sync::oneshot;
 
 use crate::service::checks::CalledAuthority;
 use crate::service::{
-    AuthorityCheck, ClientService, CoordinationService, InstanceCheck, Placed, ReplicationService,
-    route_call,
+    AuthorityCheck, InstanceCheck, Placed, internal_routes, public_routes, route_call,
 };
 
 type Ctl = CtlSlot<SimFs, ReplicationRpcProvider>;
@@ -131,8 +127,7 @@ impl TestServer {
                     };
                     let mut router = serve(&slot_ctx, Port::Public, &ports).await?;
                     if matches!(start, Start::Serving) {
-                        let service = ClientService::new(slot_ctx.clone());
-                        router = router.add_service(OxiaClientServer::new(service));
+                        router = router.add_routes(public_routes(&slot_ctx));
                     }
                     Ok::<_, BoxError>(router.layer(check))
                 }
@@ -142,11 +137,7 @@ impl TestServer {
                 async move {
                     let mut router = serve(&slot_ctx, Port::Internal, &ports).await?;
                     if matches!(start, Start::Serving) {
-                        let coordination = CoordinationService::new(slot_ctx.clone());
-                        let replication = ReplicationService::new(slot_ctx.clone());
-                        router = router
-                            .add_service(OxiaCoordinationServer::new(coordination))
-                            .add_service(OxiaLogReplicationServer::new(replication));
+                        router = router.add_routes(internal_routes(&slot_ctx));
                     }
                     Ok::<_, BoxError>(router.layer(InstanceCheck { slot_ctx }))
                 }
