@@ -36,6 +36,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::watch;
 
 use crate::common::banner::{self, Field};
+use crate::common::open_files;
 use crate::common::tls_version::parse_tls_version;
 use crate::common::version::{self, Info};
 
@@ -169,6 +170,7 @@ impl Cmd {
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
+        open_files::raise_limit();
         Runtime::block_on_compio(|_| run(options, options_watch, signals))?
     }
 

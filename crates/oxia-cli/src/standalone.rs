@@ -26,6 +26,7 @@ use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
 
 use crate::common::banner::{self, Field};
+use crate::common::open_files;
 use crate::common::version::{self, Info};
 use crate::server::{catch_signals, serve};
 
@@ -87,6 +88,7 @@ impl Cmd {
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
+        open_files::raise_limit();
         Runtime::block_on_compio(|_| async move {
             let started = Server::start_standalone(options, shards).await;
             let server = started.map_err(io::Error::other)?;

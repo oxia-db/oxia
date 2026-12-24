@@ -459,6 +459,41 @@ fn test_standalone_prints_no_banner_with_json_logs() {
     assert_no_banner(&logs);
 }
 
+/// Each server raises its soft limit of open files to the hard one as it
+/// starts, as Go's runtime does for `oxia`.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_servers_raise_the_limit_of_open_files() {
+    let servers = [
+        (
+            &["server", "-i", "127.0.0.1:0"][..],
+            "Started the data server",
+        ),
+        (&["standalone"], "Started the standalone server"),
+    ];
+    for (command, started) in servers {
+        let dir = TempDir::new("open-files");
+        let server = RunningServer::spawn(
+            Command::new("sh")
+                .args(["-c", r#"ulimit -Sn 256 && exec "$0" "$@""#])
+                .arg(env!("CARGO_BIN_EXE_oxia-rs"))
+                .args(command)
+                .args(["-p", "127.0.0.1:0", "-m", "127.0.0.1:0"])
+                .args(["--wal-dir", &dir.path("wal")])
+                .args(["--data-dir", &dir.path("db")])
+                .args(["--db-cache-size-mb", "1"]),
+        );
+        server.wait_for(started);
+        let limits = format!("/proc/{}/limits", server.child.id());
+        let limits = std::fs::read_to_string(limits).unwrap();
+        server.stop("TERM");
+        let files = limits.lines().find(|line| line.contains("open files"));
+        let mut files = files.unwrap().split_whitespace().skip(3);
+        let (soft, hard) = (files.next().unwrap(), files.next().unwrap());
+        assert_eq!(soft, hard, "{command:?}");
+    }
+}
+
 /// The banner is in `output`, with `fields` and the version, aligned as Go
 /// aligns them.
 #[cfg(target_os = "linux")]
@@ -530,11 +565,16 @@ struct RunningServer {
 #[cfg(target_os = "linux")]
 impl RunningServer {
     fn start(args: &[&str]) -> RunningServer {
+        RunningServer::spawn(Command::new(env!("CARGO_BIN_EXE_oxia-rs")).args(args))
+    }
+
+    /// The process of `command`, which is `oxia-rs` or a shell that runs it in
+    /// its place.
+    fn spawn(command: &mut Command) -> RunningServer {
         use std::io::Read;
         use std::process::Stdio;
 
-        let mut child = Command::new(env!("CARGO_BIN_EXE_oxia-rs"))
-            .args(args)
+        let mut child = command
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
