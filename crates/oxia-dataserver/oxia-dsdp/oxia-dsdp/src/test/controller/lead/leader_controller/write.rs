@@ -130,6 +130,7 @@ fn test_leader_controller_rejected_write() {
 #[test]
 fn test_leader_controller_write_larger_than_wal_segment() {
     simulate(async |env| {
+        let env = env.with_segment_size(128 * 1024);
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();

@@ -32,6 +32,7 @@ use oxia_proto::replication::LogEntry;
 #[test]
 fn test_leader_controller_crash_after_wal_trim() {
     simulate(async |env| {
+        let env = env.with_segment_size(128 * 1024);
         let lc = env.leader(1).await;
         let value = "v".repeat(8 * 1024);
         for i in 0..20 {
@@ -46,6 +47,7 @@ fn test_leader_controller_crash_after_wal_trim() {
         env.fs.crash();
         std::mem::forget(lc);
         let env = env.cold();
+        let env = env.with_segment_size(128 * 1024);
         let lc = env.open().await;
         assert!(lc.wal.first_offset() > 0);
         new_term(&lc, 2).await.unwrap();

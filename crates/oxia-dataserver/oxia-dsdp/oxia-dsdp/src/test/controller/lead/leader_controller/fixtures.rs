@@ -34,7 +34,7 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::tests::{CountFlush, TempDir, wal_factory_with};
+use crate::wal::tests::{CountFlush, TempDir, wal_factory, wal_factory_with};
 use crate::wal::{INVALID_OFFSET, LogStart, ShardWal, WalFactory};
 use buffa::MessageView;
 use oxia_db::{Db, TermOptions};
@@ -290,7 +290,7 @@ impl Env {
         Env {
             kv: Rc::new(kv),
             fs,
-            wal: wal_factory_with(&wal_dir.0, 128 * 1024),
+            wal: wal_factory(&wal_dir.0),
             wal_dir,
             runtime,
             rpc: Rc::default(),
@@ -465,6 +465,18 @@ impl Env {
         .await
     }
 
+    /// The environment with segments of `segment_size` in its logs: small
+    /// ones for a test that fills one, which the log trims once applied.
+    pub(in crate::controller::lead::leader_controller) fn with_segment_size(
+        self,
+        segment_size: u64,
+    ) -> Env {
+        Env {
+            wal: wal_factory_with(&self.wal_dir.0, segment_size),
+            ..self
+        }
+    }
+
     pub(in crate::controller::lead::leader_controller) fn cold(&self) -> Env {
         let kv = Factory::new(
             StoreEnv::new(self.fs.clone(), self.runtime.clone()),
@@ -478,7 +490,7 @@ impl Env {
         Env {
             kv: Rc::new(kv),
             fs: self.fs.clone(),
-            wal: wal_factory_with(&self.wal_dir.0, 128 * 1024),
+            wal: wal_factory(&self.wal_dir.0),
             wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
             rpc: Rc::clone(&self.rpc),

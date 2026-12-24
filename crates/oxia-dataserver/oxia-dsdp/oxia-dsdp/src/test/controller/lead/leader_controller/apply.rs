@@ -128,13 +128,15 @@ fn test_leader_controller_failed_apply_until_new_term() {
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         let (b, mut b_failure) = oneshot::channel();
         let (c, mut c_failure) = oneshot::channel();
+        // The log is not on the simulated filesystem: its first operation from
+        // now on is the apply's read of the cold key
+        let (ops, applied_offset) = (env.fs.ops(), lc.applied_offset.get());
+        env.fs.fail_at(1);
         let value = write_entry_value(puts(vec![put("k100", "b")]));
         lc.propose(|_| value, Some(b)).await.unwrap();
         let value = write_entry_value(puts(vec![put("c", "c")]));
         lc.propose(|_| value, Some(c)).await.unwrap();
         lc.wait_proposed(lc.rewinds()).await.unwrap();
-        let (ops, applied_offset) = (env.fs.ops(), lc.applied_offset.get());
-        env.fs.fail_at(1);
         env.runtime.sleep(Duration::from_millis(10)).await;
         env.fs.stop_failing();
         assert!(env.fs.ops() > ops);

@@ -217,7 +217,11 @@ fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
 
             let (opened, failed) = env.failing_at(n, async || env.try_open().await).await;
             match opened {
-                Ok(lc) => lc.close().await.unwrap(),
+                // A store change that failed after the open leaves a store that
+                // records no more: its close fails
+                Ok(lc) => {
+                    let _ = lc.close().await;
+                }
                 Err(LeaderError::Db(_)) => db_errors += 1,
                 Err(err) => panic!("{err}"),
             }

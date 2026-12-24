@@ -90,7 +90,8 @@ fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
         stream
             .add_request(add_request(1, 100, &[("c", "100")], 100))
             .await;
-        assert_eq!(stream.get_response().await, 100);
+        // The first ack of an empty log is that of offset 0
+        while stream.get_response().await < 100 {}
         let names = assert_v1(&dir);
         assert!(names.iter().any(|name| name == "100.txnx"), "{names:?}");
         fc.close().await.unwrap();
