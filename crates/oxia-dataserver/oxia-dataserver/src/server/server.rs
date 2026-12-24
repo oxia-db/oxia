@@ -29,7 +29,7 @@ use roble::{FileFs, Fs};
 use tokio::sync::mpsc::UnboundedReceiver;
 use tokio::sync::watch;
 
-use super::error::{SlotError, StartError};
+use crate::error::{SlotError, StartError};
 use crate::option::Options;
 
 /// A data server, which serves until it is closed: its data slots, its ctl

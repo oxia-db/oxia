@@ -29,9 +29,8 @@ use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 
 use super::grpc_provider::{GrpcProvider, REPLICATE, first, status_text};
-use crate::maelstrom::messages::{
-    BaseMessageBody, Message, MessageError, MsgType, Output, OxiaStreamMessage,
-};
+use crate::error::MessageError;
+use crate::maelstrom::messages::{BaseMessageBody, Message, MsgType, Output, OxiaStreamMessage};
 use crate::proto::replication::{Ack, Append};
 
 #[cfg(test)]

@@ -34,8 +34,9 @@ use oxia_db::kvstore::{self, StoreEnv};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::error::LeadError;
 use oxia_dsapi::server::{build_server, resolve};
+use oxia_dscp::error::StandaloneError;
 use oxia_dscp::manifest::Manifest;
-use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};
+use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
@@ -48,8 +49,8 @@ use roble::Fs;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
 
-use super::error::{SlotError, StartError};
 use super::server::Server;
+use crate::error::{SlotError, StartError};
 use crate::option::{Options, PortOptions, StorageOptions};
 use crate::service::{
     AuthorityCheck, InstanceCheck, Placed, internal_routes, public_routes, route_call,

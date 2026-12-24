@@ -40,8 +40,9 @@ use roble::FileFs;
 use super::fixtures::{
     DataDir, READ, WRITE, are_free, assert_ready, authenticate, call, connect, options, ports, run,
 };
+use crate::error::{SlotError, StartError};
 use crate::option::Options;
-use crate::server::{Server, SlotError, StandaloneShards, StartError};
+use crate::server::{Server, StandaloneShards};
 
 const OK: EnumValue<Status> = EnumValue::Known(Status::OK);
 

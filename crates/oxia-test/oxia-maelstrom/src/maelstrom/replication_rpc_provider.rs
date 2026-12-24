@@ -32,9 +32,9 @@ use oxia_rt::Runtime;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::error::MessageError;
 use crate::maelstrom::messages::{
-    BaseMessageBody, Message, MessageError, MsgType, Output, OxiaMessage, OxiaProto,
-    OxiaStreamMessage,
+    BaseMessageBody, Message, MsgType, Output, OxiaMessage, OxiaProto, OxiaStreamMessage,
 };
 use crate::proto::replication::{Ack, Append, TruncateRequest};
 

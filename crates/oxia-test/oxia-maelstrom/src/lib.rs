@@ -16,6 +16,7 @@
 //! `oxiad/maelstrom` is in Go (docs/rust/5-testing.md). The simulation of a
 //! cluster is in `oxia-integration`.
 
+pub mod error;
 pub mod maelstrom;
 
 /// The messages of `replication.proto` and `client.proto`, in protobuf's JSON

@@ -29,8 +29,9 @@ use oxia_rt::Runtime;
 use serde::Serialize;
 
 use super::replicate::ReplicateServerStream;
+use crate::error::MessageError;
 use crate::maelstrom::messages::{
-    BaseMessageBody, Message, MessageError, MsgType, Output, OxiaMessage, OxiaProto,
+    BaseMessageBody, Message, MsgType, Output, OxiaMessage, OxiaProto,
 };
 use crate::proto::replication::{
     AddFollowerResponse, BecomeLeaderResponse, DeleteShardResponse, GetStatusResponse,

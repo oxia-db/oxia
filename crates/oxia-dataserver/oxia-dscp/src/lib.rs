@@ -28,6 +28,7 @@
 //!
 //! The data server (`oxia-dataserver`) passes it the calls.
 
+pub mod error;
 pub mod handler;
 pub mod health;
 pub mod manifest;
