@@ -207,7 +207,7 @@ the shard concerned waits.
 ## 4. The log
 
 The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2.
-The log is [fanwal](https://crates.io/crates/fanwal) 0.6, in the Go log's format
+The log is [fanwal](https://crates.io/crates/fanwal) 0.7, in the Go log's format
 (`Format::V1`): `oxia_dsdp::wal` opens it for each shard, with no layer of Oxia's own
 on top of it.
 
@@ -219,11 +219,16 @@ on top of it.
   `storage.wal.sync` is ignored, with a warning.
 - **A failed append.** fanwal gives the entries their offsets as they are appended,
   and an entry holds its own. When an append fails, as when the disk has no room for
-  the next segment (`DiskFull`, which leaves the log open), the appends after it move
-  down: the shard drops them all (a truncation to the failed offset), fails their
-  writes, and the next entry takes the failed offset again.
-- **Reading.** A cursor per follower reads from the leader's log up to the head
-  offset, and the entry's previous CRC fills `previous_entry_crc`. The leader's
+  the next segment (`DiskFull`) or a write or sync of the disk failed (`WriteFailed`,
+  after which fanwal cuts the log back to its last durable entry and goes on), the
+  appends after it move down: the shard drops them all (a truncation to the failed
+  offset), fails their writes, and the next entry takes the failed offset again.
+- **Reading.** Each follower has one cursor of the leader's log for its life: each
+  stream acks the follower's offset on it (`ack`, which only moves forward) and
+  rewinds it there (`rewind`), and a cursor below the log's first entry gets
+  `Trimmed`, which sends a snapshot. The entry's previous CRC fills
+  `previous_entry_crc`. A follower that reports it isn't a member gets a snapshot, as
+  a cursor's ack never goes back. The leader's
   applier reads the committed entries with a cursor, applies them, then moves the
   applied offset. The follower keeps the entries its stream made durable in a buffer
   for its applier (`appendedEntries`, as Go), and reads the others with a cursor.
@@ -231,23 +236,24 @@ on top of it.
   which fanwal trims up to, and the quorum offset, below which a truncation or a
   recovery never drops an entry. A follower's quorum offset is the leader's commit
   offset, at most what the follower holds.
-- **Trimming.** fanwal removes the oldest sealed segment once the applied offset
-  passes its last entry, after the shard flushes its database. There is no retention:
-  `storage.wal.retention` is ignored, with a warning, and a follower further behind
-  than the log gets a snapshot.
+- **Trimming.** fanwal removes a sealed segment once 32 MiB of applied entries follow
+  it (`retain_size`): the database keeps no log of its own, and roble holds at most
+  its 4 MiB memtable budget unflushed, so the writes of a trimmed segment are on disk,
+  with no flush. There is no retention by time: `storage.wal.retention` is ignored,
+  with a warning, and a follower further behind than the log gets a snapshot.
 - **Snapshots.** Installing one deletes the follower's log; the first entry after it
   creates the log again at its offset, chained after the CRC the leader sends.
 - **Divergence.** The highest entry of a term is found by a binary search on the terms
   of the entries, which never go down.
-- **Failure.** A log that stops (`Error::Failed`, or fanwal's `on_failed` hook) fails
-  the shard's calls, and the next `NewTerm` replaces the shard's controller, which
-  opens the log again.
+- **Failure.** fanwal recovers from a failed write by itself (`WriteFailed`, above).
+  A log that stops for good (`Error::Failed`: a writer panic, or corruption found
+  while writing) fails the shard's writes until the server restarts.
 - **Memory.** The logs cache their entries in `storage.wal.cacheSizeMB` (256 MiB by
   default), one budget for the process, which each core takes from as it needs: each
   core has a buffer that the logs of its shards share.
 - **One log per shard, as today.**
 
-**Measured** (fanwal 0.6): the append p99 goes from 2.7 ms to 4.2 ms while a trim
+**Measured** (fanwal 0.6, before `retain_size`): the append p99 goes from 2.7 ms to 4.2 ms while a trim
 removes files.
 
 ## 5. The database
