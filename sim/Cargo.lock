@@ -799,6 +799,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1155,6 +1164,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
  "pin-project-lite",
+]
+
+[[package]]
+name = "fanwal"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b710b1db7bdf107535e5f38caecf3305d25a355a6de0b1e585e58955785855be"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "fanwal-cache",
+ "fanwal-codec",
+ "fanwal-segment",
+ "futures-core",
+ "nanometer",
+ "opentelemetry",
+ "thiserror",
+]
+
+[[package]]
+name = "fanwal-cache"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a173154ffe96410a08b6c4eee154483b792d27ea8b3ce6414652ee05d206cfd6"
+
+[[package]]
+name = "fanwal-codec"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a5b9b4c096779fddd76875d6179945210fc995ed5ac489a8cb0b099c261d5541"
+dependencies = [
+ "crc32c",
+ "thiserror",
+]
+
+[[package]]
+name = "fanwal-segment"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6897067edfebc1b53db5c25e0f577ebe23e482a3ee6b59c4189af21508cf13a0"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "fanwal-codec",
+ "libc",
+ "thiserror",
 ]
 
 [[package]]
@@ -2322,6 +2377,7 @@ dependencies = [
  "bytes",
  "compio",
  "compio-dst",
+ "fanwal",
  "grpc-compio",
  "http",
  "jsonwebtoken",
@@ -2340,7 +2396,6 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-tls",
- "oxia-wal",
  "oxia-yaml",
  "rcgen",
  "roble",
@@ -2425,7 +2480,6 @@ dependencies = [
  "oxia-key",
  "oxia-proto",
  "oxia-rt",
- "oxia-wal",
  "roble",
  "serde",
  "serde_json",
@@ -2442,6 +2496,7 @@ dependencies = [
  "backon",
  "buffa",
  "bytes",
+ "fanwal",
  "grpc-compio",
  "http",
  "oxia-backoff",
@@ -2456,7 +2511,6 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-tls",
- "oxia-wal",
  "roble",
  "thiserror",
  "tokio",
@@ -2636,26 +2690,6 @@ dependencies = [
  "serde",
  "serde-saphyr",
  "thiserror",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
-name = "oxia-wal"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "compio",
- "compio-dst",
- "oxia-checksum",
- "oxia-db",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rt",
- "roble",
- "thiserror",
- "tokio",
  "tracing",
  "tracing-subscriber",
 ]
