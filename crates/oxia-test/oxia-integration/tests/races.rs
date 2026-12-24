@@ -277,7 +277,8 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
                 .start(follower)
                 .await
                 .expect("the crashed follower starts");
-            wait_for(&runtime, || disk.ops(&reads) > reads_before + 2).await;
+            // fanwal reads a chunk of 256 KiB at a time, which holds the entries
+            wait_for(&runtime, || disk.ops(&reads) > reads_before).await;
             let head = lag_behind_trimmed_log(
                 &runtime,
                 &cluster,
@@ -347,15 +348,15 @@ async fn lag_behind_trimmed_log(
         .filter(|i| *i != follower)
         .fold(Group::outside(), |others, i| others.and(cluster.machine(i)));
     net::partition(cluster.machine(follower), others);
+    // fanwal trims a segment as soon as it is sealed and applied
+    let trims = counter(TRIMS);
     let value = vec![b'b'; MIB];
     for n in 0..70 {
         let key = format!("big-{n}");
         let written = client.write(leader, &key, &value).await;
         history.record(&key, &value, &written);
     }
-    let trims = counter(TRIMS);
-    runtime.sleep(Duration::from_secs(11 * 60)).await;
-    assert!(counter(TRIMS) > trims, "the leader didn't trim its log");
+    wait_for(runtime, || counter(TRIMS) > trims).await;
     coordinator
         .check_status(leader)
         .await

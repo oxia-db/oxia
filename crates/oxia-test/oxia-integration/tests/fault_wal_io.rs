@@ -165,6 +165,12 @@ async fn crash_mid_append(runtime: &Runtime, crashed: impl Fn(usize) -> usize) -
     }
     let leader = coordinator.elect_and_add_followers().await;
     let server = crashed(leader);
+    // Acknowledged before the crash: what must survive it
+    for n in 0..3 {
+        let key = format!("before-{n}");
+        let written = client.write(leader, &key, b"b").await;
+        history.record(&key, b"b", &written);
+    }
     let value = vec![b'v'; 64 * 1024];
     let writes: Vec<Pin<Box<dyn Future<Output = _>>>> = (0..IN_FLIGHT)
         .map(|n| {
