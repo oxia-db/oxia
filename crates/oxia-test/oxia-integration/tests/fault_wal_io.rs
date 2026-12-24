@@ -234,6 +234,7 @@ fn test_wal_restarts_after_a_snapshot_install() {
                 .start(follower)
                 .await
                 .expect("the crashed follower starts");
+            let leader = coordinator.elect_and_add_followers().await;
             for n in 0..3 {
                 let key = format!("after-{n}");
                 let written = client.write(leader, &key, b"a").await;
@@ -268,10 +269,14 @@ fn test_wal_goes_on_after_a_full_disk() {
         // A segment is made at its size, the first operation that takes room
         let sizes = OpFilter::any().under(WAL_DIR).kinds([DiskOp::Truncate]);
         let errors = counter(APPEND_ERRORS);
-        disk.fail_at(1, libc::ENOSPC, sizes.clone());
+        // Every one, as a full disk: fanwal makes a segment again
+        for n in 1..=1000 {
+            disk.fail_at(n, libc::ENOSPC, sizes.clone());
+        }
         let value = vec![b'f'; MIB];
         let mut failed = 0;
-        for n in 0..70 {
+        // Past two segments: fanwal makes the next one ahead of the roll-over
+        for n in 0..135 {
             let key = format!("full-{n}");
             let written = client.write(leader, &key, &value).await;
             failed += usize::from(written.is_err());
