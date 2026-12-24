@@ -17,7 +17,6 @@ use std::rc::Rc;
 use crate::controller::term::Role;
 use roble::Fs;
 
-use super::database::FollowerFlush;
 use super::follower_controller::FollowerController;
 use crate::controller::follow::log_synchronizer::{LogSynchronizer, LogSynchronizerParams};
 use crate::error::FollowerError;
@@ -59,7 +58,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         requests: Requests,
         replies: Replies,
         term: i64,
-    ) -> Result<Rc<LogSynchronizer<FollowerFlush<F>>>, FollowerError> {
+    ) -> Result<Rc<LogSynchronizer>, FollowerError> {
         if self.closed.get() {
             return Err(FollowerError::Closed);
         }
@@ -99,7 +98,6 @@ impl<F: Fs + 'static> FollowerController<F> {
             wal_hooks: self.wal_hooks.clone(),
             applied: self.applied.clone(),
             quorum: self.quorum.clone(),
-            wal_failure: self.wal_failure.clone(),
             commit_offset: Rc::clone(&self.commit_offset),
             advertised_commit_offset: Rc::clone(&self.advertised_commit_offset),
             last_appended_offset: Rc::clone(&self.last_appended_offset),

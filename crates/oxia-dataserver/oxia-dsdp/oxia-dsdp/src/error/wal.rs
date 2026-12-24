@@ -19,8 +19,9 @@ use oxia_key::error::InvalidNamespace;
 /// Why the log of a shard fails.
 #[derive(Debug, thiserror::Error)]
 pub enum WalError {
-    /// fanwal failed: [`fanwal::Error::Failed`] once the log stopped, which
-    /// takes a new controller to open it again.
+    /// fanwal failed: [`fanwal::Error::WriteFailed`] and
+    /// [`fanwal::Error::DiskFull`] fail the appends until the disk recovers,
+    /// and [`fanwal::Error::Failed`] every call, until the server restarts.
     #[error("{0}")]
     Log(#[from] fanwal::Error),
     /// The namespace can't name the directory of a log.
@@ -48,12 +49,4 @@ pub enum WalError {
         /// The offset that the log gave it.
         actual: i64,
     },
-}
-
-impl WalError {
-    /// Whether the log stopped, and only a new one can go on.
-    #[must_use]
-    pub fn is_failed(&self) -> bool {
-        matches!(self, WalError::Log(fanwal::Error::Failed(_)))
-    }
 }

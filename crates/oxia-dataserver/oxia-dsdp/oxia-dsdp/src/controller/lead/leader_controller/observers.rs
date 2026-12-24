@@ -101,7 +101,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             target_shard,
             Rc::clone(&self.rpc),
             tracker,
-            self.wal.cursor(self.wal.first_offset()).map_err(WalError::from)?,
+            self.wal
+                .cursor(self.wal.first_offset())
+                .map_err(WalError::from)?,
             self.db()?,
             head.offset,
             split_hash_range,

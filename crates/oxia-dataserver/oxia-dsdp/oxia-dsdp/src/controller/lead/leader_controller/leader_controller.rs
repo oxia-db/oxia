@@ -16,10 +16,8 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::io;
 use std::path::Path;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use oxia_checksum::Checksum;
@@ -34,7 +32,7 @@ use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 
 use super::apply::Proposals;
-use super::log::{DbFlush, invalid_entry_id};
+use super::log::invalid_entry_id;
 use super::read::Reads;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
@@ -42,7 +40,7 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{self, LogStart, ShardHooks, WalFailure, WalOptions, commit_watch};
+use crate::wal::{self, LogStart, ShardHooks, WalOptions, commit_watch};
 use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 
@@ -96,8 +94,6 @@ pub struct LeaderController<F: Fs, R> {
     /// The offset that a quorum committed, below which the log never drops an
     /// entry.
     pub(super) quorum: CommitWatch,
-    /// Why the log stopped, if it did, which its hooks record.
-    pub(super) wal_failure: WalFailure,
     /// The size of the largest entry, encoded, that the log appends.
     pub(super) max_entry_size: usize,
     /// The buffer that the proposals encode their entries in.
@@ -222,10 +218,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         // Read before the log opens, unlike Go: a failure then leaves no log
         // with its trimming running
         let (term, term_options) = db.read_term().await?;
-        let flush = DbFlush(Rc::downgrade(&db));
         let (applied, quorum) = (commit_watch(commit_offset), commit_watch(commit_offset));
-        let wal_failure = WalFailure::default();
-        let hooks = ShardHooks::new(namespace, shard, flush, wal_failure.clone());
+        let hooks = ShardHooks::new(namespace, shard);
         let start = LogStart::after(commit_offset);
         let wal = wal::open(wal_options, wal_buffer, hooks, start, &applied, &quorum).await?;
         db.enable_notifications(term_options.notifications_enabled);
@@ -246,7 +240,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             wal,
             applied,
             quorum,
-            wal_failure,
             max_entry_size: wal::max_entry_size(wal_options),
             encoded: RefCell::default(),
             applied_offset,
@@ -290,12 +283,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// `CommitOffset`.
     pub fn commit_offset(&self) -> i64 {
         self.applied_offset.get()
-    }
-
-    /// Why the log stopped, if it did: the shard refuses the writes, and takes
-    /// a new controller to open its log again.
-    pub fn wal_failure(&self) -> Option<Arc<io::Error>> {
-        self.wal_failure.cause()
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's

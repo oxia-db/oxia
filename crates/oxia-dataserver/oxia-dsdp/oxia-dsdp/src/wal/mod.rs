@@ -35,7 +35,7 @@ use oxia_proto::replication::{EntryId, LogEntry};
 
 use crate::error::WalError;
 
-pub(crate) use self::hooks::{FlushDatabase, ShardHooks, WalFailure};
+pub(crate) use self::hooks::ShardHooks;
 pub use self::log::INVALID_OFFSET;
 pub(crate) use self::log::{appended_crc, commit_watch, set_applied, set_committed};
 pub use self::open::{DEFAULT_SEGMENT_SIZE, WalOptions, max_entry_size, remove, shard_dir};

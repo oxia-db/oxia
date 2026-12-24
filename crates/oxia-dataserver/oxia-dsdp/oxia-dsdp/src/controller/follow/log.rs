@@ -25,7 +25,7 @@ use std::cell::RefCell;
 use fanwal::{Buffer, CommitWatch, Log};
 
 use crate::error::WalError;
-use crate::wal::{self, FlushDatabase, INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalOptions};
+use crate::wal::{self, INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalOptions};
 
 /// The offset of the last durable entry of `log`, or [`INVALID_OFFSET`].
 pub(in crate::controller::follow) fn last_offset(log: &RefCell<Option<Log>>) -> i64 {
@@ -41,10 +41,10 @@ pub(in crate::controller::follow) fn last_offset(log: &RefCell<Option<Log>>) -> 
 /// has neither the entry before nor its CRC. An empty log at `offset` opens
 /// again with it, as fanwal seeds the chain of an empty log at each open; one
 /// at another offset is deleted first.
-pub(in crate::controller::follow) async fn start_log<D: FlushDatabase + Clone + 'static>(
+pub(in crate::controller::follow) async fn start_log(
     log: &RefCell<Option<Log>>,
     (options, buffer): (&WalOptions, &Buffer),
-    hooks: &ShardHooks<D>,
+    hooks: &ShardHooks,
     (applied, quorum): (&CommitWatch, &CommitWatch),
     start: LogStart,
 ) -> Result<Log, WalError> {
@@ -75,10 +75,10 @@ pub(in crate::controller::follow) async fn start_log<D: FlushDatabase + Clone + 
 ///
 /// The file system failed: the log is gone all the same, and the next
 /// [`start_log`] removes what is left of it.
-pub(in crate::controller::follow) async fn delete_log<D>(
+pub(in crate::controller::follow) async fn delete_log(
     log: &RefCell<Option<Log>>,
     options: &WalOptions,
-    hooks: &ShardHooks<D>,
+    hooks: &ShardHooks,
 ) -> Result<(), WalError> {
     let current = log.borrow_mut().take();
     if let Some(current) = current

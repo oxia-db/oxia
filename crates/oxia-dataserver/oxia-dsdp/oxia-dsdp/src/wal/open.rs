@@ -20,7 +20,7 @@ use fanwal::{Buffer, CommitWatch, Format, Log};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 
-use super::hooks::{FlushDatabase, ShardHooks};
+use super::hooks::ShardHooks;
 use super::log::set_applied;
 use crate::error::WalError;
 
@@ -35,6 +35,16 @@ const WAL_FORMAT: Format = Format::V1;
 /// fanwal's V2 frames an entry in fragments of 32 KiB blocks, which take more:
 /// turning it on changes this too.
 const ENTRY_OVERHEAD: u64 = 12;
+
+/// The bytes of applied entries that a log keeps after a segment before it
+/// trims it. The database keeps no log of its own (`use_wal: false`), and its
+/// applied writes are durable only once a memtable is written out: roble holds
+/// at most its memtable budget unflushed, 4 MiB by default, every memtable
+/// counted. Eight times that covers what fanwal leaves out of the count (the
+/// end of a segment, up to a 32 KiB block and a record) and entries whose
+/// writes to the database are smaller than their record, as a put that its
+/// version check rejects.
+const RETAIN_SIZE: u64 = 32 << 20;
 
 /// Where the logs of the shards are, and the size of their segments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -117,17 +127,14 @@ pub async fn remove(options: &WalOptions, namespace: &str, shard: i64) -> Result
 /// # Errors
 ///
 /// [`WalError::InvalidNamespace`], and the failures of the log.
-pub(crate) async fn open<D>(
+pub(crate) async fn open(
     options: &WalOptions,
     buffer: &Buffer,
-    hooks: ShardHooks<D>,
+    hooks: ShardHooks,
     start: LogStart,
     applied: &CommitWatch,
     quorum: &CommitWatch,
-) -> Result<Log, WalError>
-where
-    D: FlushDatabase + Clone + 'static,
-{
+) -> Result<Log, WalError> {
     let (namespace, shard) = (hooks.namespace().to_owned(), hooks.shard());
     let dir = shard_dir(options, &namespace, shard)?;
     set_applied(applied, quorum, start.commit_offset);
@@ -137,6 +144,7 @@ where
             .format(WAL_FORMAT)
             .segment_size(options.segment_size)
             .buffer(buffer)
+            .retain_size(RETAIN_SIZE)
             .commit_watch(applied)
             .quorum_commit_watch(quorum)
             .initial_offset(next_offset)

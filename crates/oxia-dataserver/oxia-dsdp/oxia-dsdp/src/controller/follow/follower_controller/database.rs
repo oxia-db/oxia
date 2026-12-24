@@ -12,16 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::OnceCell;
-use std::io;
-use std::rc::{Rc, Weak};
+use std::rc::Rc;
 
 use roble::Fs;
 
-use super::follower_controller::FollowerController;
 use crate::controller::term::TermConfig;
 use crate::error::FollowerError;
-use crate::wal::FlushDatabase;
 use oxia_db::{Db, DbError, TermOptions, kvstore};
 
 pub(super) async fn init_database<F: Fs>(
@@ -57,33 +53,5 @@ pub(super) async fn close_db<F: Fs>(db: Option<Rc<Db<F>>>) -> Result<(), DbError
     match db.and_then(Rc::into_inner) {
         Some(db) => db.close().await,
         None => Ok(()),
-    }
-}
-
-/// Flushes the follower's database before the log trims the entries it
-/// applied, unless a change of term, of log or of database holds the lock:
-/// the trim waits for the next one then.
-pub(in crate::controller::follow) struct FollowerFlush<F: Fs> {
-    pub(super) controller: Rc<OnceCell<Weak<FollowerController<F>>>>,
-}
-
-impl<F: Fs> Clone for FollowerFlush<F> {
-    fn clone(&self) -> Self {
-        FollowerFlush {
-            controller: Rc::clone(&self.controller),
-        }
-    }
-}
-
-impl<F: Fs + 'static> FlushDatabase for FollowerFlush<F> {
-    async fn flush_database(&self) -> io::Result<()> {
-        let Some(fc) = self.controller.get().and_then(Weak::upgrade) else {
-            return Ok(());
-        };
-        let Ok(_lock) = fc.rw_mutex.try_read() else {
-            return Err(io::Error::other(FollowerError::Busy.to_string()));
-        };
-        let db = fc.db().map_err(io::Error::other)?;
-        db.flush().await.map_err(io::Error::other)
     }
 }

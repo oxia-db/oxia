@@ -33,7 +33,7 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
 use crate::error::{LeaderError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{ShardLog, WalFailure, appended_crc};
+use crate::wal::{ShardLog, appended_crc};
 use fanwal::Log;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -167,7 +167,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         value: impl FnOnce(i64) -> Vec<u8>,
         answer: Option<Answer>,
     ) -> Result<i64, LeaderError> {
-        self.wal_failure.check()?;
         let _turn = self.proposing.lock().await;
         let proposed_at = self.runtime.now();
         let (entry, tracker, proposals) = {
@@ -276,7 +275,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
 /// entries appended after it (see [`rewind`]).
 pub(super) async fn make_durable(
     wal: Log,
-    wal_failure: WalFailure,
     tracker: Rc<QuorumAckTracker>,
     proposals: Rc<Proposals>,
     runtime: Runtime,
@@ -292,7 +290,6 @@ pub(super) async fn make_durable(
             Err(error) => {
                 let durable = Durable {
                     wal: &wal,
-                    wal_failure: &wal_failure,
                     tracker: &tracker,
                     proposals: &proposals,
                     runtime: &runtime,
@@ -308,7 +305,6 @@ pub(super) async fn make_durable(
 
 struct Durable<'a> {
     wal: &'a Log,
-    wal_failure: &'a WalFailure,
     tracker: &'a QuorumAckTracker,
     proposals: &'a Proposals,
     runtime: &'a Runtime,
@@ -329,8 +325,7 @@ impl Durable<'_> {
             let _ = append.await;
             self.fail(proposal, LeaderError::Rewinding);
         }
-        if self.wal_failure.check().is_ok()
-            && self.wal.head_offset() > offset
+        if self.wal.head_offset() > offset
             && let Err(error) = self.wal.truncate_after(offset - 1).await
         {
             // The entries up to the head offset are the only durable ones,

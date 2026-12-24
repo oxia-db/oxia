@@ -299,7 +299,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         let proposals = Rc::new(Proposals::default());
         let durability = self.runtime.spawn(make_durable(
             self.wal.clone(),
-            self.wal_failure.clone(),
             Rc::clone(&tracker),
             Rc::clone(&proposals),
             self.runtime.clone(),

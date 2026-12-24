@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, RefCell};
 use std::fmt;
-use std::io;
 use std::path::Path;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
-use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use oxia_checksum::Checksum;
@@ -32,14 +30,12 @@ use roble::Fs;
 use tokio::sync::{Notify, RwLock, watch};
 
 use super::apply::state_applier;
-use super::database::{FollowerFlush, close_db, init_database};
+use super::database::{close_db, init_database};
 use crate::controller::follow::log::{close_log, delete_log, last_offset};
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
 use crate::controller::term::{Role, ShardStatus, TermConfig};
 use crate::error::{FollowerError, unavailable};
-use crate::wal::{
-    self, INVALID_OFFSET, LogStart, ShardHooks, WalFailure, WalOptions, commit_watch,
-};
+use crate::wal::{self, INVALID_OFFSET, LogStart, ShardHooks, WalOptions, commit_watch};
 use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
 
@@ -75,17 +71,15 @@ pub struct FollowerController<F: Fs> {
     pub(super) wal: Rc<RefCell<Option<Log>>>,
     pub(super) wal_options: WalOptions,
     pub(super) wal_buffer: Buffer,
-    pub(super) wal_hooks: ShardHooks<FollowerFlush<F>>,
+    pub(super) wal_hooks: ShardHooks,
     /// The offset that the database applied, which the log trims up to.
     pub(super) applied: CommitWatch,
     /// The offset that a quorum committed, below which the log never drops an
     /// entry.
     pub(super) quorum: CommitWatch,
-    /// Why the log stopped, if it did, which its hooks record.
-    pub(super) wal_failure: WalFailure,
     /// None while a snapshot replaces it, or once closed.
     pub(super) db: RefCell<Option<Rc<Db<F>>>>,
-    pub(super) log_synchronizer: RefCell<Option<Rc<LogSynchronizer<FollowerFlush<F>>>>>,
+    pub(super) log_synchronizer: RefCell<Option<Rc<LogSynchronizer>>>,
     /// Incremented when a snapshot replaces the log and the database: the
     /// state applier discards the entries it read before.
     pub(super) snapshot_generation: Cell<u64>,
@@ -172,12 +166,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         let (raw_term, raw_commit_offset, db) =
             init_database(&kv_factory, namespace, shard, config).await?;
         let commit_offset = Rc::new(Cell::new(raw_commit_offset));
-        let controller = Rc::new(OnceCell::new());
-        let flush = FollowerFlush {
-            controller: Rc::clone(&controller),
-        };
-        let wal_failure = WalFailure::default();
-        let wal_hooks = ShardHooks::new(namespace, shard, flush, wal_failure.clone());
+        let wal_hooks = ShardHooks::new(namespace, shard);
         let (applied, quorum) = (
             commit_watch(raw_commit_offset),
             commit_watch(raw_commit_offset),
@@ -226,7 +215,6 @@ impl<F: Fs + 'static> FollowerController<F> {
             wal_hooks,
             applied,
             quorum,
-            wal_failure,
             db: RefCell::new(Some(Rc::new(db))),
             log_synchronizer: RefCell::new(None),
             snapshot_generation: Cell::new(0),
@@ -236,7 +224,6 @@ impl<F: Fs + 'static> FollowerController<F> {
             split_parent_hash_range: RefCell::new(None),
             metrics: Metrics::new(namespace, shard),
         });
-        let _ = controller.set(Rc::downgrade(&fc));
         tracing::info!(
             namespace,
             shard,
@@ -320,12 +307,6 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// The offset of the last entry applied to the database.
     pub fn commit_offset(&self) -> i64 {
         self.commit_offset.get()
-    }
-
-    /// Why the log stopped, if it did: the shard takes a new controller to
-    /// open its log again.
-    pub fn wal_failure(&self) -> Option<Arc<io::Error>> {
-        self.wal_failure.cause()
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's

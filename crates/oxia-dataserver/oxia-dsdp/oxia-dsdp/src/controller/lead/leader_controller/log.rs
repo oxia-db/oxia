@@ -14,9 +14,6 @@
 
 //! The leader's log: replaying it into the database, and reading its head.
 
-use std::io;
-use std::rc::Weak;
-
 use buffa::{Message, MessageView};
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
@@ -29,7 +26,7 @@ use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::error::{StateMachineError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{FlushDatabase, INVALID_OFFSET, ShardLog, set_applied};
+use crate::wal::{INVALID_OFFSET, ShardLog, set_applied};
 use fanwal::Log;
 use oxia_db::{Db, DbError, INVALID_TERM};
 
@@ -118,27 +115,6 @@ pub(super) fn write_entry_value(request: WriteRequest) -> Vec<u8> {
         ..LogEntryValue::default()
     }
     .encode_to_vec()
-}
-
-/// Flushes the leader's database before the log trims the entries it applied.
-/// The database is held weakly: the shard closes it after the log.
-#[derive(Debug)]
-pub(super) struct DbFlush<F: Fs>(pub(super) Weak<Db<F>>);
-
-impl<F: Fs> Clone for DbFlush<F> {
-    fn clone(&self) -> Self {
-        DbFlush(Weak::clone(&self.0))
-    }
-}
-
-impl<F: Fs> FlushDatabase for DbFlush<F> {
-    async fn flush_database(&self) -> io::Result<()> {
-        match self.0.upgrade() {
-            Some(db) => db.flush().await.map_err(io::Error::other),
-            // The shard closed it, after the log
-            None => Ok(()),
-        }
-    }
 }
 
 #[cfg(test)]

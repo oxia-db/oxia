@@ -33,15 +33,12 @@ use tokio::sync::{Notify, watch};
 use super::appended_entries::AppendedEntries;
 use super::log::{last_offset, start_log};
 use crate::error::{FollowerError, WalError};
-use crate::wal::{
-    FlushDatabase, LogStart, ShardHooks, ShardLog, WalFailure, WalOptions, appended_crc,
-    set_committed,
-};
+use crate::wal::{LogStart, ShardHooks, ShardLog, WalOptions, appended_crc, set_committed};
 use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::INVALID_TERM;
 use oxia_dsapi::stream::{Replies, Requests};
 
-pub(super) struct LogSynchronizerParams<D> {
+pub(super) struct LogSynchronizerParams {
     pub(super) namespace: String,
     pub(super) shard: i64,
     pub(super) term: i64,
@@ -50,10 +47,9 @@ pub(super) struct LogSynchronizerParams<D> {
     pub(super) wal: Rc<RefCell<Option<Log>>>,
     pub(super) wal_options: WalOptions,
     pub(super) wal_buffer: Buffer,
-    pub(super) wal_hooks: ShardHooks<D>,
+    pub(super) wal_hooks: ShardHooks,
     pub(super) applied: CommitWatch,
     pub(super) quorum: CommitWatch,
-    pub(super) wal_failure: WalFailure,
     /// The offset of the last entry applied to the database.
     pub(super) commit_offset: Rc<Cell<i64>>,
     pub(super) advertised_commit_offset: Rc<Cell<i64>>,
@@ -71,17 +67,16 @@ struct Pending {
     entry: LogEntry,
 }
 
-pub(super) struct LogSynchronizer<D> {
+pub(super) struct LogSynchronizer {
     namespace: String,
     shard: i64,
     term: i64,
     wal: Rc<RefCell<Option<Log>>>,
     wal_options: WalOptions,
     wal_buffer: Buffer,
-    wal_hooks: ShardHooks<D>,
+    wal_hooks: ShardHooks,
     applied: CommitWatch,
     quorum: CommitWatch,
-    wal_failure: WalFailure,
     commit_offset: Rc<Cell<i64>>,
     advertised_commit_offset: Rc<Cell<i64>>,
     last_appended_offset: Rc<Cell<i64>>,
@@ -111,8 +106,8 @@ pub(super) struct LogSynchronizer<D> {
     encoded: RefCell<Vec<u8>>,
 }
 
-impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
-    pub(super) fn new(params: LogSynchronizerParams<D>) -> Rc<Self> {
+impl LogSynchronizer {
+    pub(super) fn new(params: LogSynchronizerParams) -> Rc<Self> {
         let durable_offset = last_offset(&params.wal);
         let ls = Rc::new(LogSynchronizer {
             namespace: params.namespace,
@@ -124,7 +119,6 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             wal_hooks: params.wal_hooks,
             applied: params.applied,
             quorum: params.quorum,
-            wal_failure: params.wal_failure,
             commit_offset: params.commit_offset,
             advertised_commit_offset: params.advertised_commit_offset,
             last_appended_offset: params.last_appended_offset,
@@ -391,7 +385,6 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
         self.last_appended_offset.set(offset - 1);
         let wal = self.wal.borrow().clone();
         if let Some(wal) = wal
-            && self.wal_failure.check().is_ok()
             && wal.head_offset() > offset
         {
             wal.truncate_after(offset - 1).await?;
