@@ -302,7 +302,7 @@ pub(super) async fn invoke(
 
 pub(super) fn headers(fields: &[(&'static str, &str)]) -> HeaderMap {
     let fields = fields.iter().map(|&(name, value)| {
-        let value = HeaderValue::from_str(value).unwrap();
+        let value = HeaderValue::from_bytes(value.as_bytes()).unwrap();
         (HeaderName::from_static(name), value)
     });
     fields.collect()
