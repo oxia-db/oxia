@@ -33,12 +33,12 @@ use super::requests::{
 };
 use crate::controller::term::Role;
 use crate::error::LeaderError;
+use crate::wal::INVALID_OFFSET;
 use buffa::MessageView;
 use oxia_db::DbError;
 use oxia_db::kvstore::GetBuf;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_rt::JoinHandle;
-use oxia_wal::INVALID_OFFSET;
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::oneshot;

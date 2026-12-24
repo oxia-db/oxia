@@ -17,7 +17,7 @@ it is in `main` at `a804a440`.
 | Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dscp` |
 | Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
-| Log | The shard's write-ahead log (§4). | `oxia-wal` |
+| Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-dsdp` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
@@ -176,8 +176,9 @@ what already runs beside an apply in Go, and nothing more (D16):
 **A wait is where the care goes.** Without threads there are no data races, but a task
 that waits can find the shard changed when it resumes: a trim that waited for a flush
 while the log was cleared, a read that began before a snapshot was installed. The Go
-code already guards these with generation counters (`wal.generation`, the follower's
-`snapshotGeneration`), and they are ported as they are. The simulation exists to find
+code already guards these with generation counters (the follower's
+`snapshotGeneration`), and they are ported as they are; fanwal orders its own
+trims, truncations and deletes on its writer. The simulation exists to find
 the ones nobody has guarded ([testing](5-testing.md) §5).
 
 ### 3.3 Changing role
@@ -206,34 +207,48 @@ the shard concerned waits.
 ## 4. The log
 
 The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2.
-What changes is how the log reaches its files.
+The log is [fanwal](https://crates.io/crates/fanwal) 0.6, in the Go log's format
+(`Format::V1`): `oxia_dsdp::wal` opens it for each shard, with no layer of Oxia's own
+on top of it.
 
-- **Appending.** The Go log copies an entry into the mapped segment. The Rust log puts
-  it in memory and writes it to the segment at its position, through the disk seam.
-- **Syncing.** One sync at a time, of the data, for everything written before
-  it began. With `storage.wal.sync` off, an entry counts as synced as soon as it is
-  appended, as today.
-- **Reading.** Cursors and the follower's applier read what was just appended. The Go
-  log gives it to a leader's cursors from the mapping, and the Go follower keeps its
-  last entries in a buffer for its applier (`appendedEntries`: 1,024 entries or 4 MiB
-  of values). The Rust log keeps the recent entries in memory with that same bound, on
-  a leader as on a follower, and reads older ones from the segment files. Readers see
-  only what is synced.
-- **Segments, indexes, recovery, truncation, clearing, trimming**: as the Go log, file
-  for file.
-- **Its locks** (the log's mutex, its truncation lock, the segments' locks) go with the
-  threads. Its generation counter stays (§3.2).
-- **One log per shard, as today.** Every shard syncs its own segment file, so many
-  shards on a core mean many small syncs. A log shared by the shards of a core would
-  group them, and would be a new format: no change of that kind belongs to this
-  project. It can be revisited later, apart from it.
+- **Appending.** A proposal or a replicated entry is appended without waiting: fanwal
+  writes the entries appended meanwhile together, and each append resolves once its
+  entry is durable, in the order of the offsets. A task of the shard awaits them in
+  order and moves its own durable offset: the leader's head offset, which the commit
+  offset follows, or the offset a follower acks. Every write waits for the disk;
+  `storage.wal.sync` is ignored, with a warning.
+- **A failed append.** fanwal gives the entries their offsets as they are appended,
+  and an entry holds its own. When an append fails, as when the disk has no room for
+  the next segment (`DiskFull`, which leaves the log open), the appends after it move
+  down: the shard drops them all (a truncation to the failed offset), fails their
+  writes, and the next entry takes the failed offset again.
+- **Reading.** A cursor per follower reads from the leader's log up to the head
+  offset, and the entry's previous CRC fills `previous_entry_crc`. The leader's
+  applier reads the committed entries with a cursor, applies them, then moves the
+  applied offset. The follower keeps the entries its stream made durable in a buffer
+  for its applier (`appendedEntries`, as Go), and reads the others with a cursor.
+- **Commit offsets.** Each log has two watches the shard sets: the applied offset,
+  which fanwal trims up to, and the quorum offset, below which a truncation or a
+  recovery never drops an entry. A follower's quorum offset is the leader's commit
+  offset, at most what the follower holds.
+- **Trimming.** fanwal removes the oldest sealed segment once the applied offset
+  passes its last entry, after the shard flushes its database. There is no retention:
+  `storage.wal.retention` is ignored, with a warning, and a follower further behind
+  than the log gets a snapshot.
+- **Snapshots.** Installing one deletes the follower's log; the first entry after it
+  creates the log again at its offset, chained after the CRC the leader sends.
+- **Divergence.** The highest entry of a term is found by a binary search on the terms
+  of the entries, which never go down.
+- **Failure.** A log that stops (`Error::Failed`, or fanwal's `on_failed` hook) fails
+  the shard's calls, and the next `NewTerm` replaces the shard's controller, which
+  opens the log again.
+- **Memory.** The logs cache their entries in `storage.wal.cacheSizeMB` (256 MiB by
+  default), one budget for the process, which each core takes from as it needs: each
+  core has a buffer that the logs of its shards share.
+- **One log per shard, as today.**
 
-**Measured** ([implementation plan](implementation-plan.md) §5): on an EBS volume,
-where a sync takes about 1 ms, a flush matches the mapping's sync with one shard,
-although it is one more operation. With 64 shards on one core it gives 1.1x to 2.1x of
-the throughput, with about half the p99, at about its CPU time per entry. With 16
-shards of 10 entries of 1 KiB it gives 0.86x, unexplained. On a VM, whose syncs are
-cheap, one shard gave 0.7x to 0.8x.
+**Measured** (fanwal 0.6): the append p99 goes from 2.7 ms to 4.2 ms while a trim
+removes files.
 
 ## 5. The database
 
@@ -421,10 +436,5 @@ process ([the coordinator and the rest](6-coordinator.md)).
 2. **A bound on the open tables** (§5). Whether the factory bounds the tables that a
    core keeps open, as Pebble bounds those of a store, and from what: the limit on open
    files, or a number of the configuration.
-3. **Whether the log writes with `O_DSYNC`** (§4). A flush syncs the data with
-   `fdatasync`, as the Go log's `msync` of its mapping does. A file opened with
-   `O_DSYNC` makes a flush one operation, and the syncs of the many shards of a core
-   cheaper: an option of roble's `Fs::open`, or a filesystem of the log's own. On
-   an EBS volume it gave nothing that `fdatasync` didn't, and less with 64 shards of
-   10 entries of 1 KiB (implementation plan §5); on a VM it gave more. To
-   settle in phase 4, on the benchmark's disks.
+3. **How the log writes** (§4) is fanwal's: direct I/O where the file system
+   supports it (`IoMode::Auto`), which Oxia leaves at its default.

@@ -668,9 +668,9 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
                 .borrow_mut()
                 .collect_due_sessions(env.runtime.now());
 
-            env.fs.fail_at(1);
+            // The write of the deletion fails
+            lc.close_log().await;
             sessions.expire_sessions(&Rc::downgrade(&lc), &due).await;
-            env.fs.stop_failing();
             assert!(!sessions.manager.borrow().sessions.contains_key(&id));
             let _ = lc.close().await;
         });

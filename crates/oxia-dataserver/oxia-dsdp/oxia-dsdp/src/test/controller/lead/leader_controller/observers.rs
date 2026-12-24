@@ -27,8 +27,8 @@ use super::requests::{
 };
 use crate::controller::term::Role;
 use crate::error::LeaderError;
+use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
-use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_leader_controller_add_observer_follower() {

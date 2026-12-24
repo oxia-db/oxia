@@ -15,14 +15,14 @@
 use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
+use crate::wal::INVALID_OFFSET;
+use crate::wal::tests::{CountFlush, TempDir, append_all, wal_factory_with};
+use crate::wal::{LogStart, ShardWal, WalFactory};
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
 use oxia_proto::replication::LogEntry;
 use oxia_rt::Runtime;
-use oxia_wal::INVALID_OFFSET;
-use oxia_wal::Wal;
-use oxia_wal::{self as wal, CommitOffsetProvider};
 use std::rc::Rc;
 
 use std::time::Duration;
@@ -44,8 +44,9 @@ pub(super) const SHARD: i64 = 2;
 pub(super) struct Env {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
-    pub(super) wal_factory: Rc<wal::Factory<SimFs>>,
-    pub(super) wal: Rc<Wal<SimFs>>,
+    pub(super) wal_factory: Rc<WalFactory>,
+    pub(super) wal: ShardWal,
+    pub(super) wal_dir: Rc<TempDir>,
     pub(super) db: Rc<Db<SimFs>>,
     pub(super) provider: Rc<FakeReplicationRpc>,
     pub(super) appended: usize,
@@ -66,7 +67,7 @@ impl Env {
             SHARD,
             Rc::clone(&self.provider),
             tracker,
-            Rc::clone(&self.wal),
+            self.wal.clone(),
             Rc::clone(&self.db),
             ack_offset,
             advertise,
@@ -92,7 +93,7 @@ impl Env {
             SHARD,
             Rc::clone(&self.provider),
             tracker,
-            Rc::clone(&self.wal),
+            self.wal.clone(),
             Rc::clone(&self.db),
             ack_offset,
             Some(&range),
@@ -134,17 +135,24 @@ impl Env {
                 value: b"v".to_vec(),
                 ..LogEntry::default()
             };
-            self.wal.append(&entry).await.unwrap();
+            append_all(&self.wal, [entry]).await;
         }
     }
 
-    pub(super) async fn reopen_wal(&mut self) {
-        self.wal.close().await.unwrap();
-        self.wal = self
+    /// Appends `entry` as the first of an empty log, chained after
+    /// `previous_crc`, as after a snapshot.
+    pub(super) async fn append_first(&mut self, entry: &LogEntry, previous_crc: u32) {
+        self.wal.clone().delete().await.unwrap();
+        let start = LogStart {
+            commit_offset: entry.offset - 1,
+            next_offset: entry.offset,
+            previous_crc: Some(previous_crc),
+        };
+        let wal = self
             .wal_factory
-            .new_wal(NAMESPACE, SHARD, NoProvider)
-            .await
-            .unwrap();
+            .open(NAMESPACE, SHARD, start, CountFlush::default());
+        self.wal = wal.await.unwrap();
+        append_all(&self.wal, [entry.clone()]).await;
     }
 
     pub(super) async fn next_append(&mut self) -> Append {
@@ -182,18 +190,6 @@ impl Env {
     }
 }
 
-pub(super) struct NoProvider;
-
-impl CommitOffsetProvider for NoProvider {
-    fn commit_offset(&self) -> i64 {
-        INVALID_OFFSET
-    }
-
-    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
-    }
-}
-
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
     oxia_db::tests::logged_test(|runtime| with_env(runtime, test));
@@ -201,18 +197,8 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
 
 async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     let fs = SimFs::new();
-    let factory = Rc::new(wal::Factory::new(
-        fs.clone(),
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            log: wal::Options {
-                segment_size: 128 * 1024,
-                sync_data: true,
-            },
-            ..wal::FactoryOptions::default()
-        },
-    ));
+    let wal_dir = Rc::new(TempDir::new("cursor"));
+    let factory = Rc::new(wal_factory_with(&wal_dir.0, 128 * 1024));
     let kv_factory = kvstore::Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
         kvstore::FactoryOptions {
@@ -222,7 +208,7 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
             sync_data: false,
         },
     );
-    let wal = factory.new_wal(NAMESPACE, SHARD, NoProvider).await.unwrap();
+    let wal = open_wal(&factory).await;
     let db = Db::open(&kv_factory, NAMESPACE, SHARD, Some(Encoder::Hierarchical))
         .await
         .unwrap();
@@ -234,12 +220,21 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
         runtime: runtime.clone(),
         fs,
         wal_factory: Rc::clone(&factory),
-        wal: Rc::clone(&wal),
+        wal: wal.clone(),
+        wal_dir,
         db: Rc::clone(&db),
         provider,
         appended: 0,
     })
     .await;
-    wal.close().await.unwrap();
+    // A test may have closed it, to open it again
+    let _ = wal.close().await;
     Rc::into_inner(db).unwrap().close().await.unwrap();
+}
+
+/// Opens the log of the shard, which starts at 0.
+pub(super) async fn open_wal(factory: &WalFactory) -> ShardWal {
+    let start = LogStart::after(INVALID_OFFSET);
+    let wal = factory.open(NAMESPACE, SHARD, start, CountFlush::default());
+    wal.await.unwrap()
 }

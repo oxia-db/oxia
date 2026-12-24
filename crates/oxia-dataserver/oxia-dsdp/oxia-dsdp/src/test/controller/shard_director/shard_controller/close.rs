@@ -106,8 +106,7 @@ fn test_shards_director_close_when_the_controller_fails_to_close() {
 /// leaves the shard closed all the same.
 #[test]
 fn test_shards_director_close_logs_the_follower_that_fails_to_close() {
-    let mut failed = false;
-    for n in 1..=20 {
+    {
         let captured = Logs::default();
         let subscriber = tracing_subscriber::fmt()
             .without_time()
@@ -120,21 +119,14 @@ fn test_shards_director_close_logs_the_follower_that_fails_to_close() {
             simulate_once(async |env| {
                 let sd = env.shard(1);
                 let follower = follow_with_entry(&sd).await;
+                follower.close_log().await;
                 drop(follower);
 
-                let fs = env.fs.clone();
-                fs.fail_at(n);
                 sd.close_controller().await;
-                fs.stop_failing();
                 assert!(sd.follower().is_err());
             });
         });
-        failed = captured
-            .text()
-            .contains("Failed to close the follower controller");
-        if failed {
-            break;
-        }
+        let logs = captured.text();
+        assert!(logs.contains("Failed to close the follower controller"), "{logs}");
     }
-    assert!(failed);
 }

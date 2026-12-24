@@ -27,11 +27,11 @@ use oxia_db::tests::{put, puts};
 use super::fixtures::{Env, SHARD, simulate};
 use super::requests::{become_leader, new_term, read_all, write};
 use crate::error::LeaderError;
+use crate::wal::INVALID_OFFSET;
 use oxia_db::DbError;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::io::oxia::proto::v1::NotificationsRequestView;
-use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
 
 #[test]

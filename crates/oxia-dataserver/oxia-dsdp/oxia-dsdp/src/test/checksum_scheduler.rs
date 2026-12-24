@@ -17,14 +17,15 @@
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use std::future::pending;
+use std::path::Path;
 
 use super::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shard_director::tests::Leaders;
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::wal::tests::TempDir;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
-use oxia_wal as wal;
 
 const NAMESPACE: &str = "default";
 const INTERVAL: Duration = Duration::from_millis(20);
@@ -72,7 +73,8 @@ fn test_checksum_scheduler_skips_closed_leaders() {
 #[test]
 fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
     Runtime::block_on_compio(async |runtime| {
-        let director = director(&runtime);
+        let wal_dir = TempDir::new("checksums");
+        let director = director(&runtime, &wal_dir.0);
         let leader = lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         let start = head(&leader).await;
         let interval = Duration::from_millis(200);
@@ -106,13 +108,14 @@ fn test_checksum_scheduler_run_ends_with_the_director() {
 fn simulate(test: impl AsyncFn(Runtime, Rc<Director>) + Sync) {
     let test = &test;
     Runtime::block_on_compio(|runtime| async move {
-        let director = director(&runtime);
+        let wal_dir = TempDir::new("checksums");
+        let director = director(&runtime, &wal_dir.0);
         test(runtime, director).await;
     })
     .expect("compio starts");
 }
 
-fn director(runtime: &Runtime) -> Rc<Director> {
+fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Director> {
     let fs = SimFs::new();
     let kv = Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
@@ -123,14 +126,7 @@ fn director(runtime: &Runtime) -> Rc<Director> {
             sync_data: false,
         },
     );
-    let wal = wal::Factory::new(
-        fs,
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: "wal".into(),
-            ..wal::FactoryOptions::default()
-        },
-    );
+    let wal = Rc::new(crate::wal::tests::wal_factory(wal_dir));
     let rpc = ReplicationRpcProvider::new(None, String::new);
     ShardDirector::new(
         runtime.clone(),

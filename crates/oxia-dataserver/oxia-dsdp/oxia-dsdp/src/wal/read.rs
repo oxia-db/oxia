@@ -38,11 +38,9 @@ impl ShardWal {
         if offset >= head {
             return Err(fanwal::Error::OutOfRange { head }.into());
         }
-        let mut cursor = self.log().cursor(offset)?;
-        cursor
-            .next()
-            .await?
-            .ok_or_else(|| fanwal::Error::Closed.into())
+        let mut cursor = self.observe(self.log().cursor(offset))?;
+        let read = self.observe(cursor.next().await)?;
+        read.ok_or_else(|| fanwal::Error::Closed.into())
     }
 
     /// The id of the last durable entry, or the invalid one if the log holds

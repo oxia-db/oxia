@@ -17,14 +17,14 @@
 use crate::controller::statemachine::tests::control_entry;
 use oxia_db::kvstore::tests::{kv_metric, metric};
 
-use super::fixtures::{NoProvider, SHARD, simulate};
+use super::fixtures::simulate;
 use super::requests::{
     add_observer, become_leader, become_leader_request, become_leader_with, feature_enable_values,
     new_term, remove_observer, write,
 };
+use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
 use oxia_proto::replication::Feature;
-use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_leader_controller_reports_offset_gauges_while_leading() {
@@ -116,9 +116,7 @@ fn test_leader_controller_reports_its_checksums_and_write_latency() {
         become_leader(&lc, 1, 1, &checksum).await.unwrap();
         write(&lc, "a").await.unwrap();
 
-        let mut reader = lc.wal.reader(INVALID_OFFSET).unwrap();
-        let mut buf = Vec::new();
-        let entry_crc = reader.read_next(&mut buf).await.unwrap().payload_crc;
+        let entry_crc = lc.wal.read(0).await.unwrap().meta().checksum.unwrap();
         assert_eq!(
             kv_metric("oxia_dataserver_wal_checksum_count", namespace),
             Some(f64::from(entry_crc))
@@ -137,9 +135,13 @@ fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
         let namespace = "leader-replayed-checksums";
         let checksum = Feature::FEATURE_DB_CHECKSUM;
         let entry = control_entry(0, feature_enable_values(&[checksum.into()]));
-        let wal = env.wal.new_wal(namespace, SHARD, NoProvider).await.unwrap();
-        let entry_crc = wal.append_async(&entry, None).await.unwrap();
-        wal.sync().await.unwrap();
+        let wal = env.open_wal(namespace).await;
+        let entry_crc = wal
+            .append(&entry, &mut Vec::new())
+            .await
+            .unwrap()
+            .checksum
+            .unwrap();
         wal.close().await.unwrap();
 
         let lc = env.open_in(namespace).await;

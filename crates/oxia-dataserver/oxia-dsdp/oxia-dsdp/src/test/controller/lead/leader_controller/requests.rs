@@ -30,6 +30,7 @@ use crate::controller::term::{
     FencedHead, FollowerHead, Leadership, NewFollower, Observer, TermConfig,
 };
 use crate::error::LeaderError;
+use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::{
@@ -37,7 +38,6 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::{EntryId, Feature, LogEntry};
-use oxia_wal::INVALID_OFFSET;
 use std::cell::RefCell;
 
 pub(crate) async fn new_term<F: Fs + 'static>(
@@ -260,12 +260,13 @@ pub(super) fn delete(key: &str) -> WriteRequest {
 }
 
 pub(super) async fn entries(lc: &Lc) -> Vec<LogEntry> {
-    let mut reader = lc.wal.reader(INVALID_OFFSET).unwrap();
-    let mut buf = Vec::new();
     let mut entries = Vec::new();
-    while reader.has_next() {
-        let record = reader.read_next(&mut buf).await.unwrap();
-        entries.push(LogEntry::decode_from_slice(record.payload).unwrap());
+    if lc.wal.is_empty() {
+        return entries;
+    }
+    for offset in lc.wal.first_offset()..=lc.wal.last_offset() {
+        let read = lc.wal.read(offset).await.unwrap();
+        entries.push(LogEntry::decode_from_slice(&read).unwrap());
     }
     entries
 }

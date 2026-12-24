@@ -15,10 +15,11 @@
 use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
+use crate::wal::INVALID_OFFSET;
+
 use oxia_error::Code;
 use oxia_error::Status;
 use oxia_proto::replication::LogEntry;
-use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
 
 use std::path::Path;
@@ -49,8 +50,7 @@ fn test_follower_cursor_send_snapshot() {
             timestamp: n as u64,
             ..LogEntry::default()
         };
-        env.wal.append_async(&entry, Some(7)).await.unwrap();
-        env.wal.sync().await.unwrap();
+        env.append_first(&entry, 7).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
 
         let fc = env.cursor(&tracker, INVALID_OFFSET, false);
@@ -104,8 +104,7 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
             value: b"v".to_vec(),
             ..LogEntry::default()
         };
-        env.wal.append_async(&entry, Some(1)).await.unwrap();
-        env.wal.sync().await.unwrap();
+        env.append_first(&entry, 1).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
 
         let fc = env.cursor(&tracker, n - 5, false);
@@ -171,7 +170,7 @@ fn test_follower_cursor_records_its_snapshots() {
                 value: b"post-snapshot".to_vec(),
                 ..LogEntry::default()
             };
-            env.wal.append(&entry).await.unwrap();
+            env.append_first(&entry, 0).await;
             let tracker = Rc::new(QuorumAckTracker::new(3, 1, 0));
             let follower = format!("snapshot-metrics-{observer}");
             let fc = if observer {
@@ -183,7 +182,7 @@ fn test_follower_cursor_records_its_snapshots() {
                     SHARD,
                     Rc::clone(&env.provider),
                     &tracker,
-                    Rc::clone(&env.wal),
+                    env.wal.clone(),
                     Rc::clone(&env.db),
                     INVALID_OFFSET,
                     None,
@@ -198,7 +197,7 @@ fn test_follower_cursor_records_its_snapshots() {
                     SHARD,
                     Rc::clone(&env.provider),
                     &tracker,
-                    Rc::clone(&env.wal),
+                    env.wal.clone(),
                     Rc::clone(&env.db),
                     INVALID_OFFSET,
                     false,

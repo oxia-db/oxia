@@ -60,12 +60,29 @@ pub(super) struct Cursor<F: Fs, R> {
 
 impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     pub(super) async fn run(&self) {
+        let mut trimmed = false;
         loop {
-            let error = match self.run_once().await {
+            let error = match self.run_once(trimmed).await {
                 Ok(()) | Err(CursorError::Tracker(QuorumAckError::Closed)) => return,
                 Err(_) if self.closing.get() => return,
                 Err(error) => error,
             };
+            // The log trimmed the entries that the follower needs: it gets a
+            // snapshot at once
+            trimmed = matches!(
+                error,
+                CursorError::Wal(WalError::Log(fanwal::Error::Trimmed { .. }))
+            );
+            if trimmed {
+                tracing::info!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    term = self.term,
+                    follower = self.follower,
+                    "The leader trimmed the entries that the follower needs, sending a snapshot"
+                );
+                continue;
+            }
             if error.is_not_member() {
                 tracing::warn!(
                     namespace = self.namespace,
@@ -91,7 +108,9 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         }
     }
 
-    async fn run_once(&self) -> Result<(), CursorError> {
+    /// Sends a snapshot if the follower needs one, or `trimmed`, as the log
+    /// trimmed its next entry, then streams the entries.
+    async fn run_once(&self, trimmed: bool) -> Result<(), CursorError> {
         // A member of a split child starts from a snapshot of the parent that
         // holds an entry: installing it records the split filter, and the
         // member's log starts after that entry
@@ -102,7 +121,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 .wait_for_head_offset_or_commit_advance(i64::MAX, INVALID_OFFSET)
                 .await?;
         }
-        if self.should_send_snapshot() {
+        if trimmed || self.should_send_snapshot() {
             let timer = self.snapshot_metrics.transfer_time.timer();
             if let Err(error) = self.send_snapshot().await {
                 timer.discard();
@@ -281,10 +300,12 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         .await
     }
 
-    /// Whether the entry that `reader` reads next is durable, and checked: the
-    /// head offset covers it.
+    /// Whether the entry that `reader` reads next is durable, as Go's reader
+    /// reads the synced entries: a cursor waits at the head. An entry that
+    /// the leader drops after a failed append holds another offset than its
+    /// position, which the follower refuses.
     fn has_next(&self, reader: &LogCursor) -> bool {
-        i64::try_from(reader.offset()).is_ok_and(|offset| offset <= self.tracker.head_offset())
+        reader.offset() < self.wal.log().head()
     }
 
     async fn stream_entries_loop(

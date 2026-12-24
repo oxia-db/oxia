@@ -33,7 +33,7 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
 use crate::error::{LeaderError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{ShardWal, appended_crc};
+use crate::wal::ShardWal;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Writes `request`, as Go's `Write`: it appends it to the log, and
@@ -216,8 +216,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         proposals.append(Appended {
             append,
             proposal: Proposal {
-                entry,
-                crc: 0,
+                offset: entry.offset,
                 proposed_at,
                 answer,
             },
@@ -241,7 +240,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// [`LeaderError::Rewinding`]: the log dropped entries after a failed
     /// append since the shard counted `rewinds`, and
     /// [`LeaderError::NotLeader`] once the term ends.
-    pub(super) async fn wait_durable(&self, rewinds: u64) -> Result<(), LeaderError> {
+    pub(super) async fn wait_proposed(&self, rewinds: u64) -> Result<(), LeaderError> {
         let (tracker, proposals) = {
             let state = self.state.borrow();
             let Some(leading) = state.leading.as_ref() else {
@@ -279,15 +278,10 @@ pub(super) async fn make_durable(
     runtime: Runtime,
     metrics: Rc<Metrics>,
 ) {
-    while let Some(Appended {
-        append,
-        mut proposal,
-    }) = proposals.next_appended().await
-    {
-        let offset = proposal.entry.offset;
-        match appended_crc(append.await, offset) {
-            Ok(crc) => {
-                proposal.crc = crc;
+    while let Some(Appended { append, proposal }) = proposals.next_appended().await {
+        let offset = proposal.offset;
+        match wal.appended_crc(append.await, offset) {
+            Ok(_) => {
                 tracker.advance_head_offset(offset);
                 proposals.push(proposal);
             }
@@ -304,6 +298,7 @@ pub(super) async fn make_durable(
         }
         proposals.notify_progress();
     }
+    proposals.end_durable();
 }
 
 struct Durable<'a> {
@@ -320,7 +315,7 @@ impl Durable<'_> {
     /// they hold. No proposal is appended meanwhile; their clients write
     /// again. The next proposal takes the offset of the failed one.
     async fn rewind(&self, proposal: Proposal, error: WalError) {
-        let offset = proposal.entry.offset;
+        let offset = proposal.offset;
         tracing::warn!(offset, %error, "Failed to append an entry: dropping the entries after it");
         self.proposals.set_rewinding(true);
         self.fail(proposal, LeaderError::Wal(error));

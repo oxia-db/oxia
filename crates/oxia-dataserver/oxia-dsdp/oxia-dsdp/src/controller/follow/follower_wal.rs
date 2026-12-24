@@ -87,19 +87,31 @@ impl<D: FlushDatabase + Clone + 'static> FollowerWal<D> {
 
     /// The log, for the entry of `offset`, which a leader sends with the CRC
     /// of the entry before it, `previous_crc`, after the database applied the
-    /// entries up to `commit_offset`. A log that holds no entry starts over at
-    /// `offset`, chained after `previous_crc`: after a snapshot the follower
-    /// has neither the entry before nor its CRC.
+    /// entries up to `commit_offset`. A log that holds no entry, or none after
+    /// a snapshot deleted it, opens at `offset`, chained after
+    /// `previous_crc`: the follower has neither the entry before nor its CRC.
+    /// An empty log at `offset` opens again with it, as fanwal seeds the chain
+    /// of an empty log at each open; one at another offset is deleted first.
     pub(in crate::controller::follow) async fn start_at(
         &self,
         commit_offset: i64,
         offset: i64,
         previous_crc: Option<u32>,
     ) -> Result<ShardWal, WalError> {
-        if let Some(log) = self.get().filter(|log| !log.is_empty()) {
-            return Ok(log);
+        let log = self.log.borrow_mut().take();
+        match log {
+            Some(log) if !log.is_empty() => {
+                *self.log.borrow_mut() = Some(log.clone());
+                return Ok(log);
+            }
+            Some(log) if log.head() == offset => log.close().await?,
+            Some(log) => {
+                if log.delete().await.is_err() {
+                    self.factory.remove(&self.namespace, self.shard).await?;
+                }
+            }
+            None => self.factory.remove(&self.namespace, self.shard).await?,
         }
-        self.delete().await?;
         let start = LogStart {
             commit_offset,
             next_offset: offset,

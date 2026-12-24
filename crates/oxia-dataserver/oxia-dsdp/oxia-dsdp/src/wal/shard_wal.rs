@@ -181,7 +181,8 @@ impl ShardWal {
     /// head, and the failures of the log.
     pub async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), WalError> {
         let head = u64::try_from(last_safe_offset + 1).unwrap_or(0);
-        Ok(self.log.truncate(head).await?)
+        let truncated = self.log.truncate(head).await;
+        self.observe(truncated)
     }
 
     /// Closes the log: its trimming stops, and it writes what is appended.
@@ -203,28 +204,40 @@ impl ShardWal {
     pub async fn delete(self) -> Result<(), WalError> {
         Ok(self.log.delete().await?)
     }
-}
 
-/// The CRC of the record of the entry of `offset`, once its append resolved
-/// to `appended`.
-///
-/// # Errors
-///
-/// The error of the append, and [`WalError::Misplaced`] when the log put the
-/// entry at another offset: an append before it failed.
-pub fn appended_crc(
-    appended: Result<EntryMeta, fanwal::Error>,
-    offset: i64,
-) -> Result<u32, WalError> {
-    let meta = appended?;
-    let actual = to_offset(meta.offset);
-    if actual != offset {
-        return Err(WalError::Misplaced {
-            expected: offset,
-            actual,
-        });
+    /// The CRC of the record of the entry of `offset`, once its append
+    /// resolved to `appended`.
+    ///
+    /// # Errors
+    ///
+    /// The error of the append, and [`WalError::Misplaced`] when the log put
+    /// the entry at another offset: an append before it failed.
+    pub fn appended_crc(
+        &self,
+        appended: Result<EntryMeta, fanwal::Error>,
+        offset: i64,
+    ) -> Result<u32, WalError> {
+        let meta = self.observe(appended)?;
+        let actual = to_offset(meta.offset);
+        if actual != offset {
+            return Err(WalError::Misplaced {
+                expected: offset,
+                actual,
+            });
+        }
+        Ok(meta.checksum.unwrap_or_default())
     }
-    Ok(meta.checksum.unwrap_or_default())
+
+    /// The result of a call of the log, which keeps the cause of a failure
+    /// that stopped it: the hooks report it too, but later.
+    pub(super) fn observe<T>(&self, result: Result<T, fanwal::Error>) -> Result<T, WalError> {
+        if let Err(fanwal::Error::Failed(cause)) = &result {
+            self.failure
+                .borrow_mut()
+                .get_or_insert_with(|| Arc::clone(cause));
+        }
+        Ok(result?)
+    }
 }
 
 /// An offset of fanwal as an offset of the shard.

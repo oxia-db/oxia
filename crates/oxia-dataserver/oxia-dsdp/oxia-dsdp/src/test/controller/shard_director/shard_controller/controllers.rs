@@ -20,12 +20,12 @@ use std::future::pending;
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::wal::INVALID_OFFSET;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
-use oxia_wal::INVALID_OFFSET;
 
 use super::fixtures::{
     INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate, simulate_once,
@@ -151,34 +151,16 @@ fn test_shards_director_get_or_create_follower_invalid_namespace() {
 
 #[test]
 fn test_shards_director_get_or_create_leader_follower_close_error() {
-    let close_failures = Cell::new(0);
-    for n in 1.. {
-        let failed = Cell::new(false);
-        let close_failed = Cell::new(false);
-        simulate_once(async |env| {
-            let sd = env.shard(1);
-            let follower = follow_with_entry(&sd).await;
-            let ops = env.fs.ops();
-            env.fs.fail_at(n);
-            let result = sd.get_or_create_leader(NAMESPACE, None).await;
-            env.fs.stop_failing();
-            failed.set(env.fs.ops() - ops >= n);
-            if let Err(DirectorError::Follower(_)) = result {
-                assert!(Rc::ptr_eq(&sd.follower().unwrap(), &follower), "{n}");
-                assert!(
-                    matches!(sd.leader(), Err(ProtocolError::NodeIsNotLeader)),
-                    "{n}"
-                );
-                close_failures.set(close_failures.get() + 1);
-                close_failed.set(true);
-            }
-            sd.close_controller().await;
-        });
-        if !failed.get() || (close_failures.get() > 0 && !close_failed.get()) {
-            break;
-        }
-    }
-    assert!(close_failures.get() > 0);
+    simulate_once(async |env| {
+        let sd = env.shard(1);
+        let follower = follow_with_entry(&sd).await;
+        follower.close_log().await;
+        let result = sd.get_or_create_leader(NAMESPACE, None).await;
+        assert!(matches!(result, Err(DirectorError::Follower(_))), "{result:?}");
+        assert!(Rc::ptr_eq(&sd.follower().unwrap(), &follower));
+        assert!(matches!(sd.leader(), Err(ProtocolError::NodeIsNotLeader)));
+        sd.close_controller().await;
+    });
 }
 
 #[test]

@@ -91,7 +91,13 @@ fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path))
     oxia_db::tests::logged(|| {
         Runtime::block_on_compio(async |runtime| {
             let fs = FaultFs::default();
-            let director = new_director(fs.clone(), runtime, &dir.0, Rc::default());
+            let director = new_director(
+                fs.clone(),
+                runtime,
+                &dir.0,
+                &dir.0.join("wal"),
+                Rc::default(),
+            );
             test(director, fs, &dir.0).await;
         })
         .expect("compio starts");

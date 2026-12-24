@@ -111,11 +111,13 @@ impl<F: Fs + 'static> FollowerController<F> {
         max_inclusive: i64,
         callback: &mut WrapperUpdateCallback,
     ) -> Result<(), FollowerError> {
-        let (mut reader, mut offset) = {
+        let (mut reader, mut offset, max_inclusive) = {
             let _lock = self.rw_mutex.read().await;
             let Some(wal) = self.wal.get() else {
                 return Ok(());
             };
+            // A cursor waits at the head: it reads the durable entries only
+            let max_inclusive = max_inclusive.min(wal.last_offset());
             let commit_offset = self.commit_offset.get();
             let first = u64::try_from(commit_offset + 1).unwrap_or(0);
             let reader = wal.log().cursor(first).map_err(|error| {
@@ -127,7 +129,7 @@ impl<F: Fs + 'static> FollowerController<F> {
                 );
                 WalError::from(error)
             })?;
-            (reader, commit_offset + 1)
+            (reader, commit_offset + 1, max_inclusive)
         };
         while offset <= max_inclusive {
             let read = match reader.next().await {

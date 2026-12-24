@@ -32,11 +32,11 @@ use super::requests::{
 use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
 use crate::error::LeaderError;
 use crate::error::QuorumAckError;
+use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, Feature};
-use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
 
 #[test]

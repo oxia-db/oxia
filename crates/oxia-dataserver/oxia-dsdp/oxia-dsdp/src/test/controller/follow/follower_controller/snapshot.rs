@@ -24,10 +24,10 @@ use oxia_error::Code;
 use super::fixtures::*;
 use crate::controller::term::Role;
 use crate::error::FollowerError;
+use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_dsapi::stream::LocalClient;
-use oxia_wal::{self as wal, INVALID_OFFSET};
 
 #[test]
 fn test_follower_handle_snapshot() {
@@ -274,7 +274,6 @@ fn test_follower_controller_install_snapshot_recovers_from_failures() {
         }
         for context in [
             "failed to close Database",
-            "failed to clear WAL",
             "failed to create snapshot loader",
             "failed to add snapshot chunk",
             "failed to complete snapshot",
@@ -365,68 +364,6 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
     // from it on
     assert!(installed.is_sorted(), "{installed:?}");
     assert_eq!((installed[0], installed.last()), (false, Some(&true)));
-}
-
-/// A follower that is killed at any operation of an install can go on with a
-/// leader whose log has the entries after its head: none is missing between
-/// its database and its log, whose files the install removes one by one.
-#[test]
-fn test_follower_controller_install_snapshot_killed_follower_catches_up() {
-    let base_dir = Path::new("");
-    let chunks = run_on(DirFs::default(), base_dir, async |env| {
-        env.snapshot_chunks(1).await
-    });
-    // Two entries in a segment
-    let small_segments = |env: &Env| {
-        let options = wal::FactoryOptions {
-            base_dir: "wal".into(),
-            log: wal::Options {
-                segment_size: 64,
-                sync_data: true,
-            },
-            ..wal::FactoryOptions::default()
-        };
-        wal::Factory::new(env.fs.clone(), env.runtime.clone(), options)
-    };
-    let mut heads = Vec::new();
-    for n in 1.. {
-        let fs = DirFs::default();
-        let acknowledged = run_on(fs.clone(), base_dir, async |mut env| {
-            env.wal = small_segments(&env);
-            let fc = env.follower_with_records().await;
-            append(&fc, 1, 2..10).await;
-            let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-            let install = env
-                .fs
-                .stop_at(n, fc.install_snapshot(requests, replies))
-                .await;
-            install.map(Result::unwrap).is_some()
-        });
-
-        let head = run_on(fs, base_dir, async |mut env| {
-            env.wal = small_segments(&env);
-            let fc = env.open().await;
-            let (_, head) = head(&new_term(&fc, 2).await.unwrap());
-            let stream = env.append_entries(&fc, 2);
-            for offset in head + 1..=100 {
-                let kvs = [("b", &*offset.to_string())];
-                stream.add_request(add_request(2, offset, &kvs, 100)).await;
-                // The first ack of an empty log is that of offset 0
-                while stream.get_response().await < offset {}
-            }
-            env.eventually(|| fc.commit_offset() == 100).await;
-            assert_eq!(read_value(&fc, "b").await.as_deref(), Some("100"), "{n}");
-            stream.end().await.unwrap();
-            fc.close().await.unwrap();
-            head
-        });
-        heads.push(head);
-        if acknowledged {
-            break;
-        }
-    }
-    heads.dedup();
-    assert_eq!(heads, [9, 7, 5, 3, 1, 99]);
 }
 
 #[test]

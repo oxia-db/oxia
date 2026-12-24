@@ -32,13 +32,14 @@ use super::requests::{
     read_value, write,
 };
 use crate::controller::lead::leader_controller::log::write_entry_value;
-use crate::error::LeaderError;
 use crate::error::SessionError;
+use crate::error::{LeaderError, WalError};
+use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
 use oxia_db::DbError;
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
-use oxia_wal::INVALID_OFFSET;
+use oxia_proto::replication::LogEntry;
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use tokio::sync::oneshot;
@@ -258,24 +259,6 @@ fn test_leader_controller_applies_a_write_whose_caller_left() {
     });
 }
 
-/// A write syncs its entry itself when the task that syncs the proposals failed
-/// to.
-#[test]
-fn test_leader_controller_write_syncs_again_after_a_failed_sync() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
-        env.fs.fail_at(1);
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        env.fs.stop_failing();
-        assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
-
-        written.await.unwrap();
-        assert_eq!((lc.wal.last_offset(), lc.commit_offset()), (0, 0));
-        lc.close().await.unwrap();
-    });
-}
-
 /// The answer of a write that is applied doesn't wait for the sync of the writes
 /// proposed after it, such as the next ones of its stream.
 #[test]
@@ -286,10 +269,8 @@ fn test_leader_controller_write_is_answered_during_a_later_sync() {
         let (first, second) = (propose("a").await.unwrap(), propose("b").await.unwrap());
         first.await.unwrap();
         let third = propose("c").await.unwrap();
-        let held = lc.wal.hold_syncs().await;
         let answered = env.runtime.timeout(Duration::from_secs(1), second).await;
         assert!(matches!(answered, Ok(Ok(_))));
-        drop(held);
         third.await.unwrap();
         lc.close().await.unwrap();
     });
@@ -312,33 +293,6 @@ fn test_leader_controller_new_term_fails_the_entries_not_applied() {
         );
         lc.close().await.unwrap();
     });
-}
-
-/// A write that fails at each operation of the log, as it rolls its segment
-/// over, fails. Not in the Go tests.
-#[test]
-fn test_leader_controller_write_fails_when_the_log_fails() {
-    let value = "v".repeat(1024);
-    let mut failed = 0;
-    for n in 1..=10 {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            let request = |i: usize| puts(vec![put(format!("k{i:03}"), &value)]);
-            for i in 0..120 {
-                lc.write(request(i)).await.unwrap();
-            }
-            env.fs.fail_at(n);
-            for i in 120..140 {
-                if lc.write(request(i)).await.is_err() {
-                    failed += 1;
-                    break;
-                }
-            }
-            env.fs.stop_failing();
-            let _ = lc.close().await;
-        });
-    }
-    assert!(failed > 0);
 }
 
 /// Not in the Go tests.
@@ -389,18 +343,6 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
                 checksum namespace=\"default\" shard=1 term=1 error=oxia: node is not leader"),
         "{logs:#?}"
     );
-}
-
-#[test]
-fn test_leader_controller_write_fails_when_the_wal_append_fails() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        env.fs.fail_at(1);
-        let err = write(&lc, "a").await.unwrap_err();
-        env.fs.stop_failing();
-        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-        let _ = lc.close().await;
-    });
 }
 
 #[test]
@@ -539,4 +481,58 @@ fn assert_proposal_error(err: &LeaderError) {
         matches!(err, LeaderError::NotLeader | LeaderError::NotApplied { .. }),
         "{err}"
     );
+}
+
+/// An append that the log puts at another offset than its entry's, as after a
+/// failed append, fails its write, and the log drops it and the entries after
+/// it: the next write takes its offset. Not in the Go tests.
+#[test]
+fn test_leader_controller_write_rewinds_after_a_misplaced_append() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let next = lc.wal.head();
+        let stray = LogEntry {
+            term: 1,
+            offset: next,
+            value: b"stray".to_vec(),
+            ..LogEntry::default()
+        };
+        lc.wal.append(&stray, &mut Vec::new()).await.unwrap();
+
+        let err = write(&lc, "b").await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Wal(WalError::Misplaced { expected, actual })
+                if expected == next && actual == next + 1),
+            "{err}"
+        );
+        // The write fails before the log drops its entry
+        env.eventually(|| lc.rewinds() == 1).await;
+        assert_eq!(lc.wal.last_offset(), next - 1);
+
+        write(&lc, "c").await.unwrap();
+        assert_eq!(lc.wal.last_offset(), next);
+        assert_eq!(lc.commit_offset(), next);
+        assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));
+        lc.close().await.unwrap();
+    });
+}
+
+/// The writes that the log fails to append fail with its error, as when the
+/// log is closed under the leader. Not in the Go tests.
+#[test]
+fn test_leader_controller_write_fails_when_the_wal_append_fails() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let rewinds = lc.rewinds();
+        lc.wal.clone().close().await.unwrap();
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(
+            matches!(err, LeaderError::Wal(WalError::Log(fanwal::Error::Closed))),
+            "{err}"
+        );
+        let err = lc.wait_proposed(rewinds).await.unwrap_err();
+        assert!(matches!(err, LeaderError::Rewinding), "{err}");
+        let _ = lc.close().await;
+    });
 }

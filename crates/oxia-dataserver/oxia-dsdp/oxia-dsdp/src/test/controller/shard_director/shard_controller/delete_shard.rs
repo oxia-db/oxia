@@ -19,9 +19,9 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 
+use crate::wal::INVALID_OFFSET;
 use oxia_db::tests::{put, puts};
 use oxia_error::ProtocolError;
-use oxia_wal::INVALID_OFFSET;
 
 use super::fixtures::{INVALID_NAMESPACE, NAMESPACE, lead, simulate};
 use crate::error::DirectorError;

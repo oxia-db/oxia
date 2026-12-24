@@ -14,48 +14,38 @@
 
 //! The tests of the recovery of the shard from its log.
 
-use oxia_proto::io::oxia::proto::v1::PutRequest;
 use std::future::ready;
-use std::time::Duration;
 
-use crate::controller::lead::session_manager::tests::{close_session, create_session};
+use crate::controller::lead::session_manager::tests::create_session;
 use crate::controller::term::Role;
 use oxia_db::tests::{put, puts};
 
-use super::fixtures::{Env, Lc, for_each_failing_op, simulate};
-use super::requests::{
-    add_follower, become_leader, become_leader_request, head, new_term, read_value, write,
-};
-use crate::error::LeaderError;
+use super::fixtures::{Lc, for_each_failing_op, simulate};
+use super::requests::{become_leader, become_leader_request, head, new_term, read_value, write};
+use crate::error::{LeaderError, WalError};
+use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
-use oxia_key::compare::Encoder;
-use oxia_proto::replication::{Feature, LogEntry};
-use oxia_wal::{self as wal, INVALID_OFFSET, WalError};
+use oxia_proto::replication::LogEntry;
 
+/// The log trims the segments that the database applied once it flushed it:
+/// a crash of the database after the trim loses none of their entries.
 #[test]
 fn test_leader_controller_crash_after_wal_trim() {
     simulate(async |env| {
-        let env = Env {
-            wal: wal::Factory::new(env.fs.clone(), env.runtime.clone(), trimmed_wal_options()),
-            ..env
-        };
         let lc = env.leader(1).await;
-        let value = "v".repeat(500);
+        let value = "v".repeat(8 * 1024);
         for i in 0..20 {
             lc.write(puts(vec![put(format!("key-{i:02}"), &value)]))
                 .await
                 .unwrap();
         }
-        // Every entry is past the retention a millisecond after its write
-        env.eventually(|| lc.wal.first_offset() == 19).await;
+        env.eventually(|| lc.wal.first_offset() > 0).await;
 
+        // The log is on the disk, which the crash of the store doesn't reach
+        lc.wal.clone().close().await.unwrap();
         env.fs.crash();
         std::mem::forget(lc);
         let env = env.cold();
-        let env = Env {
-            wal: wal::Factory::new(env.fs.clone(), env.runtime.clone(), trimmed_wal_options()),
-            ..env
-        };
         let lc = env.open().await;
         assert!(lc.wal.first_offset() > 0);
         new_term(&lc, 2).await.unwrap();
@@ -72,6 +62,8 @@ fn test_leader_controller_crash_after_wal_trim() {
     });
 }
 
+/// A damaged entry past the commit offset of the database is a write that a
+/// crash cut short: the recovery discards it. One up to it fails the open.
 #[test]
 fn test_leader_controller_wal_recovery_with_corrupted_entry() {
     simulate(async |env| {
@@ -85,7 +77,7 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             value: b"value".to_vec(),
             ..LogEntry::default()
         };
-        lc.wal.append(&entry).await.unwrap();
+        lc.wal.append(&entry, &mut Vec::new()).await.unwrap();
         lc.close().await.unwrap();
 
         env.corrupt_wal_entry(3).await;
@@ -99,7 +91,10 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             panic!("the open succeeded");
         };
         assert!(
-            matches!(err, LeaderError::Wal(WalError::Recovery { .. })),
+            matches!(
+                err,
+                LeaderError::Wal(WalError::Log(fanwal::Error::Corrupt { .. }))
+            ),
             "{err}"
         );
         env.open_db().await.close().await.unwrap();
@@ -107,8 +102,8 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
 }
 
 #[test]
-fn test_leader_controller_become_leader_fails_when_the_wal_or_the_database_cant_be_read() {
-    let (mut wal_errors, mut db_errors) = (0, 0);
+fn test_leader_controller_become_leader_fails_when_the_database_cant_be_read() {
+    let mut db_errors = 0;
     for_each_failing_op(|n| {
         simulate(async |env| {
             let lc = env.leader(1).await;
@@ -126,7 +121,6 @@ fn test_leader_controller_become_leader_fails_when_the_wal_or_the_database_cant_
                 .await;
             match led {
                 Ok(()) => assert_eq!(lc.role(), Role::Leader),
-                Err(LeaderError::Wal(_)) => wal_errors += 1,
                 Err(LeaderError::Db(_)) => db_errors += 1,
                 Err(err) => panic!("{err}"),
             }
@@ -137,86 +131,7 @@ fn test_leader_controller_become_leader_fails_when_the_wal_or_the_database_cant_
             failed
         })
     });
-    assert!(wal_errors > 0);
     assert!(db_errors > 0);
-}
-
-#[test]
-fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_read() {
-    let mut errors = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            env.append_writes(0..3).await;
-            let lc = env.open().await;
-            new_term(&lc, 2).await.unwrap();
-
-            let (led, failed) = env
-                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
-                .await;
-            if let Err(err) = led {
-                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-                assert_released(&lc);
-                errors += 1;
-            } else {
-                assert_eq!(read_value(&lc, "key-2").await, Some(b"v".to_vec()));
-            }
-            let _ = lc.close().await;
-            failed
-        })
-    });
-    assert!(errors > 0);
-}
-
-#[test]
-fn test_leader_controller_become_leader_fails_when_the_feature_enable_fails_to_append() {
-    let mut errors = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            let lc = env.open().await;
-            new_term(&lc, 1).await.unwrap();
-
-            let checksum = [Feature::FEATURE_DB_CHECKSUM];
-            let (led, failed) = env
-                .failing_at(n, async || become_leader(&lc, 1, 1, &checksum).await)
-                .await;
-            if let Err(err) = led {
-                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-                assert_released(&lc);
-                assert!(!lc.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM));
-                errors += 1;
-            }
-            let _ = lc.close().await;
-            failed
-        })
-    });
-    assert!(errors > 0);
-}
-
-#[test]
-fn test_leader_controller_become_leader_fails_when_the_term_entry_cant_be_appended() {
-    let mut errors = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            env.append_writes(0..1).await;
-            let lc = env.open().await;
-            new_term(&lc, 2).await.unwrap();
-            let entries_before = lc.wal.last_offset();
-
-            let (led, failed) = env
-                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
-                .await;
-            if let Err(err) = led {
-                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-                assert_eq!(lc.role(), Role::Fenced);
-                if lc.wal.last_offset() == entries_before {
-                    errors += 1;
-                }
-            }
-            let _ = lc.close().await;
-            failed
-        })
-    });
-    assert!(errors > 0);
 }
 
 #[test]
@@ -232,92 +147,6 @@ fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
         assert_released(&lc);
         lc.close().await.unwrap();
     });
-}
-
-#[test]
-fn test_leader_controller_become_leader_keeps_the_orphaned_ephemerals_when_their_delete_fails() {
-    let mut kept = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            let lc = env.open_with(Encoder::Natural).await;
-            new_term(&lc, 1).await.unwrap();
-            become_leader(&lc, 1, 1, &[]).await.unwrap();
-            let session = create_session(&lc, 60_000).await.unwrap();
-            let ephemeral = PutRequest {
-                session_id: Some(session),
-                ..put("a", "a")
-            };
-            lc.write(puts(vec![ephemeral])).await.unwrap();
-            close_session(&lc, session).await.unwrap();
-            assert!(lc.value_of(b"a").await.is_some());
-            new_term(&lc, 2).await.unwrap();
-
-            let (led, failed) = env
-                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
-                .await;
-            if led.is_ok() {
-                // The task that syncs the proposals tries again: it fails too
-                let (ops, synced) = (env.fs.ops(), lc.wal.last_offset());
-                env.fs.fail_at(1);
-                env.runtime.sleep(Duration::from_secs(1)).await;
-                env.fs.stop_failing();
-                let tried_again = env.fs.ops() - ops;
-                if lc.value_of(b"a").await.is_some() {
-                    kept += 1;
-                    assert_eq!((tried_again, lc.wal.last_offset()), (1, synced));
-                    assert_eq!(lc.role(), Role::Leader);
-                    new_term(&lc, 3).await.unwrap();
-                    become_leader(&lc, 3, 1, &[]).await.unwrap();
-                    env.runtime.sleep(Duration::from_secs(1)).await;
-                    assert!(lc.value_of(b"a").await.is_none());
-                }
-            }
-            let _ = lc.close().await;
-            failed
-        })
-    });
-    assert!(kept > 0);
-}
-
-#[test]
-fn test_leader_controller_add_follower_fails_when_the_wal_cant_be_read() {
-    let mut errors = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            let lc = env.leader_with_term_history().await;
-            lc.close().await.unwrap();
-            let lc = env.open().await;
-            new_term(&lc, 3).await.unwrap();
-            become_leader(&lc, 3, 2, &[]).await.unwrap();
-
-            let (added, failed) = env
-                .failing_at(n, async || add_follower(&lc, 3, "f1", (1, 1), None).await)
-                .await;
-            if let Err(err) = added {
-                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-                assert!(env.rpc.truncates.borrow().is_empty());
-                assert!(lc.state.borrow().followers.is_empty());
-                errors += 1;
-            }
-            let _ = lc.close().await;
-            failed
-        })
-    });
-    assert!(errors > 0);
-}
-
-fn trimmed_wal_options() -> wal::FactoryOptions {
-    wal::FactoryOptions {
-        base_dir: "wal".into(),
-        log: wal::Options {
-            segment_size: 4 * 1024,
-            sync_data: true,
-        },
-        trimmer: wal::TrimmerOptions {
-            retention: Duration::from_millis(1),
-            check_interval: Duration::from_millis(10),
-        },
-    }
 }
 
 fn assert_released(lc: &Lc) {

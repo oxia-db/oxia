@@ -28,10 +28,10 @@ use super::requests::{
 };
 use crate::error::LeaderError;
 use crate::error::QuorumAckError;
+use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
 use oxia_db::DbError;
 use oxia_proto::replication::Feature;
-use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_leader_controller_is_feature_enabled() {
@@ -125,9 +125,9 @@ fn test_leader_controller_get_status_reports_term_features() {
 fn test_leader_controller_error_messages() {
     simulate(async |env| {
         let lc = env.open().await;
-        let err = LeaderError::from(lc.wal.reader(-5).unwrap_err());
+        let err = LeaderError::from(lc.wal.read(-5).await.unwrap_err());
         assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-        assert!(err.to_string().starts_with("not found"), "{err}");
+        assert!(err.to_string().contains("below the first offset"), "{err}");
         let err = LeaderError::from(DbError::Closed);
         assert_eq!(err.to_string(), "the database is closed");
         let err = LeaderError::from(QuorumAckError::Closed);
@@ -268,19 +268,3 @@ fn test_leader_controller_freeze_fails_when_closed() {
     });
 }
 
-/// A freeze returns once the writes accepted before it are synced: it fails
-/// when the sync fails.
-#[test]
-fn test_leader_controller_freeze_fails_when_the_wal_sync_fails() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
-        let fs = roble::Env::fs(env.kv.env()).clone();
-        fs.fail_at(1);
-        let err = freeze(&lc, 1, true).await.unwrap_err();
-        fs.stop_failing();
-        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-        drop(written);
-        let _ = lc.close().await;
-    });
-}

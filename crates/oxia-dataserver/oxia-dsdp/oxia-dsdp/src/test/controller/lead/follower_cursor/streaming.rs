@@ -16,13 +16,13 @@ use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::error::QuorumAckError;
+use crate::wal::INVALID_OFFSET;
 use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MAX;
 use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_error::Status;
 use oxia_proto::replication::LogEntry;
-use oxia_wal::INVALID_OFFSET;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -85,8 +85,7 @@ fn test_follower_cursor_stream_to_follower_right_before_wal_start() {
             timestamp: n as u64,
             ..LogEntry::default()
         };
-        env.wal.append_async(&entry, Some(1)).await.unwrap();
-        env.wal.sync().await.unwrap();
+        env.append_first(&entry, 1).await;
         let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
 
         let fc = env.cursor(&tracker, n - 1, false);
@@ -283,7 +282,7 @@ fn test_new_follower_cursor_fails_without_room_in_the_tracker() {
             SHARD,
             Rc::clone(&env.provider),
             &tracker,
-            Rc::clone(&env.wal),
+            env.wal.clone(),
             Rc::clone(&env.db),
             INVALID_OFFSET,
             false,
@@ -321,20 +320,14 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
 #[test]
 fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
     for error in [
-        None,
-        Some(Status::new(Code::Unknown, "injected")),
-        Some(Status::new(Code::Cancelled, "canceled")),
+        Status::new(Code::Unknown, "injected"),
+        Status::new(Code::Cancelled, "canceled"),
     ] {
         simulate(async |mut env| {
             env.append_entries(1).await;
-            if let Some(error) = error.clone() {
-                let fail_send = Cell::new(Some(error));
-                *env.provider.send.borrow_mut() =
-                    Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
-            } else {
-                env.reopen_wal().await;
-                env.fs.fail_at(1);
-            }
+            let fail_send = Cell::new(Some(error.clone()));
+            *env.provider.send.borrow_mut() =
+                Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
             let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
 
             let fc = env.cursor(&tracker, INVALID_OFFSET, false);

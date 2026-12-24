@@ -362,16 +362,17 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// Warns of the options of the logs that a Rust data server takes, as Go's,
-/// and ignores: every write of a log waits for the disk, and a log removes its
-/// oldest segment once the database applied it.
+/// and ignores, when they ask for another behaviour than its own: every write
+/// of a log waits for the disk, and a log removes its oldest segment once the
+/// database applied it.
 fn warn_ignored_wal_options(wal: &crate::option::WalOptions) {
-    if wal.sync.is_some() {
+    if wal.sync == Some(false) {
         tracing::warn!(
-            sync = wal.sync,
             "storage.wal.sync is ignored: every write of the wal waits for the disk"
         );
     }
-    if wal.retention != oxia_config::Duration::ZERO {
+    let default = oxia_config::Duration::from_secs(60 * 60);
+    if wal.retention != oxia_config::Duration::ZERO && wal.retention != default {
         tracing::warn!(
             retention = ?wal.retention.to_duration(),
             "storage.wal.retention is ignored: the wal removes a segment once it is applied, \

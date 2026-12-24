@@ -63,7 +63,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         // The writes accepted before the freeze are in the log, but the head
         // offset covers them only once they are durable
         if frozen {
-            self.wait_durable(self.rewinds()).await?;
+            self.wait_proposed(self.rewinds()).await?;
         }
         let head_offset = self
             .state

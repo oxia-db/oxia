@@ -26,9 +26,9 @@ use oxia_proto::replication::Feature;
 use super::fixtures::*;
 use crate::controller::term::Role;
 use crate::error::FollowerError;
+use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::Op;
-use oxia_wal::INVALID_OFFSET;
 
 #[test]
 fn test_follower_new_term() {
@@ -309,7 +309,7 @@ fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() 
                     env.open().await
                 } else {
                     let fc = env.replicating_follower().await;
-                    fc.wal.append_async(&entry(1, 0), None).await.unwrap();
+                    append(&fc, 1, 0..1).await;
                     fc
                 };
                 env.fs.fail_at(n);
@@ -326,14 +326,6 @@ fn test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails() 
         }
         assert!(
             contexts.iter().any(|c| c == "persistent term failed"),
-            "{contexts:?}"
-        );
-        assert!(
-            contexts.iter().any(|c| c == "wal sync failed"),
-            "{contexts:?}"
-        );
-        assert!(
-            contexts.iter().any(|c| c == "get head entry failed"),
             "{contexts:?}"
         );
     });
@@ -378,37 +370,30 @@ fn test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_l
     });
 }
 
+/// A truncation that would drop entries that a quorum committed fails, and is
+/// logged as a bug of the leader: the log keeps them.
 #[test]
-fn test_follower_controller_truncate_fails_when_wal_truncate_fails() {
-    logged_test(|runtime| async move {
-        let mut failures = Vec::new();
-        for n in 1.. {
-            let failed = {
-                let env = Env::sim(runtime.clone());
-                let fc = env.replicating_follower().await;
-                append(&fc, 1, 0..3).await;
-                new_term(&fc, 2).await.unwrap();
-                env.fs.fail_at(n);
-                let result = truncate(&fc, 2, 1, 0).await;
-                env.fs.stop_failing();
-                let _ = fc.close().await;
-                result.err()
-            };
-            match failed {
-                Some(err) => failures.push(err.to_string()),
-                None => break,
-            }
-        }
-        assert!(!failures.is_empty());
-        for failure in failures {
-            assert!(
-                failure.starts_with(
-                    "failed to truncate wal. truncate-offset: 0 - wal-last-offset: 2: oxia: resource \
-                     unavailable; "
-                ),
-                "{failure}"
-            );
-        }
+fn test_follower_controller_truncate_fails_below_the_committed_offset() {
+    simulate(async |env| {
+        let logs = capture_logs();
+        let fc = env.replicating_follower().await;
+        append(&fc, 1, 0..3).await;
+        new_term(&fc, 2).await.unwrap();
+        // The leader advertised it, and the follower holds it
+        fc.wal.get().unwrap().set_committed(1);
+        let err = truncate(&fc, 2, 1, 0).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with(
+                "failed to truncate wal. truncate-offset: 0 - wal-last-offset: 2: oxia: resource \
+                 unavailable; "
+            ),
+            "{err}"
+        );
+        assert_eq!(fc.wal.last_offset(), 2);
+        fc.close().await.unwrap();
+        let logs = logs.lines("follower_controller");
+        let bug = "Bug: the leader truncates entries that a quorum committed";
+        assert!(logs.iter().any(|line| line.contains(bug)), "{logs:#?}");
     });
 }
 
@@ -506,66 +491,15 @@ fn test_follower_new_term_waits_for_pending_syncs() {
             .await;
         assert_eq!(stream.get_response().await, 0);
 
-        let held = fc.wal.hold_syncs().await;
         stream
             .add_request(add_request(1, 1, &[("a", "1")], INVALID_OFFSET))
             .await;
         env.eventually(|| get_status(&fc).unwrap().head_offset == 1)
             .await;
-        let done = Rc::new(Cell::new(false));
-        let fenced = {
-            let (fc, done) = (Rc::clone(&fc), Rc::clone(&done));
-            env.runtime.spawn(async move {
-                let res = new_term(&fc, 2).await;
-                done.set(true);
-                res
-            })
-        };
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        assert!(!done.get());
-
-        drop(held);
-        let res = fenced.await.unwrap();
+        let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&res), (1, 1));
         assert!(matches!(stream.join().await, Err(FollowerError::Canceled)));
         fc.close().await.unwrap();
     });
 }
 
-#[test]
-fn test_follower_controller_new_term_reports_the_advertised_commit_offset_while_reads_fail() {
-    simulate(async move |env| {
-        let logs = capture_logs();
-        let fc = env.replicating_follower().await;
-        env.append_uncommitted_entries(&fc, 3).await;
-        fc.close().await.unwrap();
-        let fc = env.open().await;
-        truncate(&fc, 1, 1, 2).await.unwrap();
-
-        let stream = env.append_entries(&fc, 1);
-        env.fs.fail_at(1);
-        stream.add_request(advertisement(1)).await;
-        env.eventually(|| fc.advertised_commit_offset.get() == 1)
-            .await;
-        assert!(matches!(
-            stream.cancel().await,
-            Err(FollowerError::Canceled)
-        ));
-
-        let res = new_term(&fc, 2).await.unwrap();
-        assert_eq!(res.commit_offset, 1);
-        assert_eq!(fc.commit_offset(), INVALID_OFFSET);
-
-        env.eventually(|| fc.commit_offset() == 1).await;
-        let res = truncate(&fc, 2, INVALID_TERM, 1).await.unwrap();
-        assert_eq!(res.head_entry_id.offset, 1);
-        assert_eq!(fc.commit_offset(), 1);
-        fc.close().await.unwrap();
-        let logs = logs.lines("follower_controller");
-        assert!(
-            logs.iter()
-                .any(|line| line.contains("Error reading committed entry")),
-            "{logs:#?}"
-        );
-    });
-}

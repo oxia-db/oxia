@@ -105,7 +105,7 @@ The crates are small and named after their function; there is no `common` or `ut
 each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/implementation-plan.md) §2):
 - foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
-- storage: `oxia-wal`, `oxia-db`;
+- storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-dsdp` opens;
 - the server: `oxia-dsapi` (what the planes share: the assignments, the headers and the checks of a call, and how
   its handler runs), the data plane `oxia-dsdp`, the control plane `oxia-dscp` (which uses `oxia-dsdp`), and
   `oxia-dataserver`, their assembly, which alone knows the ports, the cores and the threads; the binaries:
@@ -115,7 +115,7 @@ each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-dataserver/`, with the assembly (`oxia-dataserver`), the control plane (`oxia-dscp`),
 what they share with the data plane (`oxia-dsapi`), and the data plane's crates in `oxia-dsdp/` (`oxia-dsdp`,
-`oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`);
+`oxia-db`, `oxia-key`, `oxia-checksum`);
 `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`,
 `oxia-maelstrom` and `oxia-compat`.
 

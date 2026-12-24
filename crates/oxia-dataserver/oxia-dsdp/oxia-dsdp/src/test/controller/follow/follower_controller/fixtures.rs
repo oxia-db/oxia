@@ -38,6 +38,8 @@ use crate::controller::statemachine::apply_log_entry;
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{FencedHead, ShardStatus, TermConfig};
 use crate::error::FollowerError;
+use crate::wal::tests::{TempDir as WalDir, append_all, wal_factory_with};
+use crate::wal::{INVALID_OFFSET, WalFactory};
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
@@ -46,7 +48,6 @@ pub(super) use oxia_db::tests::logged_test;
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, TermOptions};
 use oxia_dsapi::stream::{LocalClient, Replies, Requests};
-use oxia_wal::{self as wal, INVALID_OFFSET};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
@@ -57,7 +58,9 @@ pub(super) const AHEAD: usize = 16;
 pub(super) struct Env<F: Fs = DirFs> {
     pub(super) kv: Rc<Factory<F>>,
     pub(super) leader_kv: Factory<F>,
-    pub(super) wal: wal::Factory<F>,
+    pub(super) wal: Rc<WalFactory>,
+    /// The directory of the logs, on the disk: fanwal writes no other.
+    pub(super) wal_dir: Rc<WalDir>,
     pub(super) runtime: Runtime,
     pub(super) fs: F,
 }
@@ -78,22 +81,12 @@ impl<F: Fs + 'static> Env<F> {
             StoreEnv::new(fs.clone(), runtime.clone()),
             kv_options("leader"),
         );
-        let wal = wal::Factory::new(
-            fs.clone(),
-            runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: base_dir.join("wal"),
-                log: wal::Options {
-                    segment_size: 128 * 1024,
-                    sync_data: true,
-                },
-                ..wal::FactoryOptions::default()
-            },
-        );
+        let wal_dir = Rc::new(WalDir::new("follower"));
         Env {
             kv,
             leader_kv,
-            wal,
+            wal: Rc::new(wal_factory_with(&wal_dir.0, 128 * 1024)),
+            wal_dir,
             runtime,
             fs,
         }
@@ -106,7 +99,7 @@ impl<F: Fs + 'static> Env<F> {
     pub(super) async fn open_in(&self, namespace: &str) -> Rc<FollowerController<F>> {
         FollowerController::new(
             Rc::clone(&self.kv),
-            &self.wal,
+            Rc::clone(&self.wal),
             self.runtime.clone(),
             namespace,
             SHARD,
@@ -419,13 +412,9 @@ pub(super) async fn append<F: Fs + 'static>(
     term: i64,
     offsets: std::ops::Range<i64>,
 ) {
-    for offset in offsets {
-        fc.wal
-            .append_async(&entry(term, offset), None)
-            .await
-            .unwrap();
-    }
-    fc.wal.sync().await.unwrap();
+    let start = fc.wal.start_at(fc.commit_offset(), offsets.start, None);
+    let wal = start.await.unwrap();
+    append_all(&wal, offsets.map(|offset| entry(term, offset))).await;
 }
 
 pub(super) async fn apply<F: Fs>(db: &Db<F>, entry: &LogEntry) {
@@ -574,18 +563,8 @@ impl Env<DirFs> {
                     sync_data: false,
                 },
             )),
-            wal: wal::Factory::new(
-                self.fs.clone(),
-                self.runtime.clone(),
-                wal::FactoryOptions {
-                    base_dir: "wal".into(),
-                    log: wal::Options {
-                        segment_size: 128 * 1024,
-                        sync_data: true,
-                    },
-                    ..wal::FactoryOptions::default()
-                },
-            ),
+            wal: Rc::new(wal_factory_with(&self.wal_dir.0, 128 * 1024)),
+            wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
         }
     }
@@ -593,7 +572,8 @@ impl Env<DirFs> {
 
 pub(super) struct Crashed {
     pub(super) kv: Rc<Factory<DirFs>>,
-    pub(super) wal: wal::Factory<DirFs>,
+    pub(super) wal: Rc<WalFactory>,
+    pub(super) wal_dir: Rc<WalDir>,
     pub(super) runtime: Runtime,
 }
 
@@ -601,7 +581,7 @@ impl Crashed {
     pub(super) async fn open(&self) -> Rc<FollowerController<DirFs>> {
         FollowerController::new(
             Rc::clone(&self.kv),
-            &self.wal,
+            Rc::clone(&self.wal),
             self.runtime.clone(),
             NAMESPACE,
             SHARD,
@@ -609,6 +589,13 @@ impl Crashed {
         )
         .await
         .unwrap()
+    }
+}
+
+impl<F: Fs + 'static> FollowerController<F> {
+    /// Closes the log under the follower: its close then fails.
+    pub(crate) async fn close_log(&self) {
+        self.wal.get().unwrap().close().await.unwrap();
     }
 }
 

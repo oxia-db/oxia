@@ -29,11 +29,11 @@ use super::requests::{
 };
 use crate::controller::lead::leader_controller::log::write_entry_value;
 use crate::error::LeaderError;
+use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
 use oxia_db::INVALID_TERM;
 use oxia_proto::proto::{LogEntryValue, WriteRequests};
 use oxia_proto::replication::Feature;
-use oxia_wal::INVALID_OFFSET;
 use std::rc::Rc;
 use tokio::sync::oneshot;
 
@@ -72,7 +72,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
             lc.propose(|_| request.encode_to_vec(), Some(next))
                 .await
                 .unwrap();
-            lc.sync().await.unwrap();
+            lc.wait_proposed(lc.rewinds()).await.unwrap();
 
             env.runtime.sleep(Duration::from_secs(1)).await;
             assert!(failure.try_recv().is_err());
@@ -104,7 +104,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let (failed, failure) = oneshot::channel();
         lc.propose(|_| vec![0xff], Some(failed)).await.unwrap();
-        lc.sync().await.unwrap();
+        lc.wait_proposed(lc.rewinds()).await.unwrap();
         env.runtime.sleep(Duration::from_secs(1)).await;
         Rc::into_inner(lc).unwrap().close().await.unwrap();
         let err = failure.await.unwrap().unwrap_err();
@@ -132,7 +132,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         lc.propose(|_| value, Some(b)).await.unwrap();
         let value = write_entry_value(puts(vec![put("c", "c")]));
         lc.propose(|_| value, Some(c)).await.unwrap();
-        lc.sync().await.unwrap();
+        lc.wait_proposed(lc.rewinds()).await.unwrap();
         let (ops, applied_offset) = (env.fs.ops(), lc.applied_offset.get());
         env.fs.fail_at(1);
         env.runtime.sleep(Duration::from_millis(10)).await;
@@ -170,7 +170,7 @@ fn test_leader_controller_logs_a_failed_apply() {
             lc.propose(|_| LogEntryValue::default().encode_to_vec(), Some(failed))
                 .await
                 .unwrap();
-            lc.sync().await.unwrap();
+            lc.wait_proposed(lc.rewinds()).await.unwrap();
             env.runtime.sleep(Duration::from_secs(1)).await;
             Rc::into_inner(lc).unwrap().close().await.unwrap();
             failure.await.unwrap().unwrap_err();

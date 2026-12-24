@@ -69,12 +69,17 @@ impl Drop for TempDir {
     }
 }
 
-/// A factory of the logs in `dir`, with the smallest segments.
+/// A factory of the logs in `dir`, with segments of the default size.
 pub fn wal_factory(dir: &Path) -> WalFactory {
+    wal_factory_with(dir, crate::wal::DEFAULT_SEGMENT_SIZE)
+}
+
+/// A factory of the logs in `dir`, with segments of `segment_size`.
+pub fn wal_factory_with(dir: &Path, segment_size: u64) -> WalFactory {
     WalFactory::new(
         WalOptions {
             base_dir: dir.to_path_buf(),
-            segment_size: SEGMENT_SIZE,
+            segment_size,
         },
         Buffer::new(&Permits::new(16 << 20)).unwrap(),
     )
@@ -138,7 +143,7 @@ pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBu
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
 /// to `commit_offset`.
 pub async fn open(dir: &Path, shard: i64, commit_offset: i64) -> Result<ShardWal, WalError> {
-    let factory = wal_factory(dir);
+    let factory = wal_factory_with(dir, SEGMENT_SIZE);
     factory
         .open(
             NAMESPACE,
@@ -154,7 +159,7 @@ pub async fn append_all(wal: &ShardWal, entries: impl IntoIterator<Item = LogEnt
     let mut buf = Vec::new();
     for entry in entries {
         let offset = entry.offset;
-        let crc = appended_crc(wal.append(&entry, &mut buf).await, offset);
+        let crc = wal.appended_crc(wal.append(&entry, &mut buf).await, offset);
         crc.unwrap();
     }
 }
@@ -209,7 +214,8 @@ fn test_shard_wal_reads_the_go_wal() {
                 let file = file.unwrap();
                 fs::copy(file.path(), target.join(file.file_name())).unwrap();
             }
-            let wal = open(&dir, shard, entries - 1).await.unwrap();
+            // Without a commit offset: the log would trim what it applied
+            let wal = open(&dir, shard, INVALID_OFFSET).await.unwrap();
             assert_eq!(wal.first_offset(), 0, "shard {shard}");
             assert_eq!(wal.last_offset(), entries - 1, "shard {shard}");
             for offset in 0..entries {
@@ -360,7 +366,7 @@ fn test_shard_wal_set_applied_commits() {
 fn test_shard_wal_trims_the_applied_segments_after_a_flush() {
     run("trim", async |runtime, dir| {
         let flushes = CountFlush::default();
-        let factory = wal_factory(&dir);
+        let factory = wal_factory_with(&dir, SEGMENT_SIZE);
         let start = LogStart::after(INVALID_OFFSET);
         let wal = factory
             .open(NAMESPACE, 0, start, flushes.clone())
@@ -489,7 +495,7 @@ fn test_appended_crc_fails_on_a_misplaced_entry() {
     run("misplaced", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         let appended = wal.append(&entry(1, 1, 10), &mut Vec::new()).await;
-        let error = appended_crc(appended, 1).unwrap_err();
+        let error = wal.appended_crc(appended, 1).unwrap_err();
         assert!(
             matches!(
                 error,
@@ -500,7 +506,9 @@ fn test_appended_crc_fails_on_a_misplaced_entry() {
             ),
             "{error}"
         );
-        let failed = appended_crc(Err(fanwal::Error::DiskFull), 1).unwrap_err();
+        let failed = wal
+            .appended_crc(Err(fanwal::Error::DiskFull), 1)
+            .unwrap_err();
         assert!(matches!(failed, WalError::Log(fanwal::Error::DiskFull)));
         assert!(!failed.is_failed());
         let cause = std::sync::Arc::new(io::Error::other("lost"));

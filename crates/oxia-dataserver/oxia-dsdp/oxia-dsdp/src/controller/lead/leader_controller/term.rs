@@ -38,7 +38,6 @@ use crate::controller::lead::session_manager::{Sessions, read_sessions};
 use crate::controller::term::{FencedHead, Leadership, Role, TermConfig};
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::appended_crc;
 use oxia_db::TermOptions;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -249,7 +248,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 ..LogEntry::default()
             };
             let append = self.wal.append(&entry, &mut self.encoded.borrow_mut());
-            appended_crc(append.await, commit_offset)?;
+            self.wal.appended_crc(append.await, commit_offset)?;
             tracker.advance_head_offset(commit_offset);
         }
         let mut committed = pin!(waiter.wait_for_commit_offset(commit_offset));
@@ -314,6 +313,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             waiter: tracker.waiter(),
             applied_offset: Rc::clone(&self.applied_offset),
             metrics: Rc::clone(&self.metrics),
+            cursor: None,
         }));
         let labels = labels_for_shard(&self.namespace, self.shard);
         let sessions = Rc::new(Sessions::new(self.runtime.clone(), &labels));
@@ -359,7 +359,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             let value = value.encode_to_vec();
             let rewinds = self.rewinds();
             self.propose(|_| value, None).await?;
-            self.wait_durable(rewinds).await?;
+            self.wait_proposed(rewinds).await?;
         }
         self.propose_orphaned_ephemerals_delete(term, orphaned_ephemerals)
             .await;
@@ -395,7 +395,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 })
                 .collect();
             if deletes.is_empty() {
-                result = self.wait_durable(rewinds).await;
+                result = self.wait_proposed(rewinds).await;
                 break;
             }
             let value = write_entry_value(WriteRequest {

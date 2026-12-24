@@ -322,7 +322,7 @@ does.
 
 ### 2.2 The log
 
-Oxia's own write-ahead log, which roble has no part in.
+Oxia's write-ahead log, which roble has no part in: [fanwal](https://crates.io/crates/fanwal), in the Go log's format.
 
 **A segment** is a file of 64 MiB plus one byte, sparse, named after the offset of its
 first entry, in decimal. Entries follow each other from the start of the file, and a
@@ -341,77 +341,33 @@ integers are 32 bits, big-endian.
 - **The payload** is a `LogEntry` (term, offset, value, timestamp), encoded by the node
   that appends it. A follower encodes the entry again, it doesn't copy the leader's
   bytes (§3).
-- **Which format.** A new segment is written in the newer format. A segment that exists
-  in the older one is still appended to in the older one. The Rust log reads and writes
-  both.
-- **The index** is written when a segment is closed, without a sync, and is rebuilt
-  from the segment when it is missing or doesn't match.
+- **Which format.** The Rust log is fanwal 0.6 in `Format::V1`, which writes the
+  newer format byte for byte, at Go's segment size. It reads segments in the older
+  format that come before the newer ones, as Go leaves them, until they are trimmed,
+  and writes new segments in the newer format.
+- **The index** is written when a segment is sealed, and is rebuilt from the segment
+  when it is missing or doesn't match.
 - **A segment is full** when the next entry wouldn't fit in 64 MiB. The next segment
   starts at the next offset.
 
-**What the Rust log must leave on disk** is what the Go log leaves, after each of its
-operations:
+**What the Rust log leaves on disk:**
 
 | Operation | On disk |
 |---|---|
-| Opening an empty directory | A segment `0.txnx`. |
-| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. When the segment before the last one has no entry, the last one is deleted, and recovery goes on from the one before. |
-| Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
-| Clearing | The segments are deleted, from the last to the first, so that a killed process leaves no gap in the log. Then the directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
-| Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
+| Opening an empty directory | A segment at the offset after the database's commit offset: `0.txnx` for a new shard. |
+| Recovery | The last segment is scanned. A damaged tail that starts past the committed offset (the database's, when the log opens) is a write that a crash cut short: it is dropped, and its bytes are zeroed. Damage at or below it fails the open. |
+| Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. A truncation that would drop a committed entry fails. |
+| Installing a snapshot | The log's directory is renamed, then removed: a crash leaves the whole log or none. The first entry after the snapshot creates the log again at its offset, chained after the CRC the leader sends. |
+| Trimming | Once the database applied the last entry of the oldest sealed segment, the database is flushed, then the segment is deleted. `storage.wal.retention` is ignored, with a warning. |
 
-**Durability** is `storage.wal.sync`, on by default: an entry is acknowledged after it
-is synced, and readers of the log see only what is synced. The Go log maps its segments
-in memory and syncs the mapping. The Rust log doesn't map files, because a page fault
-would stop the shard's event loop: it writes and syncs through the disk seam, and keeps
-the entries its readers need in memory. It gives the Go log's files, the same
-throughput with one shard, and more with many shards on a core, with a lower p99
-([implementation plan](implementation-plan.md) §5).
+**Durability.** Every entry is acknowledged once it is on the disk:
+`storage.wal.sync` is ignored, with a warning. The Go log maps its segments in memory
+and syncs the mapping; fanwal doesn't map files, which would stop the shard's thread
+on a page fault, and writes with direct I/O where the file system supports it.
 
-The Go log never syncs its directory, so a segment it has just created or deleted may
-not survive a crash of the machine. The Rust log syncs the directory at both (D22). It
-changes no file, only when one is certain to be there. It syncs a segment and its
-directory before the first entries it acknowledges after each open of the segment, not
-only after the open that creates it: an earlier open may have created it and closed it
-before any sync, as a shard's controllers do when a new term makes a server a
-follower.
-
-**A crash between a roll-over and the next sync** can leave the segment before the
-last one short: its last entry isn't the one just before the last one's first. The Rust
-log keeps the entries it hasn't synced in memory, so a crash of the process loses them.
-The Go log writes them into its mapping, which only a crash of the machine loses. The
-Go recovery then opens the last segment, and counts the missing entries as the log's. The
-Rust recovery deletes the last segment, as when the one before it has no entry, and
-goes on from that one (D22): the syncs close the segments rolled over in order before
-they acknowledge, so none of the deleted entries was acknowledged. When the index file
-of that segment says it is short, the recovery rebuilds the index from the records
-before it deletes anything: an index file older than the records, as a Go server before
-0.17 leaves beside a segment it reopens for writes, would make a whole segment look
-short.
-
-**A failed sync** is retried by writing the entries again. After a write-back error,
-Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
-the entries not on the disk. The Go log only syncs its mapping again. The Rust log keeps
-the entries in memory until a sync succeeds, and the next flush writes them, and the
-zeroes of a truncation, again before it syncs. The files are the same either way.
-
-**Without the sync**, the Go log leaves the entries in its mapping, where the kernel
-writes them back. The Rust log writes them to the segment when the log would sync, and
-doesn't sync it, so that a crash of the process loses none: a crash of the machine may
-lose them, in both.
-
-**The recent entries** that the log appended, the last 1,024 or 4 MiB of them, as
-encoded, stay in memory, and reads of them don't go to the segments: the Go leader
-reads them from its mapping, and the Go follower keeps them for its applier
-(`appendedEntries`, which counts the values' bytes). A truncation or a clear drops
-them with the entries. Older entries are read from the segments, as in Go.
-
-**Clearing and deleting** remove the log's files and leave its directory, empty, where
-the Go log removes the directory: roble's filesystem doesn't remove one, as for the
-database. A clear then creates `0.txnx` in it, as in Go. Both logs remove the last
-segment first, as a truncation does, so a process killed halfway leaves the first entries
-of the log. If it left the last ones alone, the entries between the database and the log
-would be missing, and the follower would acknowledge new entries that it never applies.
+**Memory.** The logs cache their entries in `storage.wal.cacheSizeMB`, 256 MiB by
+default, one budget for the process. Go reads the key and ignores it, so that one
+configuration file works for both servers.
 
 ### 2.3 Snapshots
 

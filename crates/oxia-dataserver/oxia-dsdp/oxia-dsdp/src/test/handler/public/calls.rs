@@ -145,11 +145,10 @@ fn test_public_rpc_server_logs_the_failed_calls() {
             let led = lead(&env, &[]).await;
             let calls = Calls::new(&env);
             let write = puts(vec![put("a", "v")]);
-            env.fs.fail_at(1);
+            led.leader().unwrap().close_log().await;
             calls.call(&led, "Write", &write).await;
-            env.fs.stop_failing();
 
-            led.leader().unwrap().close().await.unwrap();
+            let _ = led.leader().unwrap().close().await;
             calls.call(&led, "Write", &write).await;
             let (caller, served) = calls.stream(&led, "WriteStream", None);
             write_on(&caller, &write).await;

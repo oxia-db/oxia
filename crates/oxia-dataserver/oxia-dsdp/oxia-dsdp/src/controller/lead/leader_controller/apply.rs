@@ -36,17 +36,17 @@ use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::{ProgressWaiter, QuorumAckTracker};
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
 use crate::error::LeaderError;
-use crate::error::StateMachineError;
+use crate::error::{StateMachineError, WalError};
 use crate::wal::ShardWal;
+use fanwal::Cursor as LogCursor;
 use oxia_db::{Db, DbError};
 
 pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 
 #[derive(Debug)]
 pub(super) struct Proposal {
-    pub(super) entry: LogEntry,
-    /// The CRC of the record of the entry in the log, once it is durable.
-    pub(super) crc: u32,
+    /// The offset of its entry, which the applier reads from the log.
+    pub(super) offset: i64,
     /// When the entry was proposed, which its write latency runs from.
     pub(super) proposed_at: Instant,
     pub(super) answer: Option<Answer>,
@@ -62,7 +62,7 @@ pub(super) struct Appended {
 impl fmt::Debug for Appended {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Appended")
-            .field("offset", &self.proposal.entry.offset)
+            .field("offset", &self.proposal.offset)
             .finish_non_exhaustive()
     }
 }
@@ -85,6 +85,8 @@ pub(super) struct Proposals {
     rewinds: Cell<u64>,
     /// Notifies the waits for the proposals to be durable.
     progress: Notify,
+    /// Whether the task that makes the proposals durable ended.
+    durable_ended: Cell<bool>,
 }
 
 impl Proposals {
@@ -177,13 +179,21 @@ impl Proposals {
             if let Some(proposal) = self.queue.borrow_mut().pop_front() {
                 return Poll::Ready(Some(proposal));
             }
-            if self.closed.get() {
+            // The proposals that the task that makes them durable still holds
+            // come after the close
+            if self.closed.get() && self.durable_ended.get() {
                 return Poll::Ready(None);
             }
             *self.waker.borrow_mut() = Some(cx.waker().clone());
             Poll::Pending
         })
         .await
+    }
+
+    /// The task that makes the proposals durable ended: it queued its last.
+    pub(super) fn end_durable(&self) {
+        self.durable_ended.set(true);
+        self.wake();
     }
 }
 
@@ -199,6 +209,8 @@ pub(super) struct Applying<F: Fs> {
     pub(super) waiter: ProgressWaiter,
     pub(super) applied_offset: Rc<Cell<i64>>,
     pub(super) metrics: Rc<Metrics>,
+    /// The cursor that reads the entries to apply, at the next one.
+    pub(super) cursor: Option<LogCursor>,
 }
 
 /// Applies the committed entries of the term, one at a time and in the order
@@ -210,7 +222,7 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
     let mut callback = WrapperUpdateCallback::default();
     let mut ended = false;
     while let Some(proposal) = applying.proposals.next().await {
-        let offset = proposal.entry.offset;
+        let offset = proposal.offset;
         let result = if ended
             || applying
                 .waiter
@@ -223,7 +235,10 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
         } else {
             // The entry is committed, and durable here: the log never drops it
             applying.wal.set_committed(applying.tracker.commit_offset());
-            let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
+            let (mut result, crc) = match applying.read(offset).await {
+                Ok((entry, crc)) => (apply(&applying.db, &entry, &mut callback).await, crc),
+                Err(error) => (Err(error), 0),
+            };
             if !is_applied(&result) {
                 result = applying.retry_apply(offset, result, &mut callback).await;
             }
@@ -235,7 +250,7 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
                     ..
                 }) = result
                 {
-                    applying.metrics.record_checksums(checksum, proposal.crc);
+                    applying.metrics.record_checksums(checksum, crc);
                 }
             } else {
                 ended = true;
@@ -263,6 +278,21 @@ pub(super) fn is_applied(result: &Result<ApplyResponse, LeaderError>) -> bool {
 }
 
 impl<F: Fs> Applying<F> {
+    /// The committed entry at `offset`, the next one to apply, and the CRC of its
+    /// record, through the applier's cursor.
+    async fn read(&mut self, offset: i64) -> Result<(LogEntry, u32), LeaderError> {
+        let position = u64::try_from(offset).unwrap_or(0);
+        let cursor = match &mut self.cursor {
+            Some(cursor) if cursor.offset() == position => cursor,
+            cursor => cursor.insert(self.wal.log().cursor(position).map_err(WalError::from)?),
+        };
+        let read = cursor.next().await;
+        let read = read.map_err(WalError::from)?;
+        let read = read.ok_or(WalError::Log(fanwal::Error::Closed))?;
+        let entry = LogEntry::decode_from_slice(&read).map_err(StateMachineError::InvalidEntry)?;
+        Ok((entry, read.meta().checksum.unwrap_or_default()))
+    }
+
     /// Applies again the entry at `offset`, which failed to apply with
     /// `result`, until it's applied or rejected, or the term ends, as Go's
     /// `retryApply`.

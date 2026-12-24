@@ -24,10 +24,10 @@ use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{become_leader, delete_shard, get, new_term, write};
 use crate::controller::term::Role;
 use crate::error::LeaderError;
+use crate::wal::INVALID_OFFSET;
 use oxia_db::{DbError, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
-use oxia_wal::INVALID_OFFSET;
 use roble::Fs;
 use std::rc::Rc;
 
@@ -133,25 +133,6 @@ fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
 }
 
 #[test]
-fn test_leader_controller_delete_shard_fails_when_the_wal_fails() {
-    let mut failed = 0;
-    for n in 1..=20 {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            write(&lc, "a").await.unwrap();
-            env.fs.fail_at(n);
-            let result = delete_shard(&lc, 1).await;
-            env.fs.stop_failing();
-            assert_eq!(lc.role(), Role::NotMember);
-            if let Err(LeaderError::Wal(_)) = result {
-                failed += 1;
-            }
-        });
-    }
-    assert!(failed > 0);
-}
-
-#[test]
 fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
     simulate(async |env| {
         let lc = env.open().await;
@@ -227,7 +208,7 @@ fn test_leader_controller_closed() {
 
 #[test]
 fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
-    let (mut db_errors, mut wal_errors) = (0, 0);
+    let mut db_errors = 0;
     for_each_failing_op(|n| {
         simulate(async |env| {
             let lc = env.leader(1).await;
@@ -238,17 +219,16 @@ fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
             match opened {
                 Ok(lc) => lc.close().await.unwrap(),
                 Err(LeaderError::Db(_)) => db_errors += 1,
-                Err(LeaderError::Wal(_)) => wal_errors += 1,
                 Err(err) => panic!("{err}"),
             }
-            let lc = env.open().await;
+            // As after a restart: a store whose MANIFEST failed records no more
+            let lc = env.cold().open().await;
             assert_eq!(lc.term(), 1);
             lc.close().await.unwrap();
             failed
         })
     });
     assert!(db_errors > 0);
-    assert!(wal_errors > 0);
 }
 
 #[test]

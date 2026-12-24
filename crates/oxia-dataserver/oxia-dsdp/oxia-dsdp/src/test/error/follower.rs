@@ -50,7 +50,10 @@ fn test_follower_controller_error_statuses() {
             Code::FailedPrecondition,
         ),
         (
-            unavailable("x", FollowerError::Wal(WalError::Closed)),
+            unavailable(
+                "x",
+                FollowerError::Wal(WalError::Log(fanwal::Error::Closed)),
+            ),
             Code::Unavailable,
         ),
         (
@@ -62,7 +65,10 @@ fn test_follower_controller_error_statuses() {
             FollowerError::InvalidMessage(LogEntryView::decode_view(&[0xff]).unwrap_err()),
             Code::Internal,
         ),
-        (FollowerError::Wal(WalError::Closed), Code::Unknown),
+        (
+            FollowerError::Wal(WalError::Log(fanwal::Error::Closed)),
+            Code::Unknown,
+        ),
         (FollowerError::Db(DbError::Closed), Code::Unknown),
         (
             FollowerError::Apply(StateMachineError::UnknownEntryType),

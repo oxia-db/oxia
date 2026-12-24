@@ -49,7 +49,7 @@ One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), w
 crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
 `crates/oxia-dataserver/`, with the data server (`oxia-dataserver`), its control plane (`oxia-dscp`),
 what they share with the data plane (`oxia-dsapi`), and the crates of its data plane in
-`crates/oxia-dataserver/oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`); `crates/oxia-share/` for the libraries that the others share;
+`crates/oxia-dataserver/oxia-dsdp/` (`oxia-dsdp`, `oxia-db`, `oxia-key`, `oxia-checksum`); `crates/oxia-share/` for the libraries that the others share;
 and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. It is
 where the workspace ends up once the Go code is gone:
 
@@ -59,7 +59,7 @@ where the workspace ends up once the Go code is gone:
 | `oxia-rt` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
 | `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the log's records and the database's batches; the backoff of the retries; the reading of the configuration files. `oxia-key` and `oxia-checksum`, which only the data plane uses, are in `crates/oxia-dataserver/oxia-dsdp/`. | Yes |
 | `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc` | TLS; the options of the servers; their logger; the metrics and `/metrics`; the authentication of the calls; the gRPC clients, with their pool and keep-alive. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
-| `oxia-wal` | A shard's log ([architecture](2-architecture.md) §4). | Yes |
+| fanwal | A shard's log, a dependency since `oxia-wal` was removed ([architecture](2-architecture.md) §4): `oxia-dsdp` opens it. | Yes |
 | `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5), with the features that the shards negotiate. | Yes |
 | `oxia-dsapi` | What the two planes and their assembly share: the assignments of the shards, the methods for a shard and the headers of the calls, the checks of a call, how its handler runs, the messages between the slots, and grpc-compio's servers with Oxia's settings ([routing](3-routing.md)). | Yes |
 | `oxia-dsdp` | The data plane: shards with their leader and follower roles, sessions, secondary indexes, the quorum and the followers' cursors, replication, and the calls of the clients and of the leaders to a shard. It knows nothing of the coordinator and of the cores: no message of the coordinator, which `just rust-dsdp-boundary` checks. | Yes |
@@ -486,7 +486,7 @@ included, and reads them, in both formats; its ported tests pass on the simulate
 filesystem, crashes included. Measured on one core, one flush in flight per shard,
 each shard with its segment, against the Go segment with `GOMAXPROCS=1`, on a VM of 16
 cores with ext4 on a virtio disk, the median of three runs of 5 seconds
-(`oxia-wal`'s `examples/segment_bench.rs`):
+(`oxia-wal`'s `examples/segment_bench.rs`, removed with the crate):
 
 | Shards, entry per flush | Go (`msync`) | Rust (`fsync`) | Rust (`fdatasync`) |
 |---|---|---|---|

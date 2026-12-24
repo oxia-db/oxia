@@ -33,7 +33,7 @@ use tokio::sync::{Notify, watch};
 use super::appended_entries::AppendedEntries;
 use super::follower_wal::FollowerWal;
 use crate::error::{FollowerError, WalError};
-use crate::wal::{FlushDatabase, appended_crc};
+use crate::wal::{FlushDatabase, ShardWal};
 use oxia_db::INVALID_TERM;
 use oxia_dsapi::stream::{Replies, Requests};
 
@@ -58,6 +58,8 @@ pub(super) struct LogSynchronizerParams<D> {
 struct Pending {
     append: Append,
     entry: LogEntry,
+    /// The log it was appended to.
+    wal: ShardWal,
 }
 
 pub(super) struct LogSynchronizer<D> {
@@ -83,7 +85,8 @@ pub(super) struct LogSynchronizer<D> {
     pub(super) appended: RefCell<AppendedEntries>,
     /// The entries appended, which the syncer waits for in their order.
     pending: RefCell<VecDeque<Pending>>,
-    /// The offset of the last entry that the stream made durable.
+    /// The offset of the last entry that the stream made durable, as their
+    /// appends resolve: what it acks, and what the log keeps once committed.
     durable_offset: Cell<i64>,
     /// Whether the stream appended an entry yet: a log that holds none starts
     /// over at the first.
@@ -288,7 +291,7 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
         let offset = entry.offset;
         self.pending
             .borrow_mut()
-            .push_back(Pending { append, entry });
+            .push_back(Pending { append, entry, wal });
 
         self.advertised_commit_offset.set(req.commit_offset);
         self.last_appended_offset.set(offset);
@@ -327,8 +330,8 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
     /// ones after it: the stream fails, and the leader sends them again on the
     /// next one.
     async fn make_durable(&self) -> Result<(), FollowerError> {
-        while let Some(Pending { append, entry }) = self.pop_pending() {
-            match appended_crc(append.await, entry.offset) {
+        while let Some(Pending { append, entry, wal }) = self.pop_pending() {
+            match wal.appended_crc(append.await, entry.offset) {
                 Ok(crc) => {
                     self.durable_offset.set(entry.offset);
                     self.appended.borrow_mut().add(entry, crc);

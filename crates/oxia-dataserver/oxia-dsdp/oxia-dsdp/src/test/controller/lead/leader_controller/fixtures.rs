@@ -28,7 +28,6 @@ use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use oxia_db::tests::{put, puts};
-use oxia_wal::codec::Codec;
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::controller::lead::WrapperUpdateCallback;
@@ -37,13 +36,14 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::tests::{CountFlush, TempDir, wal_factory_with};
+use crate::wal::{INVALID_OFFSET, LogStart, ShardWal, WalFactory};
 use buffa::MessageView;
 use oxia_db::{Db, TermOptions};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationsRequestView, WriteResponse};
 use oxia_proto::replication::{Feature, LogEntry, LogEntryView};
 use oxia_rt::{JoinHandle, Runtime};
-use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET};
 use roble::Fs;
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -57,7 +57,9 @@ pub(crate) type Lc<F = SimFs> = LeaderController<F, FakeReplicationRpc>;
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
-    pub(in crate::controller::lead::leader_controller) wal: wal::Factory<SimFs>,
+    pub(in crate::controller::lead::leader_controller) wal: WalFactory,
+    /// The directory of the logs, which the copies of the environment share.
+    pub(crate) wal_dir: Rc<TempDir>,
     pub(crate) runtime: Runtime,
     pub(crate) rpc: Rc<FakeReplicationRpc>,
 }
@@ -241,26 +243,29 @@ impl Env {
         }
     }
 
-    pub(super) async fn append(&self, entry: &LogEntry) {
+    /// Opens the log of the shard of `namespace`, which starts at 0.
+    pub(crate) async fn open_wal(&self, namespace: &str) -> ShardWal {
+        let start = LogStart::after(INVALID_OFFSET);
         let wal = self
             .wal
-            .new_wal(NAMESPACE, SHARD, NoProvider)
-            .await
-            .unwrap();
-        wal.append(entry).await.unwrap();
+            .open(namespace, SHARD, start, CountFlush::default());
+        wal.await.unwrap()
+    }
+
+    /// Appends `entry` to the log of the shard: a log that ends before it
+    /// starts over at it.
+    pub(super) async fn append(&self, entry: &LogEntry) {
+        let start = LogStart {
+            commit_offset: INVALID_OFFSET,
+            next_offset: entry.offset,
+            previous_crc: None,
+        };
+        let wal = self
+            .wal
+            .open(NAMESPACE, SHARD, start, CountFlush::default());
+        let wal = wal.await.unwrap();
+        wal.append(entry, &mut Vec::new()).await.unwrap();
         wal.close().await.unwrap();
-    }
-}
-
-pub(crate) struct NoProvider;
-
-impl CommitOffsetProvider for NoProvider {
-    fn commit_offset(&self) -> i64 {
-        INVALID_OFFSET
-    }
-
-    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
     }
 }
 
@@ -283,22 +288,12 @@ impl Env {
                 sync_data: false,
             },
         );
-        let wal = wal::Factory::new(
-            fs.clone(),
-            runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: "wal".into(),
-                log: wal::Options {
-                    segment_size: 128 * 1024,
-                    sync_data: true,
-                },
-                ..wal::FactoryOptions::default()
-            },
-        );
+        let wal_dir = Rc::new(TempDir::new("leader"));
         Env {
             kv: Rc::new(kv),
             fs,
-            wal,
+            wal: wal_factory_with(&wal_dir.0, 128 * 1024),
+            wal_dir,
             runtime,
             rpc: Rc::default(),
         }
@@ -385,6 +380,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     }
 
     /// The value of the record at `key`, or `None` if there is none.
+    /// Closes the log under the leader: its writes then fail.
+    pub(crate) async fn close_log(&self) {
+        self.wal.clone().close().await.unwrap();
+    }
+
     pub(crate) async fn value_of(&self, key: &[u8]) -> Option<Vec<u8>> {
         let request = GetRequest {
             key: key.to_vec(),
@@ -480,18 +480,8 @@ impl Env {
         Env {
             kv: Rc::new(kv),
             fs: self.fs.clone(),
-            wal: wal::Factory::new(
-                self.fs.clone(),
-                self.runtime.clone(),
-                wal::FactoryOptions {
-                    base_dir: "wal".into(),
-                    log: wal::Options {
-                        segment_size: 128 * 1024,
-                        sync_data: true,
-                    },
-                    ..wal::FactoryOptions::default()
-                },
-            ),
+            wal: wal_factory_with(&self.wal_dir.0, 128 * 1024),
+            wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
             rpc: Rc::clone(&self.rpc),
         }
@@ -509,25 +499,20 @@ impl Env {
         (result, self.fs.ops() - ops >= n)
     }
 
+    /// Flips a byte of the entry at `offset` of the log, whose first segment
+    /// starts at 0: its record fails its CRC.
     pub(super) async fn corrupt_wal_entry(&self, offset: usize) {
-        let path = Path::new("wal/default/shard-1/0.txnx");
-        let disk = self.fs.open(path, Access::ReadWrite).await.unwrap();
-        let len = disk.len().await.unwrap();
-        let (read, buf) = disk.read(ReadBuf::with_len(len as usize), 0, ()).await;
-        read.unwrap();
-        let codec = Codec::V2;
+        let path = self.wal_dir.0.join("default/shard-1/0.txnx");
+        let mut bytes = std::fs::read(&path).unwrap();
+        // A record of the Go WAL: its size, its previous CRC and its CRC, then
+        // its payload
         let mut position = 0;
         for _ in 0..offset {
-            let record = codec.read_record(buf.as_slice(), position).unwrap();
-            position += codec.header_size() + record.payload.len() as u32;
+            let size: [u8; 4] = bytes[position..position + 4].try_into().unwrap();
+            position += 12 + u32::from_be_bytes(size) as usize;
         }
-        let at = position + codec.header_size();
-        let byte = buf.as_slice()[at as usize] ^ 0xff;
-        let (written, _) = disk
-            .write(WriteBuf::new(vec![byte]), u64::from(at), ())
-            .await;
-        written.unwrap();
-        disk.sync(()).await.unwrap();
+        bytes[position + 12] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
     }
 }
 

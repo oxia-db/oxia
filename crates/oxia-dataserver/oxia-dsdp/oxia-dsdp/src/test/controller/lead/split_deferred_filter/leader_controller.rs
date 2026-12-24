@@ -202,7 +202,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
 
             let (failed, failure) = oneshot::channel();
             lc.propose(|_| vec![0xff], Some(failed)).await.unwrap();
-            lc.sync().await.unwrap();
+            lc.wait_proposed(lc.rewinds()).await.unwrap();
 
             let stopped = Rc::new(Cell::new(false));
             let deletion = {

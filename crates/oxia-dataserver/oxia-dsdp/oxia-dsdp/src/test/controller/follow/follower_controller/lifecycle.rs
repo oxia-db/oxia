@@ -30,18 +30,18 @@ use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::super::database::DbProvider;
+use super::super::database::FollowerFlush;
 use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::controller::term::Role;
 use crate::error::FollowerError;
+use crate::wal::{FlushDatabase, INVALID_OFFSET};
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
 use oxia_db::{DbError, INVALID_TERM, TermOptions};
 use oxia_dsapi::stream::LocalClient;
-use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
 
 #[test]
 fn test_follower_restore_commit_offset() {
@@ -166,7 +166,7 @@ fn test_follower_invalid_namespace_does_not_escape_data_dir() {
     simulate(async |env| {
         let err = FollowerController::new(
             Rc::clone(&env.kv),
-            &env.wal,
+            Rc::clone(&env.wal),
             env.runtime.clone(),
             "../escaped-ns",
             7,
@@ -199,7 +199,7 @@ fn test_follower_closes_database_on_wal_failure() {
                 env.fs.fail_at(n);
                 let opened = FollowerController::new(
                     Rc::clone(&env.kv),
-                    &env.wal,
+                    Rc::clone(&env.wal),
                     env.runtime.clone(),
                     NAMESPACE,
                     SHARD,
@@ -230,7 +230,7 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
             };
             let fc = FollowerController::new(
                 Rc::clone(&env.kv),
-                &env.wal,
+                Rc::clone(&env.wal),
                 env.runtime.clone(),
                 NAMESPACE,
                 SHARD,
@@ -256,7 +256,7 @@ fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
 
             let err = FollowerController::new(
                 Rc::clone(&env.kv),
-                &env.wal,
+                Rc::clone(&env.wal),
                 env.runtime.clone(),
                 NAMESPACE,
                 SHARD,
@@ -277,8 +277,7 @@ fn test_follower_controller_flush_database_fails_while_busy() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        let provider = DbProvider {
-            commit_offset: Rc::clone(&fc.commit_offset),
+        let provider = FollowerFlush {
             controller: Rc::new(OnceCell::from(Rc::downgrade(&fc))),
         };
         {
@@ -289,8 +288,7 @@ fn test_follower_controller_flush_database_fails_while_busy() {
                 "the follower is busy: oxia: resource conflict"
             );
         }
-        provider.flush_database().await.unwrap();
-        assert_eq!(provider.commit_offset(), INVALID_OFFSET);
+        provider.clone().flush_database().await.unwrap();
         fc.close().await.unwrap();
         provider.flush_database().await.unwrap_err();
         drop(fc);
@@ -349,42 +347,6 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
 }
 
 #[test]
-fn test_follower_controller_delete_and_close_fail_when_the_files_fail() {
-    logged_test(|runtime| async move {
-        for delete_shard in [true, false] {
-            let mut failures = 0;
-            for n in 1.. {
-                let failed = {
-                    let env = Env::sim(runtime.clone());
-                    let fc = env.replicating_follower().await;
-                    append(&fc, 1, 0..1).await;
-                    env.fs.fail_at(n);
-                    let result = if delete_shard {
-                        delete(&fc, 1).await.map(|_| ())
-                    } else {
-                        fc.close().await
-                    };
-                    env.fs.stop_failing();
-                    result.err()
-                };
-                match failed {
-                    Some(err) if delete_shard => {
-                        assert!(
-                            err.to_string().starts_with("delete follower failed: "),
-                            "{err}"
-                        );
-                        failures += 1;
-                    }
-                    Some(_) => failures += 1,
-                    None => break,
-                }
-            }
-            assert!(failures > 0);
-        }
-    });
-}
-
-#[test]
 fn test_follower_reports_its_checksums() {
     simulate(async |env| {
         let namespace = "follower-checksums";
@@ -411,9 +373,8 @@ fn test_follower_reports_its_checksums() {
         stream.add_request(advertisement(1)).await;
         env.eventually(|| fc.commit_offset() == 1).await;
 
-        let mut reader = fc.wal.reader(0).unwrap();
-        let mut buf = Vec::new();
-        let entry_crc = reader.read_next(&mut buf).await.unwrap().payload_crc;
+        let read = fc.wal.get().unwrap().read(1).await.unwrap();
+        let entry_crc = read.meta().checksum.unwrap();
         assert_eq!(
             kv_metric("oxia_dataserver_db_checksum_count", namespace),
             Some(f64::from(fc.checksum().0))
@@ -522,7 +483,7 @@ fn test_follower_controller_new_follower_controller_applies_new_term_options() {
         };
         let fc = FollowerController::new(
             Rc::clone(&env.kv),
-            &env.wal,
+            Rc::clone(&env.wal),
             env.runtime.clone(),
             NAMESPACE,
             SHARD,
@@ -548,7 +509,7 @@ fn test_follower_controller_new_follower_controller_fails_when_database_open_fai
         env.fs.fail_at(1);
         let opened = FollowerController::new(
             Rc::clone(&env.kv),
-            &env.wal,
+            Rc::clone(&env.wal),
             env.runtime.clone(),
             NAMESPACE,
             SHARD,
@@ -559,47 +520,5 @@ fn test_follower_controller_new_follower_controller_fails_when_database_open_fai
         let err = opened.unwrap_err();
         assert!(matches!(err, FollowerError::Db(_)), "{err}");
         env.open().await.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_follower_controller_close_reports_wal_close_error() {
-    simulate(async move |env| {
-        let logs = capture_logs();
-        let fc = env.replicating_follower().await;
-        append(&fc, 1, 0..1).await;
-        env.fs.fail_at(1);
-        let err = fc.close().await.unwrap_err();
-        env.fs.stop_failing();
-        assert!(matches!(err, FollowerError::Wal(_)), "{err}");
-        fc.close().await.unwrap();
-        let logs = logs.lines("follower_controller");
-        let closed = |line: &&String| line.contains("Follower controller closed");
-        assert!(
-            logs.iter()
-                .filter(closed)
-                .all(|line| line.contains("Follower controller closed with error")),
-            "{logs:#?}"
-        );
-        assert_eq!(logs.iter().filter(closed).count(), 1, "{logs:#?}");
-    });
-}
-
-#[test]
-fn test_follower_controller_delete_fails_when_close_fails() {
-    simulate(async |env| {
-        let fc = env.replicating_follower().await;
-        append(&fc, 1, 0..1).await;
-        env.fs.fail_at(1);
-        let err = delete(&fc, 1).await.unwrap_err();
-        env.fs.stop_failing();
-        assert!(
-            matches!(
-                &err,
-                FollowerError::Unavailable { context, source }
-                    if context == "delete follower failed" && matches!(**source, FollowerError::Wal(_))
-            ),
-            "{err}"
-        );
     });
 }

@@ -34,12 +34,12 @@ use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
 use crate::controller::lead::leader_controller::log::write_entry_value;
 use crate::error::LeaderError;
 use crate::error::StateMachineError;
+use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
 use oxia_db::{Db, DbError, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::CreateSessionRequestView;
 use oxia_proto::replication::{Feature, LogEntryView};
-use oxia_wal::INVALID_OFFSET;
 use tokio::sync::oneshot;
 
 #[test]
@@ -53,7 +53,7 @@ fn test_leader_controller_not_initialized() {
         assert_eq!(err.to_string(), "oxia: node is not leader");
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
         assert!(matches!(err, LeaderError::NotLeader), "{err}");
-        lc.sync().await.unwrap();
+        lc.wait_proposed(lc.rewinds()).await.unwrap();
         lc.close().await.unwrap();
     });
 }
@@ -292,10 +292,8 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
 
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         assert_eq!(lc.wal.last_offset(), 3);
-        let mut buf = Vec::new();
-        let mut reader = lc.wal.reader(2).unwrap();
-        let record = reader.read_next(&mut buf).await.unwrap();
-        let entry = LogEntryView::decode_view(record.payload).unwrap();
+        let read = lc.wal.read(3).await.unwrap();
+        let entry = LogEntryView::decode_view(&read).unwrap();
         assert_eq!((entry.term, entry.offset, entry.value), (2, 3, NO_OP_VALUE));
 
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 3);
@@ -433,60 +431,6 @@ fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode(
     });
 }
 
-/// The leader proposes the deletion of the ephemeral records of a session
-/// that is gone: when the log fails it, it only logs it.
-#[test]
-fn test_leader_controller_become_leader_logs_a_failed_delete_of_orphaned_ephemerals() {
-    let mut logs = Vec::new();
-    for n in 1..=30 {
-        logs.extend(capture_logs(|| {
-            simulate(async |env| {
-                let db = Db::open(&env.kv, NAMESPACE, SHARD, Some(Encoder::Natural));
-                let db = db.await.unwrap();
-                let entry = StorageEntry {
-                    session_id: Some(1),
-                    ..StorageEntry::default()
-                };
-                put_raw(&db, b"e", &entry.encode_to_vec()).await;
-                put_raw(&db, &shadow_of(1, b"e"), &[]).await;
-                db.close().await.unwrap();
-                let lc = env.open_with(Encoder::Natural).await;
-                new_term(&lc, 1).await.unwrap();
-                env.fs.fail_at(n);
-                let _ = become_leader(&lc, 1, 1, &[]).await;
-                env.fs.stop_failing();
-                let _ = lc.close().await;
-            });
-        }));
-    }
-    let failed = "Failed to delete the ephemeral records of sessions that are gone";
-    assert!(logs.iter().any(|line| line.contains(failed)));
-}
-
-/// A leader that fails to lead, here as the log fails, stops the term it
-/// started and stays fenced: a later call leads it. Not in the Go tests.
-#[test]
-fn test_leader_controller_become_leader_failure_stops_the_term() {
-    let mut failed = 0;
-    for n in 1..=30 {
-        simulate(async |env| {
-            env.append_writes(0..3).await;
-            let lc = env.open().await;
-            new_term(&lc, 2).await.unwrap();
-            env.fs.fail_at(n);
-            let led = become_leader(&lc, 2, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
-            env.fs.stop_failing();
-            if led.is_err() {
-                failed += 1;
-                assert_eq!(lc.role(), Role::Fenced);
-                assert!(lc.state.borrow().leading.is_none());
-            }
-            let _ = lc.close().await;
-        });
-    }
-    assert!(failed > 0);
-}
-
 #[test]
 fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed() {
     simulate(async |env| {
@@ -548,52 +492,6 @@ fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
         })
     });
     assert!(not_stored > 0);
-}
-
-#[test]
-fn test_leader_controller_new_term_fails_when_the_wal_sync_fails() {
-    let mut errors = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            let value = write_entry_value(puts(vec![put("a", "a")]));
-            lc.propose(|_| value, None).await.unwrap();
-
-            let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
-            if let Err(err) = fenced
-                && lc.term() == 2
-            {
-                assert!(matches!(err, LeaderError::Wal(_)), "{err}");
-                errors += 1;
-            }
-            let _ = lc.close().await;
-            failed
-        })
-    });
-    assert!(errors > 0);
-}
-
-#[test]
-fn test_leader_controller_new_term_fails_when_the_head_entry_cant_be_read() {
-    let mut errors = 0;
-    for_each_failing_op(|n| {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            write(&lc, "a").await.unwrap();
-            lc.close().await.unwrap();
-            let lc = env.open().await;
-
-            let (fenced, failed) = env.failing_at(n, async || new_term(&lc, 2).await).await;
-            if let Err(LeaderError::Wal(_)) = fenced
-                && lc.term() == 2
-            {
-                errors += 1;
-            }
-            let _ = lc.close().await;
-            failed
-        })
-    });
-    assert!(errors > 0);
 }
 
 fn next_offset(lc: &Lc) -> i64 {

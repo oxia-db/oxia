@@ -30,7 +30,7 @@ mod shard_wal;
 pub(crate) use self::factory::LogStart;
 pub use self::factory::{DEFAULT_SEGMENT_SIZE, WalFactory, WalOptions};
 pub(crate) use self::hooks::FlushDatabase;
-pub use self::shard_wal::{INVALID_OFFSET, ShardWal, appended_crc};
+pub use self::shard_wal::{INVALID_OFFSET, ShardWal};
 
 // The fixtures of the logs, which the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]

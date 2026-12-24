@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
+use crate::wal::INVALID_OFFSET;
 use oxia_error::Code;
 use oxia_error::Status;
 use oxia_metrics::KeyValue;
 use oxia_metrics::Unit;
-use oxia_wal::INVALID_OFFSET;
 use std::cell::Cell;
 use std::rc::Rc;
 

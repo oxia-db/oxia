@@ -20,6 +20,7 @@ use std::future::pending;
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::wal::INVALID_OFFSET;
 use buffa::{Message, MessageView};
 use oxia_db::kvstore;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
@@ -28,8 +29,6 @@ use oxia_dsapi::stream::LocalClient;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{Append, EntryId, TruncateRequest, TruncateRequestView};
 use oxia_rt::Runtime;
-use oxia_wal as wal;
-use oxia_wal::INVALID_OFFSET;
 use roble::Fs;
 use roble::sim::SimFs;
 
@@ -110,6 +109,8 @@ pub type Sd = ShardController<SimFs, ReplicationRpcProvider>;
 
 pub struct Env {
     pub fs: SimFs,
+    /// The directory of the logs, on the disk.
+    pub wal_dir: crate::wal::tests::TempDir,
     pub director: Rc<ShardDirector<SimFs, ReplicationRpcProvider>>,
     pub assignments: Rc<Leaders>,
 }
@@ -144,20 +145,30 @@ impl Env {
     pub fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();
         let assignments = Rc::new(Leaders::default());
-        let director = new_director(fs.clone(), runtime, Path::new(""), assignments.clone());
+        let wal_dir = crate::wal::tests::TempDir::new("director");
+        let director = new_director(
+            fs.clone(),
+            runtime,
+            Path::new(""),
+            &wal_dir.0,
+            assignments.clone(),
+        );
         Env {
             fs,
+            wal_dir,
             director,
             assignments,
         }
     }
 }
 
-/// The director of a core, whose stores and logs are in `dir` of `fs`.
+/// The director of a core, whose stores are in `dir` of `fs`, and logs in
+/// `wal_dir` on the disk.
 pub(super) fn new_director<F: Fs + Clone + 'static>(
     fs: F,
     runtime: Runtime,
     dir: &Path,
+    wal_dir: &Path,
     assignments: Rc<Leaders>,
 ) -> Rc<ShardDirector<F, ReplicationRpcProvider>> {
     let kv = Rc::new(kvstore::Factory::new(
@@ -169,14 +180,7 @@ pub(super) fn new_director<F: Fs + Clone + 'static>(
             sync_data: false,
         },
     ));
-    let wal = wal::Factory::new(
-        fs,
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: dir.join("wal"),
-            ..wal::FactoryOptions::default()
-        },
-    );
+    let wal = Rc::new(crate::wal::tests::wal_factory(wal_dir));
     let rpc = ReplicationRpcProvider::new(None, String::new);
     ShardDirector::new(runtime, kv, wal, rpc, assignments)
 }
