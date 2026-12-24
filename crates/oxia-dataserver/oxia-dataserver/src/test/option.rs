@@ -363,7 +363,7 @@ fn test_options_validate() {
     assert!(defaults().validate().is_ok());
 }
 
-/// The cache of the WAL can't have a negative size, as in Go.
+/// The cache of the WAL can't have a negative size. Not in Go, which has no such key.
 #[test]
 fn test_options_validate_rejects_a_negative_wal_cache_size() {
     let mut options = defaults();

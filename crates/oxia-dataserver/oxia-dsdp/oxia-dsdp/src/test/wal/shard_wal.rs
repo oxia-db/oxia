@@ -48,7 +48,9 @@ pub const GO_LOGS_DIR: &str = concat!(
     "/../../../../oxiad/dataserver/wal/testdata/default"
 );
 
-/// A directory of its own for a test, removed once dropped.
+/// A directory of its own for a test, removed once dropped: in memory when
+/// the machine has a tmpfs, where a sync costs nothing, as on the simulated
+/// filesystem of the other stores.
 #[derive(Debug)]
 pub struct TempDir(pub PathBuf);
 
@@ -56,7 +58,13 @@ impl TempDir {
     pub fn new(name: &str) -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let n = NEXT.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("oxia-dsdp-{name}-{}-{n}", std::process::id()));
+        let shm = Path::new("/dev/shm");
+        let base = if shm.is_dir() {
+            shm.to_path_buf()
+        } else {
+            std::env::temp_dir()
+        };
+        let dir = base.join(format!("oxia-dsdp-{name}-{}-{n}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         TempDir(dir)

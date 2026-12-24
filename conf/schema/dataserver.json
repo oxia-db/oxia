@@ -335,12 +335,6 @@
         "retention": {
           "$ref": "#/$defs/Duration",
           "description": "Duration to retain WAL entries before cleanup"
-        },
-        "cacheSizeMB": {
-          "type": "integer",
-          "minimum": 1,
-          "description": "Memory in megabytes that the WAL caches its entries in (Rust data server only; ignored by the Go data server)",
-          "default": 256
         }
       },
       "additionalProperties": false,

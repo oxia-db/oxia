@@ -62,7 +62,6 @@ storage:
     dir: "/tmp/wal"
     sync: true
     retention: "2h"
-    cacheSizeMB: 64
   database:
     dir: "/tmp/db"
     readCacheSizeMB: 512
@@ -104,7 +103,6 @@ observability:
 	assert.Equal(t, "/tmp/wal", opts.Storage.WAL.Dir)
 	assert.True(t, *opts.Storage.WAL.Sync)
 	assert.Equal(t, 2*time.Hour, opts.Storage.WAL.Retention.ToDuration())
-	assert.Equal(t, int64(64), opts.Storage.WAL.CacheSizeMB)
 
 	assert.Equal(t, "/tmp/db", opts.Storage.Database.Dir)
 	assert.Equal(t, int64(512), opts.Storage.Database.ReadCacheSizeMB)
@@ -146,12 +144,11 @@ storage:
 	assert.Equal(t, "/custom/wal", opts.Storage.WAL.Dir)            // From config
 
 	// Verify defaults are applied to unset values
-	assert.NotEmpty(t, opts.Server.Internal.BindAddress)                        // Default
-	assert.NotEmpty(t, opts.Observability.Metric.BindAddress)                   // Default
-	assert.Equal(t, 1*time.Hour, opts.Storage.WAL.Retention.ToDuration())       // Default
-	assert.True(t, *opts.Storage.WAL.Sync)                                      // Default
-	assert.Equal(t, option.DefaultWALCacheSizeMB, opts.Storage.WAL.CacheSizeMB) // Default
-	assert.True(t, opts.FeatureFlags.IsAuthorityValidationEnabled())            // Default
+	assert.NotEmpty(t, opts.Server.Internal.BindAddress)                  // Default
+	assert.NotEmpty(t, opts.Observability.Metric.BindAddress)             // Default
+	assert.Equal(t, 1*time.Hour, opts.Storage.WAL.Retention.ToDuration()) // Default
+	assert.True(t, *opts.Storage.WAL.Sync)                                // Default
+	assert.True(t, opts.FeatureFlags.IsAuthorityValidationEnabled())      // Default
 }
 
 func TestServer_ConfigurationValidation(t *testing.T) {

@@ -31,7 +31,6 @@ import (
 	"github.com/oxia-db/oxia/cmd/common/version"
 	"github.com/oxia-db/oxia/common/process"
 	"github.com/oxia-db/oxia/oxiad/dataserver"
-	dataserveroption "github.com/oxia-db/oxia/oxiad/dataserver/option"
 )
 
 var (
@@ -74,8 +73,6 @@ func init() {
 
 	Cmd.Flags().StringVar(&storageOptions.WAL.Dir, "wal-dir", "./data/wal", "Directory for write-ahead-logs, different from --data-dir")
 	Cmd.Flags().DurationVar(&walRetention, "wal-retention-time", 1*time.Hour, "Retention time for the entries in the write-ahead-log")
-	Cmd.Flags().Int64Var(&storageOptions.WAL.CacheSizeMB, "wal-cache-size-mb", dataserveroption.DefaultWALCacheSizeMB,
-		"Memory in MB that the write-ahead-logs cache their entries in (Rust data server only; ignored here)")
 	Cmd.Flags().BoolVar(storageOptions.WAL.Sync, "wal-sync-data", true, "Whether to sync data in write-ahead-logs")
 
 	Cmd.Flags().DurationVar(&notificationRetention, "notifications-retention-time", 1*time.Hour, "Retention time for the db notifications to clients")

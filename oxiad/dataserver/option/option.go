@@ -100,18 +100,10 @@ func (ro *ReplicationOptions) Validate() error {
 	return ro.TLS.Validate()
 }
 
-// DefaultWALCacheSizeMB is the memory, in megabytes, that the WAL of the Rust
-// data server caches its entries in by default.
-const DefaultWALCacheSizeMB int64 = 256
-
 type WALOptions struct {
 	Dir       string          `yaml:"dir" json:"dir" jsonschema:"description=Directory path for storing WAL files,example=./data/wal"`
 	Sync      *bool           `yaml:"sync,omitempty" json:"sync,omitempty" jsonschema:"description=Enable synchronous WAL writes for durability,default=true"`
 	Retention option.Duration `yaml:"retention" json:"retention" jsonschema:"description=Duration to retain WAL entries before cleanup,example=1h,format=duration"`
-	// CacheSizeMB is read by the Rust data server only, whose WAL caches its
-	// entries in memory: the Go data server accepts it and ignores it, so that
-	// one configuration file works for both.
-	CacheSizeMB int64 `yaml:"cacheSizeMB,omitempty" json:"cacheSizeMB,omitempty" jsonschema:"description=Memory in megabytes that the WAL caches its entries in (Rust data server only; ignored by the Go data server),default=256,minimum=1"`
 }
 
 func (wo *WALOptions) IsSyncEnabled() bool {
@@ -132,15 +124,9 @@ func (wo *WALOptions) WithDefault() {
 	if wo.Retention == 0 {
 		wo.Retention = option.Duration(time.Hour * 1)
 	}
-	if wo.CacheSizeMB == 0 {
-		wo.CacheSizeMB = DefaultWALCacheSizeMB
-	}
 }
 
-func (wo *WALOptions) Validate() error {
-	if wo.CacheSizeMB < 0 {
-		return errors.Errorf("wal cacheSizeMB must be positive, got %d", wo.CacheSizeMB)
-	}
+func (*WALOptions) Validate() error {
 	return nil
 }
 
