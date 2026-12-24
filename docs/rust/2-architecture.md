@@ -22,8 +22,11 @@ it is in `main` at `a804a440`.
 | Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
 The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-dataserver` is the
-assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither, and only
-`oxia-dataserver` knows the ports, the cores and the threads. What the three share, the
+assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither. Only
+`oxia-dataserver` knows the ports and how many cores and threads there are, and starts the
+slots. The state of each slot is its plane's: the data slot's in `oxia-dsdp`, and the ctl
+slot's, with the table of shards and their slots, in `oxia-dscp` ([routing](3-routing.md)
+§1). What the three share, the
 assignments of the shards, the headers and the checks of a call, and how its handler runs, is in `oxia-dsapi`, which uses none of them. The four are in
 `crates/oxia-dataserver/`, with the data plane's crates in `crates/oxia-dataserver/oxia-dsdp/`.
 The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
@@ -66,9 +69,10 @@ the messages of [routing](3-routing.md) §5.
 - **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
   Then each data slot binds a socket of its own for each: a slot that can't fails the
   start, which stops the others. The close goes in the Go server's order on
-  each data slot: the dispatcher, which ends the health checks; the shards, which end
+  each data slot: the dispatcher, which ends the health checks and the
+  coordinator's streams of assignments; the shards, which end
   their calls, while new ones are refused; then, once every slot has done it, the public
-  port, and the internal one. The ctl slot ends the coordinator's streams meanwhile. A
+  port, and the internal one. The ctl slot refuses every change meanwhile. A
   slot that fails, or a task of one that panics, stops the server, for which whoever runs
   it waits: every slot stops at once, and the binary logs why and exits with an error.
 - **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
