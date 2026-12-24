@@ -16,12 +16,12 @@
 //! ([`fanwal::Format::V1`]), so that the files stay byte for byte those of Go,
 //! and every shard can go back to the Go server.
 //!
-//! [`open`] opens the log of a shard in the directory of the [`WalOptions`],
+//! `open` opens the log of a shard in the directory of the [`WalOptions`],
 //! where it caches its entries in the data slot's [`fanwal::Buffer`]. The
 //! shard holds the log, and the two watches that it
 //! sets: the offset that its database applied, which the log trims up to by
 //! itself, and the offset that a quorum committed, below which the log never
-//! drops an entry. [`ShardLog`] reads and writes the log in the shard's terms:
+//! drops an entry. `ShardLog` reads and writes the log in the shard's terms:
 //! [`LogEntry`]s, and offsets that are `i64`, with [`INVALID_OFFSET`] for none,
 //! as in Go; fanwal's are `u64`.
 
