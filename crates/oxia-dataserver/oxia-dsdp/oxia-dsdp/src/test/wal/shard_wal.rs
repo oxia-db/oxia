@@ -604,3 +604,65 @@ fn test_appended_crc_fails_on_a_misplaced_entry() {
         wal.close().await.unwrap();
     });
 }
+
+/// Fails every flush of the database.
+#[derive(Clone, Debug, Default)]
+pub struct FailFlush;
+
+impl FlushDatabase for FailFlush {
+    async fn flush_database(&self) -> io::Result<()> {
+        Err(io::Error::other("the store failed"))
+    }
+}
+
+/// A flush that fails stops the trim, and the cause of a failure of the log
+/// stops the shard's calls, whether the hooks or a call reports it.
+#[test]
+fn test_shard_hooks_report_failures() {
+    use fanwal::Hooks;
+
+    use crate::wal::hooks::ShardHooks;
+
+    run("hooks", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        let hooks = ShardHooks {
+            namespace: NAMESPACE.to_owned(),
+            shard: 0,
+            flush: FailFlush,
+            failure: Rc::clone(&wal.failure),
+        };
+        let flushed = hooks.before_trim(0).await.unwrap_err();
+        assert_eq!(flushed.to_string(), "the store failed");
+        hooks.on_disk_full().await;
+        assert!(wal.check().is_ok());
+
+        let cause = std::sync::Arc::new(io::Error::other("the disk failed"));
+        hooks.on_failed(std::sync::Arc::clone(&cause)).await;
+        assert!(wal.failure().is_some());
+        let failed = wal.check().unwrap_err();
+        assert!(failed.is_failed(), "{failed}");
+        wal.close().await.unwrap();
+
+        // A call that returns the failure marks the log failed too
+        let wal = open(&dir, 1, INVALID_OFFSET).await.unwrap();
+        let failed = wal.appended_crc(Err(fanwal::Error::Failed(cause)), 0);
+        assert!(failed.unwrap_err().is_failed());
+        assert!(wal.check().unwrap_err().is_failed());
+        wal.close().await.unwrap();
+    });
+}
+
+/// An entry that isn't a `LogEntry` has no term.
+#[test]
+fn test_shard_wal_highest_entry_of_term_fails_on_an_undecodable_entry() {
+    run("undecodable", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        wal.log().append(&[0xff]).await.unwrap();
+        let error = wal.highest_entry_of_term(1).await.unwrap_err();
+        assert!(
+            matches!(error, WalError::Decode { offset: 0, .. }),
+            "{error}"
+        );
+        wal.close().await.unwrap();
+    });
+}

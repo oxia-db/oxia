@@ -61,6 +61,7 @@ rcgen.workspace = true
 roble = { workspace = true, features = ["sim"] }
 rustix.workspace = true
 tokio = { workspace = true, features = ["io-util"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

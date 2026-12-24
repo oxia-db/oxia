@@ -210,6 +210,18 @@ fn test_log_synchronizer_sync_fails_when_append_fails() {
         env.append_and_sync(0..1).await;
         let ls = env.log_synchronizer(0);
         env.wal.get().unwrap().close().await.unwrap();
+        // Two appends in flight: the second goes with the first that fails
+        for offset in 1..3 {
+            env.add_request(Append {
+                term: 1,
+                entry: entry(offset).into(),
+                commit_offset: INVALID_OFFSET,
+                ..Append::default()
+            })
+            .await;
+        }
+        let err = ls.sync().await.unwrap_err();
+        // The stream appends no more
         env.add_request(Append {
             term: 1,
             entry: entry(1).into(),
@@ -217,7 +229,6 @@ fn test_log_synchronizer_sync_fails_when_append_fails() {
             ..Append::default()
         })
         .await;
-        let err = ls.sync().await.unwrap_err();
         let closed = FollowerError::Wal(WalError::Log(fanwal::Error::Closed));
         assert_eq!(err.to_string(), closed.to_string());
         ls.close().await;

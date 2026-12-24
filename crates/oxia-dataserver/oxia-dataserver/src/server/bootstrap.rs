@@ -365,7 +365,7 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// and ignores, when they ask for another behaviour than its own: every write
 /// of a log waits for the disk, and a log removes its oldest segment once the
 /// database applied it.
-fn warn_ignored_wal_options(wal: &crate::option::WalOptions) {
+pub(super) fn warn_ignored_wal_options(wal: &crate::option::WalOptions) {
     if wal.sync == Some(false) {
         tracing::warn!("storage.wal.sync is ignored: every write of the wal waits for the disk");
     }
@@ -380,7 +380,7 @@ fn warn_ignored_wal_options(wal: &crate::option::WalOptions) {
 }
 
 /// The memory that the logs of the server cache their entries in.
-fn wal_permits(wal: &crate::option::WalOptions) -> Permits {
+pub(super) fn wal_permits(wal: &crate::option::WalOptions) -> Permits {
     let mib = usize::try_from(wal.cache_size_mb).unwrap_or(0);
     Permits::new(mib.saturating_mul(1024 * 1024))
 }
@@ -388,7 +388,7 @@ fn wal_permits(wal: &crate::option::WalOptions) -> Permits {
 /// The buffer of the logs of a data slot, over the server's `permits`: with
 /// the minimum that fanwal reserves for it when the permits have room, and
 /// none otherwise.
-fn slot_buffer(permits: &Permits) -> Buffer {
+pub(super) fn slot_buffer(permits: &Permits) -> Buffer {
     match Buffer::new(permits) {
         Ok(buffer) => buffer,
         Err(error) => {

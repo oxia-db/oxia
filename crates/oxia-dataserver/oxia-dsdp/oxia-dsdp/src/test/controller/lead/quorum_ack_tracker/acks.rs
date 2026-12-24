@@ -42,6 +42,22 @@ fn test_quorum_ack_tracker_no_follower() {
     assert_eq!(tracker.commit_offset(), 6);
 }
 
+/// The offsets taken after one whose entry the log dropped are given back, down
+/// to the head offset, which never goes back. Not in the Go tests.
+#[test]
+fn test_quorum_ack_tracker_rewind_next_offset() {
+    let tracker = QuorumAckTracker::new(1, 2, 2);
+    assert_eq!(tracker.next_offset(), 3);
+    assert_eq!(tracker.next_offset(), 4);
+    tracker.rewind_next_offset(4);
+    assert_eq!(tracker.peek_next_offset(), 4);
+    tracker.rewind_next_offset(1);
+    assert_eq!(tracker.peek_next_offset(), 3);
+    // Past the offsets taken: nothing to give back
+    tracker.rewind_next_offset(5);
+    assert_eq!(tracker.peek_next_offset(), 3);
+}
+
 #[test]
 fn test_quorum_ack_tracker_rf2() {
     let tracker = QuorumAckTracker::new(2, 1, INVALID_OFFSET);

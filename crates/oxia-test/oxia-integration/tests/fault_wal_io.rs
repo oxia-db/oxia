@@ -312,6 +312,51 @@ fn test_wal_goes_on_after_a_full_disk() {
     });
 }
 
+/// The disks of a follower, then of the leader, fail a write of their logs,
+/// which stop: the follower's log fails while the other follower keeps the
+/// writes committed, then the leader's fails its write. The next term
+/// replaces their controllers, which open their logs again, and the shard goes
+/// on: every acknowledged write survives.
+#[test]
+fn test_wal_failed_logs_are_replaced_at_the_next_term() {
+    scenario(
+        "test_wal_failed_logs_are_replaced_at_the_next_term",
+        |_| async move {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let mut history = History::new();
+            for i in 0..cluster.len() {
+                cluster.start(i).await.expect("a server starts");
+            }
+            let leader = coordinator.elect_and_add_followers().await;
+            let follower = (leader + 1) % cluster.len();
+            let writes = OpFilter::any().under(WAL_DIR).kinds([DiskOp::Write]);
+            for (server, key) in [(follower, "follower-fails"), (leader, "leader-fails")] {
+                cluster.disk(server).fail_at(1, libc::EIO, writes.clone());
+                let written = client.write(leader, key, b"v").await;
+                history.record(key, b"v", &written);
+            }
+            for server in [leader, follower] {
+                cluster.disk(server).stop_failing();
+            }
+            let leader = coordinator.elect_and_add_followers().await;
+            let written = client.write(leader, "after", b"a").await;
+            history.record("after", b"a", &written);
+
+            let mut failures = Vec::new();
+            if let Err(status) = &written {
+                failures.push(format!("the write of the next term failed: {status}"));
+            }
+            if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                failures.extend(caught_up);
+            }
+            failures.extend(check_history(&client, &history, leader).await);
+            failures
+        },
+    );
+}
+
 const TRIMS: &str = "fanwal_trims_total";
 
 const SNAPSHOTS: &str = "oxia_server_snapshots_completed_count_total";

@@ -269,6 +269,12 @@ fn test_leader_controller_write_is_answered_during_a_later_sync() {
         let (first, second) = (propose("a").await.unwrap(), propose("b").await.unwrap());
         first.await.unwrap();
         let third = propose("c").await.unwrap();
+        // The task that makes them durable hasn't taken them yet
+        let queued = format!(
+            "{:?}",
+            lc.state.borrow().leading.as_ref().unwrap().proposals
+        );
+        assert!(queued.contains("Appended"), "{queued}");
         let answered = env.runtime.timeout(Duration::from_secs(1), second).await;
         assert!(matches!(answered, Ok(Ok(_))));
         third.await.unwrap();
@@ -535,4 +541,79 @@ fn test_leader_controller_write_fails_when_the_wal_append_fails() {
         assert!(matches!(err, LeaderError::Rewinding), "{err}");
         let _ = lc.close().await;
     });
+}
+
+/// The writes appended after one that fails are dropped with it, and fail:
+/// their clients write again.
+#[test]
+fn test_leader_controller_rewind_drops_the_writes_after_a_failed_append() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close_log().await;
+        let propose = |key| lc.propose_write(puts(vec![put(key, key)]));
+        let first = propose("a").await.unwrap();
+        let second = propose("b").await.unwrap();
+        let third = propose("c").await.unwrap();
+        let err = first.await.unwrap_err();
+        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+        for later in [second.await, third.await] {
+            let err = later.unwrap_err();
+            assert!(matches!(err, LeaderError::Rewinding), "{err}");
+        }
+        let _ = lc.close().await;
+    });
+}
+
+/// No proposal is appended while the log drops the entries after a failed
+/// append.
+#[test]
+fn test_leader_controller_refuses_proposals_while_rewinding() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let proposals = {
+            let state = lc.state.borrow();
+            Rc::clone(&state.leading.as_ref().unwrap().proposals)
+        };
+        proposals.set_rewinding(true);
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, LeaderError::Rewinding), "{err}");
+        assert_eq!(
+            err.to_string(),
+            "the log is dropping the entries after a failed append: oxia: resource unavailable"
+        );
+        proposals.set_rewinding(false);
+        write(&lc, "a").await.unwrap();
+        let appended = format!("{:?}", proposals);
+        assert!(appended.contains("Proposals"), "{appended}");
+        lc.close().await.unwrap();
+    });
+}
+
+/// A rewind that would drop an entry that a quorum committed fails, and is
+/// logged: the log keeps the entry.
+#[test]
+fn test_leader_controller_rewind_logs_a_truncation_below_the_commit_offset() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            let next = lc.wal.head();
+            let stray = LogEntry {
+                term: 1,
+                offset: next,
+                value: b"stray".to_vec(),
+                ..LogEntry::default()
+            };
+            lc.wal.append(&stray, &mut Vec::new()).await.unwrap();
+            lc.wal.set_committed(next);
+            let err = write(&lc, "b").await.unwrap_err();
+            assert!(matches!(err, LeaderError::Wal(_)), "{err}");
+            env.eventually(|| lc.rewinds() == 1).await;
+            // The stray entry and the misplaced one stay
+            assert_eq!(lc.wal.last_offset(), next + 1);
+            let _ = lc.close().await;
+        });
+    });
+    let failed = "Failed to drop the entries after a failed append";
+    assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
 }

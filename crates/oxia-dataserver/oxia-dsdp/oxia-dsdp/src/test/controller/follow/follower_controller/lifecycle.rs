@@ -522,3 +522,55 @@ fn test_follower_controller_new_follower_controller_fails_when_database_open_fai
         env.open().await.close().await.unwrap();
     });
 }
+
+/// A follower whose log can't open closes the database that it opened.
+#[test]
+fn test_follower_controller_new_fails_when_the_log_cant_open() {
+    simulate(async |env| {
+        let shards = env.wal_dir.0.join(NAMESPACE);
+        std::fs::create_dir_all(&shards).unwrap();
+        // A file where the directory of the shard's log goes
+        std::fs::write(shards.join(format!("shard-{SHARD}")), b"").unwrap();
+        let opened = FollowerController::new(
+            Rc::clone(&env.kv),
+            Rc::clone(&env.wal),
+            env.runtime.clone(),
+            NAMESPACE,
+            SHARD,
+            None,
+        )
+        .await;
+        let err = opened.unwrap_err();
+        assert!(matches!(err, FollowerError::Wal(_)), "{err}");
+        // The database is closed: it opens again
+        env.open_db().await.close().await.unwrap();
+    });
+}
+
+/// A follower whose log can't be removed fails its delete, and a snapshot
+/// that would replace it fails too.
+#[test]
+fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        append(&fc, 1, 0..1).await;
+        assert!(format!("{:?}", fc.wal).contains("FollowerWal"));
+        let shards = env.wal_dir.0.join(NAMESPACE);
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(&shards, read_only).unwrap();
+
+        let chunks = env.snapshot_chunks(1).await;
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(err.to_string().starts_with("failed to delete WAL"), "{err}");
+        let err = delete(&fc, 1).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("delete follower failed"),
+            "{err}"
+        );
+
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&shards, writable).unwrap();
+    });
+}
