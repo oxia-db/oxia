@@ -15,6 +15,7 @@
 use crate::controller::term::Role;
 use crate::error::LeaderError;
 use oxia_proto::replication::Feature;
+use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
 
@@ -210,12 +211,18 @@ fn test_session_manager_session_calls_during_new_terms() {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let kept_alive = create_session(&lc, 60_000).await.unwrap();
         let runtime = env.runtime.clone();
+        // The terms change for 2 seconds, and on until the client created a
+        // session: a slow disk (fanwal's fsync on macOS) takes most of the
+        // time between two terms
         let deadline = runtime.now() + Duration::from_secs(2);
+        let limit = runtime.now() + Duration::from_secs(60);
+        let created = Rc::new(Cell::new(0));
+        let churning = Rc::new(Cell::new(true));
         let client = runtime.spawn({
             let (lc, runtime) = (Rc::clone(&lc), runtime.clone());
+            let (created, churning) = (Rc::clone(&created), Rc::clone(&churning));
             async move {
-                let mut created = 0;
-                while runtime.now() < deadline {
+                while churning.get() {
                     runtime.sleep(Duration::from_millis(1)).await;
                     let id = match create_session(&lc, 2000).await {
                         Ok(id) => id,
@@ -224,7 +231,7 @@ fn test_session_manager_session_calls_during_new_terms() {
                             continue;
                         }
                     };
-                    created += 1;
+                    created.set(created.get() + 1);
                     runtime.sleep(Duration::from_millis(1)).await;
                     if let Err(err) = lc.keep_alive(id).await {
                         check_session_call_error(err);
@@ -234,13 +241,13 @@ fn test_session_manager_session_calls_during_new_terms() {
                         check_session_call_error(err);
                     }
                 }
-                created
             }
         });
         let keeper = runtime.spawn({
             let (lc, runtime) = (Rc::clone(&lc), runtime.clone());
+            let churning = Rc::clone(&churning);
             async move {
-                while runtime.now() < deadline {
+                while churning.get() {
                     if let Err(err) = lc.keep_alive(kept_alive).await {
                         check_session_call_error(err);
                     }
@@ -249,14 +256,20 @@ fn test_session_manager_session_calls_during_new_terms() {
             }
         });
         let mut term = 2;
-        while runtime.now() < deadline {
+        while runtime.now() < deadline || created.get() == 0 {
+            assert!(
+                runtime.now() < limit,
+                "no session was created between terms"
+            );
             new_term(&lc, term).await.unwrap();
             become_leader(&lc, term, 1, &[]).await.unwrap();
             runtime.sleep(Duration::from_millis(1)).await;
             term += 1;
         }
-        assert!(client.await > 0);
+        churning.set(false);
+        client.await;
         keeper.await;
+        assert!(created.get() > 0);
         lc.close().await.unwrap();
     });
 }
