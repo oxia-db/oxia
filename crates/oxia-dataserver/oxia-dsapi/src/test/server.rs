@@ -129,6 +129,20 @@ fn test_build_server_opens_no_span_per_call_at_info() {
     });
 }
 
+/// A client resets at once the calls that timed out before a loaded server
+/// took them up: the server keeps the connection, as grpc-go does.
+#[test]
+fn test_build_server_keeps_a_client_that_resets_many_calls() {
+    run(|runtime| async move {
+        let server = TestServer::start(&runtime, None, None).await;
+        let address = server.address;
+        let (sender, received) = oneshot::channel();
+        std::thread::spawn(move || sender.send(reset_calls(address, 100)));
+        assert_eq!(received.await.unwrap(), None);
+        server.close().await;
+    });
+}
+
 /// Both sides count the calls of Oxia's methods, under Go's names.
 #[test]
 fn test_calls_are_counted() {
@@ -263,6 +277,79 @@ fn count(counter: &str, method: &str, call_type: &str, code: &str) -> u64 {
                 .all(|label| line.contains(*label))
     });
     line.map_or(0, |line| line.rsplit_once(' ').unwrap().1.parse().unwrap())
+}
+
+/// Opens `calls` calls to the server at `address` and resets them, all in one
+/// write, as a client does whose calls time out together, then pings: the
+/// error code of the GOAWAY that the server sends before it answers the ping,
+/// if it does. The frames are written by hand, as no HTTP/2 client of the
+/// workspace can reset a stream before the server takes it up.
+fn reset_calls(address: SocketAddr, calls: u32) -> Option<u32> {
+    const HEADERS: u8 = 0x1;
+    const RST_STREAM: u8 = 0x3;
+    const SETTINGS: u8 = 0x4;
+    const PING: u8 = 0x6;
+    const GOAWAY: u8 = 0x7;
+    const END_HEADERS: u8 = 0x4;
+    const ACK: u8 = 0x1;
+    const CANCEL: u32 = 0x8;
+
+    let mut request = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n".to_vec();
+    request.extend(frame(SETTINGS, 0, 0, &[]));
+    for call in 0..calls {
+        let stream = 2 * call + 1;
+        request.extend(frame(HEADERS, END_HEADERS, stream, &call_headers()));
+        request.extend(frame(RST_STREAM, 0, stream, &CANCEL.to_be_bytes()));
+    }
+    request.extend(frame(PING, 0, 0, &[0; 8]));
+    let mut connection = std::net::TcpStream::connect(address).unwrap();
+    connection
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    io::Write::write_all(&mut connection, &request).unwrap();
+    loop {
+        let mut head = [0; 9];
+        io::Read::read_exact(&mut connection, &mut head).unwrap();
+        let length = u32::from_be_bytes([0, head[0], head[1], head[2]]);
+        let mut payload = vec![0; usize::try_from(length).unwrap()];
+        io::Read::read_exact(&mut connection, &mut payload).unwrap();
+        match (head[3], head[4]) {
+            (GOAWAY, _) => return Some(u32::from_be_bytes(payload[4..8].try_into().unwrap())),
+            (PING, flags) if flags & ACK != 0 => return None,
+            _ => {}
+        }
+    }
+}
+
+/// An HTTP/2 frame of `kind` on `stream`.
+fn frame(kind: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let length = u32::try_from(payload.len()).unwrap().to_be_bytes();
+    let mut frame = length[1..].to_vec();
+    frame.extend([kind, flags]);
+    frame.extend(stream.to_be_bytes());
+    frame.extend(payload);
+    frame
+}
+
+/// The HPACK block of the headers of a call of [`ECHO`]: every field a literal
+/// that isn't indexed, so each block stands alone.
+fn call_headers() -> Vec<u8> {
+    // `:method: POST` and `:scheme: http`, from the static table
+    let mut block = vec![0x83, 0x86];
+    for (name_index, value) in [
+        (&[0x04][..], ECHO),
+        (&[0x01], "localhost"),
+        (&[0x0f, 0x10], "application/grpc"),
+    ] {
+        block.extend(name_index);
+        block.push(u8::try_from(value.len()).unwrap());
+        block.extend(value.as_bytes());
+    }
+    block.extend([0x00, 2]);
+    block.extend(b"te");
+    block.push(8);
+    block.extend(b"trailers");
+    block
 }
 
 /// Answers each message of a call with itself, three times for `RangeScan`,
