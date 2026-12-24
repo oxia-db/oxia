@@ -13,8 +13,8 @@
 // limitations under the License.
 
 use grpc_compio::transport;
-use oxia_dsapi::messages::LeadError;
-use oxia_dsapi::server::BindError;
+use oxia_dsapi::error::BindError;
+use oxia_dsapi::error::LeadError;
 use oxia_dscp::manifest::ManifestError;
 use oxia_tls::TlsError;
 

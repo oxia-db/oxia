@@ -32,7 +32,7 @@ use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider
 use oxia_config::MetricOptions;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::messages::LeadError;
+use oxia_dsapi::error::LeadError;
 use oxia_dsapi::server::{build_server, resolve};
 use oxia_dscp::manifest::Manifest;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};

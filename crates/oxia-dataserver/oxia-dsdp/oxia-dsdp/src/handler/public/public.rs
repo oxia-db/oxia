@@ -23,7 +23,7 @@ use roble::Fs;
 use crate::controller::lead::leader_controller::{LeaderController, LeaderError};
 use crate::controller::shard_director::{LeaderLookup, ShardDirector};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsapi::stream::Cancelled;
+use oxia_dsapi::error::Cancelled;
 
 /// The leader of `shard`, as Go's `resolveLeader`, for a call that must name
 /// its shard, or else the error with the leader that the assignments name.

@@ -35,6 +35,8 @@ use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::error::Cancelled;
+
 #[cfg(test)]
 #[path = "test/stream.rs"]
 mod tests;
@@ -42,16 +44,6 @@ mod tests;
 /// The replies of a handler on a task of its own that wait for the call to
 /// send them. The transport has a queue too.
 const REPLIES: usize = 16;
-
-/// The call was cancelled: the client is gone.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Cancelled;
-
-impl From<Cancelled> for Status {
-    fn from(_: Cancelled) -> Self {
-        Status::new(Code::Cancelled, "context canceled")
-    }
-}
 
 /// The messages that a handler streams to its client. Their stream ends once
 /// the handler has returned.
