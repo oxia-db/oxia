@@ -15,6 +15,7 @@
 //! The tests of the status of the shard, its features, its logs and its freeze.
 
 use crate::controller::term::TermConfig;
+use crate::wal::ShardLog;
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use crate::controller::statemachine::tests::control_entry;

@@ -22,10 +22,10 @@
 
 use std::cell::RefCell;
 
-use fanwal::{CommitWatch, Log};
+use fanwal::{Buffer, CommitWatch, Log};
 
 use crate::error::WalError;
-use crate::wal::{FlushDatabase, INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalFactory};
+use crate::wal::{self, FlushDatabase, INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalOptions};
 
 /// The offset of the last durable entry of `log`, or [`INVALID_OFFSET`].
 pub(in crate::controller::follow) fn last_offset(log: &RefCell<Option<Log>>) -> i64 {
@@ -43,7 +43,7 @@ pub(in crate::controller::follow) fn last_offset(log: &RefCell<Option<Log>>) -> 
 /// at another offset is deleted first.
 pub(in crate::controller::follow) async fn start_log<D: FlushDatabase + Clone + 'static>(
     log: &RefCell<Option<Log>>,
-    factory: &WalFactory,
+    (options, buffer): (&WalOptions, &Buffer),
     hooks: &ShardHooks<D>,
     (applied, quorum): (&CommitWatch, &CommitWatch),
     start: LogStart,
@@ -59,11 +59,11 @@ pub(in crate::controller::follow) async fn start_log<D: FlushDatabase + Clone + 
             // A failed log may not delete itself: its directory goes all the
             // same
             let _ = current.delete().await;
-            factory.remove(hooks.namespace(), hooks.shard()).await?;
+            wal::remove(options, hooks.namespace(), hooks.shard()).await?;
         }
-        None => factory.remove(hooks.namespace(), hooks.shard()).await?,
+        None => wal::remove(options, hooks.namespace(), hooks.shard()).await?,
     }
-    let opened = factory.open(hooks.clone(), start, applied, quorum).await?;
+    let opened = wal::open(options, buffer, hooks.clone(), start, applied, quorum).await?;
     *log.borrow_mut() = Some(opened.clone());
     Ok(opened)
 }
@@ -77,7 +77,7 @@ pub(in crate::controller::follow) async fn start_log<D: FlushDatabase + Clone + 
 /// [`start_log`] removes what is left of it.
 pub(in crate::controller::follow) async fn delete_log<D>(
     log: &RefCell<Option<Log>>,
-    factory: &WalFactory,
+    options: &WalOptions,
     hooks: &ShardHooks<D>,
 ) -> Result<(), WalError> {
     let current = log.borrow_mut().take();
@@ -86,7 +86,7 @@ pub(in crate::controller::follow) async fn delete_log<D>(
     {
         return Ok(());
     }
-    factory.remove(hooks.namespace(), hooks.shard()).await
+    wal::remove(options, hooks.namespace(), hooks.shard()).await
 }
 
 /// Closes `log`.

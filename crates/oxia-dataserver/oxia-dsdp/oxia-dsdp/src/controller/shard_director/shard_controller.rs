@@ -225,7 +225,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         self.cleanup_snapshots().await?;
         let leader = LeaderController::open(
             &self.shared.kv_factory,
-            &self.shared.wal_factory,
+            (&self.shared.wal_options, &self.shared.wal_buffer),
             self.shared.runtime.clone(),
             Rc::clone(&self.shared.rpc),
             namespace,
@@ -358,7 +358,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
             Controller::Leader(
                 LeaderController::open(
                     &self.shared.kv_factory,
-                    &self.shared.wal_factory,
+                    (&self.shared.wal_options, &self.shared.wal_buffer),
                     self.shared.runtime.clone(),
                     Rc::clone(&self.shared.rpc),
                     namespace,
@@ -409,7 +409,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         self.cleanup_snapshots().await?;
         Ok(FollowerController::new(
             Rc::clone(&self.shared.kv_factory),
-            Rc::clone(&self.shared.wal_factory),
+            (&self.shared.wal_options, &self.shared.wal_buffer),
             self.shared.runtime.clone(),
             namespace,
             self.shard,

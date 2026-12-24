@@ -16,6 +16,7 @@
 
 use crate::controller::lead::session_manager::MIN_SESSION_TIMEOUT;
 use crate::controller::term::Role;
+use crate::wal::{ShardLog, set_committed};
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
@@ -139,7 +140,7 @@ fn test_leader_controller_write_larger_than_wal_segment() {
         for key in ["a", "b"] {
             let err = lc.write(large()).await.unwrap_err();
             assert!(
-                matches!(err, LeaderError::EntryTooLarge { max, .. } if max == lc.wal.max_entry_size()),
+                matches!(err, LeaderError::EntryTooLarge { max, .. } if max == lc.max_entry_size),
                 "{err}"
             );
             assert!(
@@ -497,14 +498,14 @@ fn test_leader_controller_write_rewinds_after_a_misplaced_append() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
-        let next = lc.wal.head();
+        let next = lc.wal.head_offset();
         let stray = LogEntry {
             term: 1,
             offset: next,
             value: b"stray".to_vec(),
             ..LogEntry::default()
         };
-        lc.wal.append(&stray, &mut Vec::new()).await.unwrap();
+        lc.wal.append_entry(&stray, &mut Vec::new()).await.unwrap();
 
         let err = write(&lc, "b").await.unwrap_err();
         assert!(
@@ -597,15 +598,15 @@ fn test_leader_controller_rewind_logs_a_truncation_below_the_commit_offset() {
         simulate(async |env| {
             let lc = env.leader(1).await;
             write(&lc, "a").await.unwrap();
-            let next = lc.wal.head();
+            let next = lc.wal.head_offset();
             let stray = LogEntry {
                 term: 1,
                 offset: next,
                 value: b"stray".to_vec(),
                 ..LogEntry::default()
             };
-            lc.wal.append(&stray, &mut Vec::new()).await.unwrap();
-            lc.wal.set_committed(next);
+            lc.wal.append_entry(&stray, &mut Vec::new()).await.unwrap();
+            set_committed(&lc.quorum, next);
             let err = write(&lc, "b").await.unwrap_err();
             assert!(matches!(err, LeaderError::Wal(_)), "{err}");
             env.eventually(|| lc.rewinds() == 1).await;

@@ -16,17 +16,18 @@
 //! ([`fanwal::Format::V1`]), so that the files stay byte for byte those of Go,
 //! and every shard can go back to the Go server.
 //!
-//! A [`WalFactory`] opens the logs of a data slot, which share the slot's
-//! [`fanwal::Buffer`]. The shard holds the log, and the two watches that it
+//! [`open`] opens the log of a shard in the directory of the [`WalOptions`],
+//! where it caches its entries in the data slot's [`fanwal::Buffer`]. The
+//! shard holds the log, and the two watches that it
 //! sets: the offset that its database applied, which the log trims up to by
 //! itself, and the offset that a quorum committed, below which the log never
 //! drops an entry. [`ShardLog`] reads and writes the log in the shard's terms:
 //! [`LogEntry`]s, and offsets that are `i64`, with [`INVALID_OFFSET`] for none,
 //! as in Go; fanwal's are `u64`.
 
-mod factory;
 mod hooks;
 mod log;
+mod open;
 mod read;
 
 use fanwal::{Append, Entry};
@@ -34,11 +35,11 @@ use oxia_proto::replication::{EntryId, LogEntry};
 
 use crate::error::WalError;
 
-pub(crate) use self::factory::LogStart;
-pub use self::factory::{DEFAULT_SEGMENT_SIZE, WalFactory, WalOptions};
 pub(crate) use self::hooks::{FlushDatabase, ShardHooks, WalFailure};
 pub use self::log::INVALID_OFFSET;
 pub(crate) use self::log::{appended_crc, commit_watch, set_applied, set_committed};
+pub use self::open::{DEFAULT_SEGMENT_SIZE, WalOptions, max_entry_size, remove, shard_dir};
+pub(crate) use self::open::{LogStart, open};
 
 // The fixtures of the logs, which the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]

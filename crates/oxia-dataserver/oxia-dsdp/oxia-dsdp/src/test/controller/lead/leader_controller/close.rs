@@ -14,6 +14,7 @@
 
 //! The tests of the close of the shard, its deletion and its checkpoints.
 
+use crate::wal::ShardLog;
 use oxia_proto::io::oxia::proto::v1::Status;
 use roble::Disk;
 use std::path::Path;

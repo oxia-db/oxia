@@ -42,8 +42,8 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::{LogStart, ShardHooks, WalFactory, WalFailure, commit_watch};
-use fanwal::{CommitWatch, Log};
+use crate::wal::{self, LogStart, ShardHooks, WalFailure, WalOptions, commit_watch};
+use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
 
 /// The value of a log entry with no operation: a write request without any,
@@ -209,7 +209,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - Those of the log.
     pub async fn open(
         kv_factory: &Rc<kvstore::Factory<F>>,
-        wal_factory: &WalFactory,
+        (wal_options, wal_buffer): (&WalOptions, &Buffer),
         runtime: Runtime,
         rpc: Rc<R>,
         namespace: &str,
@@ -227,7 +227,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         let wal_failure = WalFailure::default();
         let hooks = ShardHooks::new(namespace, shard, flush, wal_failure.clone());
         let start = LogStart::after(commit_offset);
-        let wal = wal_factory.open(hooks, start, &applied, &quorum).await?;
+        let wal = wal::open(wal_options, wal_buffer, hooks, start, &applied, &quorum).await?;
         db.enable_notifications(term_options.notifications_enabled);
         let role = if term == INVALID_TERM {
             Role::NotMember
@@ -247,7 +247,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             applied,
             quorum,
             wal_failure,
-            max_entry_size: wal_factory.max_entry_size(),
+            max_entry_size: wal::max_entry_size(wal_options),
             encoded: RefCell::default(),
             applied_offset,
             role: RwLock::new(()),

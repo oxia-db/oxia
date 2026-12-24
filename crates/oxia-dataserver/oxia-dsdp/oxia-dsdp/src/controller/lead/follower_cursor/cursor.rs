@@ -31,11 +31,11 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::follower_cursor::{Offsets, Role, SnapshotMetrics};
-use crate::controller::lead::quorum_ack_tracker::{CursorAcker, ProgressWaiter, QuorumAckTracker};
+use crate::controller::lead::quorum_ack_tracker::{CursorAcker, QuorumAckTracker};
 use crate::error::WalError;
 use crate::error::{CursorError, QuorumAckError};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
-use crate::wal::{INVALID_OFFSET, ShardLog};
+use crate::wal::INVALID_OFFSET;
 use fanwal::Log;
 use oxia_db::Db;
 use oxia_db::kvstore::Snapshot;
@@ -61,27 +61,18 @@ pub(super) struct Cursor<F: Fs, R> {
 
 impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     pub(super) async fn run(&self) {
-        let mut trimmed = false;
         loop {
-            let error = match self.run_once(trimmed).await {
+            let error = match self.run_once().await {
                 Ok(()) | Err(CursorError::Tracker(QuorumAckError::Closed)) => return,
                 Err(_) if self.closing.get() => return,
                 Err(error) => error,
             };
-            // The log trimmed the entries that the follower needs: it gets a
-            // snapshot at once
-            trimmed = matches!(
+            // The log trimmed the entries that the follower needs: the next
+            // run sends a snapshot at once
+            if matches!(
                 error,
                 CursorError::Wal(WalError::Log(fanwal::Error::Trimmed { .. }))
-            );
-            if trimmed {
-                tracing::info!(
-                    namespace = self.namespace,
-                    shard = self.shard,
-                    term = self.term,
-                    follower = self.follower,
-                    "The leader trimmed the entries that the follower needs, sending a snapshot"
-                );
+            ) {
                 continue;
             }
             if error.is_not_member() {
@@ -109,9 +100,9 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         }
     }
 
-    /// Sends a snapshot if the follower needs one, or `trimmed`, as the log
-    /// trimmed its next entry, then streams the entries.
-    async fn run_once(&self, trimmed: bool) -> Result<(), CursorError> {
+    /// Sends a snapshot if the follower needs one, as the log trimmed the
+    /// entry after its ack, then streams the entries from there.
+    async fn run_once(&self) -> Result<(), CursorError> {
         // A member of a split child starts from a snapshot of the parent that
         // holds an entry: installing it records the split filter, and the
         // member's log starts after that entry
@@ -122,55 +113,54 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 .wait_for_head_offset_or_commit_advance(i64::MAX, INVALID_OFFSET)
                 .await?;
         }
-        if trimmed || self.should_send_snapshot() {
-            let timer = self.snapshot_metrics.transfer_time.timer();
-            if let Err(error) = self.send_snapshot().await {
-                timer.discard();
-                self.snapshot_metrics.failed.inc();
-                return Err(error);
+        let reader = if seeding { None } else { self.open_reader()? };
+        let reader = match reader {
+            Some(reader) => reader,
+            None => {
+                let timer = self.snapshot_metrics.transfer_time.timer();
+                if let Err(error) = self.send_snapshot().await {
+                    timer.discard();
+                    self.snapshot_metrics.failed.inc();
+                    return Err(error);
+                }
+                timer.stop();
+                if seeding && self.offsets.ack_offset.get() == INVALID_OFFSET {
+                    return Err(CursorError::SnapshotWithoutEntry);
+                }
+                // The log may have trimmed past the snapshot meanwhile: the
+                // next run sends another
+                self.open_cursor()?
             }
-            timer.stop();
-        }
-        if seeding && self.offsets.ack_offset.get() == INVALID_OFFSET {
-            return Err(CursorError::SnapshotWithoutEntry);
-        }
-        self.stream_entries().await
+        };
+        self.stream_entries(reader).await
     }
 
-    fn should_send_snapshot(&self) -> bool {
-        let ack_offset = self.offsets.ack_offset.get();
-        let wal_first_offset = self.wal.first_entry_offset();
-        let commit_offset = self.tracker.commit_offset();
-        if ack_offset == INVALID_OFFSET && commit_offset >= 0 {
-            // A split child must be seeded with a snapshot instead
-            if wal_first_offset == 0 && !self.role.observer {
-                return false;
+    /// A cursor of the log at the entry after the follower's ack, or none if
+    /// the log trimmed it: the follower needs a snapshot.
+    fn open_reader(&self) -> Result<Option<LogCursor>, CursorError> {
+        match self.open_cursor() {
+            Ok(reader) => Ok(Some(reader)),
+            Err(CursorError::Wal(WalError::Log(fanwal::Error::Trimmed { first }))) => {
+                tracing::info!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    term = self.term,
+                    follower = self.follower,
+                    follower_ack_offset = self.offsets.ack_offset.get(),
+                    leader_commit_offset = self.tracker.commit_offset(),
+                    wal_first_offset = first,
+                    "The follower is behind the first entry of the leader's log, sending a snapshot"
+                );
+                Ok(None)
             }
-            tracing::info!(
-                namespace = self.namespace,
-                shard = self.shard,
-                term = self.term,
-                follower = self.follower,
-                follower_ack_offset = ack_offset,
-                leader_commit_offset = commit_offset,
-                "Sending snapshot to empty follower"
-            );
-            true
-        } else if wal_first_offset > 0 && ack_offset + 1 < wal_first_offset {
-            tracing::info!(
-                namespace = self.namespace,
-                shard = self.shard,
-                term = self.term,
-                follower = self.follower,
-                follower_ack_offset = ack_offset,
-                wal_first_offset,
-                wal_last_offset = self.wal.last_offset(),
-                "The follower is behind the first available entry in the leader WAL"
-            );
-            true
-        } else {
-            false
+            Err(error) => Err(error),
         }
+    }
+
+    /// A cursor of the log at the entry after the follower's ack.
+    fn open_cursor(&self) -> Result<LogCursor, CursorError> {
+        let first = u64::try_from(self.offsets.ack_offset.get() + 1).unwrap_or(0);
+        Ok(self.wal.cursor(first).map_err(WalError::from)?)
     }
 
     async fn send_snapshot(&self) -> Result<(), CursorError> {
@@ -266,7 +256,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         Ok(())
     }
 
-    async fn stream_entries(&self) -> Result<(), CursorError> {
+    async fn stream_entries(&self, mut reader: LogCursor) -> Result<(), CursorError> {
         let stream = self
             .provider
             .get_replicate_stream(
@@ -277,18 +267,15 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 &self.role.split_metadata,
             )
             .await?;
-        let current_offset = self.offsets.ack_offset.get();
-        let first = u64::try_from(current_offset + 1).unwrap_or(0);
-        let mut reader = self.wal.cursor(first).map_err(WalError::from)?;
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
             term = self.term,
             follower = self.follower,
-            ack_offset = current_offset,
+            ack_offset = self.offsets.ack_offset.get(),
             "Successfully attached cursor follower"
         );
-        let mut send = pin!(self.stream_entries_loop(&stream, &mut reader, current_offset));
+        let mut send = pin!(self.stream_entries_loop(&stream, &mut reader));
         let mut recv = pin!(self.receive_acks(&stream));
         let mut acks_ended = false;
         poll_fn(|cx| {
@@ -301,36 +288,52 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         .await
     }
 
-    /// Whether the entry that `reader` reads next is durable, as Go's reader
-    /// reads the synced entries: a cursor waits at the head. An entry that
-    /// the leader drops after a failed append holds another offset than its
-    /// position, which the follower refuses.
-    fn has_next(&self, reader: &LogCursor) -> bool {
-        reader.offset() < self.wal.head()
-    }
-
+    /// Sends the entries that `reader` reads, which waits at the head of the
+    /// log: Go's reader reads the synced entries. At the head, a follower
+    /// that takes the commit offset on its own gets it as it advances. It
+    /// ends once the term does. An entry that the leader drops after a failed
+    /// append holds another offset than its position, which the follower
+    /// refuses.
     async fn stream_entries_loop(
         &self,
         stream: &R::Replicate,
         reader: &mut LogCursor,
-        mut current_offset: i64,
     ) -> Result<(), CursorError> {
         let mut waiter = self.tracker.waiter();
+        let advertises = self.role.observer || self.role.advertise_commit;
         let mut last_sent_commit_offset = INVALID_OFFSET;
         loop {
-            if !self.has_next(reader) {
-                last_sent_commit_offset = self
-                    .wait_at_head(
-                        stream,
-                        reader,
-                        &mut waiter,
-                        current_offset,
-                        last_sent_commit_offset,
-                    )
+            let watched = if advertises {
+                last_sent_commit_offset
+            } else {
+                i64::MAX
+            };
+            let read = {
+                let mut next = pin!(reader.next());
+                let mut waited =
+                    pin!(waiter.wait_for_head_offset_or_commit_advance(i64::MAX, watched));
+                poll_fn(|cx| {
+                    if let Poll::Ready(read) = next.as_mut().poll(cx) {
+                        return Poll::Ready(Ok(Some(read)));
+                    }
+                    waited.as_mut().poll(cx).map(|waited| waited.map(|()| None))
+                })
+                .await?
+            };
+            let Some(read) = read else {
+                let commit_offset = self.tracker.commit_offset();
+                stream
+                    .send(&Append {
+                        term: self.term,
+                        commit_offset,
+                        cumulative_acks_supported: true,
+                        ..Append::default()
+                    })
                     .await?;
+                last_sent_commit_offset = commit_offset;
                 continue;
-            }
-            let read = reader.next().await.map_err(WalError::from)?;
+            };
+            let read = read.map_err(WalError::from)?;
             let read = read.ok_or(CursorError::Wal(WalError::Log(fanwal::Error::Closed)))?;
             let previous_crc = read.meta().previous_checksum.unwrap_or_default();
             let entry = LogEntry::decode_from_slice(&read)?;
@@ -355,39 +358,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                 })
                 .await?;
             self.offsets.last_pushed.set(offset);
-            current_offset = offset;
             last_sent_commit_offset = commit_offset;
         }
-    }
-
-    async fn wait_at_head(
-        &self,
-        stream: &R::Replicate,
-        reader: &LogCursor,
-        waiter: &mut ProgressWaiter,
-        current_offset: i64,
-        last_sent_commit_offset: i64,
-    ) -> Result<i64, CursorError> {
-        if !self.role.observer && !self.role.advertise_commit {
-            waiter.wait_for_head_offset(current_offset + 1).await?;
-            return Ok(last_sent_commit_offset);
-        }
-        waiter
-            .wait_for_head_offset_or_commit_advance(current_offset + 1, last_sent_commit_offset)
-            .await?;
-        let commit_offset = self.tracker.commit_offset();
-        if commit_offset <= last_sent_commit_offset || self.has_next(reader) {
-            return Ok(last_sent_commit_offset);
-        }
-        stream
-            .send(&Append {
-                term: self.term,
-                commit_offset,
-                cumulative_acks_supported: true,
-                ..Append::default()
-            })
-            .await?;
-        Ok(commit_offset)
     }
 
     async fn receive_acks(&self, stream: &R::Replicate) -> Result<(), CursorError> {

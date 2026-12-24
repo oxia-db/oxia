@@ -14,6 +14,7 @@
 
 use crate::controller::term::Role;
 use crate::error::LeaderError;
+use crate::wal::ShardLog;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::oneshot;

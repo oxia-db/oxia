@@ -15,6 +15,7 @@
 //! The tests of the metrics.
 
 use crate::controller::statemachine::tests::control_entry;
+use crate::wal::ShardLog;
 use oxia_db::kvstore::tests::{kv_metric, metric};
 
 use super::fixtures::simulate;
@@ -137,7 +138,7 @@ fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
         let entry = control_entry(0, feature_enable_values(&[checksum.into()]));
         let wal = env.open_wal(namespace).await;
         let entry_crc = wal
-            .append(&entry, &mut Vec::new())
+            .append_entry(&entry, &mut Vec::new())
             .await
             .unwrap()
             .checksum

@@ -34,10 +34,10 @@ use super::appended_entries::AppendedEntries;
 use super::log::{last_offset, start_log};
 use crate::error::{FollowerError, WalError};
 use crate::wal::{
-    FlushDatabase, LogStart, ShardHooks, ShardLog, WalFactory, WalFailure, appended_crc,
+    FlushDatabase, LogStart, ShardHooks, ShardLog, WalFailure, WalOptions, appended_crc,
     set_committed,
 };
-use fanwal::{CommitWatch, Log};
+use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::INVALID_TERM;
 use oxia_dsapi::stream::{Replies, Requests};
 
@@ -48,7 +48,8 @@ pub(super) struct LogSynchronizerParams<D> {
     pub(super) runtime: Runtime,
     /// The log, which the follower shares, and what opens it again.
     pub(super) wal: Rc<RefCell<Option<Log>>>,
-    pub(super) wal_factory: Rc<WalFactory>,
+    pub(super) wal_options: WalOptions,
+    pub(super) wal_buffer: Buffer,
     pub(super) wal_hooks: ShardHooks<D>,
     pub(super) applied: CommitWatch,
     pub(super) quorum: CommitWatch,
@@ -75,7 +76,8 @@ pub(super) struct LogSynchronizer<D> {
     shard: i64,
     term: i64,
     wal: Rc<RefCell<Option<Log>>>,
-    wal_factory: Rc<WalFactory>,
+    wal_options: WalOptions,
+    wal_buffer: Buffer,
     wal_hooks: ShardHooks<D>,
     applied: CommitWatch,
     quorum: CommitWatch,
@@ -117,7 +119,8 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             shard: params.shard,
             term: params.term,
             wal: params.wal,
-            wal_factory: params.wal_factory,
+            wal_options: params.wal_options,
+            wal_buffer: params.wal_buffer,
             wal_hooks: params.wal_hooks,
             applied: params.applied,
             quorum: params.quorum,
@@ -306,7 +309,7 @@ impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
             let watches = (&self.applied, &self.quorum);
             let started = start_log(
                 &self.wal,
-                &self.wal_factory,
+                (&self.wal_options, &self.wal_buffer),
                 &self.wal_hooks,
                 watches,
                 start,

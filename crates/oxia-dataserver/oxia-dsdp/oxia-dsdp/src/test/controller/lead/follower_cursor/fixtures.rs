@@ -13,11 +13,13 @@
 // limitations under the License.
 
 use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
+use crate::wal::ShardLog;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::wal::INVALID_OFFSET;
-use crate::wal::tests::{CountFlush, TempDir, append_all, wal_factory_with};
-use crate::wal::{LogStart, ShardWal, WalFactory};
+use crate::wal::tests::{CountFlush, TempDir, append_all, open_watched, wal_factory_with};
+use crate::wal::{LogStart, WalFactory};
+use fanwal::Log;
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
@@ -45,7 +47,7 @@ pub(super) struct Env {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
     pub(super) wal_factory: Rc<WalFactory>,
-    pub(super) wal: ShardWal,
+    pub(super) wal: Log,
     /// The directory of the log, removed with the environment.
     pub(super) _wal_dir: Rc<TempDir>,
     pub(super) db: Rc<Db<SimFs>>,
@@ -149,10 +151,14 @@ impl Env {
             next_offset: entry.offset,
             previous_crc: Some(previous_crc),
         };
-        let wal = self
-            .wal_factory
-            .open(NAMESPACE, SHARD, start, CountFlush::default());
-        self.wal = wal.await.unwrap();
+        let opened = open_watched(
+            &self.wal_factory,
+            NAMESPACE,
+            SHARD,
+            start,
+            CountFlush::default(),
+        );
+        self.wal = opened.await.unwrap().0;
         append_all(&self.wal, [entry.clone()]).await;
     }
 
@@ -234,8 +240,8 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
 }
 
 /// Opens the log of the shard, which starts at 0.
-pub(super) async fn open_wal(factory: &WalFactory) -> ShardWal {
+pub(super) async fn open_wal(factory: &WalFactory) -> Log {
     let start = LogStart::after(INVALID_OFFSET);
-    let wal = factory.open(NAMESPACE, SHARD, start, CountFlush::default());
-    wal.await.unwrap()
+    let opened = open_watched(factory, NAMESPACE, SHARD, start, CountFlush::default());
+    opened.await.unwrap().0
 }

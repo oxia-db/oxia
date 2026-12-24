@@ -15,6 +15,7 @@
 //! The tests of the changes of term and of role.
 
 use crate::controller::term::TermConfig;
+use crate::wal::ShardLog;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{CreateSessionRequest, Status};
 use std::future::ready;

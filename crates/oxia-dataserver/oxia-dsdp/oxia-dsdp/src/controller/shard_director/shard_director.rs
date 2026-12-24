@@ -28,7 +28,8 @@ use super::LeaderLookup;
 use super::shard_controller::ShardController;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::WalFactory;
+use crate::wal::WalOptions;
+use fanwal::Buffer;
 use oxia_db::kvstore;
 
 #[cfg(test)]
@@ -56,7 +57,9 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
 pub(super) struct Shared<F: Fs, R> {
     pub(super) runtime: Runtime,
     pub(super) kv_factory: Rc<kvstore::Factory<F>>,
-    pub(super) wal_factory: Rc<WalFactory>,
+    /// Where the logs are, and the data slot's cache of their entries.
+    pub(super) wal_options: WalOptions,
+    pub(super) wal_buffer: Buffer,
     pub(super) rpc: Rc<R>,
     pub(super) assignments: Rc<dyn LeaderLookup>,
     /// The leaders and the followers of the core's shards, which the cores add
@@ -73,14 +76,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     pub fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
-        wal_factory: Rc<WalFactory>,
+        wal_options: WalOptions,
+        wal_buffer: Buffer,
         rpc: Rc<R>,
         assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {
         let shared = Shared {
             runtime,
             kv_factory,
-            wal_factory,
+            wal_options,
+            wal_buffer,
             rpc,
             assignments,
             leaders_count: new_up_down_counter(

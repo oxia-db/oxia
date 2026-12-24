@@ -104,7 +104,7 @@ impl<F: Fs + 'static> FollowerController<F> {
 
         self.snapshot_generation
             .set(self.snapshot_generation.get() + 1);
-        delete_log(&self.wal, &self.wal_factory, &self.wal_hooks)
+        delete_log(&self.wal, &self.wal_options, &self.wal_hooks)
             .await
             .map_err(|e| unavailable("failed to delete WAL", e))?;
         self.last_appended_offset.set(INVALID_OFFSET);

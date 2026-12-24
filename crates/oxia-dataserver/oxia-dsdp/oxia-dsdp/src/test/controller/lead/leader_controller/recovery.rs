@@ -79,7 +79,7 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             value: b"value".to_vec(),
             ..LogEntry::default()
         };
-        lc.wal.append(&entry, &mut Vec::new()).await.unwrap();
+        lc.wal.append_entry(&entry, &mut Vec::new()).await.unwrap();
         lc.close().await.unwrap();
 
         env.corrupt_wal_entry(3).await;

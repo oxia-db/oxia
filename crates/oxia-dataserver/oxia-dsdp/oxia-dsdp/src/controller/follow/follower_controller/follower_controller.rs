@@ -37,8 +37,10 @@ use crate::controller::follow::log::{close_log, delete_log, last_offset};
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
 use crate::controller::term::{Role, ShardStatus, TermConfig};
 use crate::error::{FollowerError, unavailable};
-use crate::wal::{INVALID_OFFSET, LogStart, ShardHooks, WalFactory, WalFailure, commit_watch};
-use fanwal::{CommitWatch, Log};
+use crate::wal::{
+    self, INVALID_OFFSET, LogStart, ShardHooks, WalFailure, WalOptions, commit_watch,
+};
+use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
 
 /// The follower of a shard, as Go's `followerController`: it appends to its
@@ -71,7 +73,8 @@ pub struct FollowerController<F: Fs> {
     /// The log: none from a snapshot to the next entry. The replication stream
     /// shares it, and opens it again with what follows.
     pub(super) wal: Rc<RefCell<Option<Log>>>,
-    pub(super) wal_factory: Rc<WalFactory>,
+    pub(super) wal_options: WalOptions,
+    pub(super) wal_buffer: Buffer,
     pub(super) wal_hooks: ShardHooks<FollowerFlush<F>>,
     /// The offset that the database applied, which the log trims up to.
     pub(super) applied: CommitWatch,
@@ -160,7 +163,7 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// - Those of the log.
     pub async fn new(
         kv_factory: Rc<kvstore::Factory<F>>,
-        wal_factory: Rc<WalFactory>,
+        (wal_options, wal_buffer): (&WalOptions, &Buffer),
         runtime: Runtime,
         namespace: &str,
         shard: i64,
@@ -180,7 +183,14 @@ impl<F: Fs + 'static> FollowerController<F> {
             commit_watch(raw_commit_offset),
         );
         let start = LogStart::after(raw_commit_offset);
-        let opened = wal_factory.open(wal_hooks.clone(), start, &applied, &quorum);
+        let opened = wal::open(
+            wal_options,
+            wal_buffer,
+            wal_hooks.clone(),
+            start,
+            &applied,
+            &quorum,
+        );
         let wal = match opened.await {
             Ok(wal) => Rc::new(RefCell::new(Some(wal))),
             Err(err) => {
@@ -211,7 +221,8 @@ impl<F: Fs + 'static> FollowerController<F> {
             advertised_commit_offset: Rc::new(Cell::new(raw_commit_offset)),
             last_appended_offset: Rc::new(Cell::new(last_appended_offset)),
             wal,
-            wal_factory,
+            wal_options: wal_options.clone(),
+            wal_buffer: wal_buffer.clone(),
             wal_hooks,
             applied,
             quorum,
@@ -282,7 +293,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         }
         let db = self.db.borrow_mut().take();
         let (wal, db) = if delete {
-            let wal = delete_log(&self.wal, &self.wal_factory, &self.wal_hooks).await;
+            let wal = delete_log(&self.wal, &self.wal_options, &self.wal_hooks).await;
             let db = match db.and_then(Rc::into_inner) {
                 Some(db) => db.delete().await,
                 None => Ok(()),

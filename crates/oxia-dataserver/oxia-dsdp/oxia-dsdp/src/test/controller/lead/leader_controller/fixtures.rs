@@ -34,9 +34,10 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::tests::{CountFlush, TempDir, wal_factory, wal_factory_with};
-use crate::wal::{INVALID_OFFSET, LogStart, ShardWal, WalFactory};
+use crate::wal::tests::{CountFlush, TempDir, open_watched, wal_factory, wal_factory_with};
+use crate::wal::{INVALID_OFFSET, LogStart, ShardLog, WalFactory};
 use buffa::MessageView;
+use fanwal::Log;
 use oxia_db::{Db, TermOptions};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationsRequestView, WriteResponse};
@@ -242,12 +243,10 @@ impl Env {
     }
 
     /// Opens the log of the shard of `namespace`, which starts at 0.
-    pub(crate) async fn open_wal(&self, namespace: &str) -> ShardWal {
+    pub(crate) async fn open_wal(&self, namespace: &str) -> Log {
         let start = LogStart::after(INVALID_OFFSET);
-        let wal = self
-            .wal
-            .open(namespace, SHARD, start, CountFlush::default());
-        wal.await.unwrap()
+        let opened = open_watched(&self.wal, namespace, SHARD, start, CountFlush::default());
+        opened.await.unwrap().0
     }
 
     /// Appends `entry` to the log of the shard: a log that ends before it
@@ -258,11 +257,9 @@ impl Env {
             next_offset: entry.offset,
             previous_crc: None,
         };
-        let wal = self
-            .wal
-            .open(NAMESPACE, SHARD, start, CountFlush::default());
-        let wal = wal.await.unwrap();
-        wal.append(entry, &mut Vec::new()).await.unwrap();
+        let opened = open_watched(&self.wal, NAMESPACE, SHARD, start, CountFlush::default());
+        let (wal, _, _) = opened.await.unwrap();
+        wal.append_entry(entry, &mut Vec::new()).await.unwrap();
         wal.close().await.unwrap();
     }
 }

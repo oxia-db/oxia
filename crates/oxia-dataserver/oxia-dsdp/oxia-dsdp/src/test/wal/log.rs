@@ -34,7 +34,11 @@ use oxia_rt::Runtime;
 
 use super::*;
 use crate::error::WalError;
-use crate::wal::{FlushDatabase, LogStart, WalFactory, WalOptions};
+use crate::wal::{
+    FlushDatabase, LogStart, ShardHooks, ShardLog, WalFactory, WalFailure, WalOptions,
+    appended_crc, set_applied, set_committed,
+};
+use fanwal::{CommitWatch, Log};
 
 /// The size of the segments of the logs of the tests: the smallest.
 pub const SEGMENT_SIZE: u64 = 64 * 1024;
@@ -148,27 +152,37 @@ pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBu
     Runtime::block_on_compio(|runtime| test(runtime, dir.0.clone())).unwrap();
 }
 
+/// The log of `shard` of `namespace` that `factory` opens at `start`, with its applied and
+/// quorum watches.
+pub async fn open_watched<D: FlushDatabase + Clone + 'static>(
+    factory: &WalFactory,
+    namespace: &str,
+    shard: i64,
+    start: LogStart,
+    flush: D,
+) -> Result<(Log, CommitWatch, CommitWatch), WalError> {
+    let (applied, quorum) = (CommitWatch::default(), CommitWatch::default());
+    let hooks = ShardHooks::new(namespace, shard, flush, WalFailure::default());
+    let log = factory.open(hooks, start, &applied, &quorum).await?;
+    Ok((log, applied, quorum))
+}
+
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
 /// to `commit_offset`.
-pub async fn open(dir: &Path, shard: i64, commit_offset: i64) -> Result<ShardWal, WalError> {
+pub async fn open(dir: &Path, shard: i64, commit_offset: i64) -> Result<Log, WalError> {
     let factory = wal_factory_with(dir, SEGMENT_SIZE);
-    factory
-        .open(
-            NAMESPACE,
-            shard,
-            LogStart::after(commit_offset),
-            CountFlush::default(),
-        )
-        .await
+    let start = LogStart::after(commit_offset);
+    let (log, _, _) =
+        open_watched(&factory, NAMESPACE, shard, start, CountFlush::default()).await?;
+    Ok(log)
 }
 
 /// Appends `entries` to `wal`, and waits for them to be durable.
-pub async fn append_all(wal: &ShardWal, entries: impl IntoIterator<Item = LogEntry>) {
+pub async fn append_all(wal: &Log, entries: impl IntoIterator<Item = LogEntry>) {
     let mut buf = Vec::new();
     for entry in entries {
         let offset = entry.offset;
-        let crc = wal.appended_crc(wal.append(&entry, &mut buf).await, offset);
-        crc.unwrap();
+        appended_crc(wal.append_entry(&entry, &mut buf).await, offset).unwrap();
     }
 }
 
@@ -223,7 +237,7 @@ fn record_size(entry: &LogEntry) -> usize {
 /// A log writes the bytes that the Go WAL writes: the records of the Go
 /// segments, chained across them, are the first bytes of the log's segment.
 #[test]
-fn test_shard_wal_writes_the_go_wal_bytes() {
+fn test_shard_log_writes_the_go_wal_bytes() {
     run("golden", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..20).map(go_log_entry)).await;
@@ -245,13 +259,13 @@ fn test_shard_wal_writes_the_go_wal_bytes() {
 /// A log reads the logs that the Go WAL wrote, the one with a segment of the
 /// format before V1 included, with their CRCs.
 #[test]
-fn test_shard_wal_reads_the_go_wal() {
+fn test_shard_log_reads_the_go_wal() {
     run("go-logs", async |_, dir| {
         for (shard, entries) in [(0, 20), (1, 12)] {
             copy_go_wal(shard, &shard_dir(&dir, shard));
             // Without a commit offset: the log would trim what it applied
             let wal = open(&dir, shard, INVALID_OFFSET).await.unwrap();
-            assert_eq!(wal.first_offset(), 0, "shard {shard}");
+            assert_eq!(wal.first_entry_offset(), 0, "shard {shard}");
             assert_eq!(wal.last_offset(), entries - 1, "shard {shard}");
             for offset in 0..entries {
                 let read = wal.read(offset).await.unwrap();
@@ -268,7 +282,7 @@ fn test_shard_wal_reads_the_go_wal() {
 /// a V1 record, chained after the CRC of the last entry that Go wrote, and the
 /// whole log reads back, Go's entries and the new ones.
 #[test]
-fn test_shard_wal_appends_to_a_go_wal_in_its_format() {
+fn test_shard_log_appends_to_a_go_wal_in_its_format() {
     run("go-append", async |_, dir| {
         let target = shard_dir(&dir, 0);
         copy_go_wal(0, &target);
@@ -279,7 +293,7 @@ fn test_shard_wal_appends_to_a_go_wal_in_its_format() {
         let mut records = Vec::new();
         for offset in 20..25 {
             let entry = go_log_entry(offset);
-            let meta = wal.append(&entry, &mut buf).await.unwrap();
+            let meta = wal.append_entry(&entry, &mut buf).await.unwrap();
             assert_eq!(meta.offset, offset as u64);
             assert_eq!(meta.previous_checksum, Some(previous));
             previous = meta.checksum.unwrap();
@@ -321,13 +335,16 @@ fn test_shard_wal_appends_to_a_go_wal_in_its_format() {
 /// read back has the CRC that its append resolved to, chained after the one
 /// before.
 #[test]
-fn test_shard_wal_chains_the_crcs() {
+fn test_shard_log_chains_the_crcs() {
     run("crcs", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         let mut buf = Vec::new();
         let mut previous = 0;
         for offset in 0..5 {
-            let meta = wal.append(&go_log_entry(offset), &mut buf).await.unwrap();
+            let meta = wal
+                .append_entry(&go_log_entry(offset), &mut buf)
+                .await
+                .unwrap();
             assert_eq!(meta.previous_checksum, Some(previous));
             previous = meta.checksum.unwrap();
             assert_eq!(wal.read(offset).await.unwrap().meta(), meta);
@@ -337,30 +354,27 @@ fn test_shard_wal_chains_the_crcs() {
 }
 
 #[test]
-fn test_shard_wal_offsets_of_an_empty_log() {
+fn test_shard_log_offsets_of_an_empty_log() {
     run("empty", async |_, dir| {
         let wal = open(&dir, 0, 41).await.unwrap();
         assert!(wal.is_empty());
-        assert_eq!(wal.first_offset(), INVALID_OFFSET);
+        assert_eq!(wal.first_entry_offset(), INVALID_OFFSET);
         assert_eq!(wal.last_offset(), INVALID_OFFSET);
-        assert_eq!(wal.head(), 42);
-        assert_eq!(wal.committed(), 41);
-        assert_eq!(wal.max_entry_size(), (SEGMENT_SIZE - 12) as usize);
+        assert_eq!(wal.head_offset(), 42);
+        let max_entry_size = wal_factory_with(&dir, SEGMENT_SIZE).max_entry_size();
+        assert_eq!(max_entry_size, (SEGMENT_SIZE - 12) as usize);
         assert_eq!(
             wal.last_entry_id().await.unwrap(),
             id(INVALID_TERM, INVALID_OFFSET)
         );
         let highest = wal.highest_entry_of_term(1).await.unwrap();
         assert_eq!(highest, id(INVALID_TERM, INVALID_OFFSET));
-        assert!(wal.check().is_ok());
-        assert!(wal.failure().is_none());
-        assert!(format!("{wal:?}").contains("head: 42"));
         wal.close().await.unwrap();
     });
 }
 
 #[test]
-fn test_shard_wal_read_fails_outside_the_log() {
+fn test_shard_log_read_fails_outside_the_log() {
     run("read", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
@@ -381,7 +395,7 @@ fn test_shard_wal_read_fails_outside_the_log() {
 /// The highest entry of a term is found by a binary search on the terms,
 /// which never go down.
 #[test]
-fn test_shard_wal_highest_entry_of_term() {
+fn test_shard_log_highest_entry_of_term() {
     run("terms", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         let terms = [1, 1, 1, 3, 3, 4, 7, 7, 7, 7];
@@ -408,11 +422,15 @@ fn test_shard_wal_highest_entry_of_term() {
 
 /// A truncation never drops an entry that a quorum committed.
 #[test]
-fn test_shard_wal_truncate_after_keeps_the_committed_entries() {
+fn test_shard_log_truncate_after_keeps_the_committed_entries() {
     run("truncate", async |_, dir| {
-        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        let factory = wal_factory_with(&dir, SEGMENT_SIZE);
+        let start = LogStart::after(INVALID_OFFSET);
+        let (wal, _, quorum) = open_watched(&factory, NAMESPACE, 0, start, CountFlush::default())
+            .await
+            .unwrap();
         append_all(&wal, (0..10).map(|o| entry(1, o, 10))).await;
-        wal.set_committed(5);
+        set_committed(&quorum, 5);
         let below = wal.truncate_after(3).await.unwrap_err();
         assert!(matches!(
             below,
@@ -432,18 +450,23 @@ fn test_shard_wal_truncate_after_keeps_the_committed_entries() {
 
 /// The applied offset moves the committed one, never back.
 #[test]
-fn test_shard_wal_set_applied_commits() {
+fn test_shard_log_set_applied_commits() {
     run("applied", async |_, dir| {
-        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
-        assert_eq!(wal.committed(), INVALID_OFFSET);
+        let factory = wal_factory_with(&dir, SEGMENT_SIZE);
+        let start = LogStart::after(INVALID_OFFSET);
+        let (wal, applied, quorum) =
+            open_watched(&factory, NAMESPACE, 0, start, CountFlush::default())
+                .await
+                .unwrap();
+        assert_eq!(quorum.get(), None);
         append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
-        wal.set_committed(INVALID_OFFSET);
-        wal.set_applied(INVALID_OFFSET);
-        assert_eq!(wal.committed(), INVALID_OFFSET);
-        wal.set_applied(1);
-        assert_eq!(wal.committed(), 1);
-        wal.set_committed(0);
-        assert_eq!(wal.committed(), 1);
+        set_committed(&quorum, INVALID_OFFSET);
+        set_applied(&applied, &quorum, INVALID_OFFSET);
+        assert_eq!(quorum.get(), None);
+        set_applied(&applied, &quorum, 1);
+        assert_eq!((applied.get(), quorum.get()), (Some(1), Some(1)));
+        set_committed(&quorum, 0);
+        assert_eq!(quorum.get(), Some(1));
         wal.close().await.unwrap();
     });
 }
@@ -451,25 +474,24 @@ fn test_shard_wal_set_applied_commits() {
 /// The log removes the segments that the database applied, once it flushed
 /// the database.
 #[test]
-fn test_shard_wal_trims_the_applied_segments_after_a_flush() {
+fn test_shard_log_trims_the_applied_segments_after_a_flush() {
     run("trim", async |runtime, dir| {
         let flushes = CountFlush::default();
         let factory = wal_factory_with(&dir, SEGMENT_SIZE);
         let start = LogStart::after(INVALID_OFFSET);
-        let wal = factory
-            .open(NAMESPACE, 0, start, flushes.clone())
+        let (wal, applied, quorum) = open_watched(&factory, NAMESPACE, 0, start, flushes.clone())
             .await
             .unwrap();
         append_all(&wal, (0..40).map(|o| entry(1, o, 8 * 1024))).await;
-        assert_eq!(wal.first_offset(), 0);
-        wal.set_applied(39);
+        assert_eq!(wal.first_entry_offset(), 0);
+        set_applied(&applied, &quorum, 39);
         for _ in 0..500 {
-            if wal.first_offset() > 0 {
+            if wal.first_entry_offset() > 0 {
                 break;
             }
             runtime.sleep(Duration::from_millis(10)).await;
         }
-        assert!(wal.first_offset() > 0, "{wal:?}");
+        assert!(wal.first_entry_offset() > 0, "{wal:?}");
         assert!(flushes.0.get() > 0);
         wal.close().await.unwrap();
     });
@@ -478,16 +500,16 @@ fn test_shard_wal_trims_the_applied_segments_after_a_flush() {
 /// A log that ends before the entries that the database holds, as after a
 /// snapshot, starts over after them.
 #[test]
-fn test_factory_open_starts_over_a_log_behind_the_database() {
+fn test_wal_factory_open_starts_over_a_log_behind_the_database() {
     run("behind", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..5).map(|o| entry(1, o, 10))).await;
         wal.close().await.unwrap();
         let wal = open(&dir, 0, 20).await.unwrap();
         assert!(wal.is_empty());
-        assert_eq!(wal.head(), 21);
+        assert_eq!(wal.head_offset(), 21);
         append_all(&wal, [entry(2, 21, 10)]).await;
-        assert_eq!(wal.first_offset(), 21);
+        assert_eq!(wal.first_entry_offset(), 21);
         wal.close().await.unwrap();
     });
 }
@@ -495,7 +517,7 @@ fn test_factory_open_starts_over_a_log_behind_the_database() {
 /// A log created with the CRC of the entry before it chains its first entry
 /// after it, as after a snapshot.
 #[test]
-fn test_factory_open_chains_a_new_log_after_previous_crc() {
+fn test_wal_factory_open_chains_a_new_log_after_previous_crc() {
     run("previous-crc", async |_, dir| {
         let factory = wal_factory(&dir);
         let start = LogStart {
@@ -503,12 +525,11 @@ fn test_factory_open_chains_a_new_log_after_previous_crc() {
             next_offset: 10,
             previous_crc: Some(0xdead_beef),
         };
-        let wal = factory
-            .open(NAMESPACE, 0, start, CountFlush::default())
+        let (wal, _, _) = open_watched(&factory, NAMESPACE, 0, start, CountFlush::default())
             .await
             .unwrap();
         let meta = wal
-            .append(&entry(1, 10, 10), &mut Vec::new())
+            .append_entry(&entry(1, 10, 10), &mut Vec::new())
             .await
             .unwrap();
         assert_eq!(meta.offset, 10);
@@ -520,7 +541,7 @@ fn test_factory_open_chains_a_new_log_after_previous_crc() {
 /// Of a tail that a crash cut short, a log discards what is past the commit
 /// offset, and fails on damage up to it.
 #[test]
-fn test_factory_open_discards_a_damaged_tail_past_the_commit_offset() {
+fn test_wal_factory_open_discards_a_damaged_tail_past_the_commit_offset() {
     run("damaged", async |_, dir| {
         let entries: Vec<_> = (0..10).map(go_log_entry).collect();
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
@@ -545,7 +566,7 @@ fn test_factory_open_discards_a_damaged_tail_past_the_commit_offset() {
 }
 
 #[test]
-fn test_factory_rejects_an_invalid_namespace() {
+fn test_wal_factory_rejects_an_invalid_namespace() {
     let dir = TempDir::new("namespace");
     let factory = wal_factory(&dir.0);
     let error = factory.dir("../escape", 0).unwrap_err();
@@ -562,7 +583,7 @@ fn test_factory_rejects_an_invalid_namespace() {
 
 /// A log is removed with its handle, or without one.
 #[test]
-fn test_shard_wal_delete_and_factory_remove() {
+fn test_shard_log_delete_and_factory_remove() {
     run("delete", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
@@ -582,8 +603,8 @@ fn test_shard_wal_delete_and_factory_remove() {
 fn test_appended_crc_fails_on_a_misplaced_entry() {
     run("misplaced", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
-        let appended = wal.append(&entry(1, 1, 10), &mut Vec::new()).await;
-        let error = wal.appended_crc(appended, 1).unwrap_err();
+        let appended = wal.append_entry(&entry(1, 1, 10), &mut Vec::new()).await;
+        let error = appended_crc(appended, 1).unwrap_err();
         assert!(
             matches!(
                 error,
@@ -594,9 +615,7 @@ fn test_appended_crc_fails_on_a_misplaced_entry() {
             ),
             "{error}"
         );
-        let failed = wal
-            .appended_crc(Err(fanwal::Error::DiskFull), 1)
-            .unwrap_err();
+        let failed = appended_crc(Err(fanwal::Error::DiskFull), 1).unwrap_err();
         assert!(matches!(failed, WalError::Log(fanwal::Error::DiskFull)));
         assert!(!failed.is_failed());
         let cause = std::sync::Arc::new(io::Error::other("lost"));
@@ -616,48 +635,34 @@ impl FlushDatabase for FailFlush {
 }
 
 /// A flush that fails stops the trim, and the cause of a failure of the log
-/// stops the shard's calls, whether the hooks or a call reports it.
+/// stops the shard's calls.
 #[test]
 fn test_shard_hooks_report_failures() {
     use fanwal::Hooks;
 
-    use crate::wal::hooks::ShardHooks;
-
-    run("hooks", async |_, dir| {
-        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
-        let hooks = ShardHooks {
-            namespace: NAMESPACE.to_owned(),
-            shard: 0,
-            flush: FailFlush,
-            failure: Rc::clone(&wal.failure),
-        };
+    run("hooks", async |_, _| {
+        let failure = WalFailure::default();
+        let hooks = ShardHooks::new(NAMESPACE, 0, FailFlush, failure.clone());
         let flushed = hooks.before_trim(0).await.unwrap_err();
         assert_eq!(flushed.to_string(), "the store failed");
         hooks.on_disk_full().await;
-        assert!(wal.check().is_ok());
+        assert!(failure.check().is_ok());
+        assert!(failure.cause().is_none());
 
         let cause = std::sync::Arc::new(io::Error::other("the disk failed"));
-        hooks.on_failed(std::sync::Arc::clone(&cause)).await;
-        assert!(wal.failure().is_some());
-        let failed = wal.check().unwrap_err();
+        hooks.on_failed(cause).await;
+        assert!(failure.cause().is_some());
+        let failed = failure.check().unwrap_err();
         assert!(failed.is_failed(), "{failed}");
-        wal.close().await.unwrap();
-
-        // A call that returns the failure marks the log failed too
-        let wal = open(&dir, 1, INVALID_OFFSET).await.unwrap();
-        let failed = wal.appended_crc(Err(fanwal::Error::Failed(cause)), 0);
-        assert!(failed.unwrap_err().is_failed());
-        assert!(wal.check().unwrap_err().is_failed());
-        wal.close().await.unwrap();
     });
 }
 
 /// An entry that isn't a `LogEntry` has no term.
 #[test]
-fn test_shard_wal_highest_entry_of_term_fails_on_an_undecodable_entry() {
+fn test_shard_log_highest_entry_of_term_fails_on_an_undecodable_entry() {
     run("undecodable", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
-        wal.log().append(&[0xff]).await.unwrap();
+        wal.append(&[0xff]).await.unwrap();
         let error = wal.highest_entry_of_term(1).await.unwrap_err();
         assert!(
             matches!(error, WalError::Decode { offset: 0, .. }),
