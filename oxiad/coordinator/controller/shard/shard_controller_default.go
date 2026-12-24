@@ -39,7 +39,6 @@ import (
 	coordmetadata "github.com/oxia-db/oxia/oxiad/coordinator/metadata"
 	"github.com/oxia-db/oxia/oxiad/coordinator/rpc"
 
-	"github.com/oxia-db/oxia/common"
 	"github.com/oxia-db/oxia/common/channel"
 	"github.com/oxia-db/oxia/common/constant"
 	"github.com/oxia-db/oxia/common/process"
@@ -308,6 +307,10 @@ func (s *controller) run(bo backoff.BackOff) error {
 	// notification to the channel again a second later instead of retrying
 	// in place. A change of the ensemble fails fast instead: its caller gets
 	// the error and retries it.
+	//
+	// The shard can be gone while the loop still runs: its status deletion can
+	// be applied and return an error, e.g. when the response is lost. The
+	// handlers skip a missing shard, and the retry of the deletion ends the loop.
 	for !s.terminating.Load() {
 		select {
 		case <-s.ctx.Done():
@@ -383,9 +386,14 @@ func (s *controller) handleDataServerFailureWithRetries(failedDataServer *proto.
 		time.AfterFunc(time.Second, func() { s.BecameUnavailable(failedDataServer) })
 		return
 	}
-	shardMeta := common.Must(borrowedMeta, exists,
-		"bug: shard metadata missing while handling data server failure: namespace=", s.namespace, " shard=",
-		s.shard).UnsafeBorrow()
+	if !exists {
+		s.logger.Info(
+			"The shard is deleted, skipping the data server failure",
+			slog.Any("failed-data-server", failedDataServer.GetNameOrDefault()),
+		)
+		return
+	}
+	shardMeta := borrowedMeta.UnsafeBorrow()
 	s.logger.Debug(
 		"Received notification of failed data server",
 		slog.Any("failed-data-server", failedDataServer.GetNameOrDefault()),
@@ -424,9 +432,11 @@ func (s *controller) handleFeaturesDiscoveredWithRetries() {
 		})
 		return
 	}
-	shardMeta := common.Must(borrowedMeta, exists,
-		"bug: shard metadata missing while handling discovered features: namespace=", s.namespace, " shard=",
-		s.shard).UnsafeBorrow()
+	if !exists {
+		s.logger.Info("The shard is deleted, skipping the discovered features")
+		return
+	}
+	shardMeta := borrowedMeta.UnsafeBorrow()
 	if slices.ContainsFunc(shardMeta.Ensemble, func(member *proto.DataServerIdentity) bool {
 		_, found := discovered[member.GetNameOrDefault()]
 		return found
@@ -638,10 +648,11 @@ func (s *controller) handleElectionWithRetries(electionAction *action.ElectionAc
 		time.AfterFunc(time.Second, func() { s.Dispatch(electionAction) })
 		return
 	}
-	shardMeta := common.Must(borrowedMeta, exists,
-		"bug: shard metadata missing while starting election: namespace=", s.namespace, " shard=",
-		s.shard).UnsafeBorrow()
-	leader, err := s.electLeader(shardMeta, nil, electionAction.PreferredLeader)
+	if !exists {
+		electionAction.Error(fmt.Errorf("%w: the shard is deleted", constant.ErrResourceUnavailable))
+		return
+	}
+	leader, err := s.electLeader(borrowedMeta.UnsafeBorrow(), nil, electionAction.PreferredLeader)
 	if err != nil {
 		electionAction.Error(errors.Wrap(errs.ErrUnavailable, "the election failed to elect a leader"))
 		return
@@ -709,9 +720,13 @@ func (s *controller) deleteShard() error {
 	if err != nil {
 		return err
 	}
-	shardMeta := gproto.CloneOf(common.Must(borrowedMeta, exists,
-		"bug: shard metadata missing while deleting shard: namespace=", s.namespace, " shard=",
-		s.shard).UnsafeBorrow())
+	// The shard is gone if an earlier attempt deleted it from its data servers,
+	// and its status deletion was applied but returned an error. The rest of the
+	// deletion is still to do, or the runtime would keep this controller.
+	shardMeta := &proto.ShardMetadata{}
+	if exists {
+		shardMeta = gproto.CloneOf(borrowedMeta.UnsafeBorrow())
+	}
 	if s.currentElection != nil {
 		s.currentElection.Cancel()
 		s.currentElection = nil
@@ -819,9 +834,11 @@ func (s *controller) onChangeEnsemble(changeEnsembleAction *action.ChangeEnsembl
 		changeEnsembleAction.Error(err)
 		return
 	}
-	shardMeta := common.Must(borrowedMeta, exists,
-		"bug: shard metadata missing while changing the ensemble: namespace=", s.namespace, " shard=",
-		s.shard).UnsafeBorrow()
+	if !exists {
+		changeEnsembleAction.Error(fmt.Errorf("%w: the shard is deleted", constant.ErrResourceUnavailable))
+		return
+	}
+	shardMeta := borrowedMeta.UnsafeBorrow()
 	// The data server removed by the pending change may still hold committed
 	// entries that the ensemble doesn't: a second change would let a fence
 	// quorum miss them
@@ -926,9 +943,11 @@ func (s *controller) handlePeriodicTasks() {
 		s.logger.Warn("Failed to handle the periodic tasks, retrying next round", slog.Any("error", err))
 		return
 	}
-	shardMeta := common.Must(borrowedMeta, exists,
-		"bug: shard metadata missing while handling periodic tasks: namespace=", s.namespace, " shard=",
-		s.shard).UnsafeBorrow()
+	if !exists {
+		s.logger.Info("The shard is deleted, skipping the periodic tasks")
+		return
+	}
+	shardMeta := borrowedMeta.UnsafeBorrow()
 
 	if len(shardMeta.PendingDeleteShardNodes) > 0 {
 		if err := s.handlePendingDeleteShard(shardMeta); err != nil {
