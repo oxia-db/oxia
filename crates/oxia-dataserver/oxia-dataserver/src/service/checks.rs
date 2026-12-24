@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! What each port checks of a call before its service gets it, as Go's
-//! interceptors do, and its `validateAuthority`.
+//! interceptors do.
 
 use std::rc::Rc;
 
@@ -24,7 +24,7 @@ use oxia_dsapi::{authority, instance_id};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
-use oxia_error::{ProtocolError, Status};
+use oxia_error::Status;
 use roble::Fs;
 
 /// The authority that a call was sent to, if it names one, which the request of
@@ -51,7 +51,7 @@ impl Layer for AuthorityCheck {
         // A probe comes to the address of the server itself, before the
         // assignments too
         if self.validate && !call.path().starts_with("/grpc.health.v1.Health/") {
-            let validated = validate_authority(&self.assignments, call.authority());
+            let validated = authority::check(&self.assignments, call.authority());
             if let Err(status) = validated {
                 return status;
             }
@@ -62,22 +62,6 @@ impl Layer for AuthorityCheck {
         }
         next.run(call).await
     }
-}
-
-fn validate_authority(
-    assignments: &ShardAssignmentsDispatcher,
-    authority: Option<&str>,
-) -> Result<(), Status> {
-    if !assignments.initialized() {
-        return Err(ProtocolError::NotInitialized.into());
-    }
-    let authority = authority::from_header(authority)
-        .map_err(|error| Status::invalid_argument(format!("oxia: invalid authority: {error}")))?;
-    if !assignments.has_authority(authority) {
-        let message = format!("oxia: unexpected authority {authority:?}");
-        return Err(Status::permission_denied(message));
-    }
-    Ok(())
 }
 
 /// Checks that a call to the internal port names the instance that the server
