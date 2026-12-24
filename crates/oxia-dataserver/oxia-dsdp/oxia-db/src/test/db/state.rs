@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::error::DbError;
 
 #[test]
 fn test_new_db_fails_on_invalid_namespace() {

@@ -22,6 +22,7 @@ use roble::{DirEntry, DiskUsage, ReadBuf, WriteBuf};
 use super::*;
 use crate::ReadWriteSegment;
 use crate::codec::tests::{GO_LOGS_DIR, file_names};
+use crate::error::CodecError;
 use crate::readonly_segments::tests::TempDir;
 use oxia_db::tests::Logs;
 
@@ -156,7 +157,7 @@ fn test_segment_config_recover_index_record_past_file_end() {
         assert_eq!(recovery.last_entry_offset, 1);
         assert!(matches!(
             recovery.discarded,
-            Some(codec::CodecError::Overflow { .. })
+            Some(CodecError::Overflow { .. })
         ));
         let err = config
             .recover_index(&disk, len, Some(2), &mut Vec::new())

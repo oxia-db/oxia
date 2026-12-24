@@ -14,7 +14,7 @@
 
 use std::path::PathBuf;
 
-use super::codec;
+use crate::error::{CodecError, RecoveryError};
 
 /// What failed in the log.
 #[derive(Debug, thiserror::Error)]
@@ -68,7 +68,7 @@ pub enum WalError {
         offset: i64,
         /// What is wrong with it.
         #[source]
-        error: codec::CodecError,
+        error: CodecError,
     },
     /// Rebuilding the index of a segment found a corrupted record that may
     /// have been acknowledged.
@@ -78,7 +78,7 @@ pub enum WalError {
         path: PathBuf,
         /// The record.
         #[source]
-        error: codec::RecoveryError,
+        error: RecoveryError,
     },
     /// The segment holds no entry, so it can't be read, as
     /// `ErrWALEmptySegment` in Go.
@@ -141,12 +141,12 @@ pub enum WalError {
     #[error("{source}")]
     InvalidNamespace {
         /// Why.
-        source: oxia_key::validation::InvalidNamespace,
+        source: oxia_key::error::InvalidNamespace,
     },
 }
 
 impl WalError {
-    pub(super) fn io(
+    pub(crate) fn io(
         context: &'static str,
         path: impl Into<PathBuf>,
         source: roble::Error,
@@ -173,5 +173,5 @@ impl WalError {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/error.rs"]
+#[path = "../test/error/wal.rs"]
 pub mod tests;

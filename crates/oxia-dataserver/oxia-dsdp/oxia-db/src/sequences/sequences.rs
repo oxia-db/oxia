@@ -20,19 +20,8 @@ use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::super::DbError;
 use super::super::kvstore::{IteratorOpts, Kv, WriteBatch};
-
-/// Why a sequential put has no key.
-#[derive(Debug)]
-pub(crate) enum SequenceError {
-    /// The put expects a version of its key, which a sequential put can't.
-    BadVersion,
-    /// The put, or the last key of its sequence, gives no key: why.
-    InvalidSequentialKey(&'static str),
-    /// The store failed.
-    Store(DbError),
-}
+use crate::error::{DbError, SequenceError};
 
 /// Generates into `key` the key of the sequential put `put`: its prefix, then
 /// each value of the last key of the sequence, of 20 digits, plus the put's

@@ -19,8 +19,9 @@ use oxia_rt::Runtime;
 
 use super::*;
 use crate::ReadWriteSegment;
+use crate::codec::Codec;
 use crate::codec::tests::{GO_LOGS, GO_LOGS_DIR, go_log_entry, log_segments};
-use crate::codec::{self, Codec};
+use crate::error::CodecError;
 use crate::segment_config::tests::{
     DIR, Fault, FaultFs, INJECTED, append_entries, capture_logs, copy_go_log, corrupt_payload,
     create_file, entry_position, file_bytes, poke,
@@ -279,7 +280,7 @@ fn test_read_only_segment_new_fails_when_index_rebuild_finds_corruption() {
         assert!(
             matches!(&err, WalError::Recovery { error, .. }
                 if error.entry_offset == 1
-                    && matches!(error.error, codec::CodecError::Corrupted { .. })),
+                    && matches!(error.error, CodecError::Corrupted { .. })),
             "{err}"
         );
         assert!(err.to_string().starts_with("failed to rebuild"), "{err}");
@@ -446,7 +447,7 @@ fn test_read_only_segment_new_fails_when_last_record_is_corrupted() {
                 err,
                 WalError::Record {
                     offset: 2,
-                    error: codec::CodecError::Corrupted { .. },
+                    error: CodecError::Corrupted { .. },
                     ..
                 }
             ),
@@ -477,7 +478,7 @@ fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
                 err,
                 WalError::Record {
                     offset: 2,
-                    error: codec::CodecError::Overflow { end, len },
+                    error: CodecError::Overflow { end, len },
                     ..
                 } if end == 12 + (1 << 20) && len == u64::from(1025 - position)
             ),
@@ -498,7 +499,7 @@ fn test_read_only_segment_open_fails_when_last_record_runs_past_the_file() {
                 err,
                 WalError::Record {
                     offset: 2,
-                    error: codec::CodecError::Overflow { end: 12, len: 0 },
+                    error: CodecError::Overflow { end: 12, len: 0 },
                     ..
                 }
             ),
@@ -529,7 +530,7 @@ fn test_read_only_segment_read_reports_corrupted_record() {
                 err,
                 WalError::Record {
                     offset: 1,
-                    error: codec::CodecError::Corrupted { .. },
+                    error: CodecError::Corrupted { .. },
                     ..
                 }
             ),
@@ -556,7 +557,7 @@ fn test_read_only_segment_read_reports_empty_record() {
             matches!(
                 err,
                 WalError::Record {
-                    error: codec::CodecError::EmptyPayload,
+                    error: CodecError::EmptyPayload,
                     ..
                 }
             ),
@@ -588,7 +589,7 @@ fn test_read_only_segment_read_bounds_records_by_the_file() {
                 err,
                 WalError::Record {
                     offset: 1,
-                    error: codec::CodecError::Overflow { end: 12, len: 0 },
+                    error: CodecError::Overflow { end: 12, len: 0 },
                     ..
                 }
             ),

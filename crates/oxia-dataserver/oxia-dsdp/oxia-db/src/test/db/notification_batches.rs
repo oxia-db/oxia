@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::error::{DbError, Rejection};
 
 /// Each write records the notifications of its keys in a batch of its own,
 /// at its offset, with the shard and the time of the write, and for each key

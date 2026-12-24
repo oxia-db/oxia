@@ -28,6 +28,8 @@
 
 use std::ops::Range;
 
+use crate::error::UnknownEncoder;
+
 use crate::INTERNAL_KEY_PREFIX;
 
 /// A `/` as the hierarchical encoder stores it, so that it sorts after every
@@ -201,11 +203,6 @@ impl Encoder {
         }
     }
 }
-
-/// The error of [`Encoder::from_name`] for a name that no encoder has.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("unknown encoder {0}")]
-pub struct UnknownEncoder(String);
 
 fn append_hierarchical(dst: &mut Vec<u8>, key: &[u8]) {
     let start = dst.len();

@@ -17,8 +17,8 @@ use oxia_proto::io::oxia::proto::v1::{PutRequestView, Status};
 use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 
-use super::error::DbError;
 use crate::Notifications;
+use crate::error::DbError;
 use crate::kvstore::WriteBatch;
 
 /// What a write does besides the records it puts and deletes, as Go's

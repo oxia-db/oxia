@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::error::DbError;
 
 /// A write whose commit fails leaves the database as it was: its commit
 /// offset, its checksum and the version id of the next put, which the write

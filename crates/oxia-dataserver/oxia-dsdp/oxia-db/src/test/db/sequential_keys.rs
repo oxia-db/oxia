@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::error::{DbError, Rejection};
 
 /// A sequential put generates its key: its prefix, the put's key, then each
 /// value of the last key of the sequence plus the put's delta for it. A put
