@@ -17,7 +17,7 @@ use crate::wal::ShardLog;
 
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::wal::INVALID_OFFSET;
-use crate::wal::tests::{CountFlush, TempDir, append_all, open_watched, wal_options_with};
+use crate::wal::tests::{TempDir, append_all, open_watched, wal_options_with};
 use crate::wal::{LogStart, WalOptions};
 use fanwal::Log;
 use oxia_db::Db;
@@ -56,6 +56,11 @@ pub(super) struct Env {
 }
 
 impl Env {
+    /// A cursor of the leader's log, which a follower cursor rewinds.
+    pub(super) fn reader(&self) -> fanwal::Cursor {
+        self.wal.cursor(self.wal.first_offset()).unwrap()
+    }
+
     pub(super) fn cursor(
         &self,
         tracker: &Rc<QuorumAckTracker>,
@@ -70,7 +75,7 @@ impl Env {
             SHARD,
             Rc::clone(&self.provider),
             tracker,
-            self.wal.clone(),
+            self.reader(),
             Rc::clone(&self.db),
             ack_offset,
             advertise,
@@ -96,7 +101,7 @@ impl Env {
             SHARD,
             Rc::clone(&self.provider),
             tracker,
-            self.wal.clone(),
+            self.reader(),
             Rc::clone(&self.db),
             ack_offset,
             Some(&range),
@@ -151,15 +156,18 @@ impl Env {
             next_offset: entry.offset,
             previous_crc: Some(previous_crc),
         };
-        let opened = open_watched(
-            &self.wal_options,
-            NAMESPACE,
-            SHARD,
-            start,
-            CountFlush::default(),
-        );
+        let opened = open_watched(&self.wal_options, NAMESPACE, SHARD, start);
         self.wal = opened.await.unwrap().0;
         append_all(&self.wal, [entry.clone()]).await;
+    }
+
+    /// Starts the log over, empty, after `commit_offset`, as a leader opens it
+    /// after the entries that its database applied.
+    pub(super) async fn start_after(&mut self, commit_offset: i64) {
+        self.wal.clone().delete().await.unwrap();
+        let start = LogStart::after(commit_offset);
+        let opened = open_watched(&self.wal_options, NAMESPACE, SHARD, start);
+        self.wal = opened.await.unwrap().0;
     }
 
     pub(super) async fn next_append(&mut self) -> Append {
@@ -242,6 +250,6 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
 /// Opens the log of the shard, which starts at 0.
 pub(super) async fn open_wal(factory: &WalOptions) -> Log {
     let start = LogStart::after(INVALID_OFFSET);
-    let opened = open_watched(factory, NAMESPACE, SHARD, start, CountFlush::default());
+    let opened = open_watched(factory, NAMESPACE, SHARD, start);
     opened.await.unwrap().0
 }

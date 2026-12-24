@@ -22,7 +22,7 @@ use roble::Fs;
 
 use super::database::{close_db, init_database};
 use super::follower_controller::FollowerController;
-use crate::controller::follow::log::last_offset;
+use crate::controller::follow::log::{current_log, last_offset};
 use crate::controller::lead::leader_controller::log_state;
 use crate::controller::term::{FencedHead, Role, TermConfig};
 use crate::error::{FollowerError, WalError, unavailable};
@@ -130,7 +130,7 @@ impl<F: Fs + 'static> FollowerController<F> {
         // Closing the replication stream waited for the entries it appended to
         // be durable: the head covers them
         self.state_applier_cond.notify_one();
-        let wal = self.wal.borrow().clone();
+        let wal = current_log(&self.wal);
         let (head_entry_id, db_commit_offset) = log_state::<F, FollowerError>(wal.as_ref(), &db)
             .await
             .map_err(|error| unavailable("get head entry failed", error))?;

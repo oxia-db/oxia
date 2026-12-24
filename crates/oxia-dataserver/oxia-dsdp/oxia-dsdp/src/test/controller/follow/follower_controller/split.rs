@@ -136,7 +136,7 @@ fn test_follower_split_replay_after_crash_keeps_filter() {
         let crashed = env.crash(fc);
         let lc = LeaderController::open(
             &crashed.kv,
-            &crashed.wal,
+            (&crashed.wal, &crashed.wal_buffer),
             env.runtime.clone(),
             Rc::new(FakeReplicationRpc::default()),
             NAMESPACE,

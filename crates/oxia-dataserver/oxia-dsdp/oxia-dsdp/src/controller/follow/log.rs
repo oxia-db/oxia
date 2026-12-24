@@ -27,6 +27,11 @@ use fanwal::{Buffer, CommitWatch, Log};
 use crate::error::WalError;
 use crate::wal::{self, INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalOptions};
 
+/// The log, unless a snapshot deleted it.
+pub(in crate::controller::follow) fn current_log(log: &RefCell<Option<Log>>) -> Option<Log> {
+    log.borrow().clone()
+}
+
 /// The offset of the last durable entry of `log`, or [`INVALID_OFFSET`].
 pub(in crate::controller::follow) fn last_offset(log: &RefCell<Option<Log>>) -> i64 {
     log.borrow()

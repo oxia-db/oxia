@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::controller::follow::log::{current_log, last_offset};
+use crate::wal::ShardLog;
 use std::path::Path;
 use std::time::Duration;
 
@@ -19,7 +21,6 @@ use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Append;
 use roble::Disk;
 
-use std::cell::OnceCell;
 use std::rc::Rc;
 
 use crate::controller::term::{ShardStatus, TermConfig};
@@ -30,13 +31,12 @@ use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::super::database::FollowerFlush;
 use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::controller::term::Role;
 use crate::error::FollowerError;
-use crate::wal::{FlushDatabase, INVALID_OFFSET};
+use crate::wal::INVALID_OFFSET;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
@@ -81,7 +81,7 @@ fn test_follower_controller_delete_shard() {
 
         let fc = env.open().await;
         assert_eq!(fc.role(), Role::NotMember);
-        assert_eq!(fc.wal.last_offset(), INVALID_OFFSET);
+        assert_eq!(last_offset(&fc.wal), INVALID_OFFSET);
         fc.close().await.unwrap();
     });
 }
@@ -273,30 +273,6 @@ fn test_follower_controller_new_follower_controller_fails_on_corrupt_state() {
 }
 
 #[test]
-fn test_follower_controller_flush_database_fails_while_busy() {
-    simulate(async |env| {
-        let fc = env.open().await;
-        new_term(&fc, 1).await.unwrap();
-        let provider = FollowerFlush {
-            controller: Rc::new(OnceCell::from(Rc::downgrade(&fc))),
-        };
-        {
-            let _lock = fc.rw_mutex.write().await;
-            let err = provider.flush_database().await.unwrap_err();
-            assert_eq!(
-                err.to_string(),
-                "the follower is busy: oxia: resource conflict"
-            );
-        }
-        provider.clone().flush_database().await.unwrap();
-        fc.close().await.unwrap();
-        provider.flush_database().await.unwrap_err();
-        drop(fc);
-        provider.flush_database().await.unwrap();
-    });
-}
-
-#[test]
 fn test_follower_controller_rejects_requests_once_closed() {
     simulate(async |env| {
         let fc = env.open().await;
@@ -373,7 +349,7 @@ fn test_follower_reports_its_checksums() {
         stream.add_request(advertisement(1)).await;
         env.eventually(|| fc.commit_offset() == 1).await;
 
-        let read = fc.wal.get().unwrap().read(1).await.unwrap();
+        let read = current_log(&fc.wal).unwrap().read(1).await.unwrap();
         let entry_crc = read.meta().checksum.unwrap();
         assert_eq!(
             kv_metric("oxia_dataserver_db_checksum_count", namespace),
@@ -556,7 +532,6 @@ fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
         append(&fc, 1, 0..1).await;
-        assert!(format!("{:?}", fc.wal).contains("FollowerWal"));
         let shards = env.wal_dir.0.join(NAMESPACE);
         let read_only = std::fs::Permissions::from_mode(0o555);
         std::fs::set_permissions(&shards, read_only).unwrap();

@@ -34,9 +34,7 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::wal::tests::{
-    CountFlush, TempDir, open_watched, wal_buffer, wal_options, wal_options_with,
-};
+use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
 use crate::wal::{INVALID_OFFSET, LogStart, ShardLog, WalOptions};
 use buffa::MessageView;
 use fanwal::{Buffer, Log};
@@ -248,7 +246,7 @@ impl Env {
     /// Opens the log of the shard of `namespace`, which starts at 0.
     pub(crate) async fn open_wal(&self, namespace: &str) -> Log {
         let start = LogStart::after(INVALID_OFFSET);
-        let opened = open_watched(&self.wal, namespace, SHARD, start, CountFlush::default());
+        let opened = open_watched(&self.wal, namespace, SHARD, start);
         opened.await.unwrap().0
     }
 
@@ -260,7 +258,7 @@ impl Env {
             next_offset: entry.offset,
             previous_crc: None,
         };
-        let opened = open_watched(&self.wal, NAMESPACE, SHARD, start, CountFlush::default());
+        let opened = open_watched(&self.wal, NAMESPACE, SHARD, start);
         let (wal, _, _) = opened.await.unwrap();
         wal.append_entry(entry, &mut Vec::new()).await.unwrap();
         wal.close().await.unwrap();

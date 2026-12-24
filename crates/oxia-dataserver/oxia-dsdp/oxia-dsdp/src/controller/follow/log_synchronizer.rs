@@ -31,7 +31,7 @@ use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{Notify, watch};
 
 use super::appended_entries::AppendedEntries;
-use super::log::{last_offset, start_log};
+use super::log::{current_log, last_offset, start_log};
 use crate::error::{FollowerError, WalError};
 use crate::wal::{LogStart, ShardHooks, ShardLog, WalOptions, appended_crc, set_committed};
 use fanwal::{Buffer, CommitWatch, Log};
@@ -293,7 +293,7 @@ impl LogSynchronizer {
             ..LogEntry::default()
         };
         let wal = if self.started.replace(true) {
-            self.wal.borrow().clone()
+            current_log(&self.wal)
         } else {
             let start = LogStart {
                 commit_offset: self.commit_offset.get(),
@@ -383,7 +383,7 @@ impl LogSynchronizer {
             let _ = append.await;
         }
         self.last_appended_offset.set(offset - 1);
-        let wal = self.wal.borrow().clone();
+        let wal = current_log(&self.wal);
         if let Some(wal) = wal
             && wal.head_offset() > offset
         {

@@ -282,7 +282,7 @@ fn test_new_follower_cursor_fails_without_room_in_the_tracker() {
             SHARD,
             Rc::clone(&env.provider),
             &tracker,
-            env.wal.clone(),
+            env.reader(),
             Rc::clone(&env.db),
             INVALID_OFFSET,
             false,
@@ -311,8 +311,15 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
         let tracker = Rc::new(QuorumAckTracker::new(3, 1, 0));
 
         let fc = env.cursor(&tracker, 0, false);
-        assert_eq!(env.next_append().await.entry.offset, 0);
+        // The follower lost its log, and a cursor's ack never goes back: it
+        // gets a snapshot
+        env.next_snapshot().await;
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: 0,
+            ..SnapshotResponse::default()
+        }));
+        assert_eq!(env.next_append().await.entry.offset, 1);
         fc.close().await;
     });
 }

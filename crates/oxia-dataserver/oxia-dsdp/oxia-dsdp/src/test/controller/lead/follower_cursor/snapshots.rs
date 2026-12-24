@@ -77,10 +77,11 @@ fn test_follower_cursor_send_snapshot() {
 
 #[test]
 fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
-    simulate(async |env| {
+    simulate(async |mut env| {
         write(&env.db, &puts(vec![put("key", "value")]), 0)
             .await
             .unwrap();
+        env.start_after(0).await;
         env.provider.block_snapshot.set(true);
         let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
 
@@ -122,9 +123,10 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
 #[test]
 fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
     for fail_read in [false, true] {
-        simulate(async |env| {
+        simulate(async |mut env| {
             write(&env.db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             env.db.flush().await.unwrap();
+            env.start_after(0).await;
             if fail_read {
                 let before = env.fs.ops();
                 let snapshot = env.db.snapshot().await.unwrap();
@@ -182,7 +184,7 @@ fn test_follower_cursor_records_its_snapshots() {
                     SHARD,
                     Rc::clone(&env.provider),
                     &tracker,
-                    env.wal.clone(),
+                    env.reader(),
                     Rc::clone(&env.db),
                     INVALID_OFFSET,
                     None,
@@ -197,7 +199,7 @@ fn test_follower_cursor_records_its_snapshots() {
                     SHARD,
                     Rc::clone(&env.provider),
                     &tracker,
-                    env.wal.clone(),
+                    env.reader(),
                     Rc::clone(&env.db),
                     INVALID_OFFSET,
                     false,

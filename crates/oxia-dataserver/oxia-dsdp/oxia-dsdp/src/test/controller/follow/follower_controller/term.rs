@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::controller::follow::log::last_offset;
+use crate::wal::set_committed;
 use std::time::Duration;
 
 use crate::controller::term::TermConfig;
@@ -379,7 +381,7 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
         append(&fc, 1, 0..3).await;
         new_term(&fc, 2).await.unwrap();
         // The leader advertised it, and the follower holds it
-        fc.wal.get().unwrap().set_committed(1);
+        set_committed(&fc.quorum, 1);
         let err = truncate(&fc, 2, 1, 0).await.unwrap_err();
         assert!(
             err.to_string().starts_with(
@@ -388,7 +390,7 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
             ),
             "{err}"
         );
-        assert_eq!(fc.wal.last_offset(), 2);
+        assert_eq!(last_offset(&fc.wal), 2);
         fc.close().await.unwrap();
         let logs = logs.lines("follower_controller");
         let bug = "Bug: the leader truncates entries that a quorum committed";
@@ -422,10 +424,10 @@ fn test_follower_controller_truncate_refuses_below_the_commit_offset() {
              resource conflict"
         );
         assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.wal.last_offset(), 2);
+        assert_eq!(last_offset(&fc.wal), 2);
         let resp = truncate(&fc, 2, 1, 1).await.unwrap();
         assert_eq!(resp.head_entry_id.offset, 1);
-        assert_eq!(fc.wal.last_offset(), 1);
+        assert_eq!(last_offset(&fc.wal), 1);
         fc.close().await.unwrap();
     });
 }

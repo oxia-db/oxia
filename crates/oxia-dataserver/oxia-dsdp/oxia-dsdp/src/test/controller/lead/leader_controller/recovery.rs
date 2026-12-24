@@ -14,6 +14,8 @@
 
 //! The tests of the recovery of the shard from its log.
 
+use crate::wal::RETAIN_SIZE;
+use crate::wal::ShardLog;
 use std::future::ready;
 
 use crate::controller::lead::session_manager::tests::create_session;
@@ -31,12 +33,14 @@ use oxia_proto::replication::LogEntry;
 /// a crash of the database after the trim loses none of their entries.
 #[test]
 fn test_leader_controller_crash_after_wal_trim() {
+    // The log trims a segment once RETAIN_SIZE of applied entries follow it
+    let count = (RETAIN_SIZE / (64 * 1024)) as usize + 32;
     simulate(async |env| {
-        let env = env.with_segment_size(128 * 1024);
+        let env = env.with_segment_size(1 << 20);
         let lc = env.leader(1).await;
-        let value = "v".repeat(8 * 1024);
-        for i in 0..20 {
-            lc.write(puts(vec![put(format!("key-{i:02}"), &value)]))
+        let value = "v".repeat(64 * 1024);
+        for i in 0..count {
+            lc.write(puts(vec![put(format!("key-{i:04}"), &value)]))
                 .await
                 .unwrap();
         }
@@ -47,13 +51,13 @@ fn test_leader_controller_crash_after_wal_trim() {
         env.fs.crash();
         std::mem::forget(lc);
         let env = env.cold();
-        let env = env.with_segment_size(128 * 1024);
+        let env = env.with_segment_size(1 << 20);
         let lc = env.open().await;
         assert!(lc.wal.first_offset() > 0);
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        for i in 0..20 {
-            let key = format!("key-{i:02}");
+        for i in 0..count {
+            let key = format!("key-{i:04}");
             assert_eq!(
                 read_value(&lc, &key).await,
                 Some(value.as_bytes().to_vec()),

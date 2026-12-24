@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::controller::follow::log::{current_log, start_log};
 use std::path::Path;
 use std::time::Duration;
 
@@ -39,7 +40,7 @@ use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{FencedHead, ShardStatus, TermConfig};
 use crate::error::FollowerError;
 use crate::wal::tests::{TempDir as WalDir, append_all, wal_buffer, wal_options_with};
-use crate::wal::{INVALID_OFFSET, WalOptions};
+use crate::wal::{INVALID_OFFSET, LogStart, WalOptions};
 use fanwal::Buffer;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -415,8 +416,19 @@ pub(super) async fn append<F: Fs + 'static>(
     term: i64,
     offsets: std::ops::Range<i64>,
 ) {
-    let start = fc.wal.start_at(fc.commit_offset(), offsets.start, None);
-    let wal = start.await.unwrap();
+    let start = LogStart {
+        commit_offset: fc.commit_offset(),
+        next_offset: offsets.start,
+        previous_crc: Some(0),
+    };
+    let started = start_log(
+        &fc.wal,
+        (&fc.wal_options, &fc.wal_buffer),
+        &fc.wal_hooks,
+        (&fc.applied, &fc.quorum),
+        start,
+    );
+    let wal = started.await.unwrap();
     append_all(&wal, offsets.map(|offset| entry(term, offset))).await;
 }
 
@@ -587,7 +599,7 @@ impl Crashed {
 impl<F: Fs + 'static> FollowerController<F> {
     /// Closes the log under the follower: its close then fails.
     pub(crate) async fn close_log(&self) {
-        self.wal.get().unwrap().close().await.unwrap();
+        current_log(&self.wal).unwrap().close().await.unwrap();
     }
 }
 

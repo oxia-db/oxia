@@ -12,6 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::controller::follow::log::{close_log, current_log, delete_log};
+use crate::wal::RETAIN_SIZE;
+use crate::wal::ShardLog;
 use std::time::Duration;
 
 use oxia_proto::io::oxia::proto::v1::{ListRequest, WriteRequest};
@@ -322,39 +325,43 @@ fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
 /// a crash of the database after the trim loses none of their entries.
 #[test]
 fn test_follower_crash_after_wal_trim() {
+    // The log trims a segment once RETAIN_SIZE of applied entries follow it
+    let last = (RETAIN_SIZE / (64 * 1024)) as i64 + 32;
     simulate(async move |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
         let stream = env.append_entries(&fc, 1);
-        let value = "v".repeat(8 * 1024);
-        for offset in 0..=20 {
-            let key = format!("key-{offset:02}");
+        let value = "v".repeat(64 * 1024);
+        for offset in 0..=last {
+            let key = format!("key-{offset:04}");
             let append = add_request(1, offset, &[(&key, &value)], offset - 1);
             stream.add_request(append).await;
             assert_eq!(stream.get_response().await, offset);
         }
-        env.eventually(|| fc.commit_offset() == 19).await;
-        env.eventually(|| fc.wal.get().unwrap().first_offset() > 0)
+        env.eventually(|| fc.commit_offset() == last - 1).await;
+        env.eventually(|| current_log(&fc.wal).unwrap().first_offset() > 0)
             .await;
 
         drop(stream);
         // The log is on the disk, which the crash of the store doesn't reach
-        fc.wal.close().await.unwrap();
+        close_log(&fc.wal).await.unwrap();
         let crashed = env.crash(fc);
         let fc = crashed.open().await;
         // The database has every entry that the log no longer has
-        let first = fc.wal.get().unwrap().first_offset();
+        let first = current_log(&fc.wal).unwrap().first_entry_offset();
         let commit = fc.commit_offset();
         assert!(first > 0 && commit >= first - 1, "{first} {commit}");
 
         new_term(&fc, 2).await.unwrap();
         let stream = env.append_entries(&fc, 2);
+        let next = last + 1;
+        let key = format!("key-{next:04}");
         stream
-            .add_request(add_request(2, 21, &[("key-21", &value)], 21))
+            .add_request(add_request(2, next, &[(&key, &value)], next))
             .await;
-        env.eventually(|| fc.commit_offset() == 21).await;
-        for offset in 0..=21 {
-            let key = format!("key-{offset:02}");
+        env.eventually(|| fc.commit_offset() == next).await;
+        for offset in 0..=next {
+            let key = format!("key-{offset:04}");
             assert_eq!(read_value(&fc, &key).await, Some(value.clone()), "{key}");
         }
         fc.close().await.unwrap();
@@ -547,7 +554,9 @@ fn test_follower_controller_apply_wal_entries_without_a_log() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
         env.append_uncommitted_entries(&fc, 2).await;
-        fc.wal.delete().await.unwrap();
+        delete_log(&fc.wal, &fc.wal_options, &fc.wal_hooks)
+            .await
+            .unwrap();
         let generation = fc.snapshot_generation.get();
         let mut callback = WrapperUpdateCallback::default();
         fc.apply_wal_entries(generation, 1, &mut callback)
@@ -564,8 +573,10 @@ fn test_follower_controller_apply_wal_entries_without_a_log() {
 fn test_follower_controller_apply_wal_entries_fails_on_a_misplaced_entry() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
-        let wal = fc.wal.get().unwrap();
-        wal.append(&entry(1, 7), &mut Vec::new()).await.unwrap();
+        let wal = current_log(&fc.wal).unwrap();
+        wal.append_entry(&entry(1, 7), &mut Vec::new())
+            .await
+            .unwrap();
         let generation = fc.snapshot_generation.get();
         let mut callback = WrapperUpdateCallback::default();
         let err = fc

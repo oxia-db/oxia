@@ -19,8 +19,8 @@ use oxia_proto::replication::Append;
 use super::*;
 use crate::controller::follow::log::{close_log, last_offset};
 use crate::error::WalError;
-use crate::wal::tests::{CountFlush, TempDir, append_all, open_watched, wal_buffer, wal_options};
-use crate::wal::{INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalFailure, WalOptions};
+use crate::wal::tests::{TempDir, append_all, open_watched, wal_buffer, wal_options};
+use crate::wal::{INVALID_OFFSET, LogStart, ShardHooks, ShardLog, WalOptions};
 use fanwal::{Buffer, CommitWatch, Log};
 use oxia_db::tests::{CapturedLogs, logged_test};
 use oxia_dsapi::stream::LocalClient;
@@ -370,7 +370,7 @@ impl Env {
         self.wal.borrow().clone().unwrap()
     }
 
-    fn log_synchronizer(&self, last_appended_offset: i64) -> Rc<LogSynchronizer<CountFlush>> {
+    fn log_synchronizer(&self, last_appended_offset: i64) -> Rc<LogSynchronizer> {
         self.last_appended_offset.set(last_appended_offset);
         let (requests, replies) = self.end.borrow_mut().take().unwrap();
         LogSynchronizer::new(LogSynchronizerParams {
@@ -381,10 +381,9 @@ impl Env {
             wal: Rc::clone(&self.wal),
             wal_options: self.wal_options.clone(),
             wal_buffer: self.wal_buffer.clone(),
-            wal_hooks: ShardHooks::new("test", 0, CountFlush::default(), WalFailure::default()),
+            wal_hooks: ShardHooks::new("test", 0),
             applied: self.applied.clone(),
             quorum: self.quorum.clone(),
-            wal_failure: WalFailure::default(),
             commit_offset: Rc::clone(&self.commit_offset),
             advertised_commit_offset: Rc::clone(&self.advertised_commit_offset),
             last_appended_offset: Rc::clone(&self.last_appended_offset),
@@ -444,7 +443,7 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
             let wal_options = wal_options(&wal_dir.0);
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             let start = LogStart::after(INVALID_OFFSET);
-            let opened = open_watched(&wal_options, "test", 0, start, CountFlush::default());
+            let opened = open_watched(&wal_options, "test", 0, start);
             let (log, applied, quorum) = opened.await.unwrap();
             let wal = Rc::new(RefCell::new(Some(log)));
             let env = Env {

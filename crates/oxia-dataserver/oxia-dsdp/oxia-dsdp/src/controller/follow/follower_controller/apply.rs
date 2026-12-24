@@ -21,7 +21,7 @@ use oxia_proto::replication::{LogEntry, LogEntryView};
 use roble::Fs;
 
 use super::follower_controller::FollowerController;
-use crate::controller::follow::log::last_offset;
+use crate::controller::follow::log::{current_log, last_offset};
 use crate::controller::follow::log_synchronizer::unless_canceled;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::{apply_log_entry, apply_log_entry_with_split_filter};
@@ -115,7 +115,7 @@ impl<F: Fs + 'static> FollowerController<F> {
     ) -> Result<(), FollowerError> {
         let (mut reader, mut offset, max_inclusive) = {
             let _lock = self.rw_mutex.read().await;
-            let Some(wal) = self.wal.borrow().clone() else {
+            let Some(wal) = current_log(&self.wal) else {
                 return Ok(());
             };
             // A cursor waits at the head: it reads the durable entries only

@@ -15,11 +15,9 @@
 //! The tests of the log of a shard, on the format of the Go WAL, and the
 //! fixtures of the logs of the other tests.
 
-use std::cell::Cell;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
-use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
@@ -34,9 +32,10 @@ use oxia_rt::Runtime;
 
 use super::*;
 use crate::error::WalError;
+use crate::wal::RETAIN_SIZE;
 use crate::wal::{
-    FlushDatabase, LogStart, ShardHooks, ShardLog, WalFailure, WalOptions, appended_crc,
-    max_entry_size, remove, set_applied, set_committed, shard_dir,
+    LogStart, ShardHooks, ShardLog, WalOptions, appended_crc, max_entry_size, remove, set_applied,
+    set_committed,
 };
 use fanwal::{CommitWatch, Log};
 
@@ -99,17 +98,6 @@ pub fn wal_buffer() -> Buffer {
     Buffer::new(&Permits::new(16 << 20)).unwrap()
 }
 
-/// Counts the flushes of the database.
-#[derive(Clone, Debug, Default)]
-pub struct CountFlush(pub Rc<Cell<u32>>);
-
-impl FlushDatabase for CountFlush {
-    async fn flush_database(&self) -> io::Result<()> {
-        self.0.set(self.0.get() + 1);
-        Ok(())
-    }
-}
-
 /// As `goldenEntry` in the Go test: the entry at `offset` of a Go log, a
 /// write with one put. The term changes at offset 10.
 pub fn go_log_entry(offset: i64) -> LogEntry {
@@ -156,15 +144,14 @@ pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBu
 
 /// The log of `shard` of `namespace` in `options` that opens at `start`, with its applied and
 /// quorum watches.
-pub async fn open_watched<D: FlushDatabase + Clone + 'static>(
+pub(crate) async fn open_watched(
     options: &WalOptions,
     namespace: &str,
     shard: i64,
     start: LogStart,
-    flush: D,
 ) -> Result<(Log, CommitWatch, CommitWatch), WalError> {
     let (applied, quorum) = (CommitWatch::default(), CommitWatch::default());
-    let hooks = ShardHooks::new(namespace, shard, flush, WalFailure::default());
+    let hooks = ShardHooks::new(namespace, shard);
     let log = crate::wal::open(options, &wal_buffer(), hooks, start, &applied, &quorum).await?;
     Ok((log, applied, quorum))
 }
@@ -174,8 +161,7 @@ pub async fn open_watched<D: FlushDatabase + Clone + 'static>(
 pub async fn open(dir: &Path, shard: i64, commit_offset: i64) -> Result<Log, WalError> {
     let options = wal_options_with(dir, SEGMENT_SIZE);
     let start = LogStart::after(commit_offset);
-    let (log, _, _) =
-        open_watched(&options, NAMESPACE, shard, start, CountFlush::default()).await?;
+    let (log, _, _) = open_watched(&options, NAMESPACE, shard, start).await?;
     Ok(log)
 }
 
@@ -428,9 +414,7 @@ fn test_shard_log_truncate_after_keeps_the_committed_entries() {
     run("truncate", async |_, dir| {
         let options = wal_options_with(&dir, SEGMENT_SIZE);
         let start = LogStart::after(INVALID_OFFSET);
-        let (wal, _, quorum) = open_watched(&options, NAMESPACE, 0, start, CountFlush::default())
-            .await
-            .unwrap();
+        let (wal, _, quorum) = open_watched(&options, NAMESPACE, 0, start).await.unwrap();
         append_all(&wal, (0..10).map(|o| entry(1, o, 10))).await;
         set_committed(&quorum, 5);
         let below = wal.truncate_after(3).await.unwrap_err();
@@ -456,10 +440,7 @@ fn test_shard_log_set_applied_commits() {
     run("applied", async |_, dir| {
         let options = wal_options_with(&dir, SEGMENT_SIZE);
         let start = LogStart::after(INVALID_OFFSET);
-        let (wal, applied, quorum) =
-            open_watched(&options, NAMESPACE, 0, start, CountFlush::default())
-                .await
-                .unwrap();
+        let (wal, applied, quorum) = open_watched(&options, NAMESPACE, 0, start).await.unwrap();
         assert_eq!(quorum.get(), None);
         append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
         set_committed(&quorum, INVALID_OFFSET);
@@ -473,28 +454,30 @@ fn test_shard_log_set_applied_commits() {
     });
 }
 
-/// The log removes the segments that the database applied, once it flushed
-/// the database.
+/// The log removes the segments that the database applied once the applied
+/// entries after them take `RETAIN_SIZE`: their writes have left the
+/// database's memtables.
 #[test]
-fn test_shard_log_trims_the_applied_segments_after_a_flush() {
+fn test_shard_log_trims_the_applied_segments_it_retains_no_more() {
+    const ENTRY_SIZE: usize = 16 * 1024;
     run("trim", async |runtime, dir| {
-        let flushes = CountFlush::default();
-        let options = wal_options_with(&dir, SEGMENT_SIZE);
+        let options = wal_options_with(&dir, 1 << 20);
         let start = LogStart::after(INVALID_OFFSET);
-        let (wal, applied, quorum) = open_watched(&options, NAMESPACE, 0, start, flushes.clone())
-            .await
-            .unwrap();
-        append_all(&wal, (0..40).map(|o| entry(1, o, 8 * 1024))).await;
+        let (wal, applied, quorum) = open_watched(&options, NAMESPACE, 0, start).await.unwrap();
+        let count = (RETAIN_SIZE as usize / ENTRY_SIZE) as i64 + 256;
+        append_all(&wal, (0..count).map(|o| entry(1, o, ENTRY_SIZE))).await;
         assert_eq!(wal.first_entry_offset(), 0);
-        set_applied(&applied, &quorum, 39);
+        set_applied(&applied, &quorum, count - 1);
         for _ in 0..500 {
             if wal.first_entry_offset() > 0 {
                 break;
             }
             runtime.sleep(Duration::from_millis(10)).await;
         }
-        assert!(wal.first_entry_offset() > 0, "{wal:?}");
-        assert!(flushes.0.get() > 0);
+        let first = wal.first_entry_offset();
+        assert!(first > 0, "{wal:?}");
+        let retained = (count - first) as u64 * ENTRY_SIZE as u64;
+        assert!(retained >= RETAIN_SIZE, "{retained}");
         wal.close().await.unwrap();
     });
 }
@@ -527,9 +510,7 @@ fn test_wal_open_chains_a_new_log_after_previous_crc() {
             next_offset: 10,
             previous_crc: Some(0xdead_beef),
         };
-        let (wal, _, _) = open_watched(&options, NAMESPACE, 0, start, CountFlush::default())
-            .await
-            .unwrap();
+        let (wal, _, _) = open_watched(&options, NAMESPACE, 0, start).await.unwrap();
         let meta = wal
             .append_entry(&entry(1, 10, 10), &mut Vec::new())
             .await
@@ -571,13 +552,13 @@ fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
 fn test_shard_dir_rejects_an_invalid_namespace() {
     let dir = TempDir::new("namespace");
     let options = wal_options(&dir.0);
-    let error = shard_dir(&options, "../escape", 0).unwrap_err();
+    let error = crate::wal::shard_dir(&options, "../escape", 0).unwrap_err();
     assert!(
         matches!(error, WalError::InvalidNamespace { .. }),
         "{error}"
     );
     assert_eq!(
-        shard_dir(&options, NAMESPACE, 3).unwrap(),
+        crate::wal::shard_dir(&options, NAMESPACE, 3).unwrap(),
         dir.0.join("default/shard-3")
     );
 }
@@ -618,44 +599,31 @@ fn test_appended_crc_fails_on_a_misplaced_entry() {
         );
         let failed = appended_crc(Err(fanwal::Error::DiskFull), 1).unwrap_err();
         assert!(matches!(failed, WalError::Log(fanwal::Error::DiskFull)));
-        assert!(!failed.is_failed());
-        let cause = std::sync::Arc::new(io::Error::other("lost"));
-        assert!(WalError::Log(fanwal::Error::Failed(cause)).is_failed());
         wal.close().await.unwrap();
     });
 }
 
-/// Fails every flush of the database.
-#[derive(Clone, Debug, Default)]
-pub struct FailFlush;
-
-impl FlushDatabase for FailFlush {
-    async fn flush_database(&self) -> io::Result<()> {
-        Err(io::Error::other("the store failed"))
-    }
-}
-
-/// A flush that fails stops the trim, and the cause of a failure of the log
-/// stops the shard's calls.
+/// The hooks only log what happens to the log: fanwal recovers from a failed
+/// write by itself, and a log that stopped for good fails every call.
 #[test]
-fn test_shard_hooks_report_failures() {
+fn test_shard_hooks_log_what_happens_to_the_log() {
     use fanwal::Hooks;
 
+    let logs = oxia_db::tests::CapturedLogs::new(tracing::Level::INFO);
     run("hooks", async |_, _| {
-        let failure = WalFailure::default();
-        let hooks = ShardHooks::new(NAMESPACE, 0, FailFlush, failure.clone());
-        let flushed = hooks.before_trim(0).await.unwrap_err();
-        assert_eq!(flushed.to_string(), "the store failed");
+        let hooks = ShardHooks::new(NAMESPACE, 0);
         hooks.on_disk_full().await;
-        assert!(failure.check().is_ok());
-        assert!(failure.cause().is_none());
-
         let cause = std::sync::Arc::new(io::Error::other("the disk failed"));
+        hooks.on_write_error(std::sync::Arc::clone(&cause)).await;
         hooks.on_failed(cause).await;
-        assert!(failure.cause().is_some());
-        let failed = failure.check().unwrap_err();
-        assert!(failed.is_failed(), "{failed}");
     });
+    for expected in [
+        "The disk has no room for the next segment of the wal",
+        "A write of the wal failed: it fails the writes until the disk recovers",
+        "The wal stopped for good: the shard fails its writes until the server restarts",
+    ] {
+        assert_eq!(logs.lines(expected).len(), 1, "{expected}");
+    }
 }
 
 /// An entry that isn't a `LogEntry` has no term.

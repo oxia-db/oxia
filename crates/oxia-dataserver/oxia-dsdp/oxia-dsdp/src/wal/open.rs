@@ -44,7 +44,7 @@ const ENTRY_OVERHEAD: u64 = 12;
 /// end of a segment, up to a 32 KiB block and a record) and entries whose
 /// writes to the database are smaller than their record, as a put that its
 /// version check rejects.
-const RETAIN_SIZE: u64 = 32 << 20;
+pub(crate) const RETAIN_SIZE: u64 = 32 << 20;
 
 /// Where the logs of the shards are, and the size of their segments.
 #[derive(Clone, Debug, PartialEq, Eq)]
