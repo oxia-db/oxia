@@ -41,7 +41,7 @@ use crate::controller::lead::quorum_ack_tracker::{
 };
 use crate::error::{CursorError, QuorumAckError};
 use crate::rpc::rpc_provider::ReplicateStreamProvider;
-use fanwal::Log;
+use fanwal::Cursor as LogCursor;
 use oxia_db::Db;
 
 /// The cursor of a follower on the leader's log, as Go's `FollowerCursor`: it
@@ -166,7 +166,7 @@ impl SnapshotMetrics {
 impl FollowerCursor {
     /// Starts the cursor of `follower`, which holds the entries up to
     /// `ack_offset`, for `shard` of `namespace` in `term`, as Go's
-    /// `NewFollowerCursor`: it streams the entries of `wal` through
+    /// `NewFollowerCursor`: it streams the entries that `reader` reads through
     /// `provider`, and acknowledges them to `tracker`. A follower that needs
     /// one gets a snapshot of `db` first. With
     /// `advertise_commit`, it also sends the advances of the commit offset
@@ -186,7 +186,7 @@ impl FollowerCursor {
         shard: i64,
         provider: Rc<R>,
         tracker: &Rc<QuorumAckTracker>,
-        wal: Log,
+        reader: LogCursor,
         db: Rc<Db<F>>,
         ack_offset: i64,
         advertise_commit: bool,
@@ -198,7 +198,7 @@ impl FollowerCursor {
             split_metadata: Vec::new(),
         };
         Ok(Self::start(
-            runtime, follower, term, namespace, shard, provider, tracker, wal, db, ack_offset,
+            runtime, follower, term, namespace, shard, provider, tracker, reader, db, ack_offset,
             acker, role,
         ))
     }
@@ -220,7 +220,7 @@ impl FollowerCursor {
         shard: i64,
         provider: Rc<R>,
         tracker: &Rc<QuorumAckTracker>,
-        wal: Log,
+        reader: LogCursor,
         db: Rc<Db<F>>,
         ack_offset: i64,
         split_hash_range: Option<&Int32HashRange>,
@@ -239,7 +239,7 @@ impl FollowerCursor {
             shard,
             provider,
             tracker,
-            wal,
+            reader,
             db,
             ack_offset,
             new_no_op_cursor_acker(),
@@ -256,7 +256,7 @@ impl FollowerCursor {
         shard: i64,
         provider: Rc<R>,
         tracker: &Rc<QuorumAckTracker>,
-        wal: Log,
+        reader: LogCursor,
         db: Rc<Db<F>>,
         ack_offset: i64,
         acker: CursorAcker,
@@ -277,7 +277,6 @@ impl FollowerCursor {
             provider,
             tracker: Rc::clone(tracker),
             acker: RefCell::new(acker),
-            wal,
             db,
             offsets: Rc::clone(&offsets),
             role,
@@ -289,7 +288,7 @@ impl FollowerCursor {
         let (close, closed) = oneshot::channel();
         let run = runtime.spawn(async move {
             let mut closed = pin!(closed);
-            let mut run = pin!(cursor.run());
+            let mut run = pin!(cursor.run(reader));
             poll_fn(|cx| {
                 if !cursor.closing.get() && closed.as_mut().poll(cx).is_ready() {
                     cursor.closing.set(true);

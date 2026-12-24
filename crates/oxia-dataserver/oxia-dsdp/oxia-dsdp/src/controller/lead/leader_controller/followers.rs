@@ -26,7 +26,7 @@ use super::log::invalid_entry_id;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::term::{NewFollower, Role};
-use crate::error::LeaderError;
+use crate::error::{LeaderError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::INVALID_TERM;
@@ -157,7 +157,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             self.shard,
             Rc::clone(&self.rpc),
             tracker,
-            self.wal.clone(),
+            self.wal.cursor(self.wal.first_offset()).map_err(WalError::from)?,
             self.db()?,
             head.offset,
             advertise_commit,
