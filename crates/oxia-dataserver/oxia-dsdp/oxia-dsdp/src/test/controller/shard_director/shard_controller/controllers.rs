@@ -156,7 +156,10 @@ fn test_shards_director_get_or_create_leader_follower_close_error() {
         let follower = follow_with_entry(&sd).await;
         follower.close_log().await;
         let result = sd.get_or_create_leader(NAMESPACE, None).await;
-        assert!(matches!(result, Err(DirectorError::Follower(_))), "{result:?}");
+        assert!(
+            matches!(result, Err(DirectorError::Follower(_))),
+            "{result:?}"
+        );
         assert!(Rc::ptr_eq(&sd.follower().unwrap(), &follower));
         assert!(matches!(sd.leader(), Err(ProtocolError::NodeIsNotLeader)));
         sd.close_controller().await;

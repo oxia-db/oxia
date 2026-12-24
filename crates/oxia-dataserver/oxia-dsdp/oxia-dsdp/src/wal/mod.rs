@@ -13,7 +13,8 @@
 // limitations under the License.
 
 //! The log of a shard: a [`fanwal::Log`] in the format of the Go WAL
-//! ([`fanwal::Format::V1`]), so that the files stay byte for byte those of Go.
+//! ([`fanwal::Format::V1`]), so that the files stay byte for byte those of Go,
+//! and every shard can go back to the Go server.
 //!
 //! A [`WalFactory`] opens the logs of a data slot, which share the slot's
 //! [`fanwal::Buffer`]. A [`ShardWal`] is the log of a shard with what the

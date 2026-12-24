@@ -367,9 +367,7 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// database applied it.
 fn warn_ignored_wal_options(wal: &crate::option::WalOptions) {
     if wal.sync == Some(false) {
-        tracing::warn!(
-            "storage.wal.sync is ignored: every write of the wal waits for the disk"
-        );
+        tracing::warn!("storage.wal.sync is ignored: every write of the wal waits for the disk");
     }
     let default = oxia_config::Duration::from_secs(60 * 60);
     if wal.retention != oxia_config::Duration::ZERO && wal.retention != default {

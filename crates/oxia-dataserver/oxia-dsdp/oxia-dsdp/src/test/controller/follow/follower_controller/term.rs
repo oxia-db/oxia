@@ -502,4 +502,3 @@ fn test_follower_new_term_waits_for_pending_syncs() {
         fc.close().await.unwrap();
     });
 }
-

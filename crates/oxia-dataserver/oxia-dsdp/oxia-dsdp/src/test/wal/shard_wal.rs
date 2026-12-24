@@ -172,8 +172,39 @@ pub async fn append_all(wal: &ShardWal, entries: impl IntoIterator<Item = LogEnt
     }
 }
 
-fn shard_dir(dir: &Path, shard: i64) -> PathBuf {
+/// The directory of the log of `shard` in `dir`.
+pub fn shard_dir(dir: &Path, shard: i64) -> PathBuf {
     dir.join(NAMESPACE).join(format!("shard-{shard}"))
+}
+
+/// Copies the log of `shard` that the Go WAL wrote, as `TestWalGolden`, into
+/// `target`.
+pub fn copy_go_wal(shard: i64, target: &Path) {
+    let go = Path::new(GO_LOGS_DIR).join(format!("shard-{shard}"));
+    fs::create_dir_all(target).unwrap();
+    for file in fs::read_dir(&go).unwrap() {
+        let file = file.unwrap();
+        fs::copy(file.path(), target.join(file.file_name())).unwrap();
+    }
+}
+
+/// Checks that the log in `dir` holds segments of the Go WAL's format only
+/// (V1, `.txnx`, or the older `.txn`), and none of fanwal's own (V2,
+/// `.seg`), and returns their names.
+pub fn assert_v1(dir: &Path) -> Vec<String> {
+    let names: Vec<String> = fs::read_dir(dir)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert!(
+        names.iter().any(|name| name.ends_with(".txnx")),
+        "{names:?}"
+    );
+    assert!(
+        !names.iter().any(|name| name.ends_with(".seg")),
+        "{names:?}"
+    );
+    names
 }
 
 fn id(term: i64, offset: i64) -> EntryId {
@@ -197,6 +228,8 @@ fn test_shard_wal_writes_the_go_wal_bytes() {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         append_all(&wal, (0..20).map(go_log_entry)).await;
         wal.close().await.unwrap();
+        // A new log is in the Go WAL's format
+        assert_v1(&shard_dir(&dir, 0));
 
         let written = fs::read(shard_dir(&dir, 0).join("0.txnx")).unwrap();
         let mut go = Vec::new();
@@ -215,13 +248,7 @@ fn test_shard_wal_writes_the_go_wal_bytes() {
 fn test_shard_wal_reads_the_go_wal() {
     run("go-logs", async |_, dir| {
         for (shard, entries) in [(0, 20), (1, 12)] {
-            let go = Path::new(GO_LOGS_DIR).join(format!("shard-{shard}"));
-            let target = shard_dir(&dir, shard);
-            fs::create_dir_all(&target).unwrap();
-            for file in fs::read_dir(&go).unwrap() {
-                let file = file.unwrap();
-                fs::copy(file.path(), target.join(file.file_name())).unwrap();
-            }
+            copy_go_wal(shard, &shard_dir(&dir, shard));
             // Without a commit offset: the log would trim what it applied
             let wal = open(&dir, shard, INVALID_OFFSET).await.unwrap();
             assert_eq!(wal.first_offset(), 0, "shard {shard}");
@@ -234,6 +261,59 @@ fn test_shard_wal_reads_the_go_wal() {
             assert_eq!(wal.last_entry_id().await.unwrap(), id(2, entries - 1));
             wal.close().await.unwrap();
         }
+    });
+}
+
+/// A log that the Go WAL wrote takes appends in its format: each new record is
+/// a V1 record, chained after the CRC of the last entry that Go wrote, and the
+/// whole log reads back, Go's entries and the new ones.
+#[test]
+fn test_shard_wal_appends_to_a_go_wal_in_its_format() {
+    run("go-append", async |_, dir| {
+        let target = shard_dir(&dir, 0);
+        copy_go_wal(0, &target);
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        let last_go_crc = wal.read(19).await.unwrap().meta().checksum.unwrap();
+        let mut buf = Vec::new();
+        let mut previous = last_go_crc;
+        let mut records = Vec::new();
+        for offset in 20..25 {
+            let entry = go_log_entry(offset);
+            let meta = wal.append(&entry, &mut buf).await.unwrap();
+            assert_eq!(meta.offset, offset as u64);
+            assert_eq!(meta.previous_checksum, Some(previous));
+            previous = meta.checksum.unwrap();
+            let payload = entry.encode_to_vec();
+            let mut record = Vec::new();
+            record.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+            record.extend_from_slice(&meta.previous_checksum.unwrap().to_be_bytes());
+            record.extend_from_slice(&previous.to_be_bytes());
+            record.extend_from_slice(&payload);
+            records.push(record);
+        }
+        wal.close().await.unwrap();
+
+        let names = assert_v1(&target);
+        let mut segments = Vec::new();
+        for name in names.iter().filter(|name| name.ends_with(".txnx")) {
+            segments.push(fs::read(target.join(name)).unwrap());
+        }
+        for record in &records {
+            let found = segments
+                .iter()
+                .any(|segment| segment.windows(record.len()).any(|bytes| bytes == record));
+            assert!(found, "a V1 record of {} bytes", record.len());
+        }
+
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        for offset in 0..25 {
+            let read = wal.read(offset).await.unwrap();
+            assert_eq!(
+                LogEntry::decode_from_slice(&read).unwrap(),
+                go_log_entry(offset)
+            );
+        }
+        wal.close().await.unwrap();
     });
 }
 

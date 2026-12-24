@@ -267,4 +267,3 @@ fn test_leader_controller_freeze_fails_when_closed() {
         assert!(matches!(err, LeaderError::Closed), "{err}");
     });
 }
-

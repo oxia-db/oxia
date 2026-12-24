@@ -30,8 +30,21 @@ use crate::error::WalError;
 /// The size of a segment of a log, as Go's default.
 pub const DEFAULT_SEGMENT_SIZE: u64 = 64 * 1024 * 1024;
 
+/// The format of the logs: the Go WAL's, so that every shard can go back to the
+/// Go server. fanwal's own, [`Format::V2`], is an opt-in for later.
+const WAL_FORMAT: Format = Format::V1;
+
 /// The size of a V1 record's header: an entry takes it on top of its bytes.
 const V1_HEADER_SIZE: u64 = 12;
+
+/// The size of a block of a V2 segment, and of the header of each of its
+/// fragments: an entry takes one per block it spans.
+const V2_BLOCK_SIZE: u64 = 32 * 1024;
+const V2_FRAGMENT_HEADER_SIZE: u64 = 7;
+
+/// What an entry takes beyond its fragments in a V2 segment, with room to
+/// spare: the header of its batch, and its length. A V1 record takes 12 bytes.
+const V2_ENTRY_OVERHEAD: u64 = 128;
 
 /// Where the logs of the shards are, and the size of their segments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -199,7 +212,7 @@ impl WalFactory {
         hooks: ShardHooks<D>,
     ) -> Result<Log, fanwal::Error> {
         let mut builder = Log::builder(dir)
-            .format(Format::V1)
+            .format(WAL_FORMAT)
             .segment_size(self.options.segment_size)
             .buffer(&self.buffer)
             .commit_watch(applied)
@@ -214,9 +227,16 @@ impl WalFactory {
         builder.open().await
     }
 
-    /// The size of the largest entry, encoded, that a log appends: with its
-    /// header, it fits in a segment.
+    /// The size of the largest entry, encoded, that a log appends: in V1, a
+    /// segment less the record's header; in V2, less the framing of its
+    /// fragments and of its batch.
     fn max_entry_size(&self) -> usize {
-        usize::try_from(self.options.segment_size - V1_HEADER_SIZE).unwrap_or(usize::MAX)
+        let size = self.options.segment_size;
+        if WAL_FORMAT == Format::V1 {
+            return usize::try_from(size - V1_HEADER_SIZE).unwrap_or(usize::MAX);
+        }
+        let blocks = size.div_ceil(V2_BLOCK_SIZE) + 1;
+        let framing = blocks * V2_FRAGMENT_HEADER_SIZE + V2_ENTRY_OVERHEAD;
+        usize::try_from(size.saturating_sub(framing)).unwrap_or(usize::MAX)
     }
 }

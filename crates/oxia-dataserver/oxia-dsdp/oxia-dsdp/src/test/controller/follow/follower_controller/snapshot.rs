@@ -25,6 +25,7 @@ use super::fixtures::*;
 use crate::controller::term::Role;
 use crate::error::FollowerError;
 use crate::wal::INVALID_OFFSET;
+use crate::wal::tests::{assert_v1, copy_go_wal, shard_dir};
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_dsapi::stream::LocalClient;
@@ -67,6 +68,33 @@ fn test_follower_handle_snapshot() {
         assert_eq!(status.head_offset, 99);
         assert_eq!(status.commit_offset, 99);
         fc.close().await.unwrap();
+    });
+}
+
+/// The log that a snapshot install deletes is created again, at the entry
+/// after the snapshot, in the Go WAL's format: a shard that the Go server
+/// wrote can still go back to it.
+#[test]
+fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
+    simulate(async |env| {
+        let dir = shard_dir(&env.wal_dir.0, SHARD);
+        copy_go_wal(SHARD, &dir);
+        let fc = env.open().await;
+        assert_eq!(fc.wal.last_offset(), 19);
+        new_term(&fc, 1).await.unwrap();
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert!(!dir.exists());
+
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 100, &[("c", "100")], 100))
+            .await;
+        assert_eq!(stream.get_response().await, 100);
+        let names = assert_v1(&dir);
+        assert!(names.iter().any(|name| name == "100.txnx"), "{names:?}");
+        fc.close().await.unwrap();
+        stream.join().await.unwrap_err();
     });
 }
 

@@ -127,6 +127,9 @@ fn test_shards_director_close_logs_the_follower_that_fails_to_close() {
             });
         });
         let logs = captured.text();
-        assert!(logs.contains("Failed to close the follower controller"), "{logs}");
+        assert!(
+            logs.contains("Failed to close the follower controller"),
+            "{logs}"
+        );
     }
 }
