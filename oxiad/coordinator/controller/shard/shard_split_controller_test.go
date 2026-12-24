@@ -2644,6 +2644,19 @@ func TestSplitControllerRunStopsWhenSplitIsRemoved(t *testing.T) {
 	assert.Contains(t, shards, int64(2))
 }
 
+// A split whose parent is gone, e.g. because its namespace was deleted, is
+// neither driven nor aborted, and its completion is not notified.
+func TestSplitControllerRunStopsWhenParentIsRemoved(t *testing.T) {
+	rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseBootstrap)
+	require.NoError(t, metadata.DeleteShardStatus(constant.DefaultNamespace, 0))
+
+	newUnstartedSplitController(t, metadata, rpcMock, listener).run()
+
+	assert.Empty(t, drainNewTermRequests(rpcMock.GetNode(ls1)))
+	assert.Empty(t, listener.aborts)
+	assert.Empty(t, listener.completions)
+}
+
 // A split controller closed before it could load the split leaves it for the
 // next coordinator, instead of aborting it.
 func TestSplitControllerRunKeepsSplitWhenClosedBeforeLoadingIt(t *testing.T) {
