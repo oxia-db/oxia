@@ -2398,6 +2398,7 @@ dependencies = [
  "clap_complete",
  "grpc-compio",
  "http",
+ "libc",
  "oxia-config",
  "oxia-dataserver",
  "oxia-dscp",

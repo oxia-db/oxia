@@ -32,9 +32,8 @@ pub(crate) fn raise_limit() {
         current: limit.maximum,
         ..limit
     };
-    if let Err(err) = setrlimit(Resource::Nofile, raised) {
-        // coverage-ignore: Linux refuses it only once fs.nr_open is below the hard limit
-        tracing::warn!(%err, ?limit, "Failed to raise the limit of open files");
+    if let Err(error) = setrlimit(Resource::Nofile, raised) {
+        tracing::warn!(%error, ?limit, "Failed to raise the limit of open files");
     }
 }
 

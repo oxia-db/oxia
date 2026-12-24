@@ -69,10 +69,14 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 
 [dev-dependencies]
 grpc-compio.workspace = true
+# The filter of seccomp that refuses to raise the limit of open files, which
+# rustix's `thread` prepares
+libc.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true
+rustix = { workspace = true, features = ["thread"] }
 
 [lints]
 workspace = true

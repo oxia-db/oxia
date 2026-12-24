@@ -494,6 +494,37 @@ fn test_servers_raise_the_limit_of_open_files() {
     }
 }
 
+/// Where the system refuses to raise the limit of open files, the server logs
+/// it and starts with the limit that it has.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_standalone_starts_when_it_cant_raise_the_limit_of_open_files() {
+    let dir = TempDir::new("open-files-refused");
+    let (wal, data) = (dir.path("wal"), dir.path("db"));
+    let start = || {
+        refuse_new_limits();
+        RunningServer::start(&[
+            "standalone",
+            "-p",
+            "127.0.0.1:0",
+            "-m",
+            "127.0.0.1:0",
+            "--wal-dir",
+            &wal,
+            "--data-dir",
+            &data,
+            "--db-cache-size-mb",
+            "1",
+        ])
+    };
+    // On a thread of its own, as the filter stays with its thread
+    let server = std::thread::scope(|scope| scope.spawn(start).join().unwrap());
+    server.wait_for("Started the standalone server");
+    let logs = server.stop("TERM");
+    let warning = "Failed to raise the limit of open files";
+    assert!(logs.contains(warning), "{logs}");
+}
+
 /// The banner is in `output`, with `fields` and the version, aligned as Go
 /// aligns them.
 #[cfg(target_os = "linux")]
@@ -553,6 +584,59 @@ fn assert_names_the_client(logs: &str, lines: &[&str]) {
         assert!(logs.contains(&line), "no {line:?} in {logs}");
     }
     assert!(!logs.contains("grpc.server"), "{logs}");
+}
+
+/// Fails new limits with `EPERM`, on this thread and in the processes that it
+/// starts, with a filter of seccomp. `prlimit64` still reads the limits: its
+/// third argument, the new limit, is then null.
+#[cfg(target_os = "linux")]
+fn refuse_new_limits() {
+    use std::mem::offset_of;
+
+    use libc::{
+        BPF_ABS, BPF_JEQ, BPF_JMP, BPF_K, BPF_LD, BPF_RET, BPF_W, SECCOMP_RET_ALLOW,
+        SECCOMP_RET_ERRNO, seccomp_data, sock_filter,
+    };
+
+    let statement = |code: u32, jt, jf, k| sock_filter {
+        code: code as u16,
+        jt,
+        jf,
+        k,
+    };
+    let (load, equal) = (BPF_LD | BPF_W | BPF_ABS, BPF_JMP | BPF_JEQ | BPF_K);
+    let new_limit = offset_of!(seccomp_data, args) + 2 * size_of::<u64>();
+    let mut filter = [
+        // Another system call is allowed
+        statement(load, 0, 0, offset_of!(seccomp_data, nr) as u32),
+        statement(equal, 0, 2, libc::SYS_prlimit64 as u32),
+        // So is one without a new limit
+        statement(load, 0, 0, new_limit as u32),
+        statement(equal, 0, 1, 0),
+        statement(BPF_RET | BPF_K, 0, 0, SECCOMP_RET_ALLOW),
+        statement(
+            BPF_RET | BPF_K,
+            0,
+            0,
+            SECCOMP_RET_ERRNO | libc::EPERM as u32,
+        ),
+    ];
+    let program = libc::sock_fprog {
+        len: filter.len() as u16,
+        filter: filter.as_mut_ptr(),
+    };
+    rustix::thread::set_no_new_privs(true).unwrap();
+    #[allow(unsafe_code, reason = "seccomp has no safe wrapper")]
+    // SAFETY: the program points to its filter, which outlives the call, and
+    // the kernel copies it.
+    let installed = unsafe {
+        libc::prctl(
+            libc::PR_SET_SECCOMP,
+            libc::SECCOMP_MODE_FILTER,
+            &raw const program,
+        )
+    };
+    assert_eq!(installed, 0, "{}", std::io::Error::last_os_error());
 }
 
 /// A process of `oxia-rs`, whose output is collected as it comes.
