@@ -31,8 +31,8 @@ use super::requests::{
     become_leader, capture_logs_at, head, list, new_term, new_term_with_features, range_scan,
     range_scan_with, read_all, read_one, scanned_keys, write,
 };
-use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use buffa::MessageView;
 use oxia_db::DbError;
 use oxia_db::kvstore::GetBuf;

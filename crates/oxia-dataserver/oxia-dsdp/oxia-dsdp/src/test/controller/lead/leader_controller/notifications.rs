@@ -26,7 +26,7 @@ use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, SHARD, simulate};
 use super::requests::{become_leader, new_term, read_all, write};
-use crate::controller::lead::leader_controller::error::LeaderError;
+use crate::error::LeaderError;
 use oxia_db::DbError;
 use oxia_error::Code;
 use oxia_error::ProtocolError;

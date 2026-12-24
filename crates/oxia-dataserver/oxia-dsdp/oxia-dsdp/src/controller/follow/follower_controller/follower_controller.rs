@@ -31,9 +31,9 @@ use tokio::sync::{Notify, RwLock, watch};
 
 use super::apply::state_applier;
 use super::database::{DbProvider, close_db, init_database};
-use super::error::{FollowerError, unavailable};
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
 use crate::controller::term::{Role, ShardStatus, TermConfig};
+use crate::error::{FollowerError, unavailable};
 use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
 use oxia_wal::{self as wal, INVALID_OFFSET, Wal};
 

@@ -17,9 +17,9 @@ use std::rc::Rc;
 use crate::controller::term::Role;
 use roble::Fs;
 
-use super::error::FollowerError;
 use super::follower_controller::FollowerController;
 use crate::controller::follow::log_synchronizer::{LogSynchronizer, LogSynchronizerParams};
+use crate::error::FollowerError;
 use oxia_db::INVALID_TERM;
 use oxia_dsapi::stream::{Replies, Requests};
 

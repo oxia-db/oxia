@@ -14,9 +14,9 @@
 
 use oxia_error::Status as GrpcStatus;
 
-use crate::controller::lead::leader_controller::error::LeaderError;
-use crate::controller::lead::session_manager::SessionError;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
+use crate::error::SessionError;
 use buffa::EnumValue;
 use oxia_error::Code;
 use oxia_error::ProtocolError;

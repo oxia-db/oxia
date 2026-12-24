@@ -21,9 +21,9 @@ use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
 use super::database::{close_db, init_database};
-use super::error::{FollowerError, unavailable};
 use super::follower_controller::FollowerController;
 use crate::controller::term::Role;
+use crate::error::{FollowerError, unavailable};
 use oxia_db::{
     Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filter_db_for_split, kvstore,
 };

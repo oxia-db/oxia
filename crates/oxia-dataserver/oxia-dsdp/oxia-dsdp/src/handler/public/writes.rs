@@ -27,8 +27,8 @@ use roble::Fs;
 use tokio::sync::mpsc;
 
 use super::public::{complain, decode_error, resolve_leader};
-use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::shard_director::ShardDirector;
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsapi::error::Cancelled;
 use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};

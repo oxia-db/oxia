@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::complain;
-use crate::controller::lead::leader_controller::LeaderError;
+use crate::error::LeaderError;
 use crate::handler::public::tests::capture_logs;
 
 #[test]

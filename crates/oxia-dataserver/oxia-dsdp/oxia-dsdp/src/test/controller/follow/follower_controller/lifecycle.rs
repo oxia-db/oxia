@@ -31,11 +31,11 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::super::database::DbProvider;
-use super::super::error::FollowerError;
 use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::controller::term::Role;
+use crate::error::FollowerError;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};

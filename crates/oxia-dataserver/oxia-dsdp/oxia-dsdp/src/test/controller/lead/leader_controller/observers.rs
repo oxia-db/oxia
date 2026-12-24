@@ -25,8 +25,8 @@ use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, follower_head, new_term,
     remove_observer, write,
 };
-use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::term::Role;
+use crate::error::LeaderError;
 use oxia_db::INVALID_TERM;
 use oxia_wal::INVALID_OFFSET;
 

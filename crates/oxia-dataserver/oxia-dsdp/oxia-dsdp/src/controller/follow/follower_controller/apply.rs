@@ -20,13 +20,12 @@ use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::{LogEntry, LogEntryView};
 use roble::Fs;
 
-use super::error::FollowerError;
 use super::follower_controller::FollowerController;
 use crate::controller::follow::log_synchronizer::unless_canceled;
 use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::statemachine::{
-    StateMachineError, apply_log_entry, apply_log_entry_with_split_filter,
-};
+use crate::controller::statemachine::{apply_log_entry, apply_log_entry_with_split_filter};
+use crate::error::FollowerError;
+use crate::error::StateMachineError;
 
 /// How long the state applier first waits to retry an entry that fails, as
 /// Go's `DefaultInitialInterval`; it waits half as long again after each

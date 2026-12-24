@@ -26,7 +26,7 @@ use super::fixtures::{Env, Lc, for_each_failing_op, simulate};
 use super::requests::{
     add_follower, become_leader, become_leader_request, head, new_term, read_value, write,
 };
-use crate::controller::lead::leader_controller::error::LeaderError;
+use crate::error::LeaderError;
 use oxia_db::INVALID_TERM;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{Feature, LogEntry};

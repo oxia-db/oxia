@@ -17,9 +17,9 @@ use std::rc::{Rc, Weak};
 
 use roble::Fs;
 
-use super::error::FollowerError;
 use super::follower_controller::FollowerController;
 use crate::controller::term::TermConfig;
+use crate::error::FollowerError;
 use oxia_db::{Db, DbError, TermOptions, kvstore};
 use oxia_wal::CommitOffsetProvider;
 

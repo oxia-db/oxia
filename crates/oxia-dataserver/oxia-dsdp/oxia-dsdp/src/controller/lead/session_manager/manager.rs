@@ -19,45 +19,12 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use crate::controller::lead::session_manager::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
-use oxia_error::ProtocolError;
 use oxia_metrics::{Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter};
 use oxia_rt::Instant;
 
 use super::read::StoredSessions;
 use crate::controller::lead::session::Session;
-
-/// Why a call to the session manager fails.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-pub enum SessionError {
-    /// The timeout of a new session is out of bounds, as Go's
-    /// `ErrInvalidSessionTimeout`: `INVALID_ARGUMENT`.
-    #[error("timeoutMs={timeout_ms}: {}", ProtocolError::InvalidSessionTimeout)]
-    InvalidSessionTimeout {
-        /// The timeout that the client asked for, in milliseconds.
-        timeout_ms: u32,
-    },
-    /// No live session has the id, as Go's `ErrSessionNotFound`: `NOT_FOUND`.
-    #[error("{}", ProtocolError::SessionNotFound)]
-    SessionNotFound,
-    /// The manager is stopped, by a new term or the close of the shard, as
-    /// Go's `ErrNodeIsNotLeader`: `ABORTED`, which the clients retry on the
-    /// leader of the shard.
-    #[error("{}", ProtocolError::NodeIsNotLeader)]
-    NodeIsNotLeader,
-}
-
-/// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
-/// and the reason of its protocol error, with its own text.
-impl From<SessionError> for oxia_error::Status {
-    fn from(error: SessionError) -> Self {
-        let protocol = match error {
-            SessionError::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
-            SessionError::SessionNotFound => ProtocolError::SessionNotFound,
-            SessionError::NodeIsNotLeader => ProtocolError::NodeIsNotLeader,
-        };
-        protocol.status(error.to_string(), None)
-    }
-}
+use crate::error::SessionError;
 
 /// Checks the timeout of a new session, `timeout_ms`, against the bounds of
 /// the timeouts, as Go's `createSession` does.

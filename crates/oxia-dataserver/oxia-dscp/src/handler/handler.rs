@@ -17,7 +17,8 @@
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use oxia_dsdp::controller::shard_director::{DirectorError, ShardDirector};
+use oxia_dsdp::controller::shard_director::ShardDirector;
+use oxia_dsdp::error::DirectorError;
 use oxia_dsdp::handler::public::decode_error;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_error::{ProtocolError, Status};

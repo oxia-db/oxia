@@ -26,10 +26,10 @@ use oxia_db::kvstore::GetBuf;
 use oxia_db::tests::{Logs, put, puts};
 
 use super::fixtures::{Lc, SHARD};
-use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::term::{
     FencedHead, FollowerHead, Leadership, NewFollower, Observer, TermConfig,
 };
+use crate::error::LeaderError;
 use buffa::{EnumValue, MessageView};
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::{

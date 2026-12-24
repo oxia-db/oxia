@@ -23,9 +23,9 @@ use oxia_proto::io::oxia::proto::v1::{
 use roble::Fs;
 
 use super::public::{complain, decode_error, resolve_leader};
-use crate::controller::lead::leader_controller::LeaderError;
-use crate::controller::lead::session_manager::SessionError;
 use crate::controller::shard_director::ShardDirector;
+use crate::error::LeaderError;
+use crate::error::SessionError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// Serves `CreateSession`: starts a session of a client.

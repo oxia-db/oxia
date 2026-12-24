@@ -24,11 +24,11 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Mutex;
 
-use super::director_error::DirectorError;
 use super::shard_director::Shared;
 use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::term::TermConfig;
+use crate::error::DirectorError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::Checkpoint;
 

@@ -28,7 +28,6 @@ use oxia_proto::replication::LogEntry;
 use roble::Fs;
 
 use super::apply::{Applying, Proposals, apply_committed};
-use super::error::LeaderError;
 use super::leader_controller::{
     LeaderController, Leading, NO_OP_VALUE, ORPHANED_EPHEMERALS_BATCH_SIZE,
 };
@@ -37,6 +36,7 @@ use super::write::sync_proposals;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::{Sessions, read_sessions};
 use crate::controller::term::{FencedHead, Leadership, Role, TermConfig};
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_db::TermOptions;
 

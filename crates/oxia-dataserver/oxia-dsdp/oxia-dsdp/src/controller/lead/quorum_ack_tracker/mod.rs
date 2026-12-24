@@ -31,7 +31,7 @@
 mod quorum_ack_tracker;
 
 pub use self::quorum_ack_tracker::{
-    CursorAcker, ProgressWaiter, QuorumAckError, QuorumAckTracker, new_no_op_cursor_acker,
+    CursorAcker, ProgressWaiter, QuorumAckTracker, new_no_op_cursor_acker,
 };
 
 #[cfg(test)]

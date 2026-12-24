@@ -29,10 +29,9 @@ use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use super::follower_cursor::{CursorError, Offsets, Role, SnapshotMetrics};
-use crate::controller::lead::quorum_ack_tracker::{
-    CursorAcker, ProgressWaiter, QuorumAckError, QuorumAckTracker,
-};
+use super::follower_cursor::{Offsets, Role, SnapshotMetrics};
+use crate::controller::lead::quorum_ack_tracker::{CursorAcker, ProgressWaiter, QuorumAckTracker};
+use crate::error::{CursorError, QuorumAckError};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use oxia_db::Db;
 use oxia_db::kvstore::Snapshot;

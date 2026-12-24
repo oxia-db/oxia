@@ -14,10 +14,10 @@
 
 use oxia_db as db;
 
-use crate::controller::lead::leader_controller::LeaderError;
 use crate::controller::lead::session_manager::sessions::Sessions;
 use crate::controller::lead::session_manager::write::on_delete;
 use crate::controller::lead::session_manager::write::on_put;
+use crate::error::LeaderError;
 use oxia_db::Notifications;
 use oxia_db::feature::Features;
 use oxia_db::kvstore::WriteBatch;

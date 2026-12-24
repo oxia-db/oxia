@@ -24,8 +24,9 @@ use oxia_dsapi::error::LeadError;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::controller::shard_director::{DirectorError, ShardController, ShardDirector};
+use crate::controller::shard_director::{ShardController, ShardDirector};
 use crate::controller::term::{Leadership, TermConfig};
+use crate::error::DirectorError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// The namespace of the shards of a standalone server.

@@ -16,8 +16,7 @@
 
 use oxia_error::ProtocolError;
 
-use crate::controller::follow::follower_controller::FollowerError;
-use crate::controller::lead::leader_controller::LeaderError;
+use crate::error::{FollowerError, LeaderError};
 
 /// Why the director fails to give a controller.
 #[derive(Debug, thiserror::Error)]
@@ -68,3 +67,7 @@ impl From<DirectorError> for oxia_error::Status {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "../test/error/shard_director.rs"]
+mod tests;

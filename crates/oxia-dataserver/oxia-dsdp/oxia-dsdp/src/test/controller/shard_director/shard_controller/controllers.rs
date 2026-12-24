@@ -22,7 +22,7 @@ use std::rc::Rc;
 
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
-use oxia_error::{ProtocolError, Status};
+use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 use oxia_wal::INVALID_OFFSET;
@@ -30,10 +30,8 @@ use oxia_wal::INVALID_OFFSET;
 use super::fixtures::{
     INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate, simulate_once,
 };
-use crate::controller::follow::follower_controller::FollowerError;
-use crate::controller::lead::leader_controller::LeaderError;
-use crate::controller::shard_director::director_error::DirectorError;
 use crate::controller::term::{Leadership, Role};
+use crate::error::DirectorError;
 
 #[test]
 fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_hosting_controller() {
@@ -257,33 +255,4 @@ fn test_shards_director_debug() {
         );
         sd.close_controller().await;
     });
-}
-
-#[test]
-fn test_director_error_status() {
-    let status = Status::from(DirectorError::Closed);
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::ResourceUnavailable)
-    );
-    let status = Status::from(DirectorError::InvalidTerm {
-        term: 1,
-        current: 2,
-    });
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::InvalidTerm)
-    );
-    let status = Status::from(DirectorError::ShardNotMember { shard: 1 });
-    assert_eq!(status.code(), oxia_error::Code::Unknown);
-    let status = Status::from(DirectorError::Leader(LeaderError::Closed));
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::ResourceUnavailable)
-    );
-    let status = Status::from(DirectorError::Follower(FollowerError::Closed));
-    assert_eq!(
-        ProtocolError::from_status(&status),
-        Some(ProtocolError::ResourceConflict)
-    );
 }

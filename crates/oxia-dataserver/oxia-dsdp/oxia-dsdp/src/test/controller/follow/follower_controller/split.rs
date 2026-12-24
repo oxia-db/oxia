@@ -21,7 +21,6 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::Feature;
 
-use super::super::error::FollowerError;
 use super::fixtures::*;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::lead::leader_controller::tests::{
@@ -29,6 +28,7 @@ use crate::controller::lead::leader_controller::tests::{
 };
 use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::Role;
+use crate::error::FollowerError;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use oxia_db::tests::{batch_key, put, puts};

@@ -29,9 +29,9 @@ use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, follower_head, get,
     head, new_term, new_term_with_features, read_all, write,
 };
-use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
-use crate::controller::lead::quorum_ack_tracker::QuorumAckError;
+use crate::error::LeaderError;
+use crate::error::QuorumAckError;
 use oxia_db::INVALID_TERM;
 use oxia_error::Code;
 use oxia_error::ProtocolError;

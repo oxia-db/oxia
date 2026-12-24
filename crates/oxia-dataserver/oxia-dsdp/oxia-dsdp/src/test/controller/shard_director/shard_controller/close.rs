@@ -19,7 +19,7 @@ use std::path::Path;
 use oxia_db::tests::{Logs, put, puts};
 
 use super::fixtures::{NAMESPACE, follow_with_entry, lead, simulate, simulate_once};
-use crate::controller::shard_director::director_error::DirectorError;
+use crate::error::DirectorError;
 
 #[test]
 fn test_shards_director_get_or_create_follower_after_close() {

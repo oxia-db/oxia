@@ -30,10 +30,10 @@ use super::requests::{
     become_leader, become_leader_request, capture_logs, get, head, new_term, read_all, read_value,
     write,
 };
-use crate::controller::lead::leader_controller::error::LeaderError;
 use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
 use crate::controller::lead::leader_controller::log::write_entry_value;
-use crate::controller::statemachine::StateMachineError;
+use crate::error::LeaderError;
+use crate::error::StateMachineError;
 use buffa::{EnumValue, MessageView};
 use oxia_db::{Db, DbError, INVALID_TERM};
 use oxia_key::compare::Encoder;

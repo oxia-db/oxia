@@ -16,9 +16,9 @@
 
 use roble::Fs;
 
-use super::error::LeaderError;
 use super::leader_controller::LeaderController;
 use crate::controller::term::{Role, ShardStatus};
+use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_wal::INVALID_OFFSET;
 
