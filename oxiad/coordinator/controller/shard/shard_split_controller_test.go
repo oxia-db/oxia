@@ -2626,8 +2626,8 @@ func TestNewSplitControllerWithoutChildrenDoesNotStart(t *testing.T) {
 	}
 }
 
-// A split whose metadata is gone, e.g. because another coordinator completed
-// or aborted it, is neither driven nor aborted.
+// A split whose metadata is gone, e.g. because another coordinator aborted it,
+// is neither driven nor aborted.
 func TestSplitControllerRunStopsWhenSplitIsRemoved(t *testing.T) {
 	rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseBootstrap)
 	status := loadTestStatus(t, metadata)
@@ -2642,6 +2642,19 @@ func TestSplitControllerRunStopsWhenSplitIsRemoved(t *testing.T) {
 	shards := loadTestStatus(t, metadata).Namespaces[constant.DefaultNamespace].GetShards()
 	assert.Contains(t, shards, int64(1))
 	assert.Contains(t, shards, int64(2))
+}
+
+// A split whose parent is gone, e.g. because its namespace was deleted, is
+// neither driven nor aborted, and its completion is not notified.
+func TestSplitControllerRunStopsWhenParentIsRemoved(t *testing.T) {
+	rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseBootstrap)
+	require.NoError(t, metadata.DeleteShardStatus(constant.DefaultNamespace, 0))
+
+	newUnstartedSplitController(t, metadata, rpcMock, listener).run()
+
+	assert.Empty(t, drainNewTermRequests(rpcMock.GetNode(ls1)))
+	assert.Empty(t, listener.aborts)
+	assert.Empty(t, listener.completions)
 }
 
 // A split controller closed before it could load the split leaves it for the
@@ -3098,15 +3111,19 @@ func TestSplitControllerRunCutoverRetriesExpiredRound(t *testing.T) {
 	rpcMock.GetNode(ls1).ExpectGetStatusRequest(t, 1)
 }
 
-func TestSplitControllerRunFinalizeSkipsCompletedSplit(t *testing.T) {
+// Once the children are detached, Finalize only notifies the completion of the
+// split: it neither fences the parent nor re-elects the children again.
+func TestSplitControllerRunFinalizeOnlyNotifiesDetachedSplit(t *testing.T) {
 	rpcMock, metadata, listener := setupSplitTest(t, proto.SplitPhaseFinalize)
-	status := loadTestStatus(t, metadata)
-	status.Namespaces[constant.DefaultNamespace].Shards[0].Split = nil
-	updateTestStatusShards(t, metadata, status, 0)
+	sc := newUnstartedSplitController(t, metadata, rpcMock, listener)
+	require.NoError(t, sc.detachChildren())
 
-	require.NoError(t, newUnstartedSplitController(t, metadata, rpcMock, listener).runFinalize())
-	assert.Empty(t, drainNewTermRequests(rpcMock.GetNode(ps1)))
-	assert.Empty(t, listener.completions)
+	require.NoError(t, sc.runFinalize())
+	for _, node := range []*proto.DataServerIdentity{ps1, ls1, rs1} {
+		assert.Empty(t, drainNewTermRequests(rpcMock.GetNode(node)))
+	}
+	require.Len(t, listener.completions, 1)
+	assert.Equal(t, splitEvent{parentShard: 0, leftChild: 1, rightChild: 2}, <-listener.completions)
 }
 
 // The split completes only once its status records the children as
