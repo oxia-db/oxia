@@ -14,13 +14,12 @@
 
 //! Scenarios of the disk faults of the databases (docs/rust/5-testing.md §5).
 
-#![cfg(compio_sim)]
-
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use compio_sim::fs::{DiskOp, OpFilter};
-use oxia_integration::{
+
+use crate::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, check_history, counter, scenario,
     wait_caught_up,
 };

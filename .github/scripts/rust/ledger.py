@@ -18,7 +18,7 @@
 package that has a table there, at the baseline commit
 (`workspace.metadata.oxia` in Cargo.toml), has an entry in that table, or an
 `# Owed: <test>, ...` comment in its place. That each `ported` entry names a
-Rust test that exists is a test of oxia-compat, tests/ledger.rs.
+Rust test that exists is a test of oxia-compat, src/test/lib/ledger.rs.
 
 The Go tests are the `func TestXxx(t *testing.T)` of the `_test.go` files in a
 package's directory, read with git at the baseline, which a shallow clone

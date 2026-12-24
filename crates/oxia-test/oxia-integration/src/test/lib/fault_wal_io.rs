@@ -14,8 +14,6 @@
 
 //! Scenarios of the disk faults of the WAL (docs/rust/5-testing.md §5).
 
-#![cfg(compio_sim)]
-
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -23,11 +21,12 @@ use std::time::Duration;
 
 use compio_sim::fs::{DiskOp, OpFilter};
 use oxia_dataserver::option::Options;
-use oxia_integration::{
+use oxia_rt::Runtime;
+
+use crate::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
     counter, join, join_all, wait_caught_up,
 };
-use oxia_rt::Runtime;
 
 const CATCH_UP: Duration = Duration::from_secs(120);
 

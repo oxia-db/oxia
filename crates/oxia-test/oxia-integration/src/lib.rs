@@ -56,3 +56,7 @@ pub use join::{join, join_all};
 pub use metrics::counter;
 #[cfg(compio_sim)]
 pub use runner::{COSTLY_SHARE, ENV_PREFIX, REAL_CALLS, costly_scenario, scenario, test};
+
+#[cfg(all(test, compio_sim))]
+#[path = "test/lib/mod.rs"]
+mod tests;

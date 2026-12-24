@@ -166,12 +166,12 @@ The points that the Rust port used to have, and the scenarios that reach their p
 
 | Point | Path | Scenario |
 |---|---|---|
-| `reader.readNext` | the read of a committed entry by the leader's retried apply | `tests/fault_wal_io.rs`: the apply's reads fail until the entry leaves the log's memory, then its read from the segment fails |
-| `batchGet.newIter` | a failed read under the leader's apply, which it retries | `tests/fault_db_io.rs`: a cold read of the apply fails |
-| `holdApply` | a leader that closes while it applies a committed entry | `tests/races.rs`: the apply's cold read is held while a new term fences the leader |
-| `holdSnapshotResponse` | a follower whose leader goes away once it installed a snapshot | `tests/races.rs`: the open of the installed database is held while the leader crashes |
-| `holdApplyAfterRead` | a snapshot that installs while the follower applies entries it read | `tests/races.rs`: the follower's reads of its log are slowed while a snapshot comes |
-| `holdBackCommitAdvertisement` | the commit offset sent with a new entry, or alone | `tests/races.rs`: pipelined puts, then a lone one |
+| `reader.readNext` | the read of a committed entry by the leader's retried apply | `src/test/lib/fault_wal_io.rs`: the apply's reads fail until the entry leaves the log's memory, then its read from the segment fails |
+| `batchGet.newIter` | a failed read under the leader's apply, which it retries | `src/test/lib/fault_db_io.rs`: a cold read of the apply fails |
+| `holdApply` | a leader that closes while it applies a committed entry | `src/test/lib/races.rs`: the apply's cold read is held while a new term fences the leader |
+| `holdSnapshotResponse` | a follower whose leader goes away once it installed a snapshot | `src/test/lib/races.rs`: the open of the installed database is held while the leader crashes |
+| `holdApplyAfterRead` | a snapshot that installs while the follower applies entries it read | `src/test/lib/races.rs`: the follower's reads of its log are slowed while a snapshot comes |
+| `holdBackCommitAdvertisement` | the commit offset sent with a new entry, or alone | `src/test/lib/races.rs`: pipelined puts, then a lone one |
 
 ## 5. Simulation
 
@@ -301,9 +301,9 @@ compio-sim's runner, with the seeds of the environment (`OXIA_SIM_SEED`, `_SEEDS
 `just sim-replay <seed> <test>` for a seed that fails; `costly_scenario` runs an eighth
 of the seeds, for the scenarios whose seeds take long. Beside the scenarios, the crate
 holds the component scenarios of the routing (C-HANDSHAKE, C-ASSIGN, C-ROUTER,
-`tests/components.rs`), the connections' keep-alive, dial and re-address (E-KEEPALIVE,
-E-DIAL, E-READDRESS, `tests/connections.rs`), and the harness's own tests
-(`tests/harness.rs`).
+`src/test/lib/components.rs`), the connections' keep-alive, dial and re-address (E-KEEPALIVE,
+E-DIAL, E-READDRESS, `src/test/lib/connections.rs`), and the harness's own tests
+(`src/test/lib/harness.rs`).
 
 **The network faults** are compio-sim's (`compio_sim::net`), between the machines of
 the servers (`Cluster::machine`) and the code outside them, where the clients and the

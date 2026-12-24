@@ -19,8 +19,6 @@
 //! test reach every core, and compio-sim runs the cores' threads, and so the
 //! reads of their mailboxes, in an order that follows from the seed.
 
-#![cfg(compio_sim)]
-
 use std::cell::Cell;
 use std::iter;
 use std::num::NonZeroUsize;
@@ -33,7 +31,6 @@ use http::{HeaderMap, HeaderValue};
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, ProtocolError, Status};
-use oxia_integration::Cluster;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, NamespaceShardsAssignment, ReadRequest, ShardAssignment, ShardAssignments,
     ShardAssignmentsRequest,
@@ -44,6 +41,8 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
+
+use crate::Cluster;
 
 /// The cores of the server.
 const CORES: usize = 3;
@@ -83,7 +82,7 @@ const MISMATCH: HandshakeStatus = HandshakeStatus::HANDSHAKE_STATUS_MISMATCH;
 /// none refuses them, though each reads its mailbox at times of its own.
 #[test]
 fn test_internal_handshake_binds_every_core_before_it_answers() {
-    oxia_integration::test(
+    crate::test(
         "test_internal_handshake_binds_every_core_before_it_answers",
         |_| async move {
             let cluster = started().await;
@@ -108,7 +107,7 @@ fn test_internal_handshake_binds_every_core_before_it_answers() {
 /// every core is bound to the first.
 #[test]
 fn test_internal_handshake_from_two_coordinators() {
-    oxia_integration::test(
+    crate::test(
         "test_internal_handshake_from_two_coordinators",
         |runtime| async move {
             for (other, found) in [(INSTANCE, ALREADY_BOUND), ("cluster-b", MISMATCH)] {
@@ -155,7 +154,7 @@ fn test_internal_handshake_from_two_coordinators() {
 /// though each core reads its mailbox at times of its own.
 #[test]
 fn test_push_shard_assignments_in_one_order() {
-    oxia_integration::test(
+    crate::test(
         "test_push_shard_assignments_in_one_order",
         |runtime| async move {
             let cluster = started().await;
@@ -213,7 +212,7 @@ fn test_push_shard_assignments_in_one_order() {
     ignore = "roble releases the directory lock only when compio's deferred close of the lock file runs, so an immediate reopen gets Locked; un-skip once roble releases the lock in close()"
 )]
 fn test_calls_find_the_shards_that_come_and_go() {
-    oxia_integration::test(
+    crate::test(
         "test_calls_find_the_shards_that_come_and_go",
         |runtime| async move {
             let cluster = started().await;

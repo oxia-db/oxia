@@ -228,11 +228,12 @@ rust-fmt-check:
 
 # lib.rs and mod.rs hold declarations only, and a module with submodules is
 # foo/mod.rs (CLAUDE.md, "Module files"), and the unit tests are in the
-# src/test/ mirror of their module, each declared with its #[path] (CLAUDE.md,
-# "Files and tests"): no build needed. It tests the check first, on scratch
-# repositories.
+# src/test/ mirror of their module, each declared with its #[path], and the
+# root of a crate holds only Cargo.toml, src/, build.rs, testdata/, and in
+# tests/ the tests of its binary (CLAUDE.md, "Files and tests"): no build
+# needed. It tests the check first, on scratch repositories.
 
-# Check that the Rust module files hold declarations only, and where the tests are
+# Check that the Rust module files hold declarations only, where the tests are, and the crates' roots
 rust-module-files:
     .github/scripts/rust/module-files-test.sh
     .github/scripts/rust/module-files.sh

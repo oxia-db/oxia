@@ -160,6 +160,33 @@ git ls-files 'crates/*/src/*.rs' | grep -v '/src/test/' | grep -E '/tests(\.rs|/
     echo "$f: tests outside src/test/; move them to the mirror of their module (scripts/test-layout/move.sh)"
   done | grep . && status=1
 
+# The root of a crate (CLAUDE.md, "Crate layout") holds Cargo.toml, src/,
+# build.rs, testdata/ and the files below that a crate names. tests/ holds only
+# the tests of the crate's binary, which run it through CARGO_BIN_EXE_*: Cargo
+# sets it for the tests of tests/ alone.
+crate_files=" crates/oxia-share/oxia-proto/googleapis crates/oxia-share/oxia-proto/grpc-proto crates/oxia-test/oxia-compat/ledger.toml "
+git ls-files crates | grep '/Cargo\.toml$' | while IFS= read -r manifest; do
+  root=${manifest%/Cargo.toml}
+  git ls-files "$root/" | while IFS= read -r f; do
+    rel=${f#"$root"/}
+    top=${rel%%/*}
+    case $top in
+      Cargo.toml | src | build.rs | testdata) continue ;;
+    esac
+    case $crate_files in
+      *" $root/$top "*) continue ;;
+    esac
+    if [ "$top" = tests ] && [ "$rel" = "tests/${rel##*/}" ] && grep -q 'CARGO_BIN_EXE_' "$f"; then
+      continue
+    fi
+    if [ "$top" = tests ]; then
+      echo "$f: a test that doesn't run the crate's binary; move it to src/test/, under the module it tests"
+    else
+      echo "$f: the root of a crate holds Cargo.toml, src/, build.rs and testdata/ only"
+    fi
+  done
+done | grep . && status=1
+
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 : >"$work/targets"

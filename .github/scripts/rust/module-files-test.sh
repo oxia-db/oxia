@@ -23,14 +23,16 @@ scratch="$(mktemp -d)"
 trap 'rm -rf "$scratch"' EXIT
 failures=0
 
-# layout NAME FILE[=CONTENT]... creates a repository with these files under
-# crates/c/src, each holding CONTENT (by default a declaration), and prints
-# its path.
+# layout NAME FILE[=CONTENT]... creates a repository with the crate crates/c,
+# with these files under its src/, each holding CONTENT (by default a
+# declaration), and prints its path.
 layout() {
   local repo="$scratch/$1" arg f content
   shift
   mkdir -p "$repo"
   git -C "$repo" init -q
+  mkdir -p "$repo/crates/c"
+  touch "$repo/crates/c/Cargo.toml"
   for arg in "$@"; do
     f="${arg%%=*}"
     content='mod x;'
@@ -39,6 +41,17 @@ layout() {
     printf '%b\n' "$content" >"$repo/crates/c/src/$f"
   done
   echo "$repo"
+}
+
+# beside REPO FILE=CONTENT... adds files beside src/, at the root of the crate.
+beside() {
+  local repo="$1" arg f
+  shift
+  for arg in "$@"; do
+    f="${arg%%=*}"
+    mkdir -p "$(dirname "$repo/crates/c/$f")"
+    printf "%b\n" "${arg#*=}" >"$repo/crates/c/$f"
+  done
 }
 
 # expect accept|reject NAME REPO checks the exit status of module-files.sh.
@@ -106,5 +119,25 @@ expect reject 'test/a/b.rs both the tests of a::b and a file of the split of a' 
 repo="$(layout tests-mod-code "lib.rs=mod foo;" "foo.rs=$(tests test/foo/mod.rs)" \
   "test/foo/mod.rs=mod x;\nfn helper() {}" "test/foo/x.rs=$code")"
 expect reject 'code in test/foo/mod.rs' "$repo"
+
+repo="$(layout root-build lib.rs)"
+beside "$repo" "build.rs=$code" "testdata/a.json={}"
+expect accept "build.rs + testdata/ beside src/" "$repo"
+
+repo="$(layout root-bin-test lib.rs)"
+beside "$repo" "tests/bin.rs=fn f() { env!(\"CARGO_BIN_EXE_c\"); }"
+expect accept "tests/bin.rs that runs the binary" "$repo"
+
+repo="$(layout root-test lib.rs)"
+beside "$repo" "tests/it.rs=$code"
+expect reject "tests/it.rs that does not run the binary" "$repo"
+
+repo="$(layout root-test-nested lib.rs)"
+beside "$repo" "tests/sub/bin.rs=fn f() { env!(\"CARGO_BIN_EXE_c\"); }"
+expect reject "tests/sub/bin.rs below tests/" "$repo"
+
+repo="$(layout root-example lib.rs)"
+beside "$repo" "examples/x.rs=$code"
+expect reject "examples/ beside src/" "$repo"
 
 [ "$failures" -eq 0 ]

@@ -17,8 +17,6 @@
 //! Every call comes on a connection of its own, to a slot that the network
 //! picks.
 
-#![cfg(compio_sim)]
-
 use std::cell::Cell;
 use std::future::Future;
 use std::num::NonZeroUsize;
@@ -30,11 +28,12 @@ use buffa::Message;
 use http::HeaderMap;
 use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, Status};
-use oxia_integration::{Cluster, join_all, scenario};
 use oxia_proto::replication::{
     DeleteShardRequest, GetStatusRequest, GetStatusResponse, HandshakeRequest, NewTermRequest,
 };
 use oxia_rpc::client::ClientPool;
+
+use crate::{Cluster, join_all, scenario};
 
 const INSTANCE: &str = "simulation";
 const NAMESPACE: &str = "default";

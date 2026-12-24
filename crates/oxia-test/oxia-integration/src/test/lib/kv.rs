@@ -17,16 +17,13 @@
 //! cluster kept against what its clients were told, per key
 //! ([`History::check`]).
 
-#![cfg(compio_sim)]
-
 use std::num::NonZeroUsize;
 use std::time::Duration;
 
 use compio_sim::net::{self, Group};
-use oxia_integration::{
-    Client, Cluster, Coordinator, History, check_history, scenario, wait_caught_up,
-};
 use oxia_rt::Runtime;
+
+use crate::{Client, Cluster, Coordinator, History, check_history, scenario, wait_caught_up};
 
 /// The rounds of a scenario, each of `PUTS` puts to `KEYS` keys, then a fault.
 const ROUNDS: usize = 4;

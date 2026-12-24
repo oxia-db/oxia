@@ -16,8 +16,6 @@
 //! simulated build of the crates gives the scenarios, through their public
 //! API.
 
-#![cfg(compio_sim)]
-
 use std::time::Duration;
 
 use oxia_rt::{Instant, Runtime};
@@ -26,7 +24,7 @@ use oxia_rt::{Instant, Runtime};
 /// by its distance from now, before now or after.
 #[test]
 fn test_instant_from_std_in_a_simulation_counts_from_its_start() {
-    oxia_integration::test(
+    crate::test(
         "test_instant_from_std_in_a_simulation_counts_from_its_start",
         |runtime| async move {
             runtime.sleep(Duration::from_secs(10)).await;

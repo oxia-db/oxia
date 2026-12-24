@@ -486,7 +486,7 @@ included, and reads them, in both formats; its ported tests pass on the simulate
 filesystem, crashes included. Measured on one core, one flush in flight per shard,
 each shard with its segment, against the Go segment with `GOMAXPROCS=1`, on a VM of 16
 cores with ext4 on a virtio disk, the median of three runs of 5 seconds
-(`examples/segment_bench.rs`):
+(the `segment_bench` example of #1936, removed since):
 
 | Shards, entry per flush | Go (`msync`) | Rust (`fsync`) | Rust (`fdatasync`) |
 |---|---|---|---|

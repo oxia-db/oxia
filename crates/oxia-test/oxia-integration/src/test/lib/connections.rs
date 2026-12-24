@@ -18,8 +18,6 @@
 //! machine, the test's code outside it, and a network between them that fails
 //! on command.
 
-#![cfg(compio_sim)]
-
 use std::future::{Future, pending};
 use std::io;
 use std::time::Duration;
@@ -263,7 +261,7 @@ where
         .with_max_level(tracing::Level::DEBUG)
         .with_writer(io::sink)
         .finish();
-    tracing::subscriber::with_default(subscriber, || oxia_integration::test(name, test));
+    tracing::subscriber::with_default(subscriber, || crate::test(name, test));
 }
 
 /// The target of the server of `machine`.

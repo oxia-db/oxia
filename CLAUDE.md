@@ -22,7 +22,7 @@ just license-check    # Verify copyright headers
 just license-format   # Auto-format copyright headers
 just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
 just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files, rust-source-files and rust-dsdp-boundary
-just rust-module-files # Check that lib.rs and mod.rs hold declarations only, and that the tests are in src/test/
+just rust-module-files # Check that lib.rs and mod.rs hold declarations only, that the tests are in src/test/, and what a crate's root holds
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
 just rust-dsdp-boundary # Check that the data plane (crates/oxia-dataserver/oxia-dsdp/) names no message of the coordinator
 just rust-sim-ignores  # Check that no new test is ignored under compio-sim (sim-ignore-allowlist.txt; --update shrinks it)
@@ -160,8 +160,14 @@ API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
 Each file stays small enough to read whole, and the tests stay apart from the code:
 
 - **Size**: a code file has at most 500 lines, and a test file at most 800, counted as `wc -l` counts them,
-  license header and docs included. A test file is a file under `src/test/`, or a Cargo integration test under
-  `crates/<crate>/tests/`.
+  license header and docs included. A test file is a file under `src/test/`, or a test of a binary under
+  `tests/` (below).
+- **Crate layout**: a crate holds `Cargo.toml` and `src/`: `lib.rs` or `main.rs`, the modules, and `src/test/`
+  with every test, the scenarios that go through the whole public API too (`src/test/lib/`). Beside them, only
+  what the build or the tests read: `build.rs`, the test data in `testdata/`, and files of their own that a crate
+  names (oxia-proto's vendored protos, oxia-compat's `ledger.toml`). No `examples/` or `benches/`. The one
+  exception is `tests/`, for a test that runs the crate's binary (`CARGO_BIN_EXE_*`, which Cargo sets only
+  there): what `main` alone does, its exit codes, its signals and its output, as `oxia-cli`'s `tests/oxia_rs.rs`.
 - **Split by responsibility**: a module over the limit gets a submodule per responsibility (e.g. `read.rs`,
   `write.rs`, `sessions.rs`), not per so many lines. The module still ports its Go file: the mapping holds per
   module, and the tests keep their Go names.
@@ -196,8 +202,9 @@ Each file stays small enough to read whole, and the tests stay apart from the co
   tests share byte for byte stays in the Go tree, its single source, loaded with
   `concat!(env!("CARGO_MANIFEST_DIR"), "/../../../...")`, one `../` per directory between the crate and the
   root.
-- **Checked in CI**: `just rust-module-files` checks where the tests are and their `#[path]`, and that every file
-  under `src/test/` is declared (rustc skips a file that nothing declares, so its tests would never run);
+- **Checked in CI**: `just rust-module-files` checks where the tests are and their `#[path]`, that every file
+  under `src/test/` is declared (rustc skips a file that nothing declares, so its tests would never run), and
+  what the root of each crate holds;
   `just rust-source-files` checks the size, the inline tests and the test data, and
   `just rust-lint` and CI run it. The files that predate the rules are listed, one per line and sorted by path,
   in `.github/scripts/rust/file-size-allowlist.txt` and `.github/scripts/rust/inline-tests-allowlist.txt`: a

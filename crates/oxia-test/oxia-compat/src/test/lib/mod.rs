@@ -13,6 +13,7 @@
 // limitations under the License.
 
 //! The tests of formats and behaviour against Go, across crates, one module per
-//! crate that they check.
+//! crate that they check, and the check of the ledger itself (`ledger`).
 
+mod ledger;
 mod proto;
