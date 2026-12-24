@@ -110,8 +110,9 @@ fn test_calls_go_to_the_shard_of_their_headers_first() {
         for (path, header, message, expected) in [
             (GET_STATUS, "1", b"\x08\x01", first),
             (GET_STATUS, "2", b"\x08\x01", second),
-            // Not a number: the message says
+            // Not a number, or not even text: the message says
             (GET_STATUS, "x", b"\x08\x01", first),
+            (GET_STATUS, "\u{e9}", b"\x08\x01", first),
             (WRITE_STREAM, "2", b"\x08\x01", second),
             (REPLICATE, "1", b"\x08\x02", first),
         ] {
