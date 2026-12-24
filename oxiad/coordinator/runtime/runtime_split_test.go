@@ -324,6 +324,46 @@ func TestRuntimeSplitPublishesConsistentAssignments(t *testing.T) {
 	assert.ElementsMatch(t, []int64{splitOtherShard, splitLeftChild, splitRightChild}, ids)
 }
 
+// The last status write of a split can be applied and still return an error,
+// e.g. because the response of the metadata store is lost. The retry finds the
+// children detached, and must still delete the parent and publish the children.
+func TestRuntimeSplitCompletesAppliedLastWrite(t *testing.T) {
+	r := newSplitTestRuntime(t)
+	r.queueSplitResponses()
+	parent := &fakeShardController{}
+	r.shardControllers[splitParentShard] = parent
+	r.RecomputeAssignments()
+
+	// Without the recomputes that newSplitTestRuntime adds to the status
+	// writes, only the end of the split publishes the children
+	metadata := r.metadata.(*fakeMetadata).Metadata
+	lostResponses := 0
+	r.metadata = &fakeMetadata{
+		Metadata: metadata,
+		patchNamespaceStatus: func(namespace string, modify func(*proto.NamespaceStatus) (bool, error)) error {
+			detached := false
+			err := metadata.PatchNamespaceStatus(namespace, func(status *proto.NamespaceStatus) (bool, error) {
+				changed, err := modify(status)
+				detached = changed && status.Shards[splitParentShard].GetSplit() == nil
+				return changed, err
+			})
+			if err == nil && detached {
+				lostResponses++
+				return errors.New("response lost")
+			}
+			return err
+		},
+	}
+
+	r.runSplit(t, 0)
+
+	assert.Equal(t, 1, lostResponses)
+	assert.EqualValues(t, 1, parent.deletes.Load())
+	ids, err := checkAssignments(r.assignmentsWatch.Load())
+	require.NoError(t, err)
+	assert.ElementsMatch(t, []int64{splitOtherShard, splitLeftChild, splitRightChild}, ids)
+}
+
 func TestRuntimeSplitAbortPublishesConsistentAssignments(t *testing.T) {
 	r := newSplitTestRuntime(t)
 	// No data server responses: Bootstrap cannot fence the children, and the

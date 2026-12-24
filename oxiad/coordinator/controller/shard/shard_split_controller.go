@@ -263,15 +263,24 @@ func (sc *SplitController) driveStateMachine() error {
 	}
 }
 
+// currentPhase returns the stored phase of the split, and false if there is no
+// split left to drive. The write that ends Finalize clears the split metadata
+// and marks the parent for deletion, and can be applied even if it returns an
+// error: a parent in that state is still in Finalize, since the runtime may not
+// know yet that the split is complete.
 func (sc *SplitController) currentPhase() (proto.SplitPhase, bool, error) {
-	parentMeta, exists, err := sc.metadata.GetShardStatus(sc.namespace, sc.parentShardId)
+	borrowedMeta, exists, err := sc.metadata.GetShardStatus(sc.namespace, sc.parentShardId)
 	if err != nil {
 		return proto.SplitPhaseBootstrap, false, err
 	}
-	if !exists || parentMeta.UnsafeBorrow().Split == nil {
+	if !exists {
 		return proto.SplitPhaseBootstrap, false, nil
 	}
-	return parentMeta.UnsafeBorrow().Split.GetPhaseOrDefault(), true, nil
+	parentMeta := borrowedMeta.UnsafeBorrow()
+	if parentMeta.Split == nil {
+		return proto.SplitPhaseFinalize, parentMeta.GetStatusOrDefault() == proto.ShardStatusDeleting, nil
+	}
+	return parentMeta.Split.GetPhaseOrDefault(), true, nil
 }
 
 // updatePhase atomically updates the split phase on both parent and children,
@@ -813,8 +822,10 @@ func (sc *SplitController) runFinalize() error {
 	if err != nil {
 		return err
 	}
-	if parentMeta == nil || parentMeta.Split == nil {
-		// The split already completed
+	if parentMeta.GetSplit() == nil {
+		// The children are already detached, by a write that returned an error
+		// (see currentPhase): only the coordinator is left to notify
+		sc.eventListener.SplitComplete(sc.parentShardId, sc.leftChildId, sc.rightChildId)
 		return nil
 	}
 
