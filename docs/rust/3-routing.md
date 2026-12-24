@@ -107,7 +107,8 @@ On the internal port, every call except `Handshake`, and `Check` and `Watch` of 
 service, carries the `instance-id` header, which is checked against the server's
 `MANIFEST` first, on the core that serves the call. gRPC-go decodes the request message
 before that check, and so answers a call that fails both with `Internal`, where this
-server refuses its instance. The check of the authority on the public port is the same.
+server refuses its instance. The check of the authority on the public port is the same, but
+for the calls whose shard Go checks first ([compatibility](4-compatibility.md) §1).
 
 ## 4. What crosses cores
 

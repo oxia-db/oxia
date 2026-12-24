@@ -20,6 +20,7 @@ use std::rc::Rc;
 use grpc_compio::server::{Call, SlotContext};
 use grpc_compio::service::{Layer, Next};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::method::{ShardIn, ShardMethod, find_method};
 use oxia_dsapi::{authority, instance_id};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
@@ -31,6 +32,15 @@ use roble::Fs;
 /// a `GetShardAssignments` carries: no other service needs it.
 #[derive(Debug, Clone)]
 pub(super) struct CalledAuthority(pub(super) Option<String>);
+
+/// The refusal of the authority of a call whose method Go checks the shard of
+/// first: the service answers it once the call names its shard, and the
+/// handler answers a call that doesn't, as Go's does.
+#[derive(Debug, Clone)]
+pub(super) struct AuthorityRefusal {
+    pub(super) status: Status,
+    pub(super) method: ShardMethod,
+}
 
 /// The end of the path of the method, of the service under both of its names.
 const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
@@ -53,7 +63,11 @@ impl Layer for AuthorityCheck {
         if self.validate && !call.path().starts_with("/grpc.health.v1.Health/") {
             let validated = authority::check(&self.assignments, call.authority());
             if let Err(status) = validated {
-                return status;
+                let Some(method) = find_method(call.path()).filter(checks_the_shard_first) else {
+                    return status;
+                };
+                call.extensions_mut()
+                    .insert(AuthorityRefusal { status, method });
             }
         }
         if call.path().ends_with(GET_SHARD_ASSIGNMENTS) {
@@ -62,6 +76,15 @@ impl Layer for AuthorityCheck {
         }
         next.run(call).await
     }
+}
+
+/// Whether Go checks the shard of a call to `method` before its authority: the
+/// `shard-id` header of `WriteStream`, and the optional shard of the others.
+fn checks_the_shard_first(method: &ShardMethod) -> bool {
+    matches!(
+        method.shard,
+        ShardIn::Header | ShardIn::Field { optional: true, .. }
+    )
 }
 
 /// Checks that a call to the internal port names the instance that the server
