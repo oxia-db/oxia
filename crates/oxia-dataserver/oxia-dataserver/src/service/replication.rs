@@ -36,14 +36,14 @@ const ENTRIES_AHEAD: usize = 64;
 
 /// The service of the leaders of other servers on a data slot.
 #[derive(Debug)]
-pub struct ReplicationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct ReplicationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
     slot_ctx: SlotContext<Data<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ReplicationService<F, R> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
         ReplicationService { slot_ctx }
     }
 }

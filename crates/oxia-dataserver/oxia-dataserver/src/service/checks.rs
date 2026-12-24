@@ -30,7 +30,7 @@ use roble::Fs;
 /// The authority that a call was sent to, if it names one, which the request of
 /// a `GetShardAssignments` carries: no other service needs it.
 #[derive(Debug, Clone)]
-pub struct CalledAuthority(pub Option<String>);
+pub(super) struct CalledAuthority(pub(super) Option<String>);
 
 /// The end of the path of the method, of the service under both of its names.
 const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
@@ -39,11 +39,11 @@ const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
 /// `validate` is on: it must be one that the assignments allow, and the call
 /// is refused until they come.
 #[derive(Debug)]
-pub struct AuthorityCheck {
+pub(crate) struct AuthorityCheck {
     /// The slot's copy of the assignments.
-    pub assignments: Rc<ShardAssignmentsDispatcher>,
+    pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
     /// Whether the authority must be one that they allow.
-    pub validate: bool,
+    pub(crate) validate: bool,
 }
 
 impl Layer for AuthorityCheck {
@@ -67,9 +67,9 @@ impl Layer for AuthorityCheck {
 /// Checks that a call to the internal port names the instance that the server
 /// is bound to.
 #[derive(Debug)]
-pub struct InstanceCheck<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct InstanceCheck<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// The data slot of the port, which knows the instance.
-    pub slot_ctx: SlotContext<Data<F, R>>,
+    pub(crate) slot_ctx: SlotContext<Data<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Layer for InstanceCheck<F, R> {

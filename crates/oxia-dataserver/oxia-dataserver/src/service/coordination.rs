@@ -32,14 +32,14 @@ use super::change::change;
 
 /// The service of the coordinator on a data slot.
 #[derive(Debug)]
-pub struct CoordinationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct CoordinationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
     slot_ctx: SlotContext<Data<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
         CoordinationService { slot_ctx }
     }
 }

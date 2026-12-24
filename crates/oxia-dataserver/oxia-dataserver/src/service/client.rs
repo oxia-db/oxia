@@ -38,14 +38,14 @@ const WRITES_AHEAD: usize = 64;
 
 /// The service of the clients on a data slot.
 #[derive(Debug)]
-pub struct ClientService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct ClientService<F: Fs + 'static, R: ReplicationRpc + 'static> {
     slot_ctx: SlotContext<Data<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ClientService<F, R> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
         ClientService { slot_ctx }
     }
 
