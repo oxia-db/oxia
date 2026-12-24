@@ -19,8 +19,8 @@ use oxia_dsapi::messages::ToCtl;
 use oxia_error::ProtocolError;
 use tokio::sync::oneshot;
 
-use super::standalone::{StandaloneError, StandaloneShards};
-use crate::manifest::ManifestError;
+use super::standalone::StandaloneShards;
+use crate::error::{ManifestError, StandaloneError};
 
 /// A message to the ctl slot. Its mailbox gives the changes of the server
 /// one order: two coordinators may call at once, as one takes over from the

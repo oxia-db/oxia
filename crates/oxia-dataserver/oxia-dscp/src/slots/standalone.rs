@@ -19,7 +19,6 @@
 
 use grpc_compio::server::SlotContext;
 use oxia_dsapi::assignment::Assignments;
-use oxia_dsapi::error::LeadError;
 use oxia_dsapi::messages::ToData;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_proto::replication::KeySortingType;
@@ -27,6 +26,7 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::ctl::CtlSlot;
+use crate::error::StandaloneError;
 use crate::handler::key_sorting;
 
 #[cfg(test)]
@@ -42,17 +42,6 @@ pub struct StandaloneShards {
     pub key_sorting: KeySortingType,
     /// Whether they keep the notifications of their changes for the clients.
     pub notifications_enabled: bool,
-}
-
-/// Why the shards of a standalone server don't lead.
-#[derive(Debug, thiserror::Error)]
-pub enum StandaloneError {
-    /// One of them failed to.
-    #[error(transparent)]
-    Lead(#[from] LeadError),
-    /// A data slot stopped.
-    #[error("a data slot stopped")]
-    Stopped,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> CtlSlot<F, R> {

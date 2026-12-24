@@ -27,10 +27,8 @@
 //! public port serves.
 
 mod bootstrap;
-mod error;
 mod server;
 
-pub use self::error::{SlotError, StartError};
 pub use self::server::Server;
 pub use oxia_dscp::slots::StandaloneShards;
 

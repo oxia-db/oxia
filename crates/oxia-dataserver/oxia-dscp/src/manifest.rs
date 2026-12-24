@@ -28,6 +28,8 @@ use std::{fmt, io};
 use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
+use crate::error::ManifestError;
+
 /// The name of the file, in the database's directory.
 const FILE_NAME: &str = "MANIFEST";
 
@@ -295,48 +297,6 @@ async fn replace<F: Fs>(fs: &F, dir: &Path, path: &Path, bytes: Vec<u8>) -> robl
         return Err(e);
     }
     fs.sync_dir(dir).await
-}
-
-/// Why the `MANIFEST` couldn't be read or written, or the server couldn't be
-/// bound.
-#[derive(Debug, thiserror::Error)]
-pub enum ManifestError {
-    /// The `MANIFEST` couldn't be read.
-    #[error("failed to read {}: {source}", path.display())]
-    Read {
-        /// The `MANIFEST`.
-        path: PathBuf,
-        /// Why.
-        source: roble::Error,
-    },
-    /// The `MANIFEST` isn't the JSON of its document.
-    #[error("failed to decode {}: {source}", path.display())]
-    Decode {
-        /// The `MANIFEST`.
-        path: PathBuf,
-        /// Why.
-        source: serde_json::Error,
-    },
-    /// The `MANIFEST` couldn't be written.
-    #[error("failed to write {}: {source}", path.display())]
-    Write {
-        /// The `MANIFEST`.
-        path: PathBuf,
-        /// Why.
-        source: roble::Error,
-    },
-    /// An empty instance id, which binds nothing.
-    #[error("instance id must not be empty")]
-    EmptyInstanceId,
-    /// The server is bound to another instance: Go's `ErrFailedPrecondition`,
-    /// which `Handshake` answers with `MISMATCH`.
-    #[error("failed precondition: instance id {id:?}, bound to {bound:?}")]
-    OtherInstanceId {
-        /// The id it was asked to bind.
-        id: String,
-        /// The id it is bound to.
-        bound: String,
-    },
 }
 
 #[cfg(test)]

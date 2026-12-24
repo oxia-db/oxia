@@ -43,7 +43,7 @@ use oxia_proto::replication::{
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use crate::manifest::ManifestError;
+use crate::error::ManifestError;
 use crate::slots::{CtlMessage, Data};
 
 #[cfg(test)]

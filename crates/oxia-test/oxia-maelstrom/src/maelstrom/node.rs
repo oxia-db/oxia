@@ -27,16 +27,17 @@ use std::task::Poll;
 use std::thread;
 
 use oxia_dataserver::option::Options;
-use oxia_dataserver::server::{Server, SlotError, StartError};
-use oxia_dscp::manifest::{Manifest, ManifestError};
+use oxia_dataserver::server::Server;
+use oxia_dscp::manifest::Manifest;
 use oxia_rt::Runtime;
 use roble::FileFs;
 use tokio::sync::mpsc;
 
-use crate::maelstrom::dispatcher::{DispatchError, Dispatcher};
+use crate::error::NodeError;
+use crate::maelstrom::dispatcher::Dispatcher;
 use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::messages::{
-    BaseMessageBody, EmptyResponse, Message, MessageError, MsgType, Output, Parsed, parse_request,
+    BaseMessageBody, EmptyResponse, Message, MsgType, Output, Parsed, parse_request,
 };
 use crate::maelstrom::replication_rpc_provider::{CoreReplicationRpc, ReplicationRpcProvider};
 
@@ -50,35 +51,6 @@ pub const COORDINATOR_NODE: &str = "n1";
 /// The instance that the data servers are bound to, before they start: the
 /// Go coordinator of a Maelstrom run doesn't call their `Handshake`.
 pub const INSTANCE_ID: &str = "maelstrom";
-
-/// Why a node stopped.
-#[derive(Debug, thiserror::Error)]
-pub enum NodeError {
-    /// The input ended before Maelstrom's `init`.
-    #[error("no init received")]
-    NoInit,
-    /// A message couldn't be read or written.
-    #[error(transparent)]
-    Message(#[from] MessageError),
-    /// The node can't go on with a message.
-    #[error(transparent)]
-    Dispatch(#[from] DispatchError),
-    /// The input couldn't be read, or the coordinator's process run.
-    #[error("{0}")]
-    Io(#[from] io::Error),
-    /// The coordinator's process failed.
-    #[error("the coordinator node failed: {0}")]
-    Coordinator(std::process::ExitStatus),
-    /// The data server couldn't be bound to its instance.
-    #[error("failed to create dataserver manifest: {0}")]
-    Manifest(#[from] ManifestError),
-    /// The data server couldn't start.
-    #[error("failed to start dataserver: {0}")]
-    Start(#[from] StartError),
-    /// The data server stopped with an error.
-    #[error("the dataserver failed: {0}")]
-    Close(#[from] SlotError),
-}
 
 /// Runs the node on the messages of `input` until it ends, as Go's `run`,
 /// writing its own to `writer`. It reads Maelstrom's `init` first, skipping

@@ -35,7 +35,8 @@ use super::fixtures::{
     assert_ready, bind, connect, coordinate, health, new_term_request, options, ports, run, start,
     start_panicking,
 };
-use crate::server::{Server, SlotError};
+use crate::error::SlotError;
+use crate::server::Server;
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server

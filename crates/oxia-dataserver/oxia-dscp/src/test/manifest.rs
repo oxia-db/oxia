@@ -15,7 +15,6 @@
 use oxia_rt::Runtime;
 use roble::sim::{SimDisk, SimFs};
 use roble::{DirEntry, DiskUsage, FileFs};
-use serde_json::Value;
 
 use super::*;
 
@@ -428,62 +427,6 @@ fn test_manifest_decode() {
         let expected = instance_id.map(|id| id.map(str::to_owned));
         assert_eq!(read, expected, "{}", json.escape_ascii());
     }
-}
-
-#[test]
-fn test_error_display() {
-    let path = PathBuf::from("db/MANIFEST");
-    let read = ManifestError::Read {
-        path: path.clone(),
-        source: roble::Error::Io(io::Error::other("disk")),
-    };
-    assert_eq!(read.to_string(), "failed to read db/MANIFEST: disk");
-    let decode = ManifestError::Decode {
-        path: path.clone(),
-        source: serde_json::from_slice::<Value>(b"{").unwrap_err(),
-    };
-    assert_eq!(
-        decode.to_string(),
-        "failed to decode db/MANIFEST: EOF while parsing an object at line 1 column 1"
-    );
-    let write = ManifestError::Write {
-        path,
-        source: roble::Error::Io(io::Error::other("disk")),
-    };
-    assert_eq!(write.to_string(), "failed to write db/MANIFEST: disk");
-}
-
-#[test]
-fn test_error_source() {
-    let path = PathBuf::from("db/MANIFEST");
-    let read = ManifestError::Read {
-        path: path.clone(),
-        source: roble::Error::Io(io::Error::other("disk")),
-    };
-    let decode = ManifestError::Decode {
-        path: path.clone(),
-        source: serde_json::from_slice::<Value>(b"{").unwrap_err(),
-    };
-    let write = ManifestError::Write {
-        path,
-        source: roble::Error::Io(io::Error::other("disk")),
-    };
-    let other = ManifestError::OtherInstanceId {
-        id: "instance-2".to_owned(),
-        bound: "instance-1".to_owned(),
-    };
-    let sources = [read, decode, write, ManifestError::EmptyInstanceId, other]
-        .map(|error| std::error::Error::source(&error).map(ToString::to_string));
-    assert_eq!(
-        sources,
-        [
-            Some("disk".to_owned()),
-            Some("EOF while parsing an object at line 1 column 1".to_owned()),
-            Some("disk".to_owned()),
-            None,
-            None,
-        ]
-    );
 }
 
 /// Runs `test` on a new simulated filesystem.

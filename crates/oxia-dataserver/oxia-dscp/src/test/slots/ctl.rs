@@ -34,7 +34,7 @@ use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
 use super::*;
-use crate::manifest::ManifestError;
+use crate::error::ManifestError;
 
 const INSTANCE: &str = "cluster-a";
 

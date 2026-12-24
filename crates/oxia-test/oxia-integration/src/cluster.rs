@@ -21,8 +21,9 @@ use std::rc::Rc;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
+use oxia_dataserver::error::StartError;
 use oxia_dataserver::option::Options;
-use oxia_dataserver::server::{Server, StartError};
+use oxia_dataserver::server::Server;
 use oxia_rt::Runtime;
 use tokio::sync::oneshot;
 
