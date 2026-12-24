@@ -29,11 +29,11 @@ mod coordination;
 mod placement;
 mod replication;
 
-pub use self::checks::{AuthorityCheck, InstanceCheck};
-pub use self::client::ClientService;
-pub use self::coordination::CoordinationService;
-pub use self::placement::{Placed, route_call};
-pub use self::replication::ReplicationService;
+pub(crate) use self::checks::{AuthorityCheck, InstanceCheck};
+pub(crate) use self::client::ClientService;
+pub(crate) use self::coordination::CoordinationService;
+pub(crate) use self::placement::{Placed, route_call};
+pub(crate) use self::replication::ReplicationService;
 
 #[cfg(test)]
 #[path = "../test/service/mod.rs"]

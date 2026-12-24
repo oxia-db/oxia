@@ -32,7 +32,7 @@ use roble::Fs;
 
 /// Routes a call to its shard, from its headers or from its message.
 #[must_use]
-pub fn route_call(request: &RouteRequest<'_>) -> Route {
+pub(crate) fn route_call(request: &RouteRequest<'_>) -> Route {
     let Some(method) = find_method(request.path()) else {
         return Route::Here;
     };
@@ -62,7 +62,7 @@ fn read_shard_header(request: &RouteRequest<'_>) -> Option<i64> {
 /// The slot of each shard, for grpc-compio, as the slot of the context finds
 /// it.
 #[derive(Debug, Clone)]
-pub struct Placed<C>(pub C);
+pub(crate) struct Placed<C>(pub(crate) C);
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<SlotContext<Data<F, R>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
