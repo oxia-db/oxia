@@ -28,8 +28,8 @@ use super::LeaderLookup;
 use super::shard_controller::ShardController;
 use crate::controller::lead::leader_controller::LeaderController;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::WalFactory;
 use oxia_db::kvstore;
-use oxia_wal as wal;
 
 #[cfg(test)]
 #[path = "../../test/controller/shard_director/shard_director.rs"]
@@ -56,7 +56,7 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
 pub(super) struct Shared<F: Fs, R> {
     pub(super) runtime: Runtime,
     pub(super) kv_factory: Rc<kvstore::Factory<F>>,
-    pub(super) wal_factory: wal::Factory<F>,
+    pub(super) wal_factory: Rc<WalFactory>,
     pub(super) rpc: Rc<R>,
     pub(super) assignments: Rc<dyn LeaderLookup>,
     /// The leaders and the followers of the core's shards, which the cores add
@@ -73,7 +73,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     pub fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
-        wal_factory: wal::Factory<F>,
+        wal_factory: Rc<WalFactory>,
         rpc: Rc<R>,
         assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {

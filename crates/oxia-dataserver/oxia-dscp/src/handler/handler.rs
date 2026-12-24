@@ -53,6 +53,10 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let config = request.options.as_option().map(term_config);
     let controller = director.opened(request.shard)?;
     controller.settle().await;
+    // A new term starts on a new log, if the shard's failed
+    controller
+        .replace_failed(&namespace, config.as_ref())
+        .await?;
     match controller.follower() {
         Ok(follower) => {
             let head = follower

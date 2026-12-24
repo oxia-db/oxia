@@ -23,9 +23,9 @@ use oxia_proto::replication::Feature;
 
 use crate::controller::term::Role;
 
+use crate::error::WalError;
 use crate::error::{QuorumAckError, SessionError, StateMachineError};
 use oxia_db::DbError;
-use oxia_wal::WalError;
 
 /// Why the leader of a shard fails a call.
 #[derive(Debug, thiserror::Error)]
@@ -94,6 +94,14 @@ pub enum LeaderError {
         /// The offset of the entry.
         offset: i64,
     },
+    /// An append failed, as when the disk is full, and the log is dropping the
+    /// entries appended after it: the client writes again. As Go's wrapped
+    /// `ErrResourceUnavailable`.
+    #[error(
+        "the log is dropping the entries after a failed append: {}",
+        ProtocolError::ResourceUnavailable
+    )]
+    Rewinding,
     /// A follower committed entries that the leader doesn't have, as Go's
     /// wrapped `ErrResourceConflict`: it must not lead, or they'd get lost.
     #[error(
@@ -178,6 +186,7 @@ impl From<LeaderError> for Status {
             | LeaderError::FollowerMissingFeatures { .. } => ProtocolError::UnsupportedFeatures,
             LeaderError::NotLeader => ProtocolError::NodeIsNotLeader,
             LeaderError::NotApplied { .. }
+            | LeaderError::Rewinding
             | LeaderError::Closed
             | LeaderError::SplitFilterPending
             | LeaderError::Db(DbError::NotificationsTrimmed { .. }) => {

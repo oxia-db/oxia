@@ -24,11 +24,11 @@ use super::database::{close_db, init_database};
 use super::follower_controller::FollowerController;
 use crate::controller::term::Role;
 use crate::error::{FollowerError, unavailable};
+use crate::wal::INVALID_OFFSET;
 use oxia_db::{
     Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filter_db_for_split, kvstore,
 };
 use oxia_dsapi::stream::{Replies, Requests};
-use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static> FollowerController<F> {
     /// Installs the snapshot that a leader sends on `stream`, as Go's
@@ -36,8 +36,9 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// commit offset of the snapshot, and makes the node a follower. The
     /// stream ends with its status.
     ///
-    /// The log is cleared at the first chunk, and the database replaced once
-    /// the last one is on disk. If the install fails, the follower goes on with
+    /// The log is deleted at the first chunk, and created again at the first
+    /// entry after the snapshot. The database is replaced once the last chunk
+    /// is on disk. If the install fails, the follower goes on with
     /// the database that is on disk: its own until then, whole.
     ///
     /// # Errors
@@ -103,9 +104,9 @@ impl<F: Fs + 'static> FollowerController<F> {
         self.snapshot_generation
             .set(self.snapshot_generation.get() + 1);
         self.wal
-            .clear()
+            .delete()
             .await
-            .map_err(|e| unavailable("failed to clear WAL", e))?;
+            .map_err(|e| unavailable("failed to delete WAL", e))?;
         self.last_appended_offset.set(INVALID_OFFSET);
         self.commit_offset.set(INVALID_OFFSET);
         self.advertised_commit_offset.set(INVALID_OFFSET);

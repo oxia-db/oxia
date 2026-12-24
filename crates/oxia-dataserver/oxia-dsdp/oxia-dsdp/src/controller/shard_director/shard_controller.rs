@@ -318,6 +318,68 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         Ok(())
     }
 
+    /// Replaces the controller of the shard, if its log failed, with a new one
+    /// of the same kind, which opens the log again, with the term's
+    /// configuration `config`: a failed log stays failed, and a new term
+    /// starts on a new one. The failed controller is closed first, and a
+    /// failure to close it is logged.
+    ///
+    /// # Errors
+    ///
+    /// [`DirectorError::Closed`] once the server shut down, and those of
+    /// [`LeaderController::open`] and of [`FollowerController::new`]: the
+    /// shard is left without a controller, which the next call opens.
+    pub async fn replace_failed(
+        &self,
+        namespace: &str,
+        config: Option<&TermConfig>,
+    ) -> Result<(), DirectorError> {
+        let _lock = self.lock.lock().await;
+        if self.closed.get() {
+            return Err(DirectorError::Closed);
+        }
+        let failure = match &*self.controller.borrow() {
+            Controller::Leader(leader) => leader.wal_failure(),
+            Controller::Follower(follower) => follower.wal_failure(),
+            Controller::None => None,
+        };
+        let Some(failure) = failure else {
+            return Ok(());
+        };
+        tracing::warn!(
+            shard = self.shard,
+            error = %failure,
+            "Replacing the controller whose wal failed"
+        );
+        match self.set_controller(Controller::None) {
+            Controller::Leader(leader) => {
+                if let Err(error) = leader.close().await {
+                    tracing::warn!(shard = self.shard, %error, "Failed to close the leader controller");
+                }
+                let leader = LeaderController::open(
+                    &self.shared.kv_factory,
+                    &self.shared.wal_factory,
+                    self.shared.runtime.clone(),
+                    Rc::clone(&self.shared.rpc),
+                    namespace,
+                    self.shard,
+                    config.and_then(|config| config.key_sorting),
+                )
+                .await?;
+                self.set_controller(Controller::Leader(leader));
+            }
+            Controller::Follower(follower) => {
+                if let Err(error) = follower.close().await {
+                    tracing::warn!(shard = self.shard, %error, "Failed to close the follower controller");
+                }
+                let follower = self.new_follower(namespace, config).await?;
+                self.set_controller(Controller::Follower(follower));
+            }
+            Controller::None => {}
+        }
+        Ok(())
+    }
+
     /// Removes the snapshots that a previous run left of the shard, once, with
     /// the lock of the controller.
     async fn cleanup_snapshots(&self) -> Result<(), DirectorError> {
@@ -353,7 +415,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardController<F, R> {
         self.cleanup_snapshots().await?;
         Ok(FollowerController::new(
             Rc::clone(&self.shared.kv_factory),
-            &self.shared.wal_factory,
+            Rc::clone(&self.shared.wal_factory),
             self.shared.runtime.clone(),
             namespace,
             self.shard,

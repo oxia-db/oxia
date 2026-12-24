@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The replication stream of a follower: it appends the entries that the
+//! leader sends, and acknowledges them once durable.
+
 use std::cell::{Cell, RefCell};
+use std::collections::VecDeque;
 use std::future::{Future, poll_fn};
 use std::mem;
 use std::pin::pin;
@@ -20,24 +24,27 @@ use std::rc::Rc;
 use std::task::Poll;
 
 use buffa::{Message, MessageView};
+use fanwal::Append;
 use oxia_metrics::LatencyHistogram;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use oxia_rt::{JoinHandle, Runtime};
-use roble::Fs;
 use tokio::sync::{Notify, watch};
 
 use super::appended_entries::AppendedEntries;
-use crate::error::FollowerError;
+use super::follower_wal::FollowerWal;
+use crate::error::{FollowerError, WalError};
+use crate::wal::{FlushDatabase, appended_crc};
 use oxia_db::INVALID_TERM;
 use oxia_dsapi::stream::{Replies, Requests};
-use oxia_wal::Wal;
 
-pub(super) struct LogSynchronizerParams<F: Fs> {
+pub(super) struct LogSynchronizerParams<D> {
     pub(super) namespace: String,
     pub(super) shard: i64,
     pub(super) term: i64,
     pub(super) runtime: Runtime,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: Rc<FollowerWal<D>>,
+    /// The offset of the last entry applied to the database.
+    pub(super) commit_offset: Rc<Cell<i64>>,
     pub(super) advertised_commit_offset: Rc<Cell<i64>>,
     pub(super) last_appended_offset: Rc<Cell<i64>>,
     pub(super) state_applier_cond: Rc<Notify>,
@@ -47,11 +54,18 @@ pub(super) struct LogSynchronizerParams<F: Fs> {
     pub(super) write_latency: Rc<LatencyHistogram>,
 }
 
-pub(super) struct LogSynchronizer<F: Fs> {
+/// An entry appended to the log, and not durable yet.
+struct Pending {
+    append: Append,
+    entry: LogEntry,
+}
+
+pub(super) struct LogSynchronizer<D> {
     namespace: String,
     shard: i64,
     term: i64,
-    wal: Rc<Wal<F>>,
+    wal: Rc<FollowerWal<D>>,
+    commit_offset: Rc<Cell<i64>>,
     advertised_commit_offset: Rc<Cell<i64>>,
     last_appended_offset: Rc<Cell<i64>>,
     state_applier_cond: Rc<Notify>,
@@ -67,15 +81,27 @@ pub(super) struct LogSynchronizer<F: Fs> {
     cumulative_acks: Cell<bool>,
     re_ack_offsets: RefCell<Vec<i64>>,
     pub(super) appended: RefCell<AppendedEntries>,
+    /// The entries appended, which the syncer waits for in their order.
+    pending: RefCell<VecDeque<Pending>>,
+    /// The offset of the last entry that the stream made durable.
+    durable_offset: Cell<i64>,
+    /// Whether the stream appended an entry yet: a log that holds none starts
+    /// over at the first.
+    started: Cell<bool>,
+    /// Whether an append failed: the stream appends no more.
+    broken: Cell<bool>,
+    encoded: RefCell<Vec<u8>>,
 }
 
-impl<F: Fs + 'static> LogSynchronizer<F> {
-    pub(super) fn new(params: LogSynchronizerParams<F>) -> Rc<Self> {
+impl<D: FlushDatabase + Clone + 'static> LogSynchronizer<D> {
+    pub(super) fn new(params: LogSynchronizerParams<D>) -> Rc<Self> {
+        let durable_offset = params.wal.last_offset();
         let ls = Rc::new(LogSynchronizer {
             namespace: params.namespace,
             shard: params.shard,
             term: params.term,
             wal: params.wal,
+            commit_offset: params.commit_offset,
             advertised_commit_offset: params.advertised_commit_offset,
             last_appended_offset: params.last_appended_offset,
             state_applier_cond: params.state_applier_cond,
@@ -91,6 +117,11 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             cumulative_acks: Cell::new(false),
             re_ack_offsets: RefCell::new(Vec::new()),
             appended: RefCell::new(AppendedEntries::new()),
+            pending: RefCell::default(),
+            durable_offset: Cell::new(durable_offset),
+            started: Cell::new(false),
+            broken: Cell::new(false),
+            encoded: RefCell::default(),
         });
         let appender = {
             let (ls, requests) = (Rc::clone(&ls), params.requests);
@@ -131,7 +162,9 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
     }
 
     /// Closes the stream: it waits for its tasks to end, as Go waits for its
-    /// goroutines. A close while another runs waits for that one.
+    /// goroutines, and for the entries it appended to be durable, so that the
+    /// head of the log covers them. A close while another runs waits for that
+    /// one.
     pub(super) async fn close(&self) {
         if self.closed.replace(true) {
             let mut stopped = self.stopped.subscribe();
@@ -144,6 +177,7 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
         for task in tasks {
             task.await;
         }
+        let _ = self.make_durable().await;
         self.appended.borrow_mut().clear();
         self.stopped.send_replace(true);
     }
@@ -215,7 +249,7 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
                 offset = entry.offset,
                 "Ignoring duplicated entry"
             );
-            if entry.offset <= self.wal.last_offset() {
+            if entry.offset <= self.durable_offset.get() {
                 self.re_ack_offsets.borrow_mut().push(entry.offset);
             }
             self.sync_cond.notify_one();
@@ -228,6 +262,9 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
                 last: last_appended_offset,
             });
         }
+        if self.broken.get() {
+            return Err(FollowerError::Canceled);
+        }
 
         let entry = LogEntry {
             term: entry.term,
@@ -236,12 +273,22 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             timestamp: entry.timestamp,
             ..LogEntry::default()
         };
-        let entry_crc = self
-            .wal
-            .append_async(&entry, req.previous_entry_crc)
-            .await?;
+        let wal = if self.started.replace(true) {
+            self.wal.get()
+        } else {
+            let start = self.wal.start_at(
+                self.commit_offset.get(),
+                entry.offset,
+                req.previous_entry_crc,
+            );
+            Some(start.await?)
+        };
+        let wal = wal.ok_or(WalError::Log(fanwal::Error::Closed))?;
+        let append = wal.append(&entry, &mut self.encoded.borrow_mut());
         let offset = entry.offset;
-        self.appended.borrow_mut().add(entry, entry_crc);
+        self.pending
+            .borrow_mut()
+            .push_back(Pending { append, entry });
 
         self.advertised_commit_offset.set(req.commit_offset);
         self.last_appended_offset.set(offset);
@@ -258,13 +305,73 @@ impl<F: Fs + 'static> LogSynchronizer<F> {
             {
                 return Err(FollowerError::Canceled);
             }
-            let old_head_offset = self.wal.last_offset();
-            self.wal.sync().await?;
-            let new_head_offset = self.wal.last_offset();
+            let old_head_offset = self.durable_offset.get();
+            self.make_durable().await?;
+            let new_head_offset = self.durable_offset.get();
+            if let Some(wal) = self.wal.get() {
+                // The leader committed the entries up to its commit offset:
+                // those that are durable here the log never drops
+                let committed = self.advertised_commit_offset.get().min(new_head_offset);
+                wal.set_committed(committed);
+            }
             self.send_acks(replies, old_head_offset, new_head_offset)
                 .await?;
             self.state_applier_cond.notify_one();
         }
+    }
+
+    /// Waits for the entries appended to be durable, in their order: the
+    /// state applier takes them from then on. If an append failed, as when
+    /// the disk is full, or the log put an entry at another offset than the
+    /// one it holds, as when one before it failed, it drops that entry and the
+    /// ones after it: the stream fails, and the leader sends them again on the
+    /// next one.
+    async fn make_durable(&self) -> Result<(), FollowerError> {
+        while let Some(Pending { append, entry }) = self.pop_pending() {
+            match appended_crc(append.await, entry.offset) {
+                Ok(crc) => {
+                    self.durable_offset.set(entry.offset);
+                    self.appended.borrow_mut().add(entry, crc);
+                }
+                Err(error) => {
+                    self.rewind(entry.offset).await;
+                    return Err(error.into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Drops the entries from `offset` on, after their append failed.
+    async fn rewind(&self, offset: i64) {
+        tracing::warn!(
+            namespace = self.namespace,
+            shard = self.shard,
+            offset,
+            "Failed to append an entry: dropping the entries after it"
+        );
+        self.broken.set(true);
+        while let Some(Pending { append, .. }) = self.pop_pending() {
+            let _ = append.await;
+        }
+        if let Some(wal) = self.wal.get()
+            && wal.check().is_ok()
+            && wal.head() > offset
+            && let Err(error) = wal.truncate_after(offset - 1).await
+        {
+            tracing::error!(
+                namespace = self.namespace,
+                shard = self.shard,
+                offset,
+                %error,
+                "Failed to drop the entries after a failed append"
+            );
+        }
+        self.last_appended_offset.set(offset - 1);
+    }
+
+    fn pop_pending(&self) -> Option<Pending> {
+        self.pending.borrow_mut().pop_front()
     }
 
     async fn send_acks(

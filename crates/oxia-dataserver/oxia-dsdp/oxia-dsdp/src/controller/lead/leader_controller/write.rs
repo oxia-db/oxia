@@ -12,26 +12,28 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The writes, proposed and synced one at a time.
+//! The writes: proposed one at a time, and made durable in their order.
 
+use std::pin::pin;
 use std::rc::Rc;
 
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use oxia_proto::proto::{ControlRequest, LogEntryValue, RecordChecksumRequest};
 use oxia_proto::replication::LogEntry;
+use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::apply::{Answer, Proposal, Proposals};
-use super::leader_controller::LeaderController;
+use super::apply::{Answer, Appended, Proposal, Proposals};
+use super::leader_controller::{LeaderController, Metrics};
 use super::log::write_entry_value;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
-use crate::error::LeaderError;
+use crate::error::{LeaderError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_wal::Wal;
+use crate::wal::{ShardWal, appended_crc};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Writes `request`, as Go's `Write`: it appends it to the log, and
@@ -47,6 +49,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - [`LeaderError::NotApplied`]: the term ended before it was applied,
     ///   as it or an entry before it kept failing to apply: the next leader
     ///   applies it.
+    /// - [`LeaderError::Rewinding`]: an append before it failed, and the log
+    ///   dropped it.
     /// - Those of the log.
     ///
     /// [`DbError::WriteRejected`]: oxia_db::DbError::WriteRejected
@@ -74,7 +78,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             self.propose(|_| value, Some(answer)).await?
         };
         Ok(async move {
-            self.sync_to(offset).await?;
             answered
                 .await
                 .unwrap_or(Err(LeaderError::NotApplied { offset }))
@@ -106,7 +109,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             };
             self.propose(value, Some(answer)).await?
         };
-        self.sync_to(offset).await?;
         answered
             .await
             .unwrap_or(Err(LeaderError::NotApplied { offset }))
@@ -150,7 +152,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             self.propose(|_| value.encode_to_vec(), Some(answer))
                 .await?
         };
-        self.sync_to(offset).await?;
         answered
             .await
             .unwrap_or(Err(LeaderError::NotApplied { offset }))
@@ -158,13 +159,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     }
 
     /// Appends the entry of the value that `value` gives for its offset to
-    /// the log, and queues it to be applied, as Go's `proposeLocked`. The
-    /// caller holds the gate.
+    /// the log, and queues it to be made durable, then applied, as Go's
+    /// `proposeLocked`. The caller holds the gate.
     pub(super) async fn propose(
         &self,
         value: impl FnOnce(i64) -> Vec<u8>,
         answer: Option<Answer>,
     ) -> Result<i64, LeaderError> {
+        self.wal.check()?;
         let _turn = self.proposing.lock().await;
         let proposed_at = self.runtime.now();
         let (entry, tracker, proposals) = {
@@ -178,6 +180,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 // The clients route their writes again, to the split children
                 // once the split completes
                 return Err(LeaderError::NotLeader);
+            }
+            if leading.proposals.is_rewinding() {
+                return Err(LeaderError::Rewinding);
             }
             let offset = leading.tracker.peek_next_offset();
             let entry = LogEntry {
@@ -205,64 +210,145 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         if size > max {
             return Err(LeaderError::EntryTooLarge { size, max });
         }
-        let record_latency = || {
-            let latency = self.runtime.now() - proposed_at;
-            self.metrics.write_latency.record(latency);
-        };
-        let crc = self
-            .wal
-            .append_async(&entry, None)
-            .await
-            .inspect_err(|_| record_latency())?;
-        // Only once appended: an entry that fails to append takes no offset
+        // The log gives the entry the next offset now, the one it holds
+        let append = self.wal.append(&entry, &mut self.encoded.borrow_mut());
         let offset = tracker.next_offset();
-        proposals.push(Proposal {
-            entry,
-            crc,
-            proposed_at,
-            answer,
+        proposals.append(Appended {
+            append,
+            proposal: Proposal {
+                entry,
+                crc: 0,
+                proposed_at,
+                answer,
+            },
         });
         Ok(offset)
     }
 
-    /// Syncs the log, and advances the head offset to the entries synced.
-    pub(super) async fn sync(&self) -> Result<(), LeaderError> {
-        self.wal.sync().await?;
-        self.advance_head_offset();
-        Ok(())
+    /// The number of times the log dropped entries after a failed append, in
+    /// the term that the shard leads.
+    pub(super) fn rewinds(&self) -> u64 {
+        let state = self.state.borrow();
+        let leading = state.leading.as_ref();
+        leading.map_or(0, |leading| leading.proposals.rewinds())
     }
 
-    /// Syncs the log up to the entry `offset`, and advances the head offset to
-    /// the entries synced.
-    pub(super) async fn sync_to(&self, offset: i64) -> Result<(), LeaderError> {
-        self.wal.sync_to(offset).await?;
-        self.advance_head_offset();
-        Ok(())
-    }
-
-    fn advance_head_offset(&self) {
-        if let Some(leading) = &self.state.borrow().leading {
-            leading.tracker.advance_head_offset(self.wal.last_offset());
+    /// Waits for the entries proposed so far to be durable, and the head
+    /// offset to cover them, as Go's sync of the log.
+    ///
+    /// # Errors
+    ///
+    /// [`LeaderError::Rewinding`]: the log dropped entries after a failed
+    /// append since the shard counted `rewinds`, and
+    /// [`LeaderError::NotLeader`] once the term ends.
+    pub(super) async fn wait_durable(&self, rewinds: u64) -> Result<(), LeaderError> {
+        let (tracker, proposals) = {
+            let state = self.state.borrow();
+            let Some(leading) = state.leading.as_ref() else {
+                return Ok(());
+            };
+            (Rc::clone(&leading.tracker), Rc::clone(&leading.proposals))
+        };
+        loop {
+            // Registered before the checks, so that no progress is missed
+            let mut progress = pin!(proposals.progress().notified());
+            progress.as_mut().enable();
+            if proposals.rewinds() != rewinds {
+                return Err(LeaderError::Rewinding);
+            }
+            if tracker.head_offset() >= tracker.peek_next_offset() - 1 {
+                return Ok(());
+            }
+            if proposals.is_closed() {
+                return Err(LeaderError::NotLeader);
+            }
+            progress.await;
         }
     }
 }
 
-/// Syncs the entries of the term once they are proposed, until `proposals` is
-/// closed, as the sync goroutine of Go's log: a write is synced whether its
-/// caller waits for it or not, as the caller of a stream waits for its writes
-/// one after the other, or may have left.
-///
-/// A sync that fails is left to the callers, which sync their entries again,
-/// and get its error. If they left, the next proposal syncs the entries, as in
-/// Go.
-pub(super) async fn sync_proposals<F: Fs>(
-    wal: Rc<Wal<F>>,
+/// Waits for the entries of the term to be durable, in the order of their
+/// offsets, until `proposals` is closed and they all are: each advances the
+/// head offset, and goes to the applier. An append that fails, or that the log
+/// put at another offset, as when one before it failed, drops it and the
+/// entries appended after it (see [`rewind`]).
+pub(super) async fn make_durable(
+    wal: ShardWal,
     tracker: Rc<QuorumAckTracker>,
     proposals: Rc<Proposals>,
+    runtime: Runtime,
+    metrics: Rc<Metrics>,
 ) {
-    while proposals.appended().await {
-        if wal.sync().await.is_ok() {
-            tracker.advance_head_offset(wal.last_offset());
+    while let Some(Appended {
+        append,
+        mut proposal,
+    }) = proposals.next_appended().await
+    {
+        let offset = proposal.entry.offset;
+        match appended_crc(append.await, offset) {
+            Ok(crc) => {
+                proposal.crc = crc;
+                tracker.advance_head_offset(offset);
+                proposals.push(proposal);
+            }
+            Err(error) => {
+                let durable = Durable {
+                    wal: &wal,
+                    tracker: &tracker,
+                    proposals: &proposals,
+                    runtime: &runtime,
+                    metrics: &metrics,
+                };
+                durable.rewind(proposal, error).await;
+            }
+        }
+        proposals.notify_progress();
+    }
+}
+
+struct Durable<'a> {
+    wal: &'a ShardWal,
+    tracker: &'a QuorumAckTracker,
+    proposals: &'a Proposals,
+    runtime: &'a Runtime,
+    metrics: &'a Metrics,
+}
+
+impl Durable<'_> {
+    /// Drops the entry of `proposal`, which failed to append with `error`,
+    /// and the ones appended after it: the log gave them lower offsets than
+    /// they hold. No proposal is appended meanwhile; their clients write
+    /// again. The next proposal takes the offset of the failed one.
+    async fn rewind(&self, proposal: Proposal, error: WalError) {
+        let offset = proposal.entry.offset;
+        tracing::warn!(offset, %error, "Failed to append an entry: dropping the entries after it");
+        self.proposals.set_rewinding(true);
+        self.fail(proposal, LeaderError::Wal(error));
+        while let Some(Appended { append, proposal }) = self.proposals.pop_appended() {
+            let _ = append.await;
+            self.fail(proposal, LeaderError::Rewinding);
+        }
+        if self.wal.check().is_ok()
+            && self.wal.head() > offset
+            && let Err(error) = self.wal.truncate_after(offset - 1).await
+        {
+            // The entries up to the head offset are the only durable ones,
+            // so none of a quorum
+            tracing::error!(
+                offset,
+                %error,
+                "Failed to drop the entries after a failed append"
+            );
+        }
+        self.tracker.rewind_next_offset(offset);
+        self.proposals.set_rewinding(false);
+    }
+
+    fn fail(&self, proposal: Proposal, error: LeaderError) {
+        let latency = self.runtime.now() - proposal.proposed_at;
+        self.metrics.write_latency.record(latency);
+        if let Some(answer) = proposal.answer {
+            let _ = answer.send(Err(error));
         }
     }
 }

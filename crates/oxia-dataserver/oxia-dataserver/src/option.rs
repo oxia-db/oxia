@@ -36,6 +36,9 @@ use serde::Deserialize;
 #[path = "test/option.rs"]
 mod tests;
 
+/// The memory, in MiB, that the logs cache their entries in by default.
+pub const DEFAULT_WAL_CACHE_SIZE_MB: i64 = 256;
+
 /// The options of a data server, as Go's `Options`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
@@ -132,11 +135,18 @@ pub struct WalOptions {
     /// The directory of the logs.
     #[serde(deserialize_with = "null_as_default")]
     pub dir: PathBuf,
-    /// Whether a write waits for the disk. When it isn't set, it does.
+    /// Whether a write waits for the disk, as Go's. Ignored, with a warning:
+    /// every write of a log waits for the disk.
     pub sync: Option<bool>,
-    /// How long a log keeps its entries.
+    /// How long a log keeps its entries, as Go's. Ignored, with a warning: a
+    /// log removes the oldest segment once the database applied it, and a
+    /// follower further behind gets a snapshot.
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
+    /// The memory, in MiB, that the logs of the server cache their entries in,
+    /// which the cores share. Not in Go.
+    #[serde(rename = "cacheSizeMB", deserialize_with = "null_as_default")]
+    pub cache_size_mb: i64,
 }
 
 impl WalOptions {
@@ -250,6 +260,9 @@ impl Options {
         wal.sync = Some(wal.is_sync_enabled());
         if wal.retention == Duration::ZERO {
             wal.retention = Duration::from_secs(60 * 60);
+        }
+        if wal.cache_size_mb <= 0 {
+            wal.cache_size_mb = DEFAULT_WAL_CACHE_SIZE_MB;
         }
         if database.dir.as_os_str().is_empty() {
             database.dir = PathBuf::from("./data/db");

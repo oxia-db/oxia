@@ -20,8 +20,8 @@ use oxia_proto::replication::Feature;
 use crate::controller::term::Role;
 
 use crate::error::StateMachineError;
+use crate::error::WalError;
 use oxia_db::DbError;
-use oxia_wal::WalError;
 
 pub(crate) fn unavailable(
     context: impl Into<String>,

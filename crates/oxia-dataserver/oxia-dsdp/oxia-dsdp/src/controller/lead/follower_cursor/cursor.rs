@@ -23,6 +23,7 @@ use std::task::Poll;
 
 use backon::ExponentialBackoff;
 use buffa::Message;
+use fanwal::Cursor as LogCursor;
 use oxia_backoff::backoff::new_back_off;
 use oxia_error::Code;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
@@ -31,11 +32,12 @@ use roble::Fs;
 
 use super::follower_cursor::{Offsets, Role, SnapshotMetrics};
 use crate::controller::lead::quorum_ack_tracker::{CursorAcker, ProgressWaiter, QuorumAckTracker};
+use crate::error::WalError;
 use crate::error::{CursorError, QuorumAckError};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
+use crate::wal::{INVALID_OFFSET, ShardWal};
 use oxia_db::Db;
 use oxia_db::kvstore::Snapshot;
-use oxia_wal::{INVALID_OFFSET, Reader, Wal};
 
 pub(super) struct Cursor<F: Fs, R> {
     pub(super) runtime: Runtime,
@@ -46,7 +48,7 @@ pub(super) struct Cursor<F: Fs, R> {
     pub(super) provider: Rc<R>,
     pub(super) tracker: Rc<QuorumAckTracker>,
     pub(super) acker: RefCell<CursorAcker>,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: ShardWal,
     pub(super) db: Rc<Db<F>>,
     pub(super) offsets: Rc<Offsets>,
     pub(super) role: Role,
@@ -256,7 +258,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
             )
             .await?;
         let current_offset = self.offsets.ack_offset.get();
-        let mut reader = self.wal.reader(current_offset)?;
+        let first = u64::try_from(current_offset + 1).unwrap_or(0);
+        let mut reader = self.wal.log().cursor(first).map_err(WalError::from)?;
         tracing::info!(
             namespace = self.namespace,
             shard = self.shard,
@@ -278,17 +281,22 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
         .await
     }
 
+    /// Whether the entry that `reader` reads next is durable, and checked: the
+    /// head offset covers it.
+    fn has_next(&self, reader: &LogCursor) -> bool {
+        i64::try_from(reader.offset()).is_ok_and(|offset| offset <= self.tracker.head_offset())
+    }
+
     async fn stream_entries_loop(
         &self,
         stream: &R::Replicate,
-        reader: &mut Reader<'_, F>,
+        reader: &mut LogCursor,
         mut current_offset: i64,
     ) -> Result<(), CursorError> {
         let mut waiter = self.tracker.waiter();
         let mut last_sent_commit_offset = INVALID_OFFSET;
-        let mut buf = Vec::new();
         loop {
-            if !reader.has_next() {
+            if !self.has_next(reader) {
                 last_sent_commit_offset = self
                     .wait_at_head(
                         stream,
@@ -300,9 +308,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
                     .await?;
                 continue;
             }
-            let record = reader.read_next(&mut buf).await?;
-            let previous_crc = record.previous_crc;
-            let entry = LogEntry::decode_from_slice(record.payload)?;
+            let read = reader.next().await.map_err(WalError::from)?;
+            let read = read.ok_or(CursorError::Wal(WalError::Log(fanwal::Error::Closed)))?;
+            let previous_crc = read.meta().previous_checksum.unwrap_or_default();
+            let entry = LogEntry::decode_from_slice(&read)?;
+            drop(read);
             let offset = entry.offset;
             tracing::debug!(
                 namespace = self.namespace,
@@ -331,7 +341,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
     async fn wait_at_head(
         &self,
         stream: &R::Replicate,
-        reader: &Reader<'_, F>,
+        reader: &LogCursor,
         waiter: &mut ProgressWaiter,
         current_offset: i64,
         last_sent_commit_offset: i64,
@@ -344,7 +354,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
             .wait_for_head_offset_or_commit_advance(current_offset + 1, last_sent_commit_offset)
             .await?;
         let commit_offset = self.tracker.commit_offset();
-        if commit_offset <= last_sent_commit_offset || reader.has_next() {
+        if commit_offset <= last_sent_commit_offset || self.has_next(reader) {
             return Ok(last_sent_commit_offset);
         }
         stream

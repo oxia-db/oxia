@@ -39,7 +39,7 @@ oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
 oxia-tls.workspace = true
-oxia-wal.workspace = true
+fanwal.workspace = true
 oxia-yaml.workspace = true
 roble.workspace = true
 serde.workspace = true
@@ -53,7 +53,6 @@ http.workspace = true
 oxia-dsdp = { workspace = true, features = ["test-util"] }
 oxia-key.workspace = true
 serde_json.workspace = true
-oxia-wal = { workspace = true, features = ["test-util"] }
 oxia-db = { workspace = true, features = ["test-util"] }
 jsonwebtoken.workspace = true
 # The counter of the bytes that the tests of the data path allocate (D39)

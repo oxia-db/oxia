@@ -22,14 +22,14 @@ use oxia_proto::replication::{EntryId, Feature, TruncateRequest};
 use roble::Fs;
 
 use super::leader_controller::LeaderController;
-use super::log::{get_highest_entry_of_term, invalid_entry_id};
+use super::log::invalid_entry_id;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::term::{NewFollower, Role};
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
-use oxia_wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Attaches `new_follower` to the shard that leads its term, as Go's
@@ -157,7 +157,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             self.shard,
             Rc::clone(&self.rpc),
             tracker,
-            Rc::clone(&self.wal),
+            self.wal.clone(),
             self.db()?,
             head.offset,
             advertise_commit,
@@ -245,8 +245,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 current: leader_head.term,
             });
         }
-        let mut last_entry_in_follower_term =
-            get_highest_entry_of_term(&self.wal, head.term).await?;
+        let mut last_entry_in_follower_term = self.wal.highest_entry_of_term(head.term).await?;
         if head.term == last_entry_in_follower_term.term
             && head.offset <= last_entry_in_follower_term.offset
         {

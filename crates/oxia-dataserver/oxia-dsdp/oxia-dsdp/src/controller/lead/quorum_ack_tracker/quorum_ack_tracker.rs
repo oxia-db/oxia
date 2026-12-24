@@ -178,6 +178,17 @@ impl QuorumAckTracker {
         self.shared.next_offset.get() + 1
     }
 
+    /// Gives back the offsets taken from `offset` on, whose entries the log
+    /// dropped: the next entry takes `offset` again. The head offset never
+    /// goes back, so neither does the next offset below it.
+    pub fn rewind_next_offset(&self, offset: i64) {
+        let shared = &*self.shared;
+        let last_taken = (offset - 1).max(shared.head_offset.get());
+        if last_taken < shared.next_offset.get() {
+            shared.next_offset.set(last_taken);
+        }
+    }
+
     /// Advances the head offset to `head_offset`, once the leader synced the
     /// entries up to it, as Go's `AdvanceHeadOffset`: with no follower to wait
     /// for, the commit offset follows it. An offset that is not past the head

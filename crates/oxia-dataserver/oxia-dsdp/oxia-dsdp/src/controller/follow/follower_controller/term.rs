@@ -24,7 +24,8 @@ use super::database::{close_db, init_database};
 use super::follower_controller::FollowerController;
 use crate::controller::lead::leader_controller::log_state;
 use crate::controller::term::{FencedHead, Role, TermConfig};
-use crate::error::{FollowerError, unavailable};
+use crate::error::{FollowerError, WalError, unavailable};
+use crate::wal::INVALID_OFFSET;
 use oxia_db::{INVALID_TERM, TermOptions};
 
 impl<F: Fs + 'static> FollowerController<F> {
@@ -125,13 +126,11 @@ impl<F: Fs + 'static> FollowerController<F> {
         self.term.set(new_term);
         self.role.set(Role::Fenced);
 
-        self.wal
-            .sync()
-            .await
-            .map_err(|e| unavailable("wal sync failed", e))?;
+        // Closing the replication stream waited for the entries it appended to
+        // be durable: the head covers them
         self.state_applier_cond.notify_one();
         let (head_entry_id, db_commit_offset) =
-            match log_state::<F, FollowerError>(&self.wal, &db).await {
+            match log_state::<F, FollowerError>(self.wal.get().as_ref(), &db).await {
                 Ok(state) => state,
                 Err(error) => {
                     tracing::warn!(
@@ -277,7 +276,7 @@ impl<F: Fs + 'static> FollowerController<F> {
             });
         }
         self.role.set(Role::Follower);
-        let head_offset = self.wal.truncate(head_offset).await.map_err(|e| {
+        let head_offset = self.truncate_wal(head_offset).await.map_err(|e| {
             let context = format!(
                 "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {}",
                 self.wal.last_offset()
@@ -294,5 +293,33 @@ impl<F: Fs + 'static> FollowerController<F> {
             .into(),
             ..TruncateResponse::default()
         })
+    }
+}
+
+impl<F: Fs + 'static> FollowerController<F> {
+    /// Drops the entries of the log after `head_offset`, and returns the
+    /// offset of its last entry, or [`INVALID_OFFSET`] once it holds none, as
+    /// Go's `TruncateLog`.
+    ///
+    /// A truncation that would drop an entry that a quorum committed fails
+    /// with [`fanwal::Error::BelowCommit`]: the leader of the term chose a head
+    /// before the commit offset that it advertised, a bug, which it logs.
+    async fn truncate_wal(&self, head_offset: i64) -> Result<i64, WalError> {
+        let Some(wal) = self.wal.get().filter(|wal| !wal.is_empty()) else {
+            return Ok(INVALID_OFFSET);
+        };
+        if let Err(error) = wal.truncate_after(head_offset).await {
+            if let WalError::Log(fanwal::Error::BelowCommit { commit }) = &error {
+                tracing::error!(
+                    namespace = self.namespace,
+                    shard = self.shard,
+                    head_offset,
+                    commit,
+                    "Bug: the leader truncates entries that a quorum committed"
+                );
+            }
+            return Err(error);
+        }
+        Ok(wal.last_offset())
     }
 }

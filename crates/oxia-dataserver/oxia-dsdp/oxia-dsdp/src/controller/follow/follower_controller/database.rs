@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::cell::{Cell, OnceCell};
+use std::cell::OnceCell;
+use std::io;
 use std::rc::{Rc, Weak};
 
 use roble::Fs;
@@ -20,8 +21,8 @@ use roble::Fs;
 use super::follower_controller::FollowerController;
 use crate::controller::term::TermConfig;
 use crate::error::FollowerError;
+use crate::wal::FlushDatabase;
 use oxia_db::{Db, DbError, TermOptions, kvstore};
-use oxia_wal::CommitOffsetProvider;
 
 pub(super) async fn init_database<F: Fs>(
     kv_factory: &kvstore::Factory<F>,
@@ -59,24 +60,32 @@ pub(super) async fn close_db<F: Fs>(db: Option<Rc<Db<F>>>) -> Result<(), DbError
     }
 }
 
-pub(super) struct DbProvider<F: Fs> {
-    pub(super) commit_offset: Rc<Cell<i64>>,
+/// Flushes the follower's database before the log trims the entries it
+/// applied, unless a change of term, of log or of database holds the lock:
+/// the trim waits for the next one then.
+pub(in crate::controller::follow) struct FollowerFlush<F: Fs> {
     pub(super) controller: Rc<OnceCell<Weak<FollowerController<F>>>>,
 }
 
-impl<F: Fs + 'static> CommitOffsetProvider for DbProvider<F> {
-    fn commit_offset(&self) -> i64 {
-        self.commit_offset.get()
+impl<F: Fs> Clone for FollowerFlush<F> {
+    fn clone(&self) -> Self {
+        FollowerFlush {
+            controller: Rc::clone(&self.controller),
+        }
     }
+}
 
-    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
+impl<F: Fs + 'static> FlushDatabase for FollowerFlush<F> {
+    async fn flush_database(&self) -> io::Result<()> {
         let Some(fc) = self.controller.get().and_then(Weak::upgrade) else {
             return Ok(());
         };
         let Ok(_lock) = fc.rw_mutex.try_read() else {
-            return Err(Box::new(FollowerError::Busy));
+            return Err(io::Error::other(FollowerError::Busy.to_string()));
         };
-        let db = fc.db()?;
-        Ok(db.flush().await?)
+        let db = fc.db().map_err(|e| io::Error::other(e.to_string()))?;
+        db.flush()
+            .await
+            .map_err(|e| io::Error::other(e.to_string()))
     }
 }

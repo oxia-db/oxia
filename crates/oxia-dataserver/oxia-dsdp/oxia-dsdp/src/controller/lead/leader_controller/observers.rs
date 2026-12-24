@@ -100,7 +100,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             target_shard,
             Rc::clone(&self.rpc),
             tracker,
-            Rc::clone(&self.wal),
+            self.wal.clone(),
             self.db()?,
             head.offset,
             split_hash_range,

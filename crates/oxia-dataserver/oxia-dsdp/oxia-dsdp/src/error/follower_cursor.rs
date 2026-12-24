@@ -14,9 +14,9 @@
 
 //! Why an attempt of the cursor of a follower fails.
 
+use crate::error::WalError;
 use oxia_db::DbError;
 use oxia_error::Status;
-use oxia_wal::WalError;
 
 use crate::error::QuorumAckError;
 

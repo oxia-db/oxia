@@ -29,10 +29,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`Wal::close`] and of [`Db::close`]. The database is closed
+    /// Those of [`ShardWal::close`] and of [`Db::close`]. The database is closed
     /// even when the log fails to.
     ///
-    /// [`Wal::close`]: oxia_wal::Wal::close
+    /// [`ShardWal::close`]: crate::wal::ShardWal::close
     /// [`Db::close`]: oxia_db::Db::close
     pub async fn close(&self) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
@@ -47,9 +47,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// - [`LeaderError::Closed`]: the shard is closed.
     /// - [`LeaderError::InvalidTerm`]: the term is before the shard's, which
     ///   closes it.
-    /// - Those of [`Wal::delete`] and of [`Db::delete`].
+    /// - Those of [`ShardWal::delete`] and of [`Db::delete`].
     ///
-    /// [`Wal::delete`]: oxia_wal::Wal::delete
+    /// [`ShardWal::delete`]: crate::wal::ShardWal::delete
     /// [`Db::delete`]: oxia_db::Db::delete
     pub async fn delete_shard(&self, term: i64) -> Result<(), LeaderError> {
         let _role = self.role.write().await;
@@ -86,12 +86,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             return Ok(());
         };
         let wal = if delete {
-            self.wal.delete().await
+            self.wal.clone().delete().await
         } else {
-            self.wal.close().await
+            self.wal.clone().close().await
         };
-        // The log's trimming held the database only weakly, and it ended
-        // with the log; the applier and the reads ended before
+        // The hooks of the log held the database only weakly, and the log
+        // dropped them as it closed; the applier and the reads ended before
         if let Some(db) = Rc::into_inner(db) {
             if delete {
                 db.delete().await?;

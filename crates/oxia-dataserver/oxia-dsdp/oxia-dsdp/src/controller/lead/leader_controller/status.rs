@@ -20,7 +20,7 @@ use super::leader_controller::LeaderController;
 use crate::controller::term::{Role, ShardStatus};
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use oxia_wal::INVALID_OFFSET;
+use crate::wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// Sets the write-freeze of the shard in `term` to `frozen`, as Go's
@@ -33,14 +33,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///
     /// It returns the head offset, which while frozen is the last offset that
     /// the children must reach: a freeze returns once the writes accepted
-    /// before it are synced.
+    /// before it are durable.
     ///
     /// # Errors
     ///
     /// - [`LeaderError::Closed`]: the shard is closed.
     /// - [`LeaderError::InvalidTerm`]: the term isn't the shard's.
     /// - [`LeaderError::InvalidStatus`]: the shard doesn't lead.
-    /// - Those of the sync of the log.
+    /// - [`LeaderError::Rewinding`]: an append failed meanwhile, and the log
+    ///   dropped the writes after it.
     pub async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, LeaderError> {
         let _role = self.role.write().await;
         if self.db.borrow().is_none() {
@@ -60,9 +61,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             state.frozen = frozen;
         }
         // The writes accepted before the freeze are in the log, but the head
-        // offset covers them only once they are synced
+        // offset covers them only once they are durable
         if frozen {
-            self.sync().await?;
+            self.wait_durable(self.rewinds()).await?;
         }
         let head_offset = self
             .state

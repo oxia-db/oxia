@@ -34,9 +34,9 @@ use crate::controller::lead::secondary_indexes::{
 };
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::INVALID_OFFSET;
 use oxia_db::kvstore::GetBuf;
 use oxia_db::{NotificationBatches, SequenceWaiter};
-use oxia_wal::INVALID_OFFSET;
 
 /// The reads in flight, which the close of the shard waits for, as Go's
 /// `waitGroup`.

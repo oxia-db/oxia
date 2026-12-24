@@ -16,12 +16,14 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
+use std::fmt;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
 use buffa::Message;
+use fanwal::Append;
 use oxia_backoff::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntry;
@@ -31,52 +33,126 @@ use tokio::sync::{Notify, oneshot};
 
 use super::leader_controller::Metrics;
 use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::lead::quorum_ack_tracker::ProgressWaiter;
+use crate::controller::lead::quorum_ack_tracker::{ProgressWaiter, QuorumAckTracker};
 use crate::controller::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
 use crate::error::LeaderError;
 use crate::error::StateMachineError;
+use crate::wal::ShardWal;
 use oxia_db::{Db, DbError};
-use oxia_wal::Wal;
 
 pub(super) type Answer = oneshot::Sender<Result<WriteResponse, LeaderError>>;
 
 #[derive(Debug)]
 pub(super) struct Proposal {
     pub(super) entry: LogEntry,
-    /// The CRC of the record of the entry in the log.
+    /// The CRC of the record of the entry in the log, once it is durable.
     pub(super) crc: u32,
     /// When the entry was proposed, which its write latency runs from.
     pub(super) proposed_at: Instant,
     pub(super) answer: Option<Answer>,
 }
 
+/// A proposal appended to the log, and not durable yet.
+pub(super) struct Appended {
+    /// Resolves once the entry is durable.
+    pub(super) append: Append,
+    pub(super) proposal: Proposal,
+}
+
+impl fmt::Debug for Appended {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Appended")
+            .field("offset", &self.proposal.entry.offset)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The proposals of a term: those appended, which the task that makes them
+/// durable takes in their order, then those durable, which the applier takes.
 #[derive(Debug, Default)]
 pub(super) struct Proposals {
     queue: RefCell<VecDeque<Proposal>>,
     waker: RefCell<Option<Waker>>,
     closed: Cell<bool>,
-    /// Notifies the task that syncs the log of a proposal, or of the close.
-    appended: Notify,
+    appended: RefCell<VecDeque<Appended>>,
+    /// Notifies the task that makes the proposals durable of an append, or of
+    /// the close.
+    appending: Notify,
+    /// Whether the log drops the entries after a failed append: no proposal
+    /// is appended meanwhile.
+    rewinding: Cell<bool>,
+    /// The number of times it did.
+    rewinds: Cell<u64>,
+    /// Notifies the waits for the proposals to be durable.
+    progress: Notify,
 }
 
 impl Proposals {
+    /// Queues a proposal appended to the log, for the task that waits for it
+    /// to be durable.
+    pub(super) fn append(&self, appended: Appended) {
+        self.appended.borrow_mut().push_back(appended);
+        self.appending.notify_one();
+    }
+
+    /// Queues a durable proposal, for the applier.
     pub(super) fn push(&self, proposal: Proposal) {
         self.queue.borrow_mut().push_back(proposal);
         self.wake();
-        self.appended.notify_one();
     }
 
     pub(super) fn close(&self) {
         self.closed.set(true);
         self.wake();
-        self.appended.notify_one();
+        self.appending.notify_one();
+        self.progress.notify_waiters();
     }
 
-    /// Waits for a proposal pushed since the last wait, and returns `false`
-    /// once the proposals are closed.
-    pub(super) async fn appended(&self) -> bool {
-        self.appended.notified().await;
-        !self.closed.get()
+    pub(super) fn is_closed(&self) -> bool {
+        self.closed.get()
+    }
+
+    /// The next proposal appended, waiting for one; none once the proposals
+    /// are closed and every one appended was taken.
+    pub(super) async fn next_appended(&self) -> Option<Appended> {
+        loop {
+            if let Some(appended) = self.pop_appended() {
+                return Some(appended);
+            }
+            if self.closed.get() {
+                return None;
+            }
+            self.appending.notified().await;
+        }
+    }
+
+    /// The next proposal appended, if any.
+    pub(super) fn pop_appended(&self) -> Option<Appended> {
+        self.appended.borrow_mut().pop_front()
+    }
+
+    pub(super) fn is_rewinding(&self) -> bool {
+        self.rewinding.get()
+    }
+
+    pub(super) fn set_rewinding(&self, rewinding: bool) {
+        self.rewinding.set(rewinding);
+        if !rewinding {
+            self.rewinds.set(self.rewinds.get() + 1);
+        }
+    }
+
+    pub(super) fn rewinds(&self) -> u64 {
+        self.rewinds.get()
+    }
+
+    /// What notifies the waits for the proposals to be durable.
+    pub(super) fn progress(&self) -> &Notify {
+        &self.progress
+    }
+
+    pub(super) fn notify_progress(&self) {
+        self.progress.notify_waiters();
     }
 
     fn wake(&self) {
@@ -116,9 +192,10 @@ pub(super) struct Applying<F: Fs> {
     pub(super) shard: i64,
     pub(super) term: i64,
     pub(super) runtime: Runtime,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: ShardWal,
     pub(super) db: Rc<Db<F>>,
     pub(super) proposals: Rc<Proposals>,
+    pub(super) tracker: Rc<QuorumAckTracker>,
     pub(super) waiter: ProgressWaiter,
     pub(super) applied_offset: Rc<Cell<i64>>,
     pub(super) metrics: Rc<Metrics>,
@@ -144,12 +221,15 @@ pub(super) async fn apply_committed<F: Fs>(mut applying: Applying<F>) {
             ended = true;
             Err(LeaderError::NotApplied { offset })
         } else {
+            // The entry is committed, and durable here: the log never drops it
+            applying.wal.set_committed(applying.tracker.commit_offset());
             let mut result = apply(&applying.db, &proposal.entry, &mut callback).await;
             if !is_applied(&result) {
                 result = applying.retry_apply(offset, result, &mut callback).await;
             }
             if is_applied(&result) {
                 applying.applied_offset.set(offset);
+                applying.wal.set_applied(offset);
                 if let Ok(ApplyResponse {
                     checksum: Some(checksum),
                     ..
@@ -235,11 +315,8 @@ impl<F: Fs> Applying<F> {
         offset: i64,
         callback: &mut WrapperUpdateCallback,
     ) -> Result<ApplyResponse, LeaderError> {
-        let mut reader = self.wal.reader(offset - 1)?;
-        let mut buf = Vec::new();
-        let record = reader.read_next(&mut buf).await?;
-        let entry =
-            LogEntry::decode(&mut &record.payload[..]).map_err(StateMachineError::InvalidEntry)?;
+        let entry = self.wal.read(offset).await?;
+        let entry = LogEntry::decode_from_slice(&entry).map_err(StateMachineError::InvalidEntry)?;
         apply(&self.db, &entry, callback).await
     }
 }

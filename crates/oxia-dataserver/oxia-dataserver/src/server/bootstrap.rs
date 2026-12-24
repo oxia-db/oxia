@@ -22,6 +22,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Poll;
 
+use fanwal::{Buffer, Permits};
 use grpc_compio::BoxError;
 use grpc_compio::server::{
     self, Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
@@ -41,10 +42,10 @@ use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
+use oxia_dsdp::wal::{WalFactory, WalOptions};
 use oxia_metrics::{self as metric, PrometheusMetrics};
 use oxia_rt::Runtime;
 use oxia_tls::rustls::ServerConfig;
-use oxia_wal::{self as wal, TrimmerOptions};
 use roble::Fs;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
@@ -63,8 +64,10 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
         standalone: Option<StandaloneShards>,
         new_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync + 'static,
     ) -> Result<Self, StartError> {
+        warn_ignored_wal_options(&options.storage.wal);
         options.fill_defaults();
         options.validate()?;
+        let permits = wal_permits(&options.storage.wal);
         // Go configures and binds the internal port first
         let (manifest, internal) = if standalone.is_some() {
             (None, None)
@@ -86,7 +89,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
                 let runtime = Runtime::compio_reporting(move |message| {
                     let _ = panicked.send(SlotError::Panicked { slot, message });
                 });
-                build_data_slot(&runtime, &options, &fs, &new_rpc)
+                build_data_slot(&runtime, &options, &fs, &permits, &new_rpc)
             })
             .bridge(&bridge)
             // They close in this order, as Go's
@@ -249,6 +252,7 @@ fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     runtime: &Runtime,
     options: &Options,
     fs: &F,
+    permits: &Permits,
     new_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R>,
 ) -> Data<F, R> {
     let instance_id = InstanceId::default();
@@ -259,7 +263,15 @@ fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     );
     let assignments = Rc::new(ShardAssignmentsDispatcher::new());
     let slots = options.server.cores().get();
-    let director = new_director(runtime, fs, &options.storage, slots, &rpc, &assignments);
+    let director = new_director(
+        runtime,
+        fs,
+        &options.storage,
+        slots,
+        permits,
+        &rpc,
+        &assignments,
+    );
     let interval = options.scheduler.checksum.interval.to_duration();
     if !interval.is_zero() {
         let scheduler = ChecksumScheduler::new(runtime.clone(), interval, &director);
@@ -276,6 +288,7 @@ fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     fs: &F,
     storage: &StorageOptions,
     slots: usize,
+    permits: &Permits,
     rpc: &Rc<R>,
     assignments: &Rc<ShardAssignmentsDispatcher>,
 ) -> Rc<ShardDirector<F, R>> {
@@ -292,25 +305,17 @@ fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     )
     .notifications_retention(storage.notification.retention.to_duration())
     .meter_provider(Arc::new(metric::meter_provider().clone()));
-    let wal_factory = wal::Factory::new(
-        fs.clone(),
-        runtime.clone(),
-        wal::FactoryOptions {
+    let wal_factory = WalFactory::new(
+        WalOptions {
             base_dir: storage.wal.dir.clone(),
-            log: wal::Options {
-                sync_data: storage.wal.is_sync_enabled(),
-                ..wal::Options::default()
-            },
-            trimmer: TrimmerOptions {
-                retention: storage.wal.retention.to_duration(),
-                ..TrimmerOptions::default()
-            },
+            ..WalOptions::default()
         },
+        slot_buffer(permits),
     );
     ShardDirector::new(
         runtime.clone(),
         Rc::new(kv_factory),
-        wal_factory,
+        Rc::new(wal_factory),
         Rc::clone(rpc),
         Rc::<ShardAssignmentsDispatcher>::clone(assignments),
     )
@@ -354,4 +359,45 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .route_by(Placed(slot_ctx.clone()), route_call)
         .layer(InstanceCheck { slot_ctx })
         .add_routes(routes))
+}
+
+/// Warns of the options of the logs that a Rust data server takes, as Go's,
+/// and ignores: every write of a log waits for the disk, and a log removes its
+/// oldest segment once the database applied it.
+fn warn_ignored_wal_options(wal: &crate::option::WalOptions) {
+    if wal.sync.is_some() {
+        tracing::warn!(
+            sync = wal.sync,
+            "storage.wal.sync is ignored: every write of the wal waits for the disk"
+        );
+    }
+    if wal.retention != oxia_config::Duration::ZERO {
+        tracing::warn!(
+            retention = ?wal.retention.to_duration(),
+            "storage.wal.retention is ignored: the wal removes a segment once it is applied, \
+             and a follower further behind gets a snapshot"
+        );
+    }
+}
+
+/// The memory that the logs of the server cache their entries in.
+fn wal_permits(wal: &crate::option::WalOptions) -> Permits {
+    let mib = usize::try_from(wal.cache_size_mb).unwrap_or(0);
+    Permits::new(mib.saturating_mul(1024 * 1024))
+}
+
+/// The buffer of the logs of a data slot, over the server's `permits`: with
+/// the minimum that fanwal reserves for it when the permits have room, and
+/// none otherwise.
+fn slot_buffer(permits: &Permits) -> Buffer {
+    match Buffer::new(permits) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            tracing::warn!(%error, "The wal cache is too small to reserve memory for each core");
+            Buffer::builder(permits)
+                .min(0)
+                .build()
+                .expect("a buffer without a minimum takes nothing from its permits")
+        }
+    }
 }

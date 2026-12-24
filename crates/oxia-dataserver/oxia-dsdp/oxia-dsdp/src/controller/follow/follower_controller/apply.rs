@@ -25,7 +25,7 @@ use crate::controller::follow::log_synchronizer::unless_canceled;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::statemachine::{apply_log_entry, apply_log_entry_with_split_filter};
 use crate::error::FollowerError;
-use crate::error::StateMachineError;
+use crate::error::{StateMachineError, WalError};
 
 /// How long the state applier first waits to retry an entry that fails, as
 /// Go's `DefaultInitialInterval`; it waits half as long again after each
@@ -113,22 +113,26 @@ impl<F: Fs + 'static> FollowerController<F> {
     ) -> Result<(), FollowerError> {
         let (mut reader, mut offset) = {
             let _lock = self.rw_mutex.read().await;
+            let Some(wal) = self.wal.get() else {
+                return Ok(());
+            };
             let commit_offset = self.commit_offset.get();
-            let reader = self.wal.reader(commit_offset).map_err(|error| {
+            let first = u64::try_from(commit_offset + 1).unwrap_or(0);
+            let reader = wal.log().cursor(first).map_err(|error| {
                 tracing::error!(
                     namespace = self.namespace,
                     shard = self.shard,
                     %error,
                     "Error opening reader used for applying committed entries"
                 );
-                error
+                WalError::from(error)
             })?;
             (reader, commit_offset + 1)
         };
-        let mut buf = Vec::new();
-        while offset <= max_inclusive && reader.has_next() {
-            let record = match reader.read_next(&mut buf).await {
-                Ok(record) => record,
+        while offset <= max_inclusive {
+            let read = match reader.next().await {
+                Ok(Some(read)) => read,
+                Ok(None) => return Ok(()),
                 Err(error) => {
                     tracing::error!(
                         namespace = self.namespace,
@@ -136,17 +140,25 @@ impl<F: Fs + 'static> FollowerController<F> {
                         %error,
                         "Error reading committed entry"
                     );
-                    return Err(error.into());
+                    return Err(WalError::from(error).into());
                 }
             };
-            let entry = LogEntryView::decode_view(record.payload)
-                .map_err(StateMachineError::InvalidEntry)?;
+            let entry =
+                LogEntryView::decode_view(&read).map_err(StateMachineError::InvalidEntry)?;
             tracing::debug!(
                 namespace = self.namespace,
                 shard = self.shard,
                 offset = entry.offset,
                 "Reading entry"
             );
+            if entry.offset != offset {
+                // An append failed, and the stream drops the entries after it
+                return Err(WalError::Misplaced {
+                    expected: entry.offset,
+                    actual: offset,
+                }
+                .into());
+            }
             let _lock = self.rw_mutex.read().await;
             if self.snapshot_generation.get() != snapshot_generation {
                 tracing::info!(
@@ -157,8 +169,8 @@ impl<F: Fs + 'static> FollowerController<F> {
                 );
                 return Ok(());
             }
-            self.apply_entry_view(&entry, record.payload_crc, callback)
-                .await?;
+            let crc = read.meta().checksum.unwrap_or_default();
+            self.apply_entry_view(&entry, crc, callback).await?;
             offset += 1;
         }
         Ok(())
@@ -205,6 +217,9 @@ impl<F: Fs + 'static> FollowerController<F> {
             None => apply_log_entry(&db, entry, callback, response).await?,
         };
         self.commit_offset.set(entry.offset);
+        if let Some(wal) = self.wal.get() {
+            wal.set_applied(entry.offset);
+        }
         if let Some(checksum) = checksum {
             self.metrics.checksum.record(i64::from(checksum.0));
             self.metrics.wal_checksum.record(i64::from(entry_crc));

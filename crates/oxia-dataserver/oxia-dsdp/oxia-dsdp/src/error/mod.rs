@@ -21,6 +21,7 @@ mod quorum_ack_tracker;
 mod session_manager;
 mod shard_director;
 mod statemachine;
+mod wal;
 
 pub use self::follower::FollowerError;
 pub(crate) use self::follower::unavailable;
@@ -30,3 +31,4 @@ pub use self::quorum_ack_tracker::QuorumAckError;
 pub use self::session_manager::SessionError;
 pub use self::shard_director::DirectorError;
 pub use self::statemachine::StateMachineError;
+pub use self::wal::WalError;

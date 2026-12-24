@@ -1,0 +1,510 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The tests of the log of a shard, on the format of the Go WAL, and the
+//! fixtures of the logs of the other tests.
+
+use std::cell::Cell;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
+
+use buffa::Message;
+use fanwal::{Buffer, Permits};
+use oxia_db::INVALID_TERM;
+use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
+use oxia_proto::proto::__buffa::oneof::log_entry_value;
+use oxia_proto::proto::{LogEntryValue, WriteRequests};
+use oxia_proto::replication::{EntryId, LogEntry};
+use oxia_rt::Runtime;
+
+use super::*;
+use crate::error::WalError;
+use crate::wal::{FlushDatabase, LogStart, WalFactory, WalOptions};
+
+/// The size of the segments of the logs of the tests: the smallest.
+pub const SEGMENT_SIZE: u64 = 64 * 1024;
+
+/// The namespace of the logs of the tests.
+pub const NAMESPACE: &str = "default";
+
+/// The logs that the Go tests wrote, as `TestWalGolden`, in the Go tree.
+pub const GO_LOGS_DIR: &str = concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../../oxiad/dataserver/wal/testdata/default"
+);
+
+/// A directory of its own for a test, removed once dropped.
+#[derive(Debug)]
+pub struct TempDir(pub PathBuf);
+
+impl TempDir {
+    pub fn new(name: &str) -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let n = NEXT.fetch_add(1, Ordering::Relaxed);
+        let dir = std::env::temp_dir().join(format!("oxia-dsdp-{name}-{}-{n}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        TempDir(dir)
+    }
+}
+
+impl Drop for TempDir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// A factory of the logs in `dir`, with the smallest segments.
+pub fn wal_factory(dir: &Path) -> WalFactory {
+    WalFactory::new(
+        WalOptions {
+            base_dir: dir.to_path_buf(),
+            segment_size: SEGMENT_SIZE,
+        },
+        Buffer::new(&Permits::new(16 << 20)).unwrap(),
+    )
+}
+
+/// Counts the flushes of the database.
+#[derive(Clone, Debug, Default)]
+pub struct CountFlush(pub Rc<Cell<u32>>);
+
+impl FlushDatabase for CountFlush {
+    async fn flush_database(&self) -> io::Result<()> {
+        self.0.set(self.0.get() + 1);
+        Ok(())
+    }
+}
+
+/// As `goldenEntry` in the Go test: the entry at `offset` of a Go log, a
+/// write with one put. The term changes at offset 10.
+pub fn go_log_entry(offset: i64) -> LogEntry {
+    let put = PutRequest {
+        key: format!("/key-{offset:03}").into_bytes(),
+        value: format!("value-{offset:03}").into_bytes(),
+        ..Default::default()
+    };
+    let value = LogEntryValue {
+        value: Some(log_entry_value::Value::Requests(WriteRequests {
+            writes: vec![WriteRequest {
+                puts: vec![put],
+                ..Default::default()
+            }],
+            ..Default::default()
+        })),
+        ..Default::default()
+    };
+    LogEntry {
+        term: if offset < 10 { 1 } else { 2 },
+        offset,
+        value: value.encode_to_vec(),
+        timestamp: 1_767_225_600_000 + offset as u64,
+        ..Default::default()
+    }
+}
+
+/// An entry of `term` at `offset`, of `size` bytes of value.
+pub fn entry(term: i64, offset: i64, size: usize) -> LogEntry {
+    LogEntry {
+        term,
+        offset,
+        value: vec![b'v'; size],
+        timestamp: 1,
+        ..Default::default()
+    }
+}
+
+/// Runs `test` on a runtime of compio, with a directory of its own.
+pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBuf) -> F) {
+    let dir = TempDir::new(name);
+    Runtime::block_on_compio(|runtime| test(runtime, dir.0.clone())).unwrap();
+}
+
+/// Opens the log of `shard` in `dir`, whose database applied the entries up
+/// to `commit_offset`.
+pub async fn open(dir: &Path, shard: i64, commit_offset: i64) -> Result<ShardWal, WalError> {
+    let factory = wal_factory(dir);
+    factory
+        .open(
+            NAMESPACE,
+            shard,
+            LogStart::after(commit_offset),
+            CountFlush::default(),
+        )
+        .await
+}
+
+/// Appends `entries` to `wal`, and waits for them to be durable.
+pub async fn append_all(wal: &ShardWal, entries: impl IntoIterator<Item = LogEntry>) {
+    let mut buf = Vec::new();
+    for entry in entries {
+        let offset = entry.offset;
+        let crc = appended_crc(wal.append(&entry, &mut buf).await, offset);
+        crc.unwrap();
+    }
+}
+
+fn shard_dir(dir: &Path, shard: i64) -> PathBuf {
+    dir.join(NAMESPACE).join(format!("shard-{shard}"))
+}
+
+fn id(term: i64, offset: i64) -> EntryId {
+    EntryId {
+        term,
+        offset,
+        ..EntryId::default()
+    }
+}
+
+/// The size of the record of an entry in a segment of the Go WAL.
+fn record_size(entry: &LogEntry) -> usize {
+    12 + entry.encoded_len() as usize
+}
+
+/// A log writes the bytes that the Go WAL writes: the records of the Go
+/// segments, chained across them, are the first bytes of the log's segment.
+#[test]
+fn test_shard_wal_writes_the_go_wal_bytes() {
+    run("golden", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        append_all(&wal, (0..20).map(go_log_entry)).await;
+        wal.close().await.unwrap();
+
+        let written = fs::read(shard_dir(&dir, 0).join("0.txnx")).unwrap();
+        let mut go = Vec::new();
+        for (base, end) in [(0, 9), (9, 18), (18, 20)] {
+            let segment = fs::read(Path::new(GO_LOGS_DIR).join(format!("shard-0/{base}.txnx")));
+            let used: usize = (base..end).map(|o| record_size(&go_log_entry(o))).sum();
+            go.extend_from_slice(&segment.unwrap()[..used]);
+        }
+        assert_eq!(&written[..go.len()], &go[..]);
+    });
+}
+
+/// A log reads the logs that the Go WAL wrote, the one with a segment of the
+/// format before V1 included, with their CRCs.
+#[test]
+fn test_shard_wal_reads_the_go_wal() {
+    run("go-logs", async |_, dir| {
+        for (shard, entries) in [(0, 20), (1, 12)] {
+            let go = Path::new(GO_LOGS_DIR).join(format!("shard-{shard}"));
+            let target = shard_dir(&dir, shard);
+            fs::create_dir_all(&target).unwrap();
+            for file in fs::read_dir(&go).unwrap() {
+                let file = file.unwrap();
+                fs::copy(file.path(), target.join(file.file_name())).unwrap();
+            }
+            let wal = open(&dir, shard, entries - 1).await.unwrap();
+            assert_eq!(wal.first_offset(), 0, "shard {shard}");
+            assert_eq!(wal.last_offset(), entries - 1, "shard {shard}");
+            for offset in 0..entries {
+                let read = wal.read(offset).await.unwrap();
+                let decoded = LogEntry::decode_from_slice(&read).unwrap();
+                assert_eq!(decoded, go_log_entry(offset), "shard {shard}");
+            }
+            assert_eq!(wal.last_entry_id().await.unwrap(), id(2, entries - 1));
+            wal.close().await.unwrap();
+        }
+    });
+}
+
+/// The CRCs that a log gives its entries are those of the Go WAL: an entry
+/// read back has the CRC that its append resolved to, chained after the one
+/// before.
+#[test]
+fn test_shard_wal_chains_the_crcs() {
+    run("crcs", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        let mut buf = Vec::new();
+        let mut previous = 0;
+        for offset in 0..5 {
+            let meta = wal.append(&go_log_entry(offset), &mut buf).await.unwrap();
+            assert_eq!(meta.previous_checksum, Some(previous));
+            previous = meta.checksum.unwrap();
+            assert_eq!(wal.read(offset).await.unwrap().meta(), meta);
+        }
+        wal.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_shard_wal_offsets_of_an_empty_log() {
+    run("empty", async |_, dir| {
+        let wal = open(&dir, 0, 41).await.unwrap();
+        assert!(wal.is_empty());
+        assert_eq!(wal.first_offset(), INVALID_OFFSET);
+        assert_eq!(wal.last_offset(), INVALID_OFFSET);
+        assert_eq!(wal.head(), 42);
+        assert_eq!(wal.committed(), 41);
+        assert_eq!(wal.max_entry_size(), (SEGMENT_SIZE - 12) as usize);
+        assert_eq!(
+            wal.last_entry_id().await.unwrap(),
+            id(INVALID_TERM, INVALID_OFFSET)
+        );
+        let highest = wal.highest_entry_of_term(1).await.unwrap();
+        assert_eq!(highest, id(INVALID_TERM, INVALID_OFFSET));
+        assert!(wal.check().is_ok());
+        assert!(wal.failure().is_none());
+        assert!(format!("{wal:?}").contains("head: 42"));
+        wal.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_shard_wal_read_fails_outside_the_log() {
+    run("read", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
+        let past = wal.read(3).await.unwrap_err();
+        assert!(matches!(
+            past,
+            WalError::Log(fanwal::Error::OutOfRange { head: 3 })
+        ));
+        let before = wal.read(-1).await.unwrap_err();
+        assert!(matches!(
+            before,
+            WalError::Log(fanwal::Error::Trimmed { .. })
+        ));
+        wal.close().await.unwrap();
+    });
+}
+
+/// The highest entry of a term is found by a binary search on the terms,
+/// which never go down.
+#[test]
+fn test_shard_wal_highest_entry_of_term() {
+    run("terms", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        let terms = [1, 1, 1, 3, 3, 4, 7, 7, 7, 7];
+        append_all(&wal, terms.iter().zip(0..).map(|(&t, o)| entry(t, o, 10))).await;
+        for (term, expected) in [
+            (0, id(INVALID_TERM, INVALID_OFFSET)),
+            (1, id(1, 2)),
+            (2, id(1, 2)),
+            (3, id(3, 4)),
+            (4, id(4, 5)),
+            (6, id(4, 5)),
+            (7, id(7, 9)),
+            (8, id(7, 9)),
+        ] {
+            assert_eq!(
+                wal.highest_entry_of_term(term).await.unwrap(),
+                expected,
+                "{term}"
+            );
+        }
+        wal.close().await.unwrap();
+    });
+}
+
+/// A truncation never drops an entry that a quorum committed.
+#[test]
+fn test_shard_wal_truncate_after_keeps_the_committed_entries() {
+    run("truncate", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        append_all(&wal, (0..10).map(|o| entry(1, o, 10))).await;
+        wal.set_committed(5);
+        let below = wal.truncate_after(3).await.unwrap_err();
+        assert!(matches!(
+            below,
+            WalError::Log(fanwal::Error::BelowCommit { commit: 5 })
+        ));
+        assert_eq!(wal.last_offset(), 9);
+        wal.truncate_after(6).await.unwrap();
+        assert_eq!(wal.last_offset(), 6);
+        let past = wal.truncate_after(9).await.unwrap_err();
+        assert!(matches!(
+            past,
+            WalError::Log(fanwal::Error::OutOfRange { .. })
+        ));
+        wal.close().await.unwrap();
+    });
+}
+
+/// The applied offset moves the committed one, never back.
+#[test]
+fn test_shard_wal_set_applied_commits() {
+    run("applied", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        assert_eq!(wal.committed(), INVALID_OFFSET);
+        append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
+        wal.set_committed(INVALID_OFFSET);
+        wal.set_applied(INVALID_OFFSET);
+        assert_eq!(wal.committed(), INVALID_OFFSET);
+        wal.set_applied(1);
+        assert_eq!(wal.committed(), 1);
+        wal.set_committed(0);
+        assert_eq!(wal.committed(), 1);
+        wal.close().await.unwrap();
+    });
+}
+
+/// The log removes the segments that the database applied, once it flushed
+/// the database.
+#[test]
+fn test_shard_wal_trims_the_applied_segments_after_a_flush() {
+    run("trim", async |runtime, dir| {
+        let flushes = CountFlush::default();
+        let factory = wal_factory(&dir);
+        let start = LogStart::after(INVALID_OFFSET);
+        let wal = factory
+            .open(NAMESPACE, 0, start, flushes.clone())
+            .await
+            .unwrap();
+        append_all(&wal, (0..40).map(|o| entry(1, o, 8 * 1024))).await;
+        assert_eq!(wal.first_offset(), 0);
+        wal.set_applied(39);
+        for _ in 0..500 {
+            if wal.first_offset() > 0 {
+                break;
+            }
+            runtime.sleep(Duration::from_millis(10)).await;
+        }
+        assert!(wal.first_offset() > 0, "{wal:?}");
+        assert!(flushes.0.get() > 0);
+        wal.close().await.unwrap();
+    });
+}
+
+/// A log that ends before the entries that the database holds, as after a
+/// snapshot, starts over after them.
+#[test]
+fn test_factory_open_starts_over_a_log_behind_the_database() {
+    run("behind", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        append_all(&wal, (0..5).map(|o| entry(1, o, 10))).await;
+        wal.close().await.unwrap();
+        let wal = open(&dir, 0, 20).await.unwrap();
+        assert!(wal.is_empty());
+        assert_eq!(wal.head(), 21);
+        append_all(&wal, [entry(2, 21, 10)]).await;
+        assert_eq!(wal.first_offset(), 21);
+        wal.close().await.unwrap();
+    });
+}
+
+/// A log created with the CRC of the entry before it chains its first entry
+/// after it, as after a snapshot.
+#[test]
+fn test_factory_open_chains_a_new_log_after_previous_crc() {
+    run("previous-crc", async |_, dir| {
+        let factory = wal_factory(&dir);
+        let start = LogStart {
+            commit_offset: 9,
+            next_offset: 10,
+            previous_crc: Some(0xdead_beef),
+        };
+        let wal = factory
+            .open(NAMESPACE, 0, start, CountFlush::default())
+            .await
+            .unwrap();
+        let meta = wal
+            .append(&entry(1, 10, 10), &mut Vec::new())
+            .await
+            .unwrap();
+        assert_eq!(meta.offset, 10);
+        assert_eq!(meta.previous_checksum, Some(0xdead_beef));
+        wal.close().await.unwrap();
+    });
+}
+
+/// Of a tail that a crash cut short, a log discards what is past the commit
+/// offset, and fails on damage up to it.
+#[test]
+fn test_factory_open_discards_a_damaged_tail_past_the_commit_offset() {
+    run("damaged", async |_, dir| {
+        let entries: Vec<_> = (0..10).map(go_log_entry).collect();
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        append_all(&wal, entries.clone()).await;
+        wal.close().await.unwrap();
+        let end: usize = entries.iter().map(record_size).sum();
+        let segment = shard_dir(&dir, 0).join("0.txnx");
+        let mut bytes = fs::read(&segment).unwrap();
+        bytes[end - 1] ^= 0xff;
+        fs::write(&segment, &bytes).unwrap();
+
+        let corrupt = open(&dir, 0, 9).await.unwrap_err();
+        assert!(
+            matches!(corrupt, WalError::Log(fanwal::Error::Corrupt { .. })),
+            "{corrupt}"
+        );
+
+        let wal = open(&dir, 0, 5).await.unwrap();
+        assert_eq!(wal.last_offset(), 8);
+        wal.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_factory_rejects_an_invalid_namespace() {
+    let dir = TempDir::new("namespace");
+    let factory = wal_factory(&dir.0);
+    let error = factory.dir("../escape", 0).unwrap_err();
+    assert!(
+        matches!(error, WalError::InvalidNamespace { .. }),
+        "{error}"
+    );
+    assert!(format!("{factory:?}").contains("segment_size"));
+    assert_eq!(
+        factory.dir(NAMESPACE, 3).unwrap(),
+        dir.0.join("default/shard-3")
+    );
+}
+
+/// A log is removed with its handle, or without one.
+#[test]
+fn test_shard_wal_delete_and_factory_remove() {
+    run("delete", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        append_all(&wal, (0..3).map(|o| entry(1, o, 10))).await;
+        wal.delete().await.unwrap();
+        assert!(!shard_dir(&dir, 0).exists());
+
+        let wal = open(&dir, 1, INVALID_OFFSET).await.unwrap();
+        wal.close().await.unwrap();
+        wal_factory(&dir).remove(NAMESPACE, 1).await.unwrap();
+        assert!(!shard_dir(&dir, 1).exists());
+    });
+}
+
+/// An append that resolved to another offset than its entry's is misplaced:
+/// one before it failed.
+#[test]
+fn test_appended_crc_fails_on_a_misplaced_entry() {
+    run("misplaced", async |_, dir| {
+        let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
+        let appended = wal.append(&entry(1, 1, 10), &mut Vec::new()).await;
+        let error = appended_crc(appended, 1).unwrap_err();
+        assert!(
+            matches!(
+                error,
+                WalError::Misplaced {
+                    expected: 1,
+                    actual: 0
+                }
+            ),
+            "{error}"
+        );
+        let failed = appended_crc(Err(fanwal::Error::DiskFull), 1).unwrap_err();
+        assert!(matches!(failed, WalError::Log(fanwal::Error::DiskFull)));
+        assert!(!failed.is_failed());
+        let cause = std::sync::Arc::new(io::Error::other("lost"));
+        assert!(WalError::Log(fanwal::Error::Failed(cause)).is_failed());
+        wal.close().await.unwrap();
+    });
+}

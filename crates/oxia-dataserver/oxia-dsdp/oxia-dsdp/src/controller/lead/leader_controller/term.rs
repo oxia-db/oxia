@@ -32,12 +32,13 @@ use super::leader_controller::{
     LeaderController, Leading, NO_OP_VALUE, ORPHANED_EPHEMERALS_BATCH_SIZE,
 };
 use super::log::write_entry_value;
-use super::write::sync_proposals;
+use super::write::make_durable;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
 use crate::controller::lead::session_manager::{Sessions, read_sessions};
 use crate::controller::term::{FencedHead, Leadership, Role, TermConfig};
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::appended_crc;
 use oxia_db::TermOptions;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
@@ -113,9 +114,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             state.frozen = false;
         }
 
-        // The head is the last entry synced: wait for the syncs in progress,
-        // so that it covers every entry of the log
-        self.wal.sync().await?;
+        // Stopping the term waited for every entry it appended to be durable:
+        // the head covers them
         let (head_entry_id, commit_offset) = self.log_state().await?;
         tracing::info!(
             namespace = self.namespace,
@@ -241,15 +241,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         let mut commit_offset = head.offset;
         if head_offset > db_commit_offset {
             commit_offset = tracker.next_offset();
-            self.wal
-                .append(&LogEntry {
-                    term,
-                    offset: commit_offset,
-                    value: NO_OP_VALUE.to_vec(),
-                    timestamp: self.now_millis(),
-                    ..LogEntry::default()
-                })
-                .await?;
+            let entry = LogEntry {
+                term,
+                offset: commit_offset,
+                value: NO_OP_VALUE.to_vec(),
+                timestamp: self.now_millis(),
+                ..LogEntry::default()
+            };
+            let append = self.wal.append(&entry, &mut self.encoded.borrow_mut());
+            appended_crc(append.await, commit_offset)?;
             tracker.advance_head_offset(commit_offset);
         }
         let mut committed = pin!(waiter.wait_for_commit_offset(commit_offset));
@@ -264,6 +264,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 .map(|()| Err(LeaderError::Cancelled))
         })
         .await?;
+        self.wal.set_committed(commit_offset);
         self.apply_all_entries(db_commit_offset).await?;
         let stored_sessions = read_sessions(&*self.db()?).await.inspect_err(|error| {
             tracing::error!(
@@ -294,19 +295,22 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         }
 
         let proposals = Rc::new(Proposals::default());
-        let syncer = self.runtime.spawn(sync_proposals(
-            Rc::clone(&self.wal),
+        let durability = self.runtime.spawn(make_durable(
+            self.wal.clone(),
             Rc::clone(&tracker),
             Rc::clone(&proposals),
+            self.runtime.clone(),
+            Rc::clone(&self.metrics),
         ));
         let applier = self.runtime.spawn(apply_committed(Applying {
             namespace: self.namespace.clone(),
             shard: self.shard,
             term,
             runtime: self.runtime.clone(),
-            wal: Rc::clone(&self.wal),
+            wal: self.wal.clone(),
             db: self.db()?,
             proposals: Rc::clone(&proposals),
+            tracker: Rc::clone(&tracker),
             waiter: tracker.waiter(),
             applied_offset: Rc::clone(&self.applied_offset),
             metrics: Rc::clone(&self.metrics),
@@ -324,7 +328,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             state.leading = Some(Leading {
                 tracker,
                 proposals,
-                syncer,
+                durability,
                 applier,
                 sessions,
                 expiry,
@@ -353,8 +357,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 ..LogEntryValue::default()
             };
             let value = value.encode_to_vec();
-            let offset = self.propose(|_| value, None).await?;
-            self.sync_to(offset).await?;
+            let rewinds = self.rewinds();
+            self.propose(|_| value, None).await?;
+            self.wait_durable(rewinds).await?;
         }
         self.propose_orphaned_ephemerals_delete(term, orphaned_ephemerals)
             .await;
@@ -378,6 +383,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             "Deleting the ephemeral records of sessions that are gone"
         );
         let mut keys = keys.into_iter();
+        let rewinds = self.rewinds();
         let mut result = Ok(());
         while result.is_ok() {
             let deletes: Vec<_> = keys
@@ -389,7 +395,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 })
                 .collect();
             if deletes.is_empty() {
-                result = self.sync().await;
+                result = self.wait_durable(rewinds).await;
                 break;
             }
             let value = write_entry_value(WriteRequest {
@@ -421,7 +427,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             leading.expiry.detach();
             leading.proposals.close();
             leading.tracker.close();
-            leading.syncer.await;
+            leading.durability.await;
             leading.applier.await;
         }
         let followers = std::mem::take(&mut self.state.borrow_mut().followers);

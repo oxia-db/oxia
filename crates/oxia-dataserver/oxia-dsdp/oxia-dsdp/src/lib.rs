@@ -33,6 +33,7 @@ pub mod handler;
 pub mod quorum;
 pub mod rpc;
 pub mod slots;
+pub mod wal;
 
 pub use self::checksum_scheduler::ChecksumScheduler;
 /// The features that the data plane supports, which the server announces to

@@ -16,8 +16,10 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
+use std::io;
 use std::path::Path;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use oxia_checksum::Checksum;
@@ -32,7 +34,7 @@ use roble::Fs;
 use tokio::sync::{Mutex, RwLock};
 
 use super::apply::Proposals;
-use super::log::{DbProvider, invalid_entry_id};
+use super::log::{DbFlush, invalid_entry_id};
 use super::read::Reads;
 use crate::controller::lead::follower_cursor::FollowerCursor;
 use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
@@ -40,8 +42,8 @@ use crate::controller::lead::session_manager::Sessions;
 use crate::controller::term::Role;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::wal::{LogStart, ShardWal, WalFactory};
 use oxia_db::{Checkpoint, Db, INVALID_TERM, TermOptions, kvstore};
-use oxia_wal::{self as wal, Wal};
 
 /// The value of a log entry with no operation: a write request without any,
 /// which only advances the commit offset, as Go's `NoOpValue`. A leader appends
@@ -62,10 +64,12 @@ pub(super) const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 /// (`docs/rust/2-architecture.md` §3.2).
 ///
 /// Its writes are proposed one at a time: each takes the next offset, and is
-/// appended to the log and queued for the task that applies the committed
-/// entries, in their order, with no other proposal in between. A task syncs the
-/// log after them, as the writer does, which then waits for its entry to be
-/// applied: the entries proposed while a sync runs share the next one.
+/// appended to the log, which writes the entries appended meanwhile together. A
+/// task waits for them to be durable, in their order, and queues them for the
+/// task that applies the committed entries. If an append fails, as when the
+/// disk is full, the log drops the entries appended after it, which the clients
+/// write again: the log gives the offsets in the order of the appends, and an
+/// entry holds its own.
 ///
 /// An entry that fails to apply, as the store fails, is applied again from the
 /// log until it is, or the term ends: the next entries wait for it.
@@ -85,9 +89,11 @@ pub struct LeaderController<F: Fs, R> {
     kv_factory: Rc<kvstore::Factory<F>>,
     /// The database, until the shard closes.
     pub(super) db: RefCell<Option<Rc<Db<F>>>>,
-    pub(super) wal: Rc<Wal<F>>,
-    /// The offset of the last entry applied to the database, which the trimming
-    /// of the log keeps the entries after.
+    pub(super) wal: ShardWal,
+    /// The buffer that the proposals encode their entries in.
+    pub(super) encoded: RefCell<Vec<u8>>,
+    /// The offset of the last entry applied to the database, which the log
+    /// trims up to.
     pub(super) applied_offset: Rc<Cell<i64>>,
     /// The gate of the changes of term and of role.
     pub(super) role: RwLock<()>,
@@ -169,8 +175,8 @@ pub(super) struct State {
 pub(super) struct Leading {
     pub(super) tracker: Rc<QuorumAckTracker>,
     pub(super) proposals: Rc<Proposals>,
-    /// The task that syncs the entries proposed.
-    pub(super) syncer: JoinHandle<()>,
+    /// The task that waits for the entries proposed to be durable.
+    pub(super) durability: JoinHandle<()>,
     /// The task that applies the committed entries.
     pub(super) applier: JoinHandle<()>,
     pub(super) sessions: Rc<Sessions>,
@@ -190,10 +196,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     ///
     /// - Those of [`Db::open`], of [`Db::read_term`], and of the reads of the
     ///   database's commit offset.
-    /// - Those of [`wal::Factory::new_wal`].
+    /// - Those of the log.
     pub async fn open(
         kv_factory: &Rc<kvstore::Factory<F>>,
-        wal_factory: &wal::Factory<F>,
+        wal_factory: &WalFactory,
         runtime: Runtime,
         rpc: Rc<R>,
         namespace: &str,
@@ -201,19 +207,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
         key_sorting: Option<Encoder>,
     ) -> Result<Rc<Self>, LeaderError> {
         let db = Rc::new(Db::open(kv_factory, namespace, shard, key_sorting).await?);
-        let applied_offset = Rc::new(Cell::new(db.read_commit_offset().await?));
+        let commit_offset = db.read_commit_offset().await?;
+        let applied_offset = Rc::new(Cell::new(commit_offset));
         // Read before the log opens, unlike Go: a failure then leaves no log
         // with its trimming running
         let (term, term_options) = db.read_term().await?;
+        let flush = DbFlush(Rc::downgrade(&db));
         let wal = wal_factory
-            .new_wal(
-                namespace,
-                shard,
-                DbProvider {
-                    db: Rc::downgrade(&db),
-                    applied_offset: Rc::clone(&applied_offset),
-                },
-            )
+            .open(namespace, shard, LogStart::after(commit_offset), flush)
             .await?;
         db.enable_notifications(term_options.notifications_enabled);
         let role = if term == INVALID_TERM {
@@ -231,6 +232,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             kv_factory: Rc::clone(kv_factory),
             db: RefCell::new(Some(db)),
             wal,
+            encoded: RefCell::default(),
             applied_offset,
             role: RwLock::new(()),
             proposing: Mutex::new(()),
@@ -272,6 +274,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
     /// `CommitOffset`.
     pub fn commit_offset(&self) -> i64 {
         self.applied_offset.get()
+    }
+
+    /// Why the log stopped, if it did: the shard refuses the writes, and takes
+    /// a new controller to open its log again.
+    pub fn wal_failure(&self) -> Option<Arc<io::Error>> {
+        self.wal.failure()
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's

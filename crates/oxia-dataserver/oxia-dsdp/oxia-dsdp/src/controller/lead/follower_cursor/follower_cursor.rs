@@ -41,8 +41,8 @@ use crate::controller::lead::quorum_ack_tracker::{
 };
 use crate::error::{CursorError, QuorumAckError};
 use crate::rpc::rpc_provider::ReplicateStreamProvider;
+use crate::wal::ShardWal;
 use oxia_db::Db;
-use oxia_wal::Wal;
 
 /// The cursor of a follower on the leader's log, as Go's `FollowerCursor`: it
 /// sends the entries of the log to the follower, from the last one that the
@@ -186,7 +186,7 @@ impl FollowerCursor {
         shard: i64,
         provider: Rc<R>,
         tracker: &Rc<QuorumAckTracker>,
-        wal: Rc<Wal<F>>,
+        wal: ShardWal,
         db: Rc<Db<F>>,
         ack_offset: i64,
         advertise_commit: bool,
@@ -220,7 +220,7 @@ impl FollowerCursor {
         shard: i64,
         provider: Rc<R>,
         tracker: &Rc<QuorumAckTracker>,
-        wal: Rc<Wal<F>>,
+        wal: ShardWal,
         db: Rc<Db<F>>,
         ack_offset: i64,
         split_hash_range: Option<&Int32HashRange>,
@@ -256,7 +256,7 @@ impl FollowerCursor {
         shard: i64,
         provider: Rc<R>,
         tracker: &Rc<QuorumAckTracker>,
-        wal: Rc<Wal<F>>,
+        wal: ShardWal,
         db: Rc<Db<F>>,
         ack_offset: i64,
         acker: CursorAcker,

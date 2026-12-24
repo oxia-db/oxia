@@ -14,9 +14,11 @@
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::fmt;
+use std::io;
 use std::path::Path;
 use std::pin::Pin;
 use std::rc::{Rc, Weak};
+use std::sync::Arc;
 use std::time::UNIX_EPOCH;
 
 use oxia_checksum::Checksum;
@@ -30,12 +32,13 @@ use roble::Fs;
 use tokio::sync::{Notify, RwLock, watch};
 
 use super::apply::state_applier;
-use super::database::{DbProvider, close_db, init_database};
+use super::database::{FollowerFlush, close_db, init_database};
+use crate::controller::follow::follower_wal::FollowerWal;
 use crate::controller::follow::log_synchronizer::LogSynchronizer;
 use crate::controller::term::{Role, ShardStatus, TermConfig};
 use crate::error::{FollowerError, unavailable};
+use crate::wal::{INVALID_OFFSET, WalFactory};
 use oxia_db::{Checkpoint, Db, DbError, INVALID_TERM, kvstore};
-use oxia_wal::{self as wal, INVALID_OFFSET, Wal};
 
 /// The follower of a shard, as Go's `followerController`: it appends to its
 /// log what the leader of its term replicates to it, acknowledges what it
@@ -64,10 +67,10 @@ pub struct FollowerController<F: Fs> {
     pub(super) advertised_commit_offset: Rc<Cell<i64>>,
     /// The offset of the last entry appended, and not synced yet maybe.
     pub(super) last_appended_offset: Rc<Cell<i64>>,
-    pub(super) wal: Rc<Wal<F>>,
+    pub(super) wal: Rc<FollowerWal<FollowerFlush<F>>>,
     /// None while a snapshot replaces it, or once closed.
     pub(super) db: RefCell<Option<Rc<Db<F>>>>,
-    pub(super) log_synchronizer: RefCell<Option<Rc<LogSynchronizer<F>>>>,
+    pub(super) log_synchronizer: RefCell<Option<Rc<LogSynchronizer<FollowerFlush<F>>>>>,
     /// Incremented when a snapshot replaces the log and the database: the
     /// state applier discards the entries it read before.
     pub(super) snapshot_generation: Cell<u64>,
@@ -142,10 +145,10 @@ impl<F: Fs + 'static> FollowerController<F> {
     ///
     /// - Those of [`Db::open`], of [`Db::read_term`], and of the reads of the
     ///   database's commit offset.
-    /// - Those of [`wal::Factory::new_wal`].
+    /// - Those of the log.
     pub async fn new(
         kv_factory: Rc<kvstore::Factory<F>>,
-        wal_factory: &wal::Factory<F>,
+        wal_factory: Rc<WalFactory>,
         runtime: Runtime,
         namespace: &str,
         shard: i64,
@@ -155,12 +158,12 @@ impl<F: Fs + 'static> FollowerController<F> {
             init_database(&kv_factory, namespace, shard, config).await?;
         let commit_offset = Rc::new(Cell::new(raw_commit_offset));
         let controller = Rc::new(OnceCell::new());
-        let provider = DbProvider {
-            commit_offset: Rc::clone(&commit_offset),
+        let flush = FollowerFlush {
             controller: Rc::clone(&controller),
         };
-        let wal = match wal_factory.new_wal(namespace, shard, provider).await {
-            Ok(wal) => wal,
+        let opened = FollowerWal::open(wal_factory, namespace, shard, raw_commit_offset, flush);
+        let wal = match opened.await {
+            Ok(wal) => Rc::new(wal),
             Err(err) => {
                 let _ = db.close().await;
                 return Err(err.into());
@@ -216,8 +219,8 @@ impl<F: Fs + 'static> FollowerController<F> {
     ///
     /// # Errors
     ///
-    /// Those of [`Wal::close`] and of [`Db::close`]. Both are closed even when
-    /// the other fails.
+    /// Those of the log and of [`Db::close`]. Both are closed even when the
+    /// other fails.
     pub async fn close(&self) -> Result<(), FollowerError> {
         if self.closed.replace(true) {
             return Ok(());
@@ -282,6 +285,12 @@ impl<F: Fs + 'static> FollowerController<F> {
     /// The offset of the last entry applied to the database.
     pub fn commit_offset(&self) -> i64 {
         self.commit_offset.get()
+    }
+
+    /// Why the log stopped, if it did: the shard takes a new controller to
+    /// open its log again.
+    pub fn wal_failure(&self) -> Option<Arc<io::Error>> {
+        self.wal.get().and_then(|wal| wal.failure())
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's

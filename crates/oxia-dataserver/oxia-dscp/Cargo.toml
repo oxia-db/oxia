@@ -47,7 +47,6 @@ oxia-db = { workspace = true, features = ["test-util"] }
 oxia-dsapi = { workspace = true, features = ["test-util"] }
 oxia-dsdp = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
-oxia-wal = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }
 tracing-subscriber.workspace = true
 

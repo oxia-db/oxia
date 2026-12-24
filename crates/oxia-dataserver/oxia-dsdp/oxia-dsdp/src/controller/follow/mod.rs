@@ -20,4 +20,5 @@
 
 pub mod appended_entries;
 pub mod follower_controller;
+mod follower_wal;
 mod log_synchronizer;
