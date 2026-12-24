@@ -34,23 +34,13 @@ use oxia_db::kvstore::{self, StoreEnv};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::messages::LeadError;
 use oxia_dsapi::server::{build_server, resolve};
-use oxia_dscp::health::HealthService;
 use oxia_dscp::manifest::Manifest;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneError, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
-use oxia_metrics::grpc::register;
 use oxia_metrics::{self as metric, PrometheusMetrics};
-use oxia_proto::services::compat::oxia_client_server as compat;
-use oxia_proto::services::health::health_server::{self, HealthServer};
-use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
-use oxia_proto::services::replication::oxia_log_replication_server::{
-    self, OxiaLogReplicationServer,
-};
-use oxia_proto::services::v1::oxia_client_server as v1;
-use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rt::Runtime;
 use oxia_tls::rustls::ServerConfig;
 use oxia_wal::{self as wal, TrimmerOptions};
@@ -62,8 +52,7 @@ use super::error::{SlotError, StartError};
 use super::server::Server;
 use crate::option::{Options, PortOptions, StorageOptions};
 use crate::service::{
-    AuthorityCheck, ClientService, CoordinationService, InstanceCheck, Placed, ReplicationService,
-    route_call,
+    AuthorityCheck, InstanceCheck, Placed, internal_routes, public_routes, route_call,
 };
 
 impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<F, R> {
@@ -342,23 +331,13 @@ async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
         .build_server(slot_ctx.local().director().runtime())
         .await?;
     let check = AuthorityCheck {
-        assignments: Rc::clone(&assignments),
+        assignments,
         validate,
     };
-    let service = v1::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
-        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-    // For the clients that know the service by its former name
-    let former = compat::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
-        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-    register(v1::SERVICE_NAME);
-    register(compat::SERVICE_NAME);
-    register(health_server::SERVICE_NAME);
     Ok(server
-        .route_by(Placed(slot_ctx), route_call)
+        .route_by(Placed(slot_ctx.clone()), route_call)
         .layer(check)
-        .add_service(service)
-        .add_service(former)
-        .add_service(HealthServer::new(HealthService::new(assignments))))
+        .add_routes(public_routes(&slot_ctx)))
 }
 
 /// The server of the internal port on a data slot.
@@ -369,18 +348,9 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let server = port
         .build_server(slot_ctx.local().director().runtime())
         .await?;
-    let coordination = OxiaCoordinationServer::new(CoordinationService::new(slot_ctx.clone()))
-        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-    let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx.clone()))
-        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
-    register(oxia_coordination_server::SERVICE_NAME);
-    register(oxia_log_replication_server::SERVICE_NAME);
-    register(health_server::SERVICE_NAME);
+    let routes = internal_routes(&slot_ctx);
     Ok(server
         .route_by(Placed(slot_ctx.clone()), route_call)
         .layer(InstanceCheck { slot_ctx })
-        .add_service(coordination)
-        .add_service(replication)
-        .add_service(HealthServer::new(health)))
+        .add_routes(routes))
 }
