@@ -59,6 +59,13 @@ const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
 /// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
 const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
 
+/// The most calls that a client may reset before the server takes them up:
+/// past it, the server closes the connection with GOAWAY `ENHANCE_YOUR_CALM`
+/// (`too_many_resets`). h2's default, 20, is reached when a burst of calls
+/// time out at a loaded server, and grpc-go has no such limit; this one still
+/// bounds the HTTP/2 rapid reset attack (CVE-2023-44487).
+const MAX_PENDING_ACCEPT_RESET_STREAMS: usize = 1024;
+
 /// A server with Go's settings, which has no service yet, and nothing to
 /// listen on.
 ///
@@ -79,6 +86,7 @@ pub fn build_server(
         // The pings that Go's EnforcementPolicy allows
         .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
         .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
+        .http2_max_pending_accept_reset_streams(MAX_PENDING_ACCEPT_RESET_STREAMS)
         .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
         .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
         // A panic stops the slot, as that of any of its tasks does: the
