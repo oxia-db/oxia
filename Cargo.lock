@@ -1295,9 +1295,9 @@ dependencies = [
 
 [[package]]
 name = "fanwal"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bdd4e613e39f2456a6a807a570c53d1445745eed09046e94309d3fb8e7a3d375"
+checksum = "64bfe8434114a6af8475cb3db6a3d7aff6dc8366464e544cefd80beab4543fcd"
 dependencies = [
  "compio",
  "compio-dst",
@@ -1312,15 +1312,15 @@ dependencies = [
 
 [[package]]
 name = "fanwal-cache"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "126bbc864256c7003ae28f83f0f5771e1e82807663f1effc88f755334dae41ea"
+checksum = "3af8e73686652fb9b5f34af1e7840e71734e1a606960109ba0d2d2db8f99c69b"
 
 [[package]]
 name = "fanwal-codec"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dc11e372544d899834adbb311977ed32041395f92989c54e6913e60aaecbee89"
+checksum = "9e8d9dcb09392aa64eadca8246f3f3427dd9bed8fcf7ec5b9d20c90f4b94d5c5"
 dependencies = [
  "crc32c",
  "thiserror",
@@ -1328,9 +1328,9 @@ dependencies = [
 
 [[package]]
 name = "fanwal-segment"
-version = "0.7.0"
+version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "51267481506529236bdadc61f0af9d3e27acffcfe1c8929ca726fba0346316db"
+checksum = "82e460a33502d3e3e56f2fc85e09257926f590f29257e60bf6cb5a311747b2c2"
 dependencies = [
  "compio",
  "compio-dst",

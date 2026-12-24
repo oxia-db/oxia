@@ -90,7 +90,7 @@ compio-sim = { version = "0.4.12", default-features = false }
 # The write-ahead log of the shards: one writer and many cursors on compio, in
 # the format of the Go WAL (`Format::V1`). It pins the compio-dst that
 # grpc-compio pins.
-fanwal = "0.7"
+fanwal = "0.8"
 # The trait of the streams that the handlers reply with.
 futures-core = "0.3"
 # The streams that the services of the tests reply with.
