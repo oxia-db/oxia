@@ -16,7 +16,6 @@ use std::time::Duration;
 
 use crate::controller::term::TermConfig;
 
-use std::cell::Cell;
 use std::rc::Rc;
 
 use buffa::EnumValue;

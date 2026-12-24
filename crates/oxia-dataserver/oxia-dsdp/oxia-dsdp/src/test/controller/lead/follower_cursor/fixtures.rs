@@ -46,7 +46,8 @@ pub(super) struct Env {
     pub(super) fs: SimFs,
     pub(super) wal_factory: Rc<WalFactory>,
     pub(super) wal: ShardWal,
-    pub(super) wal_dir: Rc<TempDir>,
+    /// The directory of the log, removed with the environment.
+    pub(super) _wal_dir: Rc<TempDir>,
     pub(super) db: Rc<Db<SimFs>>,
     pub(super) provider: Rc<FakeReplicationRpc>,
     pub(super) appended: usize,
@@ -221,7 +222,7 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
         fs,
         wal_factory: Rc::clone(&factory),
         wal: wal.clone(),
-        wal_dir,
+        _wal_dir: wal_dir,
         db: Rc::clone(&db),
         provider,
         appended: 0,

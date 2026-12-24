@@ -19,8 +19,6 @@ use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, NotificationBatch, Status,
 };
 use roble::sim::SimFs;
-use roble::{Access, Disk, ReadBuf, WriteBuf};
-use std::path::Path;
 use std::time::Duration;
 
 use crate::controller::statemachine::tests::write_entry;

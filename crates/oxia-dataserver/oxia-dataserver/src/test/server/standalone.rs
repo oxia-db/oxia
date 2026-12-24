@@ -34,7 +34,6 @@ use oxia_proto::replication::{Feature, KeySortingType};
 use oxia_rpc::client::Client;
 use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
-use oxia_wal::codec::Codec;
 use roble::FileFs;
 
 use super::fixtures::{
@@ -213,15 +212,14 @@ fn test_standalone_corrupted_committed_wal_entry() {
         );
         server.close().await.unwrap();
 
-        let codec = Codec::LATEST;
-        let segment = dir.0.join("wal/default/shard-0/0");
-        let segment = format!("{}{}", segment.display(), codec.txn_extension());
+        // The first byte of the first entry, after its 12-byte header
+        let segment = dir.0.join("wal/default/shard-0/0.txnx");
         let mut bytes = fs::read(&segment).unwrap();
-        bytes[usize::try_from(codec.header_size()).unwrap()] ^= 0xff;
+        bytes[12] ^= 0xff;
         fs::write(&segment, bytes).unwrap();
 
         let error = lead_error(options(1, &dir)).await;
-        assert!(error.message().contains("data corrupted"), "{error}");
+        assert!(error.message().contains("corrupt"), "{error}");
     });
 }
 

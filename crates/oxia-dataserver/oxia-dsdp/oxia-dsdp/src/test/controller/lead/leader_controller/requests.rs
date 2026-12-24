@@ -30,7 +30,6 @@ use crate::controller::term::{
     FencedHead, FollowerHead, Leadership, NewFollower, Observer, TermConfig,
 };
 use crate::error::LeaderError;
-use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::{

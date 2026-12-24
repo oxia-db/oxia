@@ -17,11 +17,8 @@ use std::time::Duration;
 use oxia_proto::io::oxia::proto::v1::{ListRequest, WriteRequest};
 use oxia_proto::replication::Append;
 
-use std::rc::Rc;
-
 use oxia_key::compare::Encoder;
 
-use super::super::follower_controller::FollowerController;
 use super::fixtures::*;
 use crate::controller::follow::appended_entries::MAX_APPENDED_ENTRIES;
 use crate::controller::lead::WrapperUpdateCallback;

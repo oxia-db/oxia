@@ -22,6 +22,7 @@ use oxia_db::Db;
 use oxia_db::kvstore::{self, GetBuf, StoreEnv};
 use oxia_db::tests::put;
 use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_dsdp::wal::INVALID_OFFSET;
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
@@ -35,13 +36,12 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client::Client;
 use oxia_rt::Runtime;
-use oxia_wal::INVALID_OFFSET;
 use roble::FileFs;
 
 use super::fixtures::{
     BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, call, connect,
-    coordinate, get_metrics, new_term_request, open_shard, options, ports, run, seed_shard, start,
-    value,
+    coordinate, get_metrics, new_term_request, open_db, open_log, options, ports, run, seed_shard,
+    start, value,
 };
 use crate::server::Server;
 
@@ -111,7 +111,7 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             }
 
             // The follower holds the records of the snapshot
-            let (db, wal) = open_shard(
+            let db = open_db(
                 &runtime,
                 &follower_dir,
                 DEFAULT_NAMESPACE,
@@ -119,8 +119,9 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
             )
             .await;
             assert!(db.read_commit_offset().await.unwrap() >= APPLIED);
-            assert_eq!(wal.first_offset(), APPLIED + 1);
-            assert!(wal.last_offset() >= HEAD);
+            let wal = open_log(&follower_dir, DEFAULT_NAMESPACE, 0, 0).await;
+            assert_eq!(wal.first_offset(), (APPLIED + 1) as u64);
+            assert!(wal.head() > HEAD as u64);
             for offset in 0..=APPLIED {
                 let request = GetRequest {
                     key: format!("key-{offset}").into(),

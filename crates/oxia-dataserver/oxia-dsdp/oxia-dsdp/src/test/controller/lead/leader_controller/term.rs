@@ -17,18 +17,15 @@
 use crate::controller::term::TermConfig;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{CreateSessionRequest, Status};
-use oxia_proto::proto::StorageEntry;
 use std::future::ready;
 
 use crate::controller::statemachine::tests::{control_entry, write_entry};
 use crate::controller::term::Role;
-use oxia_db::tests::shadow_of;
 use oxia_db::tests::{feature_enable, get_value, put, put_raw, puts};
 
-use super::fixtures::{Lc, NAMESPACE, SHARD, for_each_failing_op, simulate};
+use super::fixtures::{Lc, SHARD, for_each_failing_op, simulate};
 use super::requests::{
-    become_leader, become_leader_request, capture_logs, get, head, new_term, read_all, read_value,
-    write,
+    become_leader, become_leader_request, get, head, new_term, read_all, read_value, write,
 };
 use crate::controller::lead::leader_controller::leader_controller::NO_OP_VALUE;
 use crate::controller::lead::leader_controller::log::write_entry_value;
@@ -36,8 +33,7 @@ use crate::error::LeaderError;
 use crate::error::StateMachineError;
 use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
-use oxia_db::{Db, DbError, INVALID_TERM};
-use oxia_key::compare::Encoder;
+use oxia_db::{DbError, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::CreateSessionRequestView;
 use oxia_proto::replication::{Feature, LogEntryView};
 use tokio::sync::oneshot;

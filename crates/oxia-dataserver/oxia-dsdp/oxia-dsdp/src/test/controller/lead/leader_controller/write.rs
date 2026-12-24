@@ -34,7 +34,6 @@ use super::requests::{
 use crate::controller::lead::leader_controller::log::write_entry_value;
 use crate::error::SessionError;
 use crate::error::{LeaderError, WalError};
-use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
 use oxia_db::DbError;
 use oxia_proto::proto::LogEntryValue;

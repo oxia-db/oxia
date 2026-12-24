@@ -17,6 +17,7 @@
 //! 127.0.0.1.
 
 use std::fs;
+use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
 use std::path::PathBuf;
@@ -24,7 +25,6 @@ use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{error, io};
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
@@ -46,7 +46,6 @@ use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::{LogEntryView, NewTermRequest};
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::Runtime;
-use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
 use roble::FileFs;
 
 use crate::option::Options;
@@ -114,12 +113,13 @@ pub(super) fn seed_shard(
     Runtime::block_on_compio(|runtime| async move {
         let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
         manifest.set_instance_id("cluster-a").await.unwrap();
-        let (db, wal) = open_shard(&runtime, dir, namespace, Encoder::Hierarchical).await;
-        let mut previous_crc = Some(1);
+        let db = open_db(&runtime, dir, namespace, Encoder::Hierarchical).await;
+        let wal = open_log(dir, namespace, *entries.start(), 1).await;
         for offset in 0..=entries.end().max(&applied).to_owned() {
             let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
             if entries.contains(&offset) {
-                previous_crc = Some(wal.append_async(&entry, previous_crc).await.unwrap());
+                let appended = wal.append(&entry.encode_to_vec()).await.unwrap();
+                assert_eq!(appended.offset, offset as u64);
             }
             if offset <= applied {
                 let bytes = entry.encode_to_vec();
@@ -129,21 +129,20 @@ pub(super) fn seed_shard(
                     .unwrap();
             }
         }
-        wal.sync().await.unwrap();
         wal.close().await.unwrap();
         db.close().await.unwrap();
     })
     .unwrap();
 }
 
-/// Opens the database and the log of the shard 0 of `namespace` of the server
-/// in `dir`, as the server does.
-pub(super) async fn open_shard(
+/// Opens the database of the shard 0 of `namespace` of the server in `dir`, as
+/// the server does.
+pub(super) async fn open_db(
     runtime: &Runtime,
     dir: &DataDir,
     namespace: &str,
     encoder: Encoder,
-) -> (Db<FileFs>, Rc<Wal<FileFs>>) {
+) -> Db<FileFs> {
     let kv_factory = kvstore::Factory::new(
         StoreEnv::new(FileFs, runtime.clone()),
         kvstore::FactoryOptions {
@@ -153,32 +152,28 @@ pub(super) async fn open_shard(
             sync_data: false,
         },
     );
-    let db = Db::open(&kv_factory, namespace, 0, Some(encoder))
+    Db::open(&kv_factory, namespace, 0, Some(encoder))
         .await
-        .unwrap();
-    let wal_factory = wal::Factory::new(
-        FileFs,
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: dir.0.join("wal"),
-            ..wal::FactoryOptions::default()
-        },
-    );
-    let wal = wal_factory.new_wal(namespace, 0, NoTrimming).await.unwrap();
-    (db, wal)
+        .unwrap()
 }
 
-/// The commit offset of a log that the test writes, which nothing trims.
-pub(super) struct NoTrimming;
-
-impl CommitOffsetProvider for NoTrimming {
-    fn commit_offset(&self) -> i64 {
-        INVALID_OFFSET
-    }
-
-    async fn flush_database(&self) -> Result<(), Box<dyn error::Error>> {
-        Ok(())
-    }
+/// Opens the log of the shard 0 of `namespace` of the server in `dir`, in the
+/// Go WAL's format, as the server does: one it creates starts at `first`,
+/// chained after `previous_crc`. Nothing trims it.
+pub(super) async fn open_log(
+    dir: &DataDir,
+    namespace: &str,
+    first: i64,
+    previous_crc: u32,
+) -> fanwal::Log {
+    let path = dir.0.join("wal").join(namespace).join("shard-0");
+    fanwal::Log::builder(path)
+        .format(fanwal::Format::V1)
+        .initial_offset(u64::try_from(first).unwrap())
+        .initial_crc(previous_crc)
+        .open()
+        .await
+        .unwrap()
 }
 
 /// Binds the server of `dir` to the instance of [`INSTANCE`], before it

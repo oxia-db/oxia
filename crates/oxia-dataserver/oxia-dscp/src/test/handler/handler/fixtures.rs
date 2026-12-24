@@ -36,8 +36,7 @@ use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
 use oxia_dsdp::controller::term::Leadership;
 use oxia_dsdp::handler::replication;
 use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
-use oxia_wal as wal;
-use oxia_wal::{CommitOffsetProvider, INVALID_OFFSET};
+use oxia_dsdp::wal::tests::{TempDir, wal_factory};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -102,6 +101,8 @@ pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
     pub(super) director: Rc<ShardDirector<SimFs, R>>,
+    /// The directory of the logs, on the disk.
+    pub(super) wal_dir: TempDir,
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
@@ -273,33 +274,15 @@ impl<R: ReplicationRpc + 'static> Env<R> {
                 sync_data: false,
             },
         ));
-        let wal = wal::Factory::new(
-            fs.clone(),
-            runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: "wal".into(),
-                ..wal::FactoryOptions::default()
-            },
-        );
+        let wal_dir = TempDir::new("handler");
+        let wal = Rc::new(wal_factory(&wal_dir.0));
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let director = ShardDirector::new(runtime.clone(), kv, wal, rpc, assignments);
         Env {
             runtime,
             fs,
             director,
+            wal_dir,
         }
-    }
-}
-
-/// The commit offset of a log that has no database.
-pub(super) struct NoProvider;
-
-impl CommitOffsetProvider for NoProvider {
-    fn commit_offset(&self) -> i64 {
-        INVALID_OFFSET
-    }
-
-    async fn flush_database(&self) -> Result<(), Box<dyn std::error::Error>> {
-        Ok(())
     }
 }

@@ -20,14 +20,14 @@ use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 
-use super::fixtures::NoProvider;
 use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
 use crate::handler;
 use oxia_db::tests::poll_now;
 use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
-use oxia_wal as wal;
+use oxia_dsdp::wal::INVALID_OFFSET;
+use oxia_dsdp::wal::tests::{append_all, open};
 use tokio::sync::oneshot;
 
 #[test]
@@ -114,21 +114,13 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         move |_| fake
     };
     simulate_with(rpc, async |env| {
-        let wal = wal::Factory::new(
-            env.fs.clone(),
-            env.runtime.clone(),
-            wal::FactoryOptions {
-                base_dir: "wal".into(),
-                ..wal::FactoryOptions::default()
-            },
-        );
-        let log = wal.new_wal(NAMESPACE, 1, NoProvider).await.unwrap();
+        let log = open(&env.wal_dir.0, 1, INVALID_OFFSET).await.unwrap();
         let entry = LogEntry {
             term: 1,
             offset: 0,
             ..LogEntry::default()
         };
-        log.append(&entry).await.unwrap();
+        append_all(&log, [entry]).await;
         log.close().await.unwrap();
         let director = env.shard(1);
         let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 2)).await;

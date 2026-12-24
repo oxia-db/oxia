@@ -508,19 +508,6 @@ pub(super) fn natural() -> TermConfig {
     }
 }
 
-pub(super) async fn yield_now() {
-    let mut yielded = false;
-    std::future::poll_fn(|cx| {
-        if yielded {
-            return std::task::Poll::Ready(());
-        }
-        yielded = true;
-        cx.waker().wake_by_ref();
-        std::task::Poll::Pending
-    })
-    .await
-}
-
 pub(super) fn capture_logs() -> CapturedLogs {
     CapturedLogs::new(tracing::Level::DEBUG)
 }
@@ -564,7 +551,7 @@ impl Env<DirFs> {
                 },
             )),
             wal: Rc::new(wal_factory_with(&self.wal_dir.0, 128 * 1024)),
-            wal_dir: Rc::clone(&self.wal_dir),
+            _wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
         }
     }
@@ -573,7 +560,7 @@ impl Env<DirFs> {
 pub(super) struct Crashed {
     pub(super) kv: Rc<Factory<DirFs>>,
     pub(super) wal: Rc<WalFactory>,
-    pub(super) wal_dir: Rc<WalDir>,
+    pub(super) _wal_dir: Rc<WalDir>,
     pub(super) runtime: Runtime,
 }
 
