@@ -15,19 +15,20 @@
 //! `GetShardAssignments`, over a slot's copy of the assignments, which the tests
 //! change and close.
 
+use std::net::{Ipv4Addr, SocketAddr};
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Poll;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_db::tests::poll_now;
+use oxia_db::tests::{Logs, poll_now};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::stream::LocalClient;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 
-use super::fixtures::{assignments, leading};
+use super::fixtures::{assignments, capture_logs, leading};
 use crate::handler::cluster::{decode_error, get_shard_assignments};
 
 /// A client on `a:1` that asks for the assignments. One response waits for it,
@@ -45,11 +46,13 @@ impl Asking {
 
     fn start_with(dispatcher: &Rc<ShardAssignmentsDispatcher>, message: Bytes) -> Self {
         let (client, _, replies) = LocalClient::open(1);
+        let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 5));
         let dispatcher = Rc::clone(dispatcher);
         let mut asking = Asking {
             client,
             handler: Box::pin(async move {
-                get_shard_assignments(&dispatcher, Some("a:1"), &message, &replies).await
+                let authority = Some("a:1");
+                get_shard_assignments(&dispatcher, authority, Some(peer), &message, &replies).await
             }),
             ended: None,
         };
@@ -131,11 +134,16 @@ fn test_get_shard_assignments_converts_register_error() {
     };
     update(&dispatcher, &version);
     // ShardAssignmentsRequest{Namespace: "x"}
+    let logs = Logs::default();
+    let _logged = capture_logs(&logs);
     let status = get(b"\x0a\x01x");
     assert_eq!(
         format!("{status:?}"),
         expected(ProtocolError::NamespaceNotFound)
     );
+    let warning = "WARN Failed to add client for shards assignments notifications \
+                   peer=127.0.0.1:5 error=oxia: namespace not found";
+    assert_eq!(logs.text().trim(), warning);
     let error = ShardAssignmentsRequest::decode_from_slice(b"\xff").unwrap_err();
     let status = get(b"\xff");
     assert_eq!(format!("{status:?}"), format!("{:?}", decode_error(error)));

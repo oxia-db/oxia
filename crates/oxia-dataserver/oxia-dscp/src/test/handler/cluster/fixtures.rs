@@ -173,13 +173,15 @@ impl TestServer {
     }
 
     /// What the data slot has logged: the level and the message of each line,
-    /// without the span of its call.
+    /// without the span of its call, or the port of its client.
     pub(super) fn logs(&self) -> Vec<String> {
         let logs = self.logs.text();
         let lines = logs.lines().map(|line| {
             let (level, _) = line.trim_start().split_once(' ').unwrap();
             let (_, message) = line.split_once("}: ").unwrap();
-            format!("{level} {message}")
+            let (before, port) = message.split_once("peer=127.0.0.1:").unwrap();
+            let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
+            format!("{level} {before}peer=127.0.0.1{after}")
         });
         lines.collect()
     }
@@ -235,7 +237,7 @@ async fn watch_leaders(slot_ctx: SlotContext<TestData>, seen: mpsc::UnboundedSen
 }
 
 /// Has the thread log to `logs`, until the guard is dropped.
-fn capture_logs(logs: &Logs) -> (tracing::Dispatch, DefaultGuard) {
+pub(super) fn capture_logs(logs: &Logs) -> (tracing::Dispatch, DefaultGuard) {
     // With a second subscriber, each log asks the subscriber of its thread
     let other = tracing::Dispatch::new(NoSubscriber::default());
     let writer = logs.clone();
@@ -269,17 +271,18 @@ impl OxiaCoordination for Coordination {
         &self,
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<Bytes>, Status> {
-        let pushed = push_shard_assignments(&self.slot_ctx, request.into_inner());
+        let peer = request.remote_addr();
+        let pushed = push_shard_assignments(&self.slot_ctx, request.into_inner(), peer);
         pushed.await.map(Response::new)
     }
 
     async fn handshake(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let bound = handshake(&self.slot_ctx, request.get_ref());
+        let bound = handshake(&self.slot_ctx, request.get_ref(), request.remote_addr());
         bound.await.map(Response::new)
     }
 
     async fn get_info(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        get_info(request.get_ref()).map(Response::new)
+        get_info(request.get_ref(), request.remote_addr()).map(Response::new)
     }
 
     refuse! {

@@ -91,9 +91,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
         let assignments = Rc::clone(self.slot_ctx.local().assignments());
         let authority = request.extensions().get::<CalledAuthority>().cloned();
         let authority = authority.and_then(|CalledAuthority(authority)| authority);
+        let peer = request.remote_addr();
         let message = request.into_inner();
         Ok(Response::new(stream_replies(|replies| async move {
-            get_shard_assignments(&assignments, authority.as_deref(), &message, &replies).await
+            let authority = authority.as_deref();
+            get_shard_assignments(&assignments, authority, peer, &message, &replies).await
         })))
     }
 

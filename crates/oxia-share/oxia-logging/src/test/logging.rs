@@ -90,6 +90,33 @@ fn test_configure_logger_again_sets_only_the_level() {
     tracing::warn!("a warning");
 }
 
+/// Info leaves out the spans of the calls alone, and the level still changes
+/// them as the server runs. Not in the Go tests.
+#[test]
+fn test_configure_logger_leaves_out_the_spans_of_the_calls_at_info() {
+    if run_alone("test_configure_logger_leaves_out_the_spans_of_the_calls_at_info").is_some() {
+        return;
+    }
+    let enabled = || {
+        (
+            !tracing::info_span!(target: CALL_SPANS, "grpc.server").is_disabled(),
+            tracing::enabled!(target: CALL_SPANS, Level::WARN),
+            tracing::enabled!(target: "grpc_compio::server", Level::INFO),
+        )
+    };
+    configure_logger(Level::INFO, true);
+    assert_eq!(enabled(), (false, true, true));
+    for (level, expected) in [
+        ("debug", (true, true, true)),
+        ("info", (false, true, true)),
+        ("error", (false, false, false)),
+    ] {
+        let level = level.to_owned();
+        assert!(reconfigure_logger(&LogOptions { level }));
+        assert_eq!(enabled(), expected);
+    }
+}
+
 #[test]
 fn test_configure_logger_writes_durations_with_their_unit() {
     if let Some(stdout) = run_alone("test_configure_logger_writes_durations_with_their_unit") {

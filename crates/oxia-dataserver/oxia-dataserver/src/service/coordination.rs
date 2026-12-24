@@ -49,7 +49,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
         &self,
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<Bytes>, Status> {
-        let pushed = handler::push_shard_assignments(&self.slot_ctx, request.into_inner());
+        let peer = request.remote_addr();
+        let pushed = handler::push_shard_assignments(&self.slot_ctx, request.into_inner(), peer);
         pushed.await.map(Response::new)
     }
 
@@ -91,12 +92,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
     }
 
     async fn handshake(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let bound = handler::handshake(&self.slot_ctx, request.get_ref());
+        let bound = handler::handshake(&self.slot_ctx, request.get_ref(), request.remote_addr());
         bound.await.map(Response::new)
     }
 
     async fn get_info(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        handler::get_info(request.get_ref()).map(Response::new)
+        handler::get_info(request.get_ref(), request.remote_addr()).map(Response::new)
     }
 
     async fn remove_observer(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {

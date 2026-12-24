@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::RefCell;
 use std::net::TcpListener;
 
 use bytes::Bytes;
@@ -20,6 +21,7 @@ use grpc_compio::service::CallType;
 use grpc_compio::{Code, Status};
 use http::{HeaderMap, HeaderValue};
 use oxia_auth::{AuthError, Authenticated, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
+use oxia_logging::configure_logger;
 use oxia_metrics::gather;
 use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
@@ -29,6 +31,7 @@ use oxia_tls::tests::TempDir;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use socket2::{Domain, Socket, Type};
 use tokio::sync::oneshot;
+use tracing::{Level, Span};
 
 use super::*;
 
@@ -102,6 +105,26 @@ fn test_build_server_serves_calls_over_tls() {
         let client = server.client(options.try_into_client_tls_conf().unwrap());
         let answered = client.invoke(ECHO, Bytes::from("a"), HeaderMap::new(), None);
         assert_eq!(answered.await.unwrap(), "a");
+        server.close().await;
+    });
+}
+
+/// With the logger of the servers, a call has a span at debug and none at
+/// info, their usual level: the logger leaves it out by the module of
+/// grpc-compio that opens it, which another release may rename.
+#[test]
+fn test_build_server_opens_no_span_per_call_at_info() {
+    run(|runtime| async move {
+        let spans = Spans::default();
+        let server = build_server(&runtime, None, None);
+        let server = TestServer::serve(&runtime, server, spans.clone()).await;
+        let client = server.client(None);
+        for level in [Level::DEBUG, Level::INFO] {
+            configure_logger(level, false);
+            let answered = client.invoke(ECHO, Bytes::new(), HeaderMap::new(), None);
+            answered.await.unwrap();
+        }
+        assert_eq!(*spans.0.borrow(), [true, false]);
         server.close().await;
     });
 }
@@ -271,6 +294,18 @@ impl Service for Echo {
     }
 }
 
+/// Answers a call with nothing, and notes whether it has a span.
+#[derive(Clone, Default)]
+struct Spans(Rc<RefCell<Vec<bool>>>);
+
+impl Service for Spans {
+    async fn call(&self, mut call: Call) -> Status {
+        self.0.borrow_mut().push(!Span::current().is_disabled());
+        let answered = call.responses.send_message(Bytes::new()).await;
+        answered.err().unwrap_or_else(|| Status::ok(""))
+    }
+}
+
 /// A provider that takes the token `good` alone.
 struct TokenProvider;
 
@@ -299,7 +334,7 @@ fn test_build_server_fails_when_its_socket_fails() {
     });
 }
 
-/// A server of [`Echo`] on a port of 127.0.0.1.
+/// A server on a port of 127.0.0.1.
 struct TestServer {
     address: SocketAddr,
     close: oneshot::Sender<()>,
@@ -307,18 +342,22 @@ struct TestServer {
 }
 
 impl TestServer {
+    /// A server of [`Echo`].
     async fn start(
         runtime: &Runtime,
         tls: Option<Arc<ServerConfig>>,
         authentication: Option<Rc<dyn AuthenticationProvider>>,
     ) -> TestServer {
+        let server = build_server(runtime, tls, authentication);
+        TestServer::serve(runtime, server, Echo).await
+    }
+
+    async fn serve(runtime: &Runtime, server: Server, service: impl Service) -> TestServer {
         let address = SocketAddr::from(([127, 0, 0, 1], 0));
         let listener = Listener::bind(address, ListenerOptions::new());
         let listener = listener.await.unwrap();
         let address = listener.local_addr().unwrap();
-        let router = build_server(runtime, tls, authentication)
-            .listener(listener)
-            .fallback(Echo);
+        let router = server.listener(listener).fallback(service);
         let (close, closed) = oneshot::channel();
         let serving = runtime.spawn(async move {
             let closed = async { drop(closed.await) };
