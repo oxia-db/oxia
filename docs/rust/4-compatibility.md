@@ -204,7 +204,11 @@ then the authority, on the public port. Where it differs:
 
 - The request message is decoded last, by the handler: a call that also names another
   instance, or an authority that isn't allowed, gets that refusal, where Go answers
-  `INTERNAL`.
+  `INTERNAL`. But for the calls whose shard Go checks before their authority, `Write`,
+  `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`: the port
+  leaves the refusal of their authority to their service, which answers it once the call
+  names its shard, as Go, so that one that doesn't, or whose message doesn't decode, gets
+  Go's answer.
 - An integer in a header is its decimal digits, as every client and server sends it,
   and anything else is refused. Go reads it with `fmt.Sscan`, which also takes spaces
   before it, a base prefix, underscores, and anything after it, and `010` for 8.

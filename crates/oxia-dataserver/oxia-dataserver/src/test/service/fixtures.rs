@@ -53,6 +53,7 @@ type TestData = Data<SimFs, ReplicationRpcProvider>;
 
 pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+pub(super) const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
 pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 pub(super) const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";

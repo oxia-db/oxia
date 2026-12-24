@@ -30,7 +30,7 @@ use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use roble::Fs;
 
 use super::change::change;
-use super::checks::CalledAuthority;
+use super::checks::{AuthorityRefusal, CalledAuthority};
 
 /// The writes of a stream that wait for the shard, besides those that it has
 /// appended.
@@ -51,15 +51,33 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ClientService<F, R> {
 
     /// The replies of `handler` to `request`, which it makes as the client
     /// takes them, and no more once the client is gone.
-    fn stream<H>(&self, request: Request<Bytes>, handler: H) -> Response<ReplyStream>
+    fn stream<H>(
+        &self,
+        request: Request<Bytes>,
+        handler: H,
+    ) -> Result<Response<ReplyStream>, Status>
     where
         H: AsyncFnOnce(&ShardDirector<F, R>, &[u8], &TaskReplies) -> Result<(), Status> + 'static,
     {
+        refuse_authority(&request, request.get_ref())?;
         let director = Rc::clone(self.slot_ctx.local().director());
         let message = request.into_inner();
-        Response::new(stream_replies(|replies| async move {
+        Ok(Response::new(stream_replies(|replies| async move {
             handler(&director, &message, &replies).await
-        }))
+        })))
+    }
+}
+
+/// The refusal of the authority of `request`, whose message is `message`, that
+/// the layer of the port left to the service, once the call names its shard:
+/// the handler refuses one that doesn't first, as Go's does.
+fn refuse_authority<T>(request: &Request<T>, message: &[u8]) -> Result<(), Status> {
+    let Some(AuthorityRefusal { status, method }) = request.extensions().get() else {
+        return Ok(());
+    };
+    match method.find_shard(request.metadata().as_ref(), message) {
+        Some(_) => Err(status.clone()),
+        None => Ok(()),
     }
 }
 
@@ -80,6 +98,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
     }
 
     async fn write(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+        refuse_authority(&request, request.get_ref())?;
         change(&self.slot_ctx, request, public::write).await
     }
 
@@ -92,6 +111,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
         let director = Rc::clone(self.slot_ctx.local().director());
         let runtime = director.runtime().clone();
         let shard = public::write_stream_shard(request.metadata().as_ref())?;
+        refuse_authority(&request, &[])?;
         let writes = request.into_inner();
         Ok(Response::new(stream_apart(
             &runtime,
@@ -106,19 +126,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
     type ReadStream = ReplyStream;
 
     async fn read(&self, request: Request<Bytes>) -> Result<Response<ReplyStream>, Status> {
-        Ok(self.stream(request, public::read))
+        self.stream(request, public::read)
     }
 
     type ListStream = ReplyStream;
 
     async fn list(&self, request: Request<Bytes>) -> Result<Response<ReplyStream>, Status> {
-        Ok(self.stream(request, public::list))
+        self.stream(request, public::list)
     }
 
     type RangeScanStream = ReplyStream;
 
     async fn range_scan(&self, request: Request<Bytes>) -> Result<Response<ReplyStream>, Status> {
-        Ok(self.stream(request, public::range_scan))
+        self.stream(request, public::range_scan)
     }
 
     type GetSequenceUpdatesStream = ReplyStream;
@@ -127,7 +147,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
         &self,
         request: Request<Bytes>,
     ) -> Result<Response<ReplyStream>, Status> {
-        Ok(self.stream(request, public::get_sequence_updates))
+        self.stream(request, public::get_sequence_updates)
     }
 
     type GetNotificationsStream = ReplyStream;
@@ -136,7 +156,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
         &self,
         request: Request<Bytes>,
     ) -> Result<Response<ReplyStream>, Status> {
-        Ok(self.stream(request, public::get_notifications))
+        self.stream(request, public::get_notifications)
     }
 
     async fn create_session(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {

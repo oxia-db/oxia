@@ -18,8 +18,8 @@ use oxia_error::Code;
 use oxia_rt::Runtime;
 
 use super::fixtures::{
-    AUTHORITY, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE, HEALTH_CHECK, ID, NEW_TERM,
-    Port, REPLICATE, Start, WRITE, invoke, with_server,
+    AUTHORITY, CREATE_SESSION, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE,
+    HEALTH_CHECK, ID, NEW_TERM, Port, REPLICATE, Start, invoke, with_server,
 };
 
 /// The shard that such a call would open has no slot after it.
@@ -73,7 +73,7 @@ fn test_public_calls_name_an_allowed_authority() {
     with_server(Start::Unbound, async |server| {
         let allowed = server.client(0, Port::Public, AUTHORITY);
         let other = server.client(0, Port::Public, "b:1");
-        for path in [WRITE, GET_SHARD_ASSIGNMENTS] {
+        for path in [CREATE_SESSION, GET_SHARD_ASSIGNMENTS] {
             let refused = invoke(&allowed, path, &[], b"\x08\x01").await.unwrap_err();
             let message = refused.message();
             assert_eq!(refused.code(), Code::Unavailable, "{path}: {message}");
@@ -84,7 +84,7 @@ fn test_public_calls_name_an_allowed_authority() {
         server.allow(AUTHORITY).await;
         // The slot may not have read them yet
         let answered = loop {
-            match invoke(&allowed, WRITE, &[], b"\x08\x01").await {
+            match invoke(&allowed, CREATE_SESSION, &[], b"\x08\x01").await {
                 Err(status) if status.code() == Code::Unavailable => {
                     Runtime::compio().sleep(Duration::from_millis(1)).await;
                 }
@@ -94,7 +94,9 @@ fn test_public_calls_name_an_allowed_authority() {
         assert_eq!(answered.unwrap(), "slot 0 runs []");
         let answered = invoke(&allowed, GET_SHARD_ASSIGNMENTS, &[], b"").await;
         assert_eq!(answered.unwrap(), r#"slot 0 runs [] for Some("a:1")"#);
-        let refused = invoke(&other, WRITE, &[], b"\x08\x01").await.unwrap_err();
+        let refused = invoke(&other, CREATE_SESSION, &[], b"\x08\x01")
+            .await
+            .unwrap_err();
         assert_eq!(refused.code(), Code::PermissionDenied);
         assert_eq!(refused.message(), r#"oxia: unexpected authority "b:1""#);
         assert!(invoke(&other, HEALTH_CHECK, &[], b"").await.is_ok());

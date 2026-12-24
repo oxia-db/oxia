@@ -37,7 +37,7 @@ use roble::FileFs;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::fixtures::{
-    DataDir, HEALTH_CHECK, NEW_TERM, READ, are_free, authenticate, bind_instance, connect,
+    DataDir, HEALTH_CHECK, NEW_TERM, READ, WRITE, are_free, authenticate, bind_instance, connect,
     coordinate, get_metrics, health, new_term_request, options, ports, run, run_alone, start,
     value,
 };
@@ -275,8 +275,9 @@ fn test_server_start_fills_the_defaults() {
 }
 
 /// The public port checks the authority of a call as the options say, and by
-/// default: before any assignments, the check refuses every call, even one whose
-/// message doesn't decode, which Go refuses for that first.
+/// default: before any assignments, the check refuses every call that names its
+/// shard. A `Read` whose message doesn't decode is refused for that first, as Go
+/// refuses it.
 #[test]
 fn test_server_start_checks_the_authority_as_its_options_say() {
     let _ports = ports();
@@ -295,16 +296,70 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
             assert_eq!(error, Some(refused), "{validation:?}");
             let undecoded = start(&client, READ, &[], &[b"\xff"]).await;
             let status = undecoded.end().await.unwrap_err();
-            let expected = match validation {
-                None => Code::Unavailable,
-                Some(_) => Code::Internal,
-            };
-            assert_eq!(status.code(), expected, "{status}");
+            assert_eq!(status.code(), Code::Internal, "{validation:?}: {status}");
             server.close().await.unwrap();
         }
     });
 }
 
+/// As Go, the public port checks the shard that a call names before its
+/// authority, for the calls whose shard is optional and for `WriteStream`, which
+/// names it in its headers; and the authority first for the others.
+#[test]
+fn test_server_start_checks_the_shard_before_the_authority() {
+    const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+    const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
+    let _ports = ports();
+    let dir = DataDir::new("slots-shard-first");
+    run(async |_| {
+        let server = Server::start(options(1, &dir)).await.unwrap();
+        let client = connect(server.public_port());
+        let named = [("shard-id", "5"), ("namespace", "default")];
+        let not_initialized = Some(ProtocolError::NotInitialized);
+        for (path, fields, messages, code, error) in [
+            (WRITE, &[][..], &[&b""[..]][..], Code::InvalidArgument, None),
+            (READ, &[], &[b""], Code::InvalidArgument, None),
+            (WRITE_STREAM, &[], &[], Code::Unknown, None),
+            (WRITE_STREAM, &named[..1], &[], Code::Unknown, None),
+            (
+                WRITE,
+                &[],
+                &[b"\x08\x05"],
+                Code::Unavailable,
+                not_initialized,
+            ),
+            (
+                READ,
+                &[],
+                &[b"\x08\x05"],
+                Code::Unavailable,
+                not_initialized,
+            ),
+            (
+                WRITE_STREAM,
+                &named,
+                &[],
+                Code::Unavailable,
+                not_initialized,
+            ),
+            (
+                CREATE_SESSION,
+                &[],
+                &[b""],
+                Code::Unavailable,
+                not_initialized,
+            ),
+        ] {
+            let answer = start(&client, path, fields, messages).await;
+            let status = answer.end().await.unwrap_err();
+            assert_eq!(status.code(), code, "{path} {fields:?}: {status}");
+            if error.is_some() {
+                assert_eq!(ProtocolError::from_status(&status), error, "{path}");
+            }
+        }
+        server.close().await.unwrap();
+    });
+}
 #[test]
 fn test_server_start_fails_without_its_manifest() {
     let dir = DataDir::new("slots-file");
