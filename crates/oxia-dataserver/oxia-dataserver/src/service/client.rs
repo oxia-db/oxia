@@ -20,7 +20,6 @@ use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_dsapi::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
 use oxia_dscp::handler::get_shard_assignments;
 use oxia_dscp::slots::Data;
@@ -92,10 +91,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
     ) -> Result<Response<ReplyStream>, Status> {
         let director = Rc::clone(self.slot_ctx.local().director());
         let runtime = director.runtime().clone();
-        let headers = request.metadata().as_ref();
-        let shard = read_header_int64(headers, METADATA_SHARD_ID)?;
-        // As Go, which reads it for its logs
-        read_header(headers, METADATA_NAMESPACE)?;
+        let shard = public::write_stream_shard(request.metadata().as_ref())?;
         let writes = request.into_inner();
         Ok(Response::new(stream_apart(
             &runtime,
