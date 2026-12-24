@@ -276,6 +276,17 @@ func (c *runtime) SplitAborted(parentShard int64, leftChild int64, rightChild in
 	c.computeNewAssignments()
 }
 
+// SplitDeleted is called by the SplitController when it ended a split whose
+// namespace was deleted. The shard controllers of the children waited for it to
+// delete their shards, and ShardDeleted closes them.
+func (c *runtime) SplitDeleted(parentShard int64) {
+	c.Lock()
+	defer c.Unlock()
+
+	// Remove split controller from map (goroutine will return after this).
+	delete(c.splitControllers, parentShard)
+}
+
 func (c *runtime) namespaceConfigForSplit(namespace string) (*proto.Namespace, error) {
 	borrowedNsConfig, exist, err := c.metadata.GetNamespace(namespace)
 	if err != nil {

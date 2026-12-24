@@ -1393,6 +1393,7 @@ type fakeMetadata struct {
 	listNamespaceStatus   func() (map[string]commonobject.Borrowed[*proto.NamespaceStatus], error)
 	listDataServerStatus  func() (map[string]commonobject.Borrowed[*proto.DataServerStatus], error)
 	getNamespaceStatus    func(namespace string) (commonobject.Borrowed[*proto.NamespaceStatus], bool, error)
+	getShardStatus        func(namespace string, shard int64) (commonobject.Borrowed[*proto.ShardMetadata], bool, error)
 	patchNamespaceStatus  func(namespace string, modify func(*proto.NamespaceStatus) (bool, error)) error
 	updateShardStatus     func(namespace string, shard int64, shardMetadata *proto.ShardMetadata) error
 	deleteShardStatus     func(namespace string, shard int64) error
@@ -1487,6 +1488,14 @@ func (m *fakeMetadata) GetNamespaceStatus(namespace string) (commonobject.Borrow
 		return m.getNamespaceStatus(namespace)
 	}
 	return m.Metadata.GetNamespaceStatus(namespace)
+}
+
+func (m *fakeMetadata) GetShardStatus(namespace string, shard int64) (
+	commonobject.Borrowed[*proto.ShardMetadata], bool, error) {
+	if m.getShardStatus != nil {
+		return m.getShardStatus(namespace, shard)
+	}
+	return m.Metadata.GetShardStatus(namespace, shard)
 }
 
 func (m *fakeMetadata) PatchNamespaceStatus(namespace string, modify func(*proto.NamespaceStatus) (bool, error)) error {

@@ -76,6 +76,9 @@ type SplitController struct {
 
 const DefaultSplitTimeout = 5 * time.Minute
 
+// errNamespaceDeleted ends the split when its namespace is deleted.
+var errNamespaceDeleted = errors.New("the namespace of the split is deleted")
+
 // SplitControllerConfig holds the configuration needed to create a SplitController.
 type SplitControllerConfig struct {
 	Namespace     string
@@ -195,6 +198,10 @@ func (sc *SplitController) run() {
 		return sc.runFinalize()
 	}, oxiatime.NewBackOff(sc.finalizeCtx), logRetry)
 	switch {
+	case errors.Is(finalizeErr, errNamespaceDeleted):
+		sc.logger.Info("The namespace is deleted, ending the split")
+		sc.abortWithRetries(logRetry)
+		return
 	case exists && phase == proto.SplitPhaseFinalize:
 		if finalizeErr != nil && sc.finalizeCtx.Err() == nil {
 			// A shard of the split is gone, see updateShardMeta
@@ -214,15 +221,20 @@ func (sc *SplitController) run() {
 	}
 
 	// If we exited due to timeout/cancellation and the split isn't done,
-	// abort and clean up. The abort runs at least once, even when the
-	// controller is closing; closing stops its retries, and a split whose abort
-	// wasn't persisted resumes after a restart.
+	// abort and clean up.
 	if sc.ctx.Err() != nil {
 		sc.logger.Warn("Aborting split due to timeout or cancellation")
-		if err := backoff.RetryNotify(sc.abort, oxiatime.NewBackOff(sc.finalizeCtx), logRetry); err != nil &&
-			sc.finalizeCtx.Err() == nil {
-			sc.logger.Warn("Failed to persist the split abort", slog.Any("error", err))
-		}
+		sc.abortWithRetries(logRetry)
+	}
+}
+
+// abortWithRetries runs the abort at least once, even when the controller is
+// closing; closing stops its retries, and a split whose abort wasn't persisted
+// resumes after a restart.
+func (sc *SplitController) abortWithRetries(logRetry backoff.Notify) {
+	if err := backoff.RetryNotify(sc.abort, oxiatime.NewBackOff(sc.finalizeCtx), logRetry); err != nil &&
+		sc.finalizeCtx.Err() == nil {
+		sc.logger.Warn("Failed to persist the split abort", slog.Any("error", err))
 	}
 }
 
@@ -263,15 +275,33 @@ func (sc *SplitController) driveStateMachine() error {
 	}
 }
 
+// currentPhase returns the phase of the split, false if the split is done, or
+// errNamespaceDeleted.
 func (sc *SplitController) currentPhase() (proto.SplitPhase, bool, error) {
-	parentMeta, exists, err := sc.metadata.GetShardStatus(sc.namespace, sc.parentShardId)
+	borrowedMeta, _, err := sc.metadata.GetShardStatus(sc.namespace, sc.parentShardId)
 	if err != nil {
 		return proto.SplitPhaseBootstrap, false, err
 	}
-	if !exists || parentMeta.UnsafeBorrow().Split == nil {
+	parentMeta := borrowedMeta.UnsafeBorrow()
+	if err := checkNamespaceNotDeleted(parentMeta); err != nil {
+		return proto.SplitPhaseBootstrap, false, err
+	}
+	if parentMeta.Split == nil {
 		return proto.SplitPhaseBootstrap, false, nil
 	}
-	return parentMeta.UnsafeBorrow().Split.GetPhaseOrDefault(), true, nil
+	return parentMeta.Split.GetPhaseOrDefault(), true, nil
+}
+
+// checkNamespaceNotDeleted returns errNamespaceDeleted, which is not retried,
+// if the namespace was deleted during the split. parentMeta is the metadata of
+// the parent, nil if it is gone. A split that completes marks the parent
+// Deleting too, but clears its split metadata in the same write.
+func checkNamespaceNotDeleted(parentMeta *proto.ShardMetadata) error {
+	if parentMeta == nil ||
+		(parentMeta.Split != nil && parentMeta.GetStatusOrDefault() == proto.ShardStatusDeleting) {
+		return backoff.Permanent(errNamespaceDeleted)
+	}
+	return nil
 }
 
 // updatePhase atomically updates the split phase on both parent and children,
@@ -390,6 +420,16 @@ func (sc *SplitController) fenceAndResetChild(childId int64, parentTerm int64) e
 	if err != nil {
 		return err
 	}
+	// Record the term before fencing with it: the data servers refuse to delete
+	// a shard in an older term than theirs, and the child can be deleted with
+	// its namespace even if this attempt fails. Without a leader, the child is
+	// fenced again.
+	if err := sc.updateChildMeta(childId, func(meta *proto.ShardMetadata) {
+		meta.Term = childTerm
+		meta.Leader = nil
+	}); err != nil {
+		return err
+	}
 	headEntries, _, err := sc.fenceEnsemble(sc.ctx, childId, childTerm, childMeta.Ensemble, termOptions)
 	if err != nil {
 		return errors.Wrapf(err, "failed to fence child shard %d", childId)
@@ -412,7 +452,6 @@ func (sc *SplitController) fenceAndResetChild(childId int64, parentTerm int64) e
 	}
 
 	if err := sc.updateChildMeta(childId, func(meta *proto.ShardMetadata) {
-		meta.Term = childTerm
 		meta.Leader = childLeader
 		meta.Status = proto.ShardStatusSteadyState
 	}); err != nil {
@@ -561,7 +600,10 @@ func (sc *SplitController) checkObserverCursorsStale() (*proto.ShardMetadata, bo
 	if err != nil {
 		return nil, false, err
 	}
-	if parentMeta == nil || parentMeta.Split == nil {
+	if err := checkNamespaceNotDeleted(parentMeta); err != nil {
+		return nil, false, err
+	}
+	if parentMeta.Split == nil {
 		return nil, false, errors.New("parent or split metadata missing")
 	}
 
@@ -813,7 +855,10 @@ func (sc *SplitController) runFinalize() error {
 	if err != nil {
 		return err
 	}
-	if parentMeta == nil || parentMeta.Split == nil {
+	if err := checkNamespaceNotDeleted(parentMeta); err != nil {
+		return err
+	}
+	if parentMeta.Split == nil {
 		// The split already completed
 		return nil
 	}
@@ -916,7 +961,8 @@ func (sc *SplitController) unfreezeParentBestEffort(leader *proto.DataServerIden
 	}
 }
 
-// abort cleans up a failed/timed-out split that has not yet fenced the parent.
+// abort cleans up a failed/timed-out split that has not yet fenced the parent,
+// or one in any phase whose namespace is deleted.
 // It unfreezes the parent (if cutover had frozen it), removes observer cursors
 // from the parent, deletes child shards from status, clears the parent's split
 // metadata, and notifies the coordinator. It returns the errors to retry: the
@@ -943,7 +989,7 @@ func (sc *SplitController) abort() error {
 		if phase == proto.SplitPhaseBootstrap || phase == proto.SplitPhaseCatchUp || phase == proto.SplitPhaseCutover {
 			for _, childId := range []int64{sc.leftChildId, sc.rightChildId} {
 				childMeta := childrenMeta[childId]
-				if childMeta == nil || childMeta.Leader == nil {
+				if childMeta.GetLeader() == nil {
 					continue
 				}
 				for _, member := range childMeta.Ensemble {
@@ -970,8 +1016,14 @@ func (sc *SplitController) abort() error {
 	// serving (best-effort; a new term would clear it anyway).
 	sc.unfreezeParentBestEffort(parentMeta.GetLeader(), parentMeta.GetTerm())
 
-	if err := sc.removeSplit(); err != nil {
+	deleting, err := sc.removeSplit()
+	if err != nil {
 		return err
+	}
+	if deleting {
+		sc.logger.Info("Split ended, its shards are being deleted")
+		sc.eventListener.SplitDeleted(sc.parentShardId)
+		return nil
 	}
 
 	sc.logger.Info("Split aborted, parent restored")
@@ -986,24 +1038,39 @@ func (sc *SplitController) abort() error {
 // when it crashes, and the next one resumes the split from the stored status:
 // a split with a child missing can't complete, and its Cutover keeps the
 // parent frozen until the split times out again.
-func (sc *SplitController) removeSplit() error {
+//
+// A child that is Deleting, because its namespace was deleted, is kept without
+// its split metadata, and removeSplit returns true: its shard controller was
+// waiting for that to delete it from its data servers. It must not start before
+// the split controller and the observer cursors are done with these data
+// servers: a request that reaches one after the deletion creates the shard
+// again.
+func (sc *SplitController) removeSplit() (bool, error) {
 	_, exists, err := sc.metadata.GetNamespaceStatus(sc.namespace)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if !exists {
 		sc.logger.Warn("namespace status not found while removing the split",
 			slog.String("namespace", sc.namespace))
-		return nil
+		return false, nil
 	}
-	return sc.metadata.PatchNamespaceStatus(sc.namespace, func(status *proto.NamespaceStatus) (bool, error) {
+	deleting := false
+	err = sc.metadata.PatchNamespaceStatus(sc.namespace, func(status *proto.NamespaceStatus) (bool, error) {
 		shards := status.Shards
 		changed := false
 		for _, childId := range []int64{sc.leftChildId, sc.rightChildId} {
-			if _, exists := shards[childId]; exists {
+			child, exists := shards[childId]
+			switch {
+			case !exists:
+				continue
+			case child.GetStatusOrDefault() == proto.ShardStatusDeleting:
+				child.Split = nil
+				deleting = true
+			default:
 				delete(shards, childId)
-				changed = true
 			}
+			changed = true
 		}
 		if parent, exists := shards[sc.parentShardId]; exists && parent.Split != nil {
 			parent.Split = nil
@@ -1011,6 +1078,7 @@ func (sc *SplitController) removeSplit() error {
 		}
 		return changed, nil
 	})
+	return deleting, err
 }
 
 // --- Helper methods ---
@@ -1060,7 +1128,8 @@ func (sc *SplitController) updateChildMeta(childId int64, fn func(meta *proto.Sh
 // would revert. A shard that is gone returns a permanent error: the split
 // stops, and resumes from its persisted state after a restart. A failed write
 // is returned, and the step that made it is retried: it applies the change to
-// the current metadata again.
+// the current metadata again. Once the namespace is deleted, nothing is written,
+// so that the shards stay Deleting, and errNamespaceDeleted is returned.
 func (sc *SplitController) updateShardMeta(shardId int64, fn func(meta *proto.ShardMetadata)) error {
 	return sc.updateShardsMeta(map[int64]func(meta *proto.ShardMetadata){shardId: fn})
 }
@@ -1095,6 +1164,9 @@ func (sc *SplitController) updateShardsMetaIf(
 		shards := status.Shards
 		notFound = nil
 		applied = false
+		if err := checkNamespaceNotDeleted(shards[sc.parentShardId]); err != nil {
+			return false, err
+		}
 		for shardId := range updates {
 			if _, exists := shards[shardId]; !exists {
 				notFound = errors.Errorf("shard %d not found while updating shards metadata", shardId)
