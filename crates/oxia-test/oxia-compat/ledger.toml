@@ -246,7 +246,7 @@ TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_server::server:
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_compat::tests::proto::test_stored_messages_golden" }
 TestKeySortingTypeToKeySorting = { ported = "oxia_proto::metadata_ext::tests::test_key_sorting_type_to_key_sorting" }
-TestWriteRequestValidateKeys = { ported = "oxia_server::service::client::writes::tests::test_write_request_validate_keys" }
+TestWriteRequestValidateKeys = { ported = "oxia_proto::client_ext::tests::test_write_request_validate_keys" }
 TestMarshalToBuffer = { not_applicable = "MarshalToBuffer lets vtproto encode into a buffer that the caller reuses. buffa's encode appends to any buffer, and the log reuses its own (Wal::append_entry): test_stored_messages_allocations checks that encoding into a buffer with room allocates nothing." }
 TestMarshalToBufferReturnsSerializationError = { not_applicable = "Encoding a message can't fail in Rust: buffa's encode returns nothing." }
 TestClusterConfigurationGetConfirmedDrainedDataServers = { not_applicable = "Coordinator-side, phase 5: the annotations of the cluster's configuration are read by the coordinator alone; the data server never sees the configuration, and the coordinator ports it with its tests." }

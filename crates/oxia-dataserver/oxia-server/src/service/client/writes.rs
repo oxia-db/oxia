@@ -25,7 +25,7 @@ use oxia_dsdp::error::{Cancelled, ShardError};
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::term::Role;
 use oxia_dsdp::stream::{Replies, Requests};
-use oxia_error::{Code, Status};
+use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use roble::Fs;
@@ -124,42 +124,6 @@ fn decode_write(mut message: &[u8]) -> Result<WriteRequest, Status> {
 
 /// Checks that the keys of `request` are UTF-8, as Go's `ValidateKeys`.
 fn validate_keys(request: &WriteRequest) -> Result<(), Status> {
-    let invalid = |what: &str, key: &[u8]| {
-        Status::new(
-            Code::InvalidArgument,
-            format!(
-                "oxia: {what} is not valid UTF-8: {:?}",
-                key.escape_ascii().to_string()
-            ),
-        )
-    };
-    for put in &request.puts {
-        if std::str::from_utf8(&put.key).is_err() {
-            return Err(invalid("put key", &put.key));
-        }
-    }
-    for delete in &request.deletes {
-        if std::str::from_utf8(&delete.key).is_err() {
-            return Err(invalid("delete key", &delete.key));
-        }
-    }
-    for range in &request.delete_ranges {
-        if std::str::from_utf8(&range.start_inclusive).is_err()
-            || std::str::from_utf8(&range.end_exclusive).is_err()
-        {
-            return Err(Status::new(
-                Code::InvalidArgument,
-                format!(
-                    "oxia: delete range bound is not valid UTF-8: [{:?}, {:?})",
-                    range.start_inclusive.escape_ascii().to_string(),
-                    range.end_exclusive.escape_ascii().to_string()
-                ),
-            ));
-        }
-    }
-    Ok(())
+    let valid = request.validate_keys();
+    valid.map_err(|error| Status::invalid_argument(format!("oxia: {error}")))
 }
-
-#[cfg(test)]
-#[path = "../../test/service/client/writes.rs"]
-mod tests;
