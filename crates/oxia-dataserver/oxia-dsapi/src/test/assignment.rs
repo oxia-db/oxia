@@ -24,8 +24,8 @@ use oxia_proto::io::oxia::proto::v1::KeySorting;
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
-use crate::error::{AuthorityError, Problem};
 use oxia_db::tests::{WakeCounter, poll_now};
+use oxia_rpc::error::{AuthorityError, Problem};
 
 /// The log of a new version shows the leaders of the shards, and the
 /// authorities, in order and as text.

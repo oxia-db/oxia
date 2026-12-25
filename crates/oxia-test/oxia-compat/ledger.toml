@@ -493,7 +493,7 @@ TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_dsdp::shard::lead::quoru
 TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's election uses MajorityOverlap, to know when the heads it fenced overlap every majority of an ensemble; the data server never calls it." }
 
 ["oxiad/common/rpc"]
-TestGetAuthority = { ported = "oxia_dsapi::authority::tests::test_get_authority" }
+TestGetAuthority = { ported = "oxia_rpc::authority::tests::test_get_authority" }
 TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_server::server::tests::close::test_server_close_as_soon_as_it_starts" }
 TestGrpcServerCloseReleasesPort = { ported = "oxia_server::server::tests::close::test_server_close_as_soon_as_it_starts" }
 TestGrpcServerStartReturnsListenError = { ported = "oxia_server::grpc::tests::test_resolve_returns_listen_error" }
@@ -608,17 +608,17 @@ TestInternalHandshakeRejectsEmptyInstanceID = { ported = "oxia_server::service::
 TestInternalHandshakeAlreadyBound = { ported = "oxia_server::service::coordination::tests::server_calls::test_handshake" }
 TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_server::service::coordination::tests::server_calls::test_handshake_fails_to_write_the_manifest" }
 TestInternalPushShardAssignmentsError = { ported = "oxia_server::service::coordination::tests::server_calls::test_push_shard_assignments_error" }
-TestReadSplitHashRange = { ported = "oxia_dsapi::headers::tests::test_read_split_hash_range" }
-TestReadSplitParentHashRange = { ported = "oxia_dsapi::headers::tests::test_read_split_parent_hash_range" }
+TestReadSplitHashRange = { ported = "oxia_rpc::headers::tests::test_read_split_hash_range" }
+TestReadSplitParentHashRange = { ported = "oxia_rpc::headers::tests::test_read_split_parent_hash_range" }
 TestInternalReplicateInvalidMetadata = { ported = "oxia_server::service::tests::internal::test_internal_services_serve_each_method" }
 # TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_server::service::replication::tests::test_internal_replication_invalid_split_metadata.
 TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_server::service::tests::internal::test_internal_services_serve_each_method" }
 # TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_server::service::replication::tests::test_internal_replication_invalid_split_metadata.
 TestSetSplitHashRange = { ported = "oxia_server::service::replication::tests::test_set_split_hash_range" }
-TestReadHeader = { ported = "oxia_dsapi::headers::tests::test_read_header" }
-TestReadHeaderInt64 = { ported = "oxia_dsapi::headers::tests::test_read_header_int64" }
-TestReadTerm = { ported = "oxia_dsapi::headers::tests::test_read_term" }
-TestReadHashRangeInvalidNumbers = { ported = "oxia_dsapi::headers::tests::test_read_hash_range_invalid_numbers" }
+TestReadHeader = { ported = "oxia_rpc::headers::tests::test_read_header" }
+TestReadHeaderInt64 = { ported = "oxia_rpc::headers::tests::test_read_header_int64" }
+TestReadTerm = { ported = "oxia_rpc::headers::tests::test_read_term" }
+TestReadHashRangeInvalidNumbers = { ported = "oxia_rpc::headers::tests::test_read_hash_range_invalid_numbers" }
 TestPublicHealthCheck = { ported = "oxia_server::server::tests::standalone::test_standalone_start_leads_the_shards" }
 TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_server::route::checks::tests::test_validate_authority_rejects_wrong_authority" }
 TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_server::route::checks::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }
@@ -671,8 +671,8 @@ TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { not_applicab
 TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicable = "As for the first assignments, the Rust transport drops the call of a client that is gone, so there is no error to return, or to warn about. test_get_shard_assignments_client_gone has a client go away while the server sends it an update, and checks that the others get theirs." }
 TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
 TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_dscp::slots::ctl::tests::test_ctl_slot_assign_logs" }
-TestValidateAuthorityAddress = { ported = "oxia_dsapi::authority::tests::test_validate_authority_address" }
-TestStripAuthorityScheme = { ported = "oxia_dsapi::authority::tests::test_strip_authority_scheme" }
+TestValidateAuthorityAddress = { ported = "oxia_rpc::authority::tests::test_validate_authority_address" }
+TestStripAuthorityScheme = { ported = "oxia_rpc::authority::tests::test_strip_authority_scheme" }
 TestStreamReaderRunHandlesMessagesUntilEOF = { ported = "oxia_server::service::coordination::tests::server_calls::test_push_shard_assignments" }
 TestStreamReaderRunReturnsRecvError = { ported = "oxia_server::service::coordination::tests::server_calls::test_push_shard_assignments_error" }
 TestStreamReaderRunReturnsHandlerError = { ported = "oxia_server::service::coordination::tests::server_calls::test_push_shard_assignments_error" }

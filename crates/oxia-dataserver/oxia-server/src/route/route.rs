@@ -31,7 +31,6 @@ use grpc_compio::BoxError;
 use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, SlotId};
 use grpc_compio::server::{Router, Routes, SlotContext};
 use http::HeaderMap;
-use oxia_dsapi::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
@@ -44,6 +43,7 @@ use oxia_proto::services::replication::oxia_log_replication_server::{
 };
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
+use oxia_rpc::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use roble::Fs;
 
 use super::checks::{AuthorityCheck, InstanceCheck};

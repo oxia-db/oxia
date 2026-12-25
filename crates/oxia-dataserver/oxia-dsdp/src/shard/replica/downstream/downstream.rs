@@ -15,12 +15,12 @@
 //! A member that a leader sends the entries to.
 
 use oxia_async::{CancellationToken, Tasks};
-use oxia_dsapi::headers::{
+use oxia_metrics::SyncGauge;
+use oxia_proto::io::oxia::proto::v1::Int32HashRange;
+use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
 };
-use oxia_metrics::SyncGauge;
-use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use roble::Fs;
 
 use super::sending::Sending;

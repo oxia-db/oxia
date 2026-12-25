@@ -27,7 +27,6 @@ use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
-use crate::authority;
 use crate::error::AssignmentError;
 use crate::sharding::generate_shards;
 use oxia_config::DEFAULT_NAMESPACE;
@@ -36,6 +35,7 @@ use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
 };
 use oxia_proto::replication::KeySortingType;
+use oxia_rpc::authority;
 use tokio::sync::Notify;
 
 /// A version of the assignments: the message that the coordinator sent, and

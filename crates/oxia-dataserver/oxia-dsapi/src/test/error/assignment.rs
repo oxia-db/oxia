@@ -16,7 +16,7 @@ use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 
 use super::*;
-use crate::error::Problem;
+use oxia_rpc::error::Problem;
 
 /// The status of an error has the code and the reason of its protocol error,
 /// or for the authority, Go's code with no reason.

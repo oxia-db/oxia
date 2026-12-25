@@ -26,14 +26,14 @@ use std::time::Duration;
 
 use buffa::Message;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_dsapi::headers::{
-    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
-};
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
 use oxia_rpc::client::{ClientPool, ClientStream};
+use oxia_rpc::headers::{
+    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
+};
 use oxia_tls::ClientTlsConfig;
 
 /// The deadline of `Truncate`: Go's `rpcTimeout`.

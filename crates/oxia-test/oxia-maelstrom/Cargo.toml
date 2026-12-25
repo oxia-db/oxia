@@ -39,7 +39,6 @@ http.workspace = true
 oxia-server.workspace = true
 oxia-dscp.workspace = true
 oxia-dsdp.workspace = true
-oxia-dsapi.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 roble.workspace = true

@@ -25,10 +25,6 @@ use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use http::HeaderMap;
 use oxia_dsapi::error::decode_error;
-use oxia_dsapi::headers::{
-    METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
-    read_split_parent_hash_range, read_term,
-};
 use oxia_dsapi::stream::{Replies, ReplyStream, Requests, change, stream_apart};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::error::ShardError;
@@ -37,6 +33,10 @@ use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::term::SplitRange;
 use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
+use oxia_rpc::headers::{
+    METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
+    read_split_parent_hash_range, read_term,
+};
 use roble::Fs;
 
 /// The entries of a leader that wait for the log, besides the one that it

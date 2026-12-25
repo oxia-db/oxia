@@ -22,13 +22,13 @@ use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_dsapi::error::{Cancelled, decode_error};
-use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_dsapi::stream::{Replies, Requests};
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::term::Role;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
+use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use roble::Fs;
 use tokio::sync::mpsc;
 

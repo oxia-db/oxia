@@ -13,12 +13,12 @@
 // limitations under the License.
 
 use crate::wal::INVALID_OFFSET;
-use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MAX;
-use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_error::Status;
 use oxia_proto::replication::LogEntry;
+use oxia_rpc::headers::METADATA_SPLIT_HASH_RANGE_MAX;
+use oxia_rpc::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 use std::cell::Cell;
 
 use std::time::Duration;

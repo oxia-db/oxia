@@ -21,14 +21,14 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::server::{Call, Service};
-use oxia_dsapi::headers::{
-    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
-};
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, EntryId, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest,
     TruncateResponse,
+};
+use oxia_rpc::headers::{
+    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
 };
 use oxia_rpc::tests::TestServer;
 use oxia_rt::Runtime;

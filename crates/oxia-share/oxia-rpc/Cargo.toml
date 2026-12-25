@@ -28,13 +28,14 @@ grpc-compio.workspace = true
 http.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
+oxia-proto.workspace = true
 oxia-rt = { workspace = true, optional = true }
 oxia-tls.workspace = true
+thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"], optional = true }
 
 [dev-dependencies]
 buffa.workspace = true
-oxia-proto.workspace = true
 oxia-rt.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 

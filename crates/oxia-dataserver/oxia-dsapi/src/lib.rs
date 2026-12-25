@@ -14,15 +14,11 @@
 
 //! What the control plane, the data plane and the server that joins them
 //! share: the assignments of the shards ([`assignment`]), the ranges of the
-//! hashes that the shards hold ([`sharding`]), the address that a client sent
-//! its call to ([`authority`]), the headers that a call carries ([`headers`]),
-//! how its handler runs ([`stream`]), and what the ctl slot and the data slots
+//! hashes that the shards hold ([`sharding`]), how the handler of a call runs ([`stream`]), and what the ctl slot and the data slots
 //! tell each other ([`messages`]).
 
 pub mod assignment;
-pub mod authority;
 pub mod error;
-pub mod headers;
 pub mod messages;
 pub mod sharding;
 pub mod stream;

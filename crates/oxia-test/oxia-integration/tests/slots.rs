@@ -28,13 +28,13 @@ use std::time::Duration;
 
 use buffa::Message;
 use http::HeaderMap;
-use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, Status};
 use oxia_integration::{Cluster, join_all, scenario};
 use oxia_proto::replication::{
     DeleteShardRequest, GetStatusRequest, GetStatusResponse, HandshakeRequest, NewTermRequest,
 };
 use oxia_rpc::client::ClientPool;
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
 const INSTANCE: &str = "simulation";
 const NAMESPACE: &str = "default";

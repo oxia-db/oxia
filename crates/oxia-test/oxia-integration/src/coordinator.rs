@@ -24,7 +24,6 @@ use bytes::Bytes;
 use http::HeaderMap;
 use oxia_backoff::backoff::{new_back_off, new_back_off_with_initial_interval};
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
@@ -35,6 +34,7 @@ use oxia_proto::replication::{
     NewTermResponse, ServingStatus,
 };
 use oxia_rpc::client::ClientPool;
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
 use super::cluster::Cluster;
 

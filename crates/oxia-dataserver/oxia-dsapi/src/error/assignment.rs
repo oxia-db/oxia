@@ -17,7 +17,7 @@
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 
-use crate::error::AuthorityError;
+use oxia_rpc::error::AuthorityError;
 
 /// Why the dispatcher refuses the stream of a client.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]

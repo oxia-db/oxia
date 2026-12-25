@@ -31,7 +31,6 @@ use buffa::Message;
 use bytes::Bytes;
 use http::{HeaderMap, HeaderValue};
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_integration::Cluster;
 use oxia_proto::io::oxia::proto::v1::{
@@ -43,6 +42,7 @@ use oxia_proto::replication::{
     HandshakeRequest, HandshakeResponse, HandshakeStatus, NewTermRequest, ServingStatus,
 };
 use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
 /// The cores of the server.
 const CORES: usize = 3;
