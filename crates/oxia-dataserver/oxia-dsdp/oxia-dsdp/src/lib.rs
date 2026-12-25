@@ -32,6 +32,7 @@ pub mod controller;
 pub mod error;
 pub mod handler;
 pub mod quorum;
+mod replica;
 pub mod rpc;
 mod shard;
 pub mod slots;

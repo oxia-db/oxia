@@ -16,7 +16,9 @@
 //! which entries of the log a majority holds, by their [`Votes`].
 
 mod majority;
+mod tally;
 mod votes;
 
 pub use self::majority::majority;
+pub(crate) use self::tally::{Tally, Voter};
 pub use self::votes::Votes;

@@ -151,7 +151,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
     }
 
     /// Checks that `term`, of a call, is the one of the shard.
-    pub(super) fn check_term(&self, term: i64) -> Result<(), ShardError> {
+    pub(crate) fn check_term(&self, term: i64) -> Result<(), ShardError> {
         let current = self.term;
         if term == current {
             Ok(())

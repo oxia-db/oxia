@@ -76,3 +76,15 @@ fn a_replication_factor_of_zero_needs_no_follower() {
     assert_eq!((votes.replication_factor(), votes.commit_offset()), (0, 4));
     assert!((0..5).all(|slot| votes.join(0) == Some(slot)));
 }
+
+#[test]
+fn a_member_that_starts_over_takes_its_vote_back() {
+    let mut votes = Votes::new(5, 10);
+    let slots: Vec<_> = (0..2).map(|_| votes.join(10).unwrap()).collect();
+    votes.restart(slots[0], INVALID_OFFSET);
+    // Two of five hold the entry 10, whatever the first follower acknowledged before
+    assert_eq!(votes.holders(10), 2);
+    assert_eq!(votes.commit_offset(), INVALID_OFFSET);
+    votes.ack(slots[0], 4);
+    assert_eq!(votes.commit_offset(), 4);
+}

@@ -80,6 +80,12 @@ impl Votes {
         *ack_offset = offset.max(*ack_offset);
     }
 
+    /// The follower in `slot` holds the entries up to `offset`, and none after it,
+    /// whatever it acknowledged: it lost its files, or took a snapshot.
+    pub fn restart(&mut self, slot: usize, offset: i64) {
+        self.ack_offsets[slot] = offset;
+    }
+
     /// The last entry that the leader made durable, as Go's head offset.
     #[must_use]
     pub fn durable_offset(&self) -> i64 {
