@@ -23,7 +23,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-backon.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 fanwal.workspace = true

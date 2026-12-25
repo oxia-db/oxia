@@ -22,6 +22,7 @@ use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::GetBuf;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, GetRequestView, GetResponse, Status};
 use oxia_proto::replication::Feature;
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::controller::lead::session_manager::Sessions;
@@ -42,6 +43,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
             Place::Open(shard) => Some(look(shard)),
             Place::Unopened | Place::Closed => None,
         }
+    }
+
+    pub fn runtime(&self) -> &Runtime {
+        &self.shared.runtime
     }
 
     pub fn role(&self) -> Role {

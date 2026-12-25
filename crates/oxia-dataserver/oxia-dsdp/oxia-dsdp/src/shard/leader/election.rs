@@ -177,11 +177,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
                     ..WriteRequest::default()
                 })?);
             }
-            // The log drops it with any before it
-            match &mut last {
-                Some(last) => self.quorum.durable(last).await,
-                None => Ok(()),
+            if let Some(mut last) = last {
+                // The log drops it with any before it
+                self.quorum.durable(&mut last).await?;
             }
+            Ok::<_, ShardError>(())
         };
         if let Err(error) = deleted.await {
             tracing::warn!(

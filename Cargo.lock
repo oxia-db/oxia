@@ -2631,7 +2631,6 @@ dependencies = [
 name = "oxia-dsdp"
 version = "0.0.0-dev"
 dependencies = [
- "backon",
  "buffa",
  "bytes",
  "fanwal",

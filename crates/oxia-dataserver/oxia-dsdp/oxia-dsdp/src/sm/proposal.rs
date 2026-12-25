@@ -97,24 +97,6 @@ impl<'a> Proposal<'a> {
         }
     }
 
-    /// The offset of the proposal in the log.
-    #[must_use]
-    pub fn offset(&self) -> i64 {
-        match self {
-            Self::Write(proposal) => proposal.offset,
-            Self::Control(proposal) => proposal.offset,
-        }
-    }
-
-    /// When the leader proposed it, in milliseconds since the epoch.
-    #[must_use]
-    pub fn timestamp(&self) -> u64 {
-        match self {
-            Self::Write(proposal) => proposal.timestamp,
-            Self::Control(proposal) => proposal.timestamp,
-        }
-    }
-
     /// Applies the proposal to `db`, with `callback`, as Go's `Apply`. Unlike
     /// a follower, which applies the entry all the same, a write that the
     /// database rejects fails with the rejection, for the client.

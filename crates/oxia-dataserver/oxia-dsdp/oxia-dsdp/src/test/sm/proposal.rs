@@ -58,27 +58,27 @@ fn test_new_proposal_from_log_entry() {
         write.timestamp = 7;
         let proposal = Proposal::from_log_entry(&view(&write)).unwrap();
         assert!(matches!(proposal, Proposal::Write(_)));
-        assert_eq!((proposal.offset(), proposal.timestamp()), (3, 7));
         let response = proposal.apply(&db, &mut NoOpCallback).await.unwrap();
         assert_eq!(response.write_response.puts.len(), 1);
         assert_eq!(response.checksum, None);
         let a = get(&db, &get_value("a")).await.unwrap();
         assert_eq!(a.status.as_known(), Some(Status::OK));
         assert_eq!(a.value.as_deref(), Some(&b"v"[..]));
+        assert_eq!(a.version.created_timestamp, 7);
+        assert_eq!(db.read_commit_offset().await.unwrap(), 3);
 
-        let mut control = control_entry(
+        let control = control_entry(
             4,
             ControlRequest {
                 value: RecordChecksumRequest::default().into(),
                 ..Default::default()
             },
         );
-        control.timestamp = 8;
         let proposal = Proposal::from_log_entry(&view(&control)).unwrap();
         assert!(matches!(proposal, Proposal::Control(_)));
-        assert_eq!((proposal.offset(), proposal.timestamp()), (4, 8));
         let response = proposal.apply(&db, &mut NoOpCallback).await.unwrap();
         assert_eq!(response.checksum, Some(db.checksum()));
+        assert_eq!(db.read_commit_offset().await.unwrap(), 4);
 
         let requests = WriteRequests {
             writes: vec![WriteRequest::default(), WriteRequest::default()],

@@ -14,7 +14,6 @@
 
 //! What never changes for a shard on this server.
 
-use std::fmt;
 use std::rc::Rc;
 use std::time::UNIX_EPOCH;
 
@@ -45,15 +44,6 @@ pub(crate) struct ShardEnv<F: Fs, R> {
     /// closes.
     pub(crate) ctx: CancellationToken,
     pub(crate) metrics: ShardMetrics,
-}
-
-impl<F: Fs, R> fmt::Debug for ShardEnv<F, R> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ShardEnv")
-            .field("namespace", &self.namespace)
-            .field("shard", &self.shard)
-            .finish_non_exhaustive()
-    }
 }
 
 impl<F: Fs, R> ShardEnv<F, R> {

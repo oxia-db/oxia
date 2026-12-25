@@ -21,7 +21,6 @@ use std::rc::Rc;
 use oxia_async::CancellationToken;
 use oxia_key::compare::Encoder;
 use oxia_metrics::UpDownCounter;
-use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::RwLock;
 
@@ -123,11 +122,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// The id of the shard.
     pub fn shard(&self) -> i64 {
         self.shard
-    }
-
-    /// The runtime of the shard's core.
-    pub fn runtime(&self) -> &Runtime {
-        &self.shared.runtime
     }
 
     /// Opens the shard, if no call did yet, and returns its term, or -1 without one.
