@@ -390,12 +390,11 @@ deletion of a split child's records outside its hash range. Its cursors stream t
 to each follower, and a snapshot to one behind the log. So is the follower: its life,
 its replication stream, which appends, syncs, acknowledges and applies the leader's
 entries, the install of a leader's snapshot, the conversion of its database to a new
-term's key sorting, and its checkpoints for backups. The shards director switches a
-shard between the two, on the core that runs it, and the public and internal RPC
-servers serve a shard's calls through it, but for the freeze and the removal of an
-observer, which the internal one doesn't route yet. Each core runs a checksum scheduler
-over its leaders. `oxia-rs server` and `oxia-rs standalone` run them (§4, where it
-stands).
+term's key sorting, and its checkpoints for backups. A shard moves from one role to the
+next in place, behind a gate of its own ([architecture](2-architecture.md) §3.4), and
+the public and internal RPC servers find it through the shards director of its core.
+Each core runs a checksum scheduler over its leaders. `oxia-rs server` and
+`oxia-rs standalone` run them (§4, where it stands).
 
 **A gRPC server on compio: `h2`, used directly (D44).** The spike served the public
 service, under both its names, and the health service, on compio 0.19.2, once through

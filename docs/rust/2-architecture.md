@@ -93,7 +93,7 @@ What the Go server shares across shards, and what becomes of it:
 | One cache of verified tokens, and one copy of each OIDC issuer's keys. | One of each per core: a core verifies the tokens of its own calls, and fetches an issuer's keys on the first token that needs them. |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
 | One snapshot counter, for the names under `snapshots`. | One per core, in its factory of stores: the path has the shard's id, and the counter outlives a store, so that a store opened again never names a snapshot after one still held. |
-| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs, and a turn of its own for each shard (§3.4). |
+| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs, and a turn of its own for each shard (§3.5). |
 | One checksum scheduler, which walks every leader. | A timer on each core, for the leaders it runs. |
 | One meter provider, set when the process starts. | The same: one for the process (§6). |
 
@@ -130,12 +130,12 @@ and the mutexes go, because between two points where a task waits nothing else r
 | In Go | Here |
 |---|---|
 | `proposeMu` | Nothing. Taking the next offset and putting the entry in the log is one stretch of code with no wait in it. |
-| The sync goroutine and its queue | One task that syncs while entries wait, then advances the synced offset and wakes who waits for it. One sync covers every entry appended before it started. |
-| The tracker's mutex and condition | Plain fields, and a list of who waits. |
+| The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. One task of the shard takes what is durable, in the order of the offsets. |
+| The tracker's mutex and condition | Plain fields, the last entry that each member holds. They move the commit offset, a watch of fanwal's that who waits subscribes to. |
 | The goroutine that applies and answers | One task, the only one that writes to the database. It keeps the writes in the order of their offsets, and waits for the commit offset to reach them: the callbacks that Go queues in the tracker are its own. |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock | Nothing. |
-| The three goroutines of a follower | Three tasks. |
+| The three goroutines of a follower | Two tasks: one appends what the leader sends and acknowledges what is durable, the other applies, as on a leader. |
 
 **What is kept is the order, not the locks.** These are the orders the Go server
 guarantees, each now by construction or by a single task:
@@ -143,7 +143,9 @@ guarantees, each now by construction or by a single task:
 1. Offsets are given, and entries appended, in the order writes are taken.
 2. A follower is sent an entry only once the leader has synced it.
 3. An entry is committed when a majority holds it, and entries are applied in offset
-   order, by one applier.
+   order, by one applier. Here, one of an earlier term is committed with the first entry
+   of the leader's own term after it, and not when a majority holds it: until then, a
+   later leader could still drop it.
 4. A write is answered after it is applied, and a read sees only applied entries.
 5. On one write stream, writes are applied and answered in the order they arrived, and
    the first error ends the stream.
@@ -176,29 +178,62 @@ what already runs beside an apply in Go, and nothing more (D16):
 **A wait is where the care goes.** Without threads there are no data races, but a task
 that waits can find the shard changed when it resumes: a trim that waited for a flush
 while the log was cleared, a read that began before a snapshot was installed. The Go
-code already guards these with generation counters (the follower's
-`snapshotGeneration`), and they are ported as they are; fanwal orders its own
-trims, truncations and deletes on its writer. The simulation exists to find
-the ones nobody has guarded ([testing](5-testing.md) §5).
+code guards these with generation counters (the follower's `snapshotGeneration`). Here
+the tasks of a role end before anything replaces what they work on (§3.4), and a
+database closes only once nothing reads it any more; fanwal orders its own trims,
+truncations and resets on its writer. The simulation exists to find the ones nobody has
+guarded ([testing](5-testing.md) §5).
 
-### 3.3 Changing role
+### 3.3 The roles and their parts
+
+A shard is in one of four roles, the values of one enum, `Shard`, in
+`oxia_dsdp::shard`:
+
+| Role | When |
+|---|---|
+| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. |
+| `Fenced` | Its term has no leader yet, as far as this member knows. |
+| `Follower` | It takes the entries of the leader of its term. |
+| `Leader` | It leads its term. It alone serves the clients. |
+
+Every role has the shard's log and its database, its `Storage`, and parts of its own,
+each with tasks of its own:
+
+| Part | Of | What it does |
+|---|---|---|
+| `Local` | Every role with a term | Applies the committed entries to the database, and answers the proposals of a leader. It is the only writer of the database, the `StateMachine`. |
+| `Upstream` | A follower | Appends the entries of the leader's stream at the offsets that the leader gave them, acknowledges those that are durable, and moves the commit offset to what the leader committed. It is the only writer of the log. |
+| `Quorum` | A leader | Gives the proposals their offsets, counts the members that hold each entry, and moves the commit offset once a majority does. It is the only writer of the log. |
+| `Downstream` | A leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
+
+`Local`, `Upstream` and `Downstream` are the ends of the replication on this member, the
+values of the enum `Replica`. A part closes in one way: it cancels its context, a child
+of its role's, then waits for its tasks. A task leaves only where it waits, so nothing
+cuts an apply halfway, and the appends in flight are durable, or dropped by the log, once
+the role has ended.
+
+### 3.4 Changing role
 
 The Go server closes the controller of the old role and builds the other, which closes
-and reopens the log and the database: the store is flushed, the log is recovered, the
-sessions and the waiters of the old role end. Here the shard stays on its core (D11),
-and it does the same close and reopen.
+and reopens the log and the database: the store is flushed and the log is recovered.
+Here the shard stays on its core (D11), and its log and its database stay open. The
+change consumes the old role, whose parts end, and builds the next one on what is left:
+the log, which then ends where the member says it does, the database, and the highest
+commit offset that the member heard of. The change has nothing else to pass on, so no
+task of the old role, and no piece of its state, is carried into the new one: the
+certainty that a close and reopen gave before (D16), without its cost.
 
-Clients don't necessarily depend on it. It is kept because a clean close and open makes
-the change simple where it is intricate, from follower to leader above all: every
-structure of the new role is built from the log and the database as they are on disk,
-and nothing of the old role, a task still running or a piece of its state, is carried
-into the new one. Changing role in place would have to prove that for each of them, and
-is left for later (D16).
+Two changes still replace the files, once the role has ended: the install of a snapshot,
+and a new term that sorts the keys in another way, which converts the database. When a
+change of the files fails, the shard opens what is on disk again, and goes on fenced; if
+that fails too, the next call of the coordinator or of a leader opens it.
 
 What a role change ends, and with which error, is the Go server's
-([routing](3-routing.md) §8, [compatibility](4-compatibility.md) §1).
+([routing](3-routing.md) §8, [compatibility](4-compatibility.md) §1): the writes not
+applied yet fail, and the streams of the clients go on until the shard follows another
+leader, or closes.
 
-### 3.4 What gets better without changing behaviour
+### 3.5 What gets better without changing behaviour
 
 In the Go server, opening, closing or deleting any shard holds the director's lock, and
 no request for any other shard of the server finds its controller meanwhile. Here only
@@ -214,9 +249,8 @@ on top of it.
 - **Appending.** A proposal or a replicated entry is appended without waiting: fanwal
   writes the entries appended meanwhile together, and each append resolves once its
   entry is durable, in the order of the offsets. A task of the shard awaits them in
-  order and moves its own durable offset: the leader's head offset, which the commit
-  offset follows, or the offset a follower acks. Every write waits for the disk;
-  `storage.wal.sync` is ignored, with a warning.
+  order: a durable entry is the leader's vote for it, or what a follower acks. Every
+  write waits for the disk; `storage.wal.sync` is ignored, with a warning.
 - **A failed append.** An entry holds its own offset, and is appended there: the log
   refuses it at any other (`OutOfOrder`). When an append fails, as when the disk has no
   room for the next segment (`DiskFull`) or a write or sync of the disk failed
@@ -224,27 +258,27 @@ on top of it.
   at its last durable entry: the shard fails their writes, and the next entry takes the
   failed offset again. So an entry is never at another offset than its own, whatever
   a crash leaves. The replay checks it all the same, for the logs written before.
-- **Reading.** Each follower has one cursor of the leader's log for its life: each
-  stream acks the follower's offset on it (`ack`, which only moves forward) and
-  rewinds it there (`rewind`), and a cursor below the log's first entry gets
-  `Trimmed`, which sends a snapshot. The entry's previous CRC fills
-  `previous_entry_crc`. A follower that reports it isn't a member gets a snapshot, as
-  a cursor's ack never goes back. The leader's
-  applier reads the committed entries with a cursor, applies them, then moves the
-  applied offset. The follower keeps the entries its stream made durable in a buffer
-  for its applier (`appendedEntries`, as Go), and reads the others with a cursor.
+- **Reading.** Each stream to a member reads the leader's log with a cursor of its own,
+  from the entry after the member's last ack, which waits at the durable end of the log:
+  a member never gets an entry that the leader can still lose. A cursor below the log's
+  first entry gets `Trimmed`, which sends a snapshot. The entry's previous CRC fills
+  `previous_entry_crc`. The applier of every member reads the committed entries with a
+  cursor too, applies them, then moves the applied offset. fanwal serves the last
+  entries from its buffer, so the follower needs no copy of its own (Go's
+  `appendedEntries`).
 - **Commit offsets.** Each log has two watches the shard sets: the applied offset,
-  which fanwal trims up to, and the quorum offset, below which a truncation or a
-  recovery never drops an entry. A follower's quorum offset is the leader's commit
-  offset, at most what the follower holds.
+  which fanwal trims up to, and the commit offset, below which a truncation or a
+  recovery never drops an entry. A follower's commit offset is the leader's, at most
+  what the follower holds.
 - **Trimming.** fanwal removes a sealed segment once the applied offset passes its
   last entry, after the shard flushes its database (`before_trim`): the database
   keeps no log of its own, so the entries leave the log only once their writes are on
   disk. A flush that fails skips the trim, which fanwal tries again later. There is
   no retention by time: `storage.wal.retention` is ignored, with a warning, and a
   follower further behind than the log gets a snapshot.
-- **Snapshots.** Installing one deletes the follower's log; the first entry after it
-  creates the log again at its offset, chained after the CRC the leader sends.
+- **Snapshots.** Installing one replaces the follower's log with an empty one; the first
+  entry after it starts the log at its offset (`reset`), chained after the CRC the leader
+  sends.
 - **Divergence.** The highest entry of a term is found by a binary search on the terms
   of the entries, which never go down.
 - **Failure.** fanwal recovers from a failed write by itself (`WriteFailed`, above).
