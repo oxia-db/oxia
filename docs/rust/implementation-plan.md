@@ -47,7 +47,7 @@ the [README](README.md) §2.
 
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
 crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
-`crates/dataserver/`, with the data server (`oxia-dataserver`), its control plane
+`crates/dataserver/`, with the data server (`oxia-server`), its control plane
 (`oxia-dscp`), its data plane (`oxia-dsdp`) with its storage (`oxia-db`, `oxia-key`,
 `oxia-checksum`), and what they share (`oxia-dsapi`); `crates/oxia-share/` for the
 libraries that the others share; and `crates/oxia-test/` for `oxia-integration`,
@@ -66,7 +66,7 @@ gone:
 | `oxia-dsapi` | What the two planes and their assembly share: the assignments of the shards, the methods for a shard and the headers of the calls, the checks of a call, how its handler runs, the messages between the slots, and grpc-compio's servers with Oxia's settings ([routing](3-routing.md)). | Yes |
 | `oxia-dsdp` | The data plane: shards with their leader and follower roles, sessions, secondary indexes, the quorum and the followers' cursors, replication, and the calls of the clients and of the leaders to a shard. It knows nothing of the coordinator and of the cores: no message of the coordinator, which `just rust-dsdp-boundary` checks. | Yes |
 | `oxia-dscp` | The control plane: the `MANIFEST` and `Handshake`, `PushShardAssignments`, health, `GetShardAssignments`, the calls of the coordinator to a shard, which it makes on `oxia-dsdp`, and the ctl slot with the table of the shards ([routing](3-routing.md) §6). | Yes |
-| `oxia-dataserver` | The data server, the assembly of the two planes: the options, the start and the close of the slots, the services of the two ports, and the standalone server. A library that a host process embeds (D3). | Yes |
+| `oxia-server` | The data server, the assembly of the two planes: the options, the start and the close of the slots, the services of the two ports, and the standalone server. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |

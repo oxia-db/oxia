@@ -26,10 +26,10 @@ use std::sync::Arc;
 use std::task::Poll;
 use std::thread;
 
-use oxia_dataserver::option::Options;
-use oxia_dataserver::server::Server;
 use oxia_dscp::manifest::Manifest;
 use oxia_rt::Runtime;
+use oxia_server::option::Options;
+use oxia_server::server::Server;
 use roble::FileFs;
 use tokio::sync::mpsc;
 

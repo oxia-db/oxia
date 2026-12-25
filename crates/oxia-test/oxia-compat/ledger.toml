@@ -59,12 +59,12 @@ TestHealthCmdTLS = { ported = "oxia_rs::health::tests::test_health_cmd_tls" }
 TestHealthCmdRejectsInvalidTarget = { ported = "oxia_rs::health::tests::test_health_cmd_rejects_invalid_target" }
 
 ["cmd/server"]
-TestServer_ConfigurationLoading = { ported = "oxia_dataserver::option::tests::test_options_read" }
-TestServer_ConfigurationWithDefaults = { ported = "oxia_dataserver::option::tests::test_options_read_fills_defaults" }
-TestServer_ConfigurationValidation = { ported = "oxia_dataserver::option::tests::test_options_validate" }
-TestServer_ConfigFileNotFound = { ported = "oxia_dataserver::option::tests::test_options_read_file_not_found" }
-TestServer_InvalidYAML = { ported = "oxia_dataserver::option::tests::test_options_read_invalid_yaml" }
-TestServer_EmptyConfigFile = { ported = "oxia_dataserver::option::tests::test_options_read_empty_file" }
+TestServer_ConfigurationLoading = { ported = "oxia_server::option::tests::test_options_read" }
+TestServer_ConfigurationWithDefaults = { ported = "oxia_server::option::tests::test_options_read_fills_defaults" }
+TestServer_ConfigurationValidation = { ported = "oxia_server::option::tests::test_options_validate" }
+TestServer_ConfigFileNotFound = { ported = "oxia_server::option::tests::test_options_read_file_not_found" }
+TestServer_InvalidYAML = { ported = "oxia_server::option::tests::test_options_read_invalid_yaml" }
+TestServer_EmptyConfigFile = { ported = "oxia_server::option::tests::test_options_read_empty_file" }
 TestServer_CommandLineFlags = { ported = "oxia_rs::server::tests::test_server_command_line_flags" }
 TestCmdPreRunAppliesRetentionFlags = { ported = "oxia_rs::server::tests::test_cmd_pre_run_applies_retention_flags" }
 TestServerRunsUntilItsContextIsDone = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
@@ -101,10 +101,10 @@ TestReadAll = { not_applicable = "Go's ReadAll collects a channel of values or e
 
 ["common/codec"]
 TestReadConf_Success = { ported = "oxia_yaml::codec::tests::test_read_yaml" }
-TestReadConf_WithDefaults = { ported = "oxia_dataserver::option::tests::test_options_read_fills_defaults" }
+TestReadConf_WithDefaults = { ported = "oxia_server::option::tests::test_options_read_fills_defaults" }
 TestReadConf_FileNotFound = { ported = "oxia_yaml::codec::tests::test_read_yaml_file_not_found" }
 TestReadConf_InvalidYAML = { ported = "oxia_yaml::codec::tests::test_read_yaml_invalid_yaml" }
-TestReadConf_ValidationError = { ported = "oxia_dataserver::option::tests::test_options_read_rejects_invalid_options" }
+TestReadConf_ValidationError = { ported = "oxia_server::option::tests::test_options_read_rejects_invalid_options" }
 TestConfigurableOptions_Interface = { not_applicable = "Go reads the options of every server through one interface, ConfigurableOptions, which fills their defaults and checks them. Rust has no such trait: the options of a server read their own file, as Options::read of the data server does, which test_options_read_fills_defaults and test_options_read_rejects_invalid_options check." }
 TestReadConf_NilConfig = { not_applicable = "Go's TryReadAndInitConf takes a pointer to the options, which can be nil, and refuses one that is. read_yaml returns the options: there are none that can be missing." }
 
@@ -241,7 +241,7 @@ TestRunProcessClosesTheProcessWhenItsContextIsDone = { not_applicable = "Go's Ru
 TestRunProcessClosesTheProcessOnATerminationSignal = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
 TestRunProcessClosesTheProcessOnASignalDuringItsStart = { ported = "oxia_rs::server::tests::test_catch_signals_keeps_the_signals_caught_during_the_start" }
 TestRunProcessFailsWhenTheProcessFailsToStart = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
-TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_dataserver::server::tests::close::test_server_stops_when_a_task_panics" }
+TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_server::server::tests::close::test_server_stops_when_a_task_panics" }
 
 ["common/proto"]
 TestStoredMessagesGolden = { ported = "oxia_compat::tests::proto::test_stored_messages_golden" }
@@ -494,10 +494,10 @@ TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side,
 
 ["oxiad/common/rpc"]
 TestGetAuthority = { ported = "oxia_dsapi::authority::tests::test_get_authority" }
-TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_dataserver::server::tests::close::test_server_close_as_soon_as_it_starts" }
-TestGrpcServerCloseReleasesPort = { ported = "oxia_dataserver::server::tests::close::test_server_close_as_soon_as_it_starts" }
+TestGrpcServer_CloseBeforeServeStarts = { ported = "oxia_server::server::tests::close::test_server_close_as_soon_as_it_starts" }
+TestGrpcServerCloseReleasesPort = { ported = "oxia_server::server::tests::close::test_server_close_as_soon_as_it_starts" }
 TestGrpcServerStartReturnsListenError = { ported = "oxia_dsapi::server::tests::test_resolve_returns_listen_error" }
-TestGrpcServerStartRejectsUnsupportedAuthProvider = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_error" }
+TestGrpcServerStartRejectsUnsupportedAuthProvider = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestGrpcServerServeLogsFailure = { ported = "oxia_dsapi::server::tests::test_build_server_fails_when_its_socket_fails" }
 TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_dsapi::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
 TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_dsapi::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
@@ -552,10 +552,10 @@ TestWatchLoadPanicsWithoutValue = { not_applicable = "A tokio watch channel is c
 TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::try_new_with_options_watch takes the options as they change." }
 
 ["oxiad/dataserver"]
-TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_dataserver::service::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }
-TestInternalGetInfoRejectedWhileUninitialized = { ported = "oxia_dataserver::service::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }
-TestInternalProtectedRpcRejectedWhileUninitialized = { ported = "oxia_dataserver::service::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }
-TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_dataserver::service::tests::refusals::test_calls_of_another_instance_open_nothing" }
+TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_server::service::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }
+TestInternalGetInfoRejectedWhileUninitialized = { ported = "oxia_server::service::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }
+TestInternalProtectedRpcRejectedWhileUninitialized = { ported = "oxia_server::service::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }
+TestInternalReplicateRejectsWrongInstanceID = { ported = "oxia_server::service::tests::refusals::test_calls_of_another_instance_open_nothing" }
 TestInternalFreezeShardGetLeaderError = { ported = "oxia_dscp::handler::handler::tests::shards::test_internal_freeze_shard_not_leader" }
 TestInternalNewTermFollowerError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_new_term_follower_error" }
 TestInternalNewTermLeaderError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_new_term_leader_error" }
@@ -570,7 +570,7 @@ TestInternalGetStatusFollowerError = { ported = "oxia_dscp::handler::handler::te
 TestInternalGetStatusDirectorError = { ported = "oxia_dscp::handler::handler::tests::status::test_internal_get_status_director_error" }
 TestInternalRemoveObserver = { ported = "oxia_dscp::handler::handler::tests::followers::test_internal_remove_observer" }
 TestInternalFreezeShardError = { ported = "oxia_dscp::handler::handler::tests::shards::test_internal_freeze_shard_error" }
-TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_dataserver::service::tests::client::test_client_service_serves_the_shards_of_every_slot" }
+TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_server::service::tests::client::test_client_service_serves_the_shards_of_every_slot" }
 TestPublicRpcServerSessionsNotLeader = { ported = "oxia_dsdp::handler::public::tests::sessions::test_public_rpc_server_sessions_not_leader" }
 TestWriteClientClose = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_client_close" }
 TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_rejects_key_that_is_not_valid_utf8" }
@@ -585,9 +585,9 @@ TestProcessWriteStreamNilRequest = { not_applicable = "Go's Recv can return a ni
 TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
 TestWriteStreamSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_write_stream_ends_when_the_client_cancels checks that the stream ends then." }
 TestWriteStreamEndsWhileWaitingForAResponse = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_write_stream_ends_while_waiting_for_a_response" }
-TestCompatPublicRpcServer = { ported = "oxia_dataserver::server::tests::standalone::test_compat_public_rpc_server" }
-TestNewInternalRpcServerDefaultAuth = { ported = "oxia_dataserver::server::tests::start::test_server_start_serves_tls_and_checks_the_tokens" }
-TestNewInternalRpcServerBindError = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_error" }
+TestCompatPublicRpcServer = { ported = "oxia_server::server::tests::standalone::test_compat_public_rpc_server" }
+TestNewInternalRpcServerDefaultAuth = { ported = "oxia_server::server::tests::start::test_server_start_serves_tls_and_checks_the_tokens" }
+TestNewInternalRpcServerBindError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestPublicRpcServerWrite = { ported = "oxia_dsdp::handler::public::tests::write_calls::test_public_rpc_server_write" }
 TestPublicRpcServerRead = { ported = "oxia_dsdp::handler::public::tests::reads::test_public_rpc_server_read" }
 TestPublicRpcServerList = { ported = "oxia_dsdp::handler::public::tests::reads::test_public_rpc_server_list" }
@@ -600,8 +600,8 @@ TestPublicRpcServerGetSequenceUpdatesStreamDone = { ported = "oxia_dsdp::handler
 TestPublicRpcServerGetSequenceUpdatesSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_public_rpc_server_get_sequence_updates_stream_done checks it, and the waiter is dropped with the handler." }
 TestPublicRpcServerGetSequenceUpdatesError = { ported = "oxia_dsdp::handler::public::tests::notifications::test_public_rpc_server_get_sequence_updates_error" }
 TestPublicRpcServerCloseSessionError = { ported = "oxia_dsdp::handler::public::tests::sessions::test_public_rpc_server_close_session_error" }
-TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_dataserver::service::tests::internal::test_coordination_service_answers_for_the_whole_server" }
-TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_dataserver::service::tests::internal::test_coordination_service_answers_for_the_whole_server" }
+TestInternalPushShardAssignmentsAcceptsMatchingInstanceID = { ported = "oxia_server::service::tests::internal::test_coordination_service_answers_for_the_whole_server" }
+TestInternalGetInfoAcceptsMatchingInstanceID = { ported = "oxia_server::service::tests::internal::test_coordination_service_answers_for_the_whole_server" }
 TestInternalHandshakeBindsInstanceID = { ported = "oxia_dscp::handler::cluster::tests::coordinator::test_handshake" }
 TestInternalHandshakeReturnsMismatchForDifferentInstanceID = { ported = "oxia_dscp::handler::cluster::tests::coordinator::test_handshake" }
 TestInternalHandshakeRejectsEmptyInstanceID = { ported = "oxia_dscp::handler::cluster::tests::coordinator::test_handshake_refuses_an_invalid_id" }
@@ -610,49 +610,49 @@ TestInternalHandshakeFailsToBindInstanceID = { ported = "oxia_dscp::handler::clu
 TestInternalPushShardAssignmentsError = { ported = "oxia_dscp::handler::cluster::tests::coordinator::test_push_shard_assignments_error" }
 TestReadSplitHashRange = { ported = "oxia_dsapi::headers::tests::test_read_split_hash_range" }
 TestReadSplitParentHashRange = { ported = "oxia_dsapi::headers::tests::test_read_split_parent_hash_range" }
-TestInternalReplicateInvalidMetadata = { ported = "oxia_dataserver::service::tests::internal::test_internal_services_serve_each_method" }
+TestInternalReplicateInvalidMetadata = { ported = "oxia_server::service::tests::internal::test_internal_services_serve_each_method" }
 # TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dscp::handler::handler::tests::replication::test_internal_replication_invalid_split_metadata.
-TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_dataserver::service::tests::internal::test_internal_services_serve_each_method" }
+TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_server::service::tests::internal::test_internal_services_serve_each_method" }
 # TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dscp::handler::handler::tests::replication::test_internal_replication_invalid_split_metadata.
 TestSetSplitHashRange = { ported = "oxia_dsdp::handler::replication::tests::test_set_split_hash_range" }
 TestReadHeader = { ported = "oxia_dsapi::headers::tests::test_read_header" }
 TestReadHeaderInt64 = { ported = "oxia_dsapi::headers::tests::test_read_header_int64" }
 TestReadTerm = { ported = "oxia_dsapi::headers::tests::test_read_term" }
 TestReadHashRangeInvalidNumbers = { ported = "oxia_dsapi::headers::tests::test_read_hash_range_invalid_numbers" }
-TestPublicHealthCheck = { ported = "oxia_dataserver::server::tests::standalone::test_server_start_standalone_leads_the_shards" }
+TestPublicHealthCheck = { ported = "oxia_server::server::tests::standalone::test_server_start_standalone_leads_the_shards" }
 TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_dsapi::authority::tests::test_validate_authority_rejects_wrong_authority" }
 TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_dsapi::authority::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }
-TestValidateAuthoritySkippedWhenDisabled = { ported = "oxia_dataserver::service::tests::refusals::test_public_calls_name_any_authority_when_it_is_not_checked" }
-TestGetShardAssignmentsValidatesAuthority = { ported = "oxia_dataserver::service::tests::refusals::test_public_calls_name_an_allowed_authority" }
+TestValidateAuthoritySkippedWhenDisabled = { ported = "oxia_server::service::tests::refusals::test_public_calls_name_any_authority_when_it_is_not_checked" }
+TestGetShardAssignmentsValidatesAuthority = { ported = "oxia_server::service::tests::refusals::test_public_calls_name_an_allowed_authority" }
 TestGetShardAssignmentsSkipsAuthorityValidationWhenDisabled = { ported = "oxia_dscp::handler::cluster::tests::get_shard_assignments::test_get_shard_assignments_skips_authority_validation_when_disabled" }
 TestGetShardAssignmentsConvertsRegisterError = { ported = "oxia_dscp::handler::cluster::tests::get_shard_assignments::test_get_shard_assignments_converts_register_error" }
-TestResolveLeaderValidatesAuthorityBeforeLeaderLookup = { ported = "oxia_dataserver::service::tests::refusals::test_public_calls_name_an_allowed_authority" }
+TestResolveLeaderValidatesAuthorityBeforeLeaderLookup = { ported = "oxia_server::service::tests::refusals::test_public_calls_name_an_allowed_authority" }
 TestValidateAuthorityRejectsMissingAuthority = { ported = "oxia_dsapi::authority::tests::test_validate_authority_rejects_missing_authority" }
-TestPublicRpcServerWriteStreamInvalidMetadata = { ported = "oxia_dataserver::service::tests::client::test_client_service_serves_each_method" }
-TestNewServerClosableWithHealthWatch = { ported = "oxia_dataserver::server::tests::close::test_server_close_ends_the_streams_and_frees_the_ports" }
-TestNewServerAuthorityValidationFeatureFlag = { ported = "oxia_dataserver::server::tests::start::test_server_start_checks_the_authority_as_its_options_say" }
-TestNewWithOptionsWatchReplicationTLSError = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_error" }
-TestNewWithGrpcProviderDatabaseError = { ported = "oxia_dataserver::server::tests::start::test_server_start_fails_without_its_manifest" }
-TestNewServerRejectsSameWalAndDataDir = { ported = "oxia_dataserver::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
-TestNewWithOptionsWatchRejectsSameWalAndDataDir = { ported = "oxia_dataserver::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
-TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_dataserver::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
-TestNewReleasesWhatItStartedOnError = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_error" }
+TestPublicRpcServerWriteStreamInvalidMetadata = { ported = "oxia_server::service::tests::client::test_client_service_serves_each_method" }
+TestNewServerClosableWithHealthWatch = { ported = "oxia_server::server::tests::close::test_server_close_ends_the_streams_and_frees_the_ports" }
+TestNewServerAuthorityValidationFeatureFlag = { ported = "oxia_server::server::tests::start::test_server_start_checks_the_authority_as_its_options_say" }
+TestNewWithOptionsWatchReplicationTLSError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
+TestNewWithGrpcProviderDatabaseError = { ported = "oxia_server::server::tests::start::test_server_start_fails_without_its_manifest" }
+TestNewServerRejectsSameWalAndDataDir = { ported = "oxia_server::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
+TestNewWithOptionsWatchRejectsSameWalAndDataDir = { ported = "oxia_server::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
+TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_server::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
+TestNewReleasesWhatItStartedOnError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::start takes its options by value: the compiler checks that they are there." }
-TestNewWithOptionsWatchManifestError = { ported = "oxia_dataserver::server::tests::start::test_server_start_fails_without_its_manifest" }
-TestServerReconfiguresLogLevel = { ported = "oxia_dataserver::server::tests::options::test_server_watch_options_changes_the_level_of_the_logs" }
-TestNewReleasesWhatItStartedOnStartupError = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_error" }
-TestNewServer = { ported = "oxia_dataserver::server::tests::start::test_server_start_serves_the_metrics" }
-TestNewStandaloneAuthenticatesPublicRequests = { ported = "oxia_dataserver::server::tests::standalone::test_new_standalone_authenticates_public_requests" }
-TestStandaloneSecondaryIndexNameValidation = { ported = "oxia_dataserver::server::tests::standalone::test_standalone_secondary_index_name_validation" }
-TestStandaloneSequenceKeyValidation = { ported = "oxia_dataserver::server::tests::standalone::test_standalone_sequence_key_validation" }
-TestStandaloneRejectsSameWalAndDataDir = { ported = "oxia_dataserver::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
-TestStandaloneCorruptedCommittedWalEntry = { ported = "oxia_dataserver::server::tests::standalone::test_standalone_corrupted_committed_wal_entry" }
-TestNewStandaloneReleasesWhatItStartedOnError = { ported = "oxia_dataserver::server::tests::standalone::test_new_standalone_releases_what_it_started_on_error" }
-TestNewStandaloneFailsWhenDataDirIsFile = { ported = "oxia_dataserver::server::tests::standalone::test_new_standalone_fails_when_data_dir_is_file" }
-TestNewStandaloneFailsWhenShardHasUnsupportedFeature = { ported = "oxia_dataserver::server::tests::standalone::test_new_standalone_fails_when_shard_has_unsupported_feature" }
-TestNewStandaloneFailsWhenShardIsAtLastTerm = { ported = "oxia_dataserver::server::tests::standalone::test_server_start_standalone_fails_when_a_shard_does_not_lead" }
-TestNewStandaloneFailsWhenTLSCertIsMissing = { ported = "oxia_dataserver::server::tests::standalone::test_new_standalone_releases_what_it_started_on_error" }
-TestNewStandaloneFailsWhenMetricsPortIsInUse = { ported = "oxia_dataserver::server::tests::standalone::test_new_standalone_releases_what_it_started_on_error" }
+TestNewWithOptionsWatchManifestError = { ported = "oxia_server::server::tests::start::test_server_start_fails_without_its_manifest" }
+TestServerReconfiguresLogLevel = { ported = "oxia_server::server::tests::options::test_server_watch_options_changes_the_level_of_the_logs" }
+TestNewReleasesWhatItStartedOnStartupError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
+TestNewServer = { ported = "oxia_server::server::tests::start::test_server_start_serves_the_metrics" }
+TestNewStandaloneAuthenticatesPublicRequests = { ported = "oxia_server::server::tests::standalone::test_new_standalone_authenticates_public_requests" }
+TestStandaloneSecondaryIndexNameValidation = { ported = "oxia_server::server::tests::standalone::test_standalone_secondary_index_name_validation" }
+TestStandaloneSequenceKeyValidation = { ported = "oxia_server::server::tests::standalone::test_standalone_sequence_key_validation" }
+TestStandaloneRejectsSameWalAndDataDir = { ported = "oxia_server::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
+TestStandaloneCorruptedCommittedWalEntry = { ported = "oxia_server::server::tests::standalone::test_standalone_corrupted_committed_wal_entry" }
+TestNewStandaloneReleasesWhatItStartedOnError = { ported = "oxia_server::server::tests::standalone::test_new_standalone_releases_what_it_started_on_error" }
+TestNewStandaloneFailsWhenDataDirIsFile = { ported = "oxia_server::server::tests::standalone::test_new_standalone_fails_when_data_dir_is_file" }
+TestNewStandaloneFailsWhenShardHasUnsupportedFeature = { ported = "oxia_server::server::tests::standalone::test_new_standalone_fails_when_shard_has_unsupported_feature" }
+TestNewStandaloneFailsWhenShardIsAtLastTerm = { ported = "oxia_server::server::tests::standalone::test_server_start_standalone_fails_when_a_shard_does_not_lead" }
+TestNewStandaloneFailsWhenTLSCertIsMissing = { ported = "oxia_server::server::tests::standalone::test_new_standalone_releases_what_it_started_on_error" }
+TestNewStandaloneFailsWhenMetricsPortIsInUse = { ported = "oxia_server::server::tests::standalone::test_new_standalone_releases_what_it_started_on_error" }
 TestNoOpReplicationRpcProvider = { not_applicable = "Go's standalone server gives its shards a replication provider whose calls panic. The Rust one gives them the provider of the data server, which a leader with a replication factor of one never calls: test_standalone_leads_every_shard_on_every_core leads every shard with it." }
 
 ["oxiad/dataserver/assignment"]
@@ -1413,13 +1413,13 @@ TestReadInstanceIDCorruptedFile = { ported = "oxia_dscp::manifest::tests::test_r
 TestManifestGolden = { ported = "oxia_dscp::manifest::tests::test_manifest_golden" }
 
 ["oxiad/dataserver/option"]
-TestWALOptionsIsSyncEnabled = { ported = "oxia_dataserver::option::tests::test_wal_options_is_sync_enabled" }
-TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_dataserver::option::tests::test_feature_flags_options_is_authority_validation_enabled" }
-TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_dataserver::option::tests::test_options_validate_rejects_same_wal_and_data_dir" }
-TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_dataserver::option::tests::test_options_validate_unresolvable_dir" }
+TestWALOptionsIsSyncEnabled = { ported = "oxia_server::option::tests::test_wal_options_is_sync_enabled" }
+TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_server::option::tests::test_feature_flags_options_is_authority_validation_enabled" }
+TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_server::option::tests::test_options_validate_rejects_same_wal_and_data_dir" }
+TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_server::option::tests::test_options_validate_unresolvable_dir" }
 
 ["oxiad/dataserver/rpc"]
-TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_dataserver::server::tests::start::test_server_start_releases_what_it_started_on_error" }
+TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
 TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_send_snapshot_invalid_target" }
 TestReplicationRpcProviderTruncate = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate" }

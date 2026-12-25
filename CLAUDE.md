@@ -108,12 +108,12 @@ each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-dsdp` opens;
 - the server: `oxia-dsapi` (what the planes share: the assignments, the headers and the checks of a call, and how
   its handler runs), the data plane `oxia-dsdp`, the control plane `oxia-dscp` (which uses `oxia-dsdp`), and
-  `oxia-dataserver`, their assembly, which alone knows the ports, the cores and the threads; the binaries:
+  `oxia-server`, their assembly, which alone knows the ports, the cores and the threads; the binaries:
   `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
-`crates/oxia-cli`; `crates/dataserver/` for the data server: the assembly (`oxia-dataserver`), the control plane
+`crates/oxia-cli`; `crates/dataserver/` for the data server: the assembly (`oxia-server`), the control plane
 (`oxia-dscp`), the data plane (`oxia-dsdp`) with its storage (`oxia-db`, `oxia-key`, `oxia-checksum`), and what they
 share (`oxia-dsapi`); `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/` for
 `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. A grouping directory never has the name of a crate.

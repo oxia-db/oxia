@@ -16,8 +16,8 @@
 
 use std::io;
 
-use oxia_dataserver::error::{SlotError, StartError};
 use oxia_dscp::error::ManifestError;
+use oxia_server::error::{SlotError, StartError};
 
 use crate::error::{DispatchError, MessageError};
 

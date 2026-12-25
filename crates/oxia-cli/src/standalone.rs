@@ -20,10 +20,10 @@ use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
 use oxia_config::Duration;
-use oxia_dataserver::option::Options;
-use oxia_dataserver::server::{Server, StandaloneShards};
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
+use oxia_server::option::Options;
+use oxia_server::server::{Server, StandaloneShards};
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};

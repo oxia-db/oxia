@@ -22,11 +22,11 @@ use std::{fs, thread};
 
 use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
-use oxia_dataserver::error::OptionsError;
-use oxia_dataserver::option::Options;
-use oxia_dataserver::server::Server;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_rt::Runtime;
+use oxia_server::error::OptionsError;
+use oxia_server::option::Options;
+use oxia_server::server::Server;
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
 use roble::Fs;

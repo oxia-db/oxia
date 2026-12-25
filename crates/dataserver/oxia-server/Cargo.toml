@@ -13,7 +13,7 @@
 # limitations under the License.
 
 [package]
-name = "oxia-dataserver"
+name = "oxia-server"
 description = "The Oxia data server, as oxiad/dataserver is in Go: the assembly of its control plane (oxia-dscp) and its data plane (oxia-dsdp)"
 version.workspace = true
 edition.workspace = true

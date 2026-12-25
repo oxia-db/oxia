@@ -13,7 +13,7 @@ it is in `main` at `a804a440`.
 | Component | What it does | Crate, module |
 |---|---|---|
 | Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-dsapi`, `oxia-auth` and `oxia-tls` |
-| Services | Find the shard of a call and its core, check the call, and pass it to its handler ([routing](3-routing.md)). | `oxia-dataserver`, with the methods, the headers and the messages of `oxia-dsapi` |
+| Services | Find the shard of a call and its core, check the call, and pass it to its handler ([routing](3-routing.md)). | `oxia-server`, with the methods, the headers and the messages of `oxia-dsapi` |
 | Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dscp` |
 | Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
@@ -21,9 +21,9 @@ it is in `main` at `a804a440`.
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
-The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-dataserver` is the
+The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-server` is the
 assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither. Only
-`oxia-dataserver` knows the ports and how many cores and threads there are, and starts the
+`oxia-server` knows the ports and how many cores and threads there are, and starts the
 slots. The state of each slot is its plane's: the data slot's in `oxia-dsdp`, and the ctl
 slot's, with the table of shards and their slots, in `oxia-dscp` ([routing](3-routing.md)
 §1). What the three share, the assignments of the shards, the headers and the checks of
@@ -429,7 +429,7 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 
 ## 6. Embedding
 
-The data server is a library, `oxia-dataserver`, and the `oxia-rs` binary (D14) is one
+The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one
 user of it (D3).
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,

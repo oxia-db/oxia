@@ -16,12 +16,12 @@
 [workspace]
 members = [
     "crates/dataserver/oxia-checksum",
-    "crates/dataserver/oxia-dataserver",
     "crates/dataserver/oxia-db",
     "crates/dataserver/oxia-dsapi",
     "crates/dataserver/oxia-dscp",
     "crates/dataserver/oxia-dsdp",
     "crates/dataserver/oxia-key",
+    "crates/dataserver/oxia-server",
     "crates/oxia-cli",
     "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
@@ -139,7 +139,6 @@ oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-checksum = { path = "crates/dataserver/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
-oxia-dataserver = { path = "crates/dataserver/oxia-dataserver" }
 oxia-dsapi = { path = "crates/dataserver/oxia-dsapi" }
 oxia-dscp = { path = "crates/dataserver/oxia-dscp" }
 oxia-dsdp = { path = "crates/dataserver/oxia-dsdp" }
@@ -151,6 +150,7 @@ oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
+oxia-server = { path = "crates/dataserver/oxia-server" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
 # The code that the build script of oxia-proto generates, as tokens, for

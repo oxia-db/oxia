@@ -26,7 +26,7 @@
 //!   data plane (`oxia-dsdp`) between terms and roles
 //!   ([`handler`]).
 //!
-//! The data server (`oxia-dataserver`) passes it the calls.
+//! The data server (`oxia-server`) passes it the calls.
 
 pub mod error;
 pub mod handler;

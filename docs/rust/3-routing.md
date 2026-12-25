@@ -10,7 +10,7 @@ What a hop costs was measured on two cores of a virtual machine, by a spike of p
 
 The crates ([implementation plan](implementation-plan.md) §2): the services of the two
 ports, with the routing of their calls (§2, §3, §7), and the start of the slots are in
-`oxia-dataserver`, the state of a data slot in `oxia-dsdp`, and the ctl slot, with the
+`oxia-server`, the state of a data slot in `oxia-dsdp`, and the ctl slot, with the
 table of shards (§6), in `oxia-dscp`. What they share is in `oxia-dsapi`: the methods (§3)
 and the headers of the calls, the messages between the slots (§5), how a handler runs
 (§8), the assignments, the checks of a call, and grpc-compio's servers with Oxia's
