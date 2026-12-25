@@ -23,8 +23,8 @@ use oxia_db::read_checkpoint;
 
 use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{become_leader, delete_shard, get, new_term, write};
-use crate::controller::term::Role;
 use crate::error::ShardError;
+use crate::shard::term::Role;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::{DbError, INVALID_TERM};
 use oxia_key::compare::Encoder;

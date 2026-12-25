@@ -20,9 +20,9 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::Feature;
 
 use super::fixtures::*;
-use crate::controller::term::{Role, SplitRange};
 use crate::error::ShardError;
 use crate::shard::leader::tests::become_leader;
+use crate::shard::term::{Role, SplitRange};
 use crate::sm::tests::write_entry;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};

@@ -15,8 +15,8 @@
 use oxia_error::Code;
 
 use super::fixtures::*;
-use crate::controller::term::Role;
 use crate::error::ShardError;
+use crate::shard::term::Role;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::{INVALID_TERM, TermOptions};
 

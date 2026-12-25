@@ -23,12 +23,12 @@ use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
 use oxia_rt::Runtime;
 
-use crate::controller::shard_director::ShardDirector;
-use crate::controller::shard_director::tests::{NAMESPACE, new_director};
-use crate::controller::term::Leadership;
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::shard::ShardHandle;
+use crate::shard::director::ShardDirector;
+use crate::shard::director::tests::{NAMESPACE, new_director};
+use crate::shard::term::Leadership;
 
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it

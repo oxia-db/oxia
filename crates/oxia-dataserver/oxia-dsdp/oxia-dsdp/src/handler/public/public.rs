@@ -20,11 +20,11 @@ use buffa::DecodeError;
 use oxia_error::{Code, LeaderHint, ProtocolError, Status};
 use roble::Fs;
 
-use crate::controller::shard_director::{LeaderLookup, ShardDirector};
-use crate::controller::term::Role;
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::ShardHandle;
+use crate::shard::director::{LeaderLookup, ShardDirector};
+use crate::shard::term::Role;
 
 /// The shard of a call of a client, and where its clients find its leader if this
 /// server's isn't.

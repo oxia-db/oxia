@@ -22,8 +22,8 @@ use std::time::Duration;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::director::ShardDirector;
 
 #[cfg(test)]
 #[path = "test/checksum_scheduler.rs"]

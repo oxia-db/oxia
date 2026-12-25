@@ -27,10 +27,10 @@ use roble::Fs;
 use tokio::sync::mpsc;
 
 use super::public::{Called, complain, decode_error};
-use crate::controller::shard_director::ShardDirector;
-use crate::controller::term::Role;
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::director::ShardDirector;
+use crate::shard::term::Role;
 use oxia_dsapi::error::Cancelled;
 use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_dsapi::stream::{Replies, Requests};

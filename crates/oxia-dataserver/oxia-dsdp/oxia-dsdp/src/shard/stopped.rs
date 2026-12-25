@@ -20,8 +20,8 @@ use oxia_db::INVALID_TERM;
 use oxia_db::feature;
 use roble::Fs;
 
+use super::term::{FencedHead, TermConfig};
 use super::{Change, Fenced, NotMember, Shard, Storage};
-use crate::controller::term::{FencedHead, TermConfig};
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 

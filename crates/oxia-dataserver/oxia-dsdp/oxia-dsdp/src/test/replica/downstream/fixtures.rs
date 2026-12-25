@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::shard_director::Shared;
 use crate::quorum::Tally;
 use crate::replica::{Downstream, Replica, Target, split_metadata};
 use crate::shard::Storage;
+use crate::shard::director::Shared;
 use crate::sm::StateMachine;
 use crate::wal::ShardLog;
 use crate::wal::tests::{TempDir, append_all, wal_buffer, wal_options_with};

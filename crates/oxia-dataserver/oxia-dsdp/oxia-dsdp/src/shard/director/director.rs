@@ -27,9 +27,9 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::LeaderLookup;
-use crate::controller::term::Role;
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::term::Role;
 use crate::shard::{ShardEnv, ShardHandle, ShardMetrics};
 use crate::wal::WalOptions;
 
@@ -250,5 +250,5 @@ impl LeaderLookup for ShardAssignmentsDispatcher {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../../test/controller/shard_director/shard_director/mod.rs"]
+#[path = "../../test/shard/director/director/mod.rs"]
 pub mod tests;

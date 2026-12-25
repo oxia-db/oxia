@@ -15,7 +15,7 @@
 //! The tests of the writes.
 
 use crate::controller::lead::session_manager::MIN_SESSION_TIMEOUT;
-use crate::controller::term::Role;
+use crate::shard::term::Role;
 use crate::wal::max_entry_size;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};

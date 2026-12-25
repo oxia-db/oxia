@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::term::Role;
 use crate::error::ShardError;
+use crate::shard::term::Role;
 use oxia_proto::replication::Feature;
 use std::cell::Cell;
 use std::rc::Rc;

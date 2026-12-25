@@ -26,13 +26,13 @@ use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
 
-use crate::controller::shard_director::ShardDirector;
-use crate::controller::term::Leadership;
 use crate::handler::public;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::shard::director::ShardDirector;
+use crate::shard::term::Leadership;
 use roble::sim::SimFs;
 
-use crate::controller::shard_director::tests::{Env, Sd};
+use crate::shard::director::tests::{Env, Sd};
 use oxia_db::tests::Logs;
 use oxia_dsapi::stream::{LocalClient, Replies, Requests};
 use tokio::sync::oneshot;

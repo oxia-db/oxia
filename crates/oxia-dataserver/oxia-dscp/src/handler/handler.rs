@@ -17,10 +17,10 @@
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::handler::public::decode_error;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
 use oxia_error::Status;
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,

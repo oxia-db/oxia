@@ -24,7 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 
 use super::fixtures::{Calls, SHARD, ToCaller, capture_logs, fence, finish, lead, message, serve};
-use crate::controller::shard_director::tests::simulate;
+use crate::shard::director::tests::simulate;
 use oxia_db::tests::{poll_now, put, puts};
 
 #[test]

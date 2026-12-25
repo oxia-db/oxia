@@ -25,8 +25,8 @@ use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
 use super::storage::delete_log;
+use super::term::SplitRange;
 use super::{Change, Follower, ShardEnv, ShardRole, Stopped, Storage};
-use crate::controller::term::SplitRange;
 use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::rpc_provider::ReplicationRpc;

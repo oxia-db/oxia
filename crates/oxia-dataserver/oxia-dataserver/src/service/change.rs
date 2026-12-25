@@ -21,8 +21,8 @@ use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_dsapi::stream::run_to_end;
 use oxia_dscp::slots::Data;
-use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
 use roble::Fs;
 
 /// The answer of `handler` to `request`. The handler runs to its end, even once

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::term::TermConfig;
+use crate::shard::term::TermConfig;
 
 use std::rc::Rc;
 
@@ -21,9 +21,9 @@ use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 
 use super::fixtures::*;
-use crate::controller::term::Role;
 use crate::error::ShardError;
 use crate::shard::leader::tests::become_leader;
+use crate::shard::term::Role;
 use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::Op;

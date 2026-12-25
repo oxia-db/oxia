@@ -20,7 +20,7 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_dsdp::controller::shard_director::tests::NAMESPACE;
+use oxia_dsdp::shard::director::tests::NAMESPACE;
 use oxia_dsdp::sm::tests::write_entry;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;

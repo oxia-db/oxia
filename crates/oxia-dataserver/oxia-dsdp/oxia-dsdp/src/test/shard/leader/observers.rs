@@ -14,7 +14,7 @@
 
 //! The tests of the observers.
 
-use crate::controller::term::{NewFollower, Observer};
+use crate::shard::term::{NewFollower, Observer};
 use oxia_dsapi::headers::{
     METADATA_SPLIT_HASH_RANGE_MAX, METADATA_SPLIT_HASH_RANGE_MIN,
     METADATA_SPLIT_PARENT_HASH_RANGE_MAX, METADATA_SPLIT_PARENT_HASH_RANGE_MIN,
@@ -25,8 +25,8 @@ use super::requests::{
     add_follower, add_observer, become_leader_request, become_leader_with, follower_head, new_term,
     remove_observer, write,
 };
-use crate::controller::term::Role;
 use crate::error::ShardError;
+use crate::shard::term::Role;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
 

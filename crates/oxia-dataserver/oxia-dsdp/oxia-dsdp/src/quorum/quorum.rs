@@ -31,9 +31,9 @@ use tokio::sync::mpsc;
 
 use super::Tally;
 use super::members::Member;
-use crate::controller::term::Role;
 use crate::error::{ShardError, WalError};
 use crate::replica::{Answer, Answers, Replica};
+use crate::shard::term::Role;
 use crate::shard::{ShardEnv, Storage};
 use crate::wal::{ShardLog, max_entry_size};
 

@@ -18,10 +18,10 @@
 //! [`ShardHandle`](crate::shard::ShardHandle), which the coordinator's and the leaders'
 //! calls open and move from one role to the next.
 
-mod shard_director;
+mod director;
 
-pub use self::shard_director::ShardDirector;
-pub(crate) use self::shard_director::Shared;
+pub use self::director::ShardDirector;
+pub(crate) use self::director::Shared;
 
 /// Where the clients find the leader of a shard that the core doesn't lead, as
 /// Go's `resolveLeader` finds it: the assignments that the coordinator
@@ -33,4 +33,4 @@ pub trait LeaderLookup: std::fmt::Debug {
 
 // The tests of the director, whose core the tests of other modules run on
 #[cfg(any(test, feature = "test-util"))]
-pub use self::shard_director::tests;
+pub use self::director::tests;

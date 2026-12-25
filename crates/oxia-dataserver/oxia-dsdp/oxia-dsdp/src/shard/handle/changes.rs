@@ -22,13 +22,13 @@ use oxia_dsapi::stream::{Replies, Requests};
 use roble::Fs;
 
 use super::ShardHandle;
-use crate::controller::term::{
-    FencedHead, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig,
-};
 use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::ShardRole;
+use crate::shard::term::{
+    FencedHead, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig,
+};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the

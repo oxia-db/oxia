@@ -30,8 +30,8 @@ use roble::sim::SimFs;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 
 use super::*;
-use crate::controller::shard_director::tests::{Env, NAMESPACE, simulate};
 use crate::rpc::rpc_provider::{ReplicateStreamProvider, ReplicationRpcProvider};
+use crate::shard::director::tests::{Env, NAMESPACE, simulate};
 
 /// A shard on the data slot 1.
 const FAR: i64 = 8;

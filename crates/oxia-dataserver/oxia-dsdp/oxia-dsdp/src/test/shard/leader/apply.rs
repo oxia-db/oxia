@@ -14,7 +14,7 @@
 
 //! The tests of the apply of the committed entries, and its retries.
 
-use crate::controller::term::Leadership;
+use crate::shard::term::Leadership;
 use crate::wal::ShardLog;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::PutRequest;

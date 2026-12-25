@@ -28,9 +28,9 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::controller::shard_director::Shared;
 use crate::replica::Replica;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::shard::director::Shared;
 use crate::wal::INVALID_OFFSET;
 use crate::wal::tests::{TempDir, append_all, entry_at, wal_buffer, wal_options};
 

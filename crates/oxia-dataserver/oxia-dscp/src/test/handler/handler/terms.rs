@@ -150,7 +150,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let status = served.await.unwrap_err();
         assert_eq!(status.code(), Code::Cancelled, "{status}");
 
-        assert_eq!(director.role(), oxia_dsdp::controller::term::Role::Fenced);
+        assert_eq!(director.role(), oxia_dsdp::shard::term::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
         director.close().await.unwrap();
     });

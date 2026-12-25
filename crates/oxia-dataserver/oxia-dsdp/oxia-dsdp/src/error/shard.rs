@@ -22,7 +22,7 @@ use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::Feature;
 
 use super::{SessionError, StateMachineError, WalError};
-use crate::controller::term::Role;
+use crate::shard::term::Role;
 
 #[cfg(test)]
 #[path = "../test/error/shard.rs"]

@@ -24,11 +24,9 @@ use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 
-use crate::controller::shard_director::tests::{
-    INVALID_NAMESPACE, NAMESPACE, lead, simulate, simulate_once,
-};
-use crate::controller::term::{Leadership, Role};
 use crate::error::ShardError;
+use crate::shard::director::tests::{INVALID_NAMESPACE, NAMESPACE, lead, simulate, simulate_once};
+use crate::shard::term::{Leadership, Role};
 use crate::wal::INVALID_OFFSET;
 
 /// A shard has its checkpoint and its commit offset in every role.

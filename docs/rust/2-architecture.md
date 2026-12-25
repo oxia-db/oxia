@@ -31,7 +31,7 @@ assignments of the shards, the headers and the checks of a call, and how its han
 `crates/oxia-dataserver/`, with the data plane's crates in `crates/oxia-dataserver/oxia-dsdp/`.
 The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
 `OxiaCoordination` and moves a shard between terms and roles with plain arguments and the data
-plane's types (`oxia_dsdp::controller::term`), whose results it encodes in the responses. The
+plane's types (`oxia_dsdp::shard::term`), whose results it encodes in the responses. The
 shard keeps the checks of Go's controllers, such as the fencing of the terms, in their order.
 `just rust-dsdp-boundary` (in `just rust-lint` and CI) fails on the name of a coordinator's
 message in the data plane's crates.

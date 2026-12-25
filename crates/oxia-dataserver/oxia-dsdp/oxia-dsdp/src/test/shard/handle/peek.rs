@@ -26,11 +26,11 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::controller::lead::session_manager::Sessions;
-use crate::controller::term::Role;
 use crate::quorum::Quorum;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::handle::ShardHandle;
 use crate::shard::handle::handle::Place;
+use crate::shard::term::Role;
 use crate::shard::{Shard, ShardRole, Storage};
 use crate::sm::StateMachine;
 use crate::wal::INVALID_OFFSET;

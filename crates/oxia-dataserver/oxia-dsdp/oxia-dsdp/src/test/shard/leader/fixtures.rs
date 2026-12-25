@@ -27,9 +27,9 @@ use oxia_db::tests::{put, puts};
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::shard_director::Shared;
 use crate::error::ShardError;
 use crate::shard::ShardHandle;
+use crate::shard::director::Shared;
 use crate::sm::apply_log_entry;
 use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
 use crate::wal::{INVALID_OFFSET, ShardLog, WalOptions};

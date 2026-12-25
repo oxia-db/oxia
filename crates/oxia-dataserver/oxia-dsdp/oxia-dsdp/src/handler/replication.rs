@@ -27,11 +27,11 @@ use oxia_error::Status;
 use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
 use roble::Fs;
 
-use crate::controller::shard_director::ShardDirector;
-use crate::controller::term::SplitRange;
 use crate::error::ShardError;
 use crate::handler::public::decode_error;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::director::ShardDirector;
+use crate::shard::term::SplitRange;
 
 /// Serves `Truncate`: the shard, which it opens if no call did, truncates its log to the
 /// head of the leader, as `message` asks.

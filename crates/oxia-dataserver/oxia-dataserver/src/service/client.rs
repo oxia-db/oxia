@@ -23,9 +23,9 @@ use grpc_compio::{Request, Response, Status};
 use oxia_dsapi::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
 use oxia_dscp::handler::get_shard_assignments;
 use oxia_dscp::slots::Data;
-use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::handler::public;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use roble::Fs;
 

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::term::TermConfig;
+use crate::shard::term::TermConfig;
 use buffa::Message;
 use bytes::Bytes;
 
@@ -23,8 +23,8 @@ use std::time::Duration;
 use oxia_error::Code;
 
 use super::fixtures::*;
-use crate::controller::term::Role;
 use crate::error::ShardError;
+use crate::shard::term::Role;
 use crate::wal::tests::{assert_v1, copy_go_wal, shard_dir};
 use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::INVALID_TERM;

@@ -22,8 +22,8 @@ use oxia_proto::replication::Append;
 use oxia_key::compare::Encoder;
 
 use super::fixtures::*;
-use crate::controller::term::Role;
 use crate::error::ShardError;
+use crate::shard::term::Role;
 use crate::sm::tests::write_entry;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::tests::{delete_range, list, put, puts};

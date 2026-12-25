@@ -20,10 +20,10 @@ use std::future::pending;
 use std::path::Path;
 
 use super::*;
-use crate::controller::shard_director::tests::Leaders;
-use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::shard::ShardHandle;
+use crate::shard::director::tests::Leaders;
+use crate::shard::term::{Leadership, TermConfig};
 use crate::wal::tests::TempDir;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_proto::replication::Feature;

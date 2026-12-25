@@ -32,11 +32,11 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::controller::shard_director::LeaderLookup;
-use crate::controller::shard_director::shard_director::ShardDirector;
-use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::shard::ShardHandle;
+use crate::shard::director::LeaderLookup;
+use crate::shard::director::director::ShardDirector;
+use crate::shard::term::{Leadership, TermConfig};
 use crate::sm::tests::write_entry;
 
 pub const NAMESPACE: &str = "default";

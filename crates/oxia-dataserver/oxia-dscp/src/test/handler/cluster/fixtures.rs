@@ -27,8 +27,8 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::{Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::{BoxError, Request, Response};
 use oxia_db::tests::Logs;
-use oxia_dsdp::controller::shard_director::tests::Env;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_dsdp::shard::director::tests::Env;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,

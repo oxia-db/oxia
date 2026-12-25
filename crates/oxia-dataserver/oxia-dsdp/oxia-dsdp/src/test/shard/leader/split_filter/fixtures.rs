@@ -30,9 +30,9 @@ use crate::controller::lead::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };
-use crate::controller::term::{NewFollower, Observer};
 use crate::rpc::rpc_provider::tests::SnapshotEvent;
 use crate::shard::leader::tests::{Env, Lc, NAMESPACE, follower_head};
+use crate::shard::term::{NewFollower, Observer};
 use crate::sm::apply_log_entry;
 use oxia_db::kvstore::tests::DirFs;
 use oxia_db::kvstore::{Comparison, Factory, FactoryOptions, GetBuf, IteratorOpts, StoreEnv};

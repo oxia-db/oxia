@@ -16,7 +16,7 @@
 //! data plane's results in the coordinator's messages.
 
 use buffa::EnumValue;
-use oxia_dsdp::controller::term::{
+use oxia_dsdp::shard::term::{
     FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardStatus, Stats,
     TermConfig,
 };

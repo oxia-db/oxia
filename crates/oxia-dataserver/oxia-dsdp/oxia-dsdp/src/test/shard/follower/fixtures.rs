@@ -33,10 +33,10 @@ use oxia_proto::replication::SnapshotResponse;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::controller::shard_director::Shared;
-use crate::controller::term::{FencedHead, ShardStatus, SplitRange, TermConfig};
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::shard::director::Shared;
+use crate::shard::term::{FencedHead, ShardStatus, SplitRange, TermConfig};
 use crate::shard::{Shard, ShardHandle};
 use crate::sm::apply_log_entry;
 use crate::sm::tests::write_entry;

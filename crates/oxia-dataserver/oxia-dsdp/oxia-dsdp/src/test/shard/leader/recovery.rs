@@ -18,7 +18,7 @@ use crate::wal::ShardLog;
 use std::future::ready;
 
 use crate::controller::lead::session_manager::tests::create_session;
-use crate::controller::term::Role;
+use crate::shard::term::Role;
 use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};

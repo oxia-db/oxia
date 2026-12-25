@@ -24,11 +24,11 @@ use oxia_dsapi::error::LeadError;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::controller::shard_director::ShardDirector;
-use crate::controller::term::{Leadership, TermConfig};
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::ShardHandle;
+use crate::shard::director::ShardDirector;
+use crate::shard::term::{Leadership, TermConfig};
 
 /// The namespace of the shards of a standalone server.
 const NAMESPACE: &str = "default";

@@ -22,8 +22,8 @@ use roble::Fs;
 
 use super::fenced::truncate_log;
 use super::stopped::check_new_term;
+use super::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use super::{Change, Fenced, ShardRole, Stopped, Storage, snapshot};
-use crate::controller::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use crate::error::ShardError;
 use crate::replica::{Applying, Heard, Local, Replica, Stream, Upstream};
 use crate::rpc::rpc_provider::ReplicationRpc;

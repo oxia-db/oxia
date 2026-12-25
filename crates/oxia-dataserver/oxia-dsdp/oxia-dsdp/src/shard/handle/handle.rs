@@ -24,11 +24,11 @@ use oxia_metrics::UpDownCounter;
 use roble::Fs;
 use tokio::sync::RwLock;
 
-use crate::controller::shard_director::Shared;
-use crate::controller::term::Role;
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::director::Shared;
 use crate::shard::leader::Leader;
+use crate::shard::term::Role;
 use crate::shard::{Change, Shard, ShardRole, Stopped, Storage};
 
 /// A shard of the server, which the calls reach through its gate: those of the clients
@@ -256,7 +256,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
 
     /// Deletes the shard of `namespace` in `term`, as Go's `DeleteShard`, with its log and
     /// its database. It refuses every call from then on, and the caller has the director
-    /// [remove](crate::controller::shard_director::ShardDirector::remove) it.
+    /// [remove](crate::shard::director::ShardDirector::remove) it.
     ///
     /// # Errors
     ///

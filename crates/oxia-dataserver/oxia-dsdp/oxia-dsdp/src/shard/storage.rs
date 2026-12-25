@@ -23,7 +23,7 @@ use oxia_proto::replication::EntryId;
 use roble::Fs;
 
 use super::ShardEnv;
-use crate::controller::term::{Role, ShardStatus, TermConfig};
+use super::term::{Role, ShardStatus, TermConfig};
 use crate::error::{ShardError, WalError};
 use crate::sm::StateMachine;
 use crate::wal::{self, INVALID_OFFSET, ShardHooks, ShardLog, Watches};

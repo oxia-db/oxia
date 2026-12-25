@@ -25,14 +25,14 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::controller::lead::session_manager::Sessions;
-use crate::controller::term::{
-    FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig,
-};
 use crate::error::ShardError;
 use crate::quorum::{Proposed, Quorum};
 use crate::replica::{Replica, Stream};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::stopped::check_new_term;
+use crate::shard::term::{
+    FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig,
+};
 use crate::shard::{Change, Fenced, ShardRole, Stopped, Storage};
 use crate::sm::proposal::{control_entry_value, write_entry_value};
 

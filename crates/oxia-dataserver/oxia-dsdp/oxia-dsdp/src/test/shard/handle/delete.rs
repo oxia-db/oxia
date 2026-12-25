@@ -20,9 +20,9 @@ use std::task::Poll;
 
 use oxia_db::tests::{put, puts};
 
-use crate::controller::shard_director::tests::{INVALID_NAMESPACE, NAMESPACE, lead, simulate};
-use crate::controller::term::Role;
 use crate::error::ShardError;
+use crate::shard::director::tests::{INVALID_NAMESPACE, NAMESPACE, lead, simulate};
+use crate::shard::term::Role;
 use crate::wal::INVALID_OFFSET;
 
 #[test]

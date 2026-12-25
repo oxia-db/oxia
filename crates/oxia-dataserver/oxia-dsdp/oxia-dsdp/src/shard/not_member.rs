@@ -18,8 +18,8 @@ use oxia_async::Promise;
 use roble::Fs;
 
 use super::stopped::check_new_term;
+use super::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use super::{Change, ShardRole, Stopped, Storage, snapshot};
-use crate::controller::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::rpc_provider::ReplicationRpc;

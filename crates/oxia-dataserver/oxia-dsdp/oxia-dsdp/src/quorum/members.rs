@@ -20,10 +20,10 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::Quorum;
-use crate::controller::term::{FollowerHead, Observer};
 use crate::error::ShardError;
 use crate::replica::{Downstream, Replica, Target, split_metadata};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::term::{FollowerHead, Observer};
 
 /// A member that gets the entries of a quorum. The quorum closes them in this order:
 /// the followers by name, then the observers.

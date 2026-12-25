@@ -26,9 +26,9 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::standalone;
-use crate::controller::shard_director::ShardDirector;
-use crate::controller::term::TermConfig;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::director::ShardDirector;
+use crate::shard::term::TermConfig;
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::messages::{Found, SlotStatus, ToCtl, ToData};
 

@@ -30,11 +30,11 @@ use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsdp::controller::shard_director::ShardDirector;
-use oxia_dsdp::controller::term::Leadership;
 use oxia_dsdp::handler::replication;
 use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_dsdp::shard::ShardHandle;
+use oxia_dsdp::shard::director::ShardDirector;
+use oxia_dsdp::shard::term::Leadership;
 use oxia_dsdp::wal::tests::{TempDir, wal_buffer, wal_options};
 
 pub(super) const NAMESPACE: &str = "default";

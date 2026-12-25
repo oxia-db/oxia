@@ -27,11 +27,11 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 
 use super::fixtures::{Calls, SHARD, ToCaller, expected_keys, fence, lead, many_keys, message};
-use crate::controller::shard_director::tests::simulate;
 use crate::handler::public;
 use crate::handler::public::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
+use crate::shard::director::tests::simulate;
 use oxia_db::tests::{get_value, put, puts};
 
 #[test]

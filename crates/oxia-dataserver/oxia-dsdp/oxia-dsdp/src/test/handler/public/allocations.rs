@@ -29,10 +29,10 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_rt::allocation::allocated_bytes;
 
 use super::fixtures::{Calls, finish, lead, message, serve};
-use crate::controller::shard_director::tests::{Sd, simulate};
 use crate::handler::public::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
+use crate::shard::director::tests::{Sd, simulate};
 use oxia_db::tests::{get_value, poll_now, put, puts};
 
 /// A Read allocates only the buffers of its messages, each of them once but

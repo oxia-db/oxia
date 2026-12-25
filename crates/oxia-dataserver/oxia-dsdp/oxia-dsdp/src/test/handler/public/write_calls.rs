@@ -27,9 +27,9 @@ use super::fixtures::{
     AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,
     write_on,
 };
-use crate::controller::shard_director::tests::{simulate, simulate_once};
 use crate::handler::public;
 use crate::handler::public::writes::MAX_WRITE_STREAM_PENDING_WRITES;
+use crate::shard::director::tests::{simulate, simulate_once};
 use oxia_db::tests::{poll_now, put, puts};
 
 #[test]

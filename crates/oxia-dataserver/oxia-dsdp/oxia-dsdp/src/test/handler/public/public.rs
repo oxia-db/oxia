@@ -13,9 +13,9 @@
 // limitations under the License.
 
 use super::complain;
-use crate::controller::term::Role;
 use crate::error::ShardError;
 use crate::handler::public::tests::capture_logs;
+use crate::shard::term::Role;
 
 #[test]
 fn test_log_failure() {
