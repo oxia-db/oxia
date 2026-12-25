@@ -28,7 +28,6 @@
 //! handler.
 
 mod checksum_scheduler;
-pub mod controller;
 pub mod error;
 pub mod handler;
 mod quorum;

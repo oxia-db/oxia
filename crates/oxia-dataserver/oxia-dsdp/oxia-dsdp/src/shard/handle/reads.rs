@@ -25,12 +25,12 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::ShardHandle;
-use crate::controller::lead::{
-    IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
-};
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::ShardRole;
+use crate::shard::lead::{
+    IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
+};
 use crate::sm::StateMachine;
 use crate::wal::INVALID_OFFSET;
 

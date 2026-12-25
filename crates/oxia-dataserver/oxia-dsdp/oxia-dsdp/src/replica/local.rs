@@ -28,8 +28,8 @@ use oxia_rt::Instant;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use crate::controller::lead::WrapperUpdateCallback;
 use crate::error::{ShardError, StateMachineError, WalError};
+use crate::shard::lead::WrapperUpdateCallback;
 use crate::shard::{ShardEnv, Storage};
 use crate::sm::proposal::Proposal;
 use crate::sm::{apply_log_entry, apply_log_entry_with_split_filter};

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::lead::session_manager::MAX_SESSION_TIMEOUT;
+use crate::shard::lead::session_manager::MAX_SESSION_TIMEOUT;
 use buffa::Message;
 use oxia_error::Code;
 use oxia_error::ProtocolError;

@@ -22,7 +22,7 @@ use oxia_proto::replication::Feature;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::shard::leader::tests::become_leader;
+use crate::shard::lead::tests::become_leader;
 use crate::shard::term::Role;
 use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::INVALID_TERM;

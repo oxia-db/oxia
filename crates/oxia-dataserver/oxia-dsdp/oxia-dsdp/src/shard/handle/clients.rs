@@ -24,11 +24,11 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::ShardHandle;
-use crate::controller::lead::session_manager::Sessions;
 use crate::error::ShardError;
 use crate::quorum::Quorum;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::ShardRole;
+use crate::shard::lead::session_manager::Sessions;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// Writes `request`, as Go's `Write`: the shard appends it to its log, and answers once

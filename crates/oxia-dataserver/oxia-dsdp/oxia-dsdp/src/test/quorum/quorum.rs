@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use super::*;
-use crate::shard::leader::tests::simulate;
+use crate::shard::lead::tests::simulate;
 use oxia_db::tests::{put, puts};
 
 /// The log drops the entries in flight after the one that fails, and takes the next one at
