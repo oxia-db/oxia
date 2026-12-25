@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The gRPC server of a port: grpc-compio's, with the settings of Oxia's ports.
+//! A port of the server, and its gRPC server: grpc-compio's, with the settings of
+//! Oxia's ports.
 //!
 //! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
 //! grpc-go does where a client can tell: it checks the head of a request in
@@ -29,17 +30,23 @@ use std::time::Duration;
 
 use compio::net::ToSocketAddrsAsync;
 use compio_tls::rustls::ServerConfig;
+use grpc_compio::BoxError;
 use grpc_compio::server::{HandlerPanics, Listener, ListenerOptions, Server};
 use grpc_compio::service::InterceptorLayer;
 use grpc_compio::transport::ServerTlsConfig;
-use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
+use oxia_auth::oidc::http::HttpClient;
+use oxia_auth::{
+    AuthOptions, AuthenticationProvider, GrpcAuthenticationDelegator, new_authentication_provider,
+};
 use oxia_metrics::grpc::GoMetrics;
 use oxia_rpc::grpc::{
     MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
 };
+use oxia_rt::Runtime;
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::error::BindError;
+use crate::error::{BindError, StartError};
+use crate::option::PortOptions;
 
 #[cfg(test)]
 #[path = "test/grpc.rs"]
@@ -57,6 +64,39 @@ const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
 /// Whether a client may ping with no call open: Go's
 /// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
 const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
+
+/// A port of the server.
+#[derive(Clone)]
+pub(crate) struct Port {
+    address: SocketAddr,
+    tls: Option<Arc<ServerConfig>>,
+    authentication: AuthOptions,
+}
+
+impl Port {
+    /// The port `name` of `options`, which no other server has.
+    pub(crate) async fn new(name: &str, options: &PortOptions) -> Result<Self, StartError> {
+        Ok(Port {
+            tls: options.tls.try_into_server_tls_conf()?,
+            authentication: options.auth.clone(),
+            address: resolve(name, &options.bind_address).await?,
+        })
+    }
+
+    /// The server of the port on the data slot of `runtime`.
+    pub(crate) async fn build_server(self, runtime: &Runtime) -> Result<Server, BoxError> {
+        let mut provider = None;
+        if self.authentication.is_enabled() {
+            let (client, options) = (HttpClient::system(), &self.authentication);
+            let made = new_authentication_provider(runtime, &client, options).await;
+            let made = made.inspect_err(|error| {
+                tracing::error!(?options, %error, "Failed to init authentication provider");
+            })?;
+            provider = Some(made);
+        }
+        Ok(build_server(self.tls, provider).listen(self.address))
+    }
+}
 
 /// A server with Go's settings, which has no service yet, and nothing to
 /// listen on.

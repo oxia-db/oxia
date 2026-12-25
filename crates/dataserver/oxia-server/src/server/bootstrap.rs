@@ -24,12 +24,8 @@ use std::task::Poll;
 
 use fanwal::{Buffer, Permits};
 use grpc_compio::BoxError;
-use grpc_compio::server::{
-    self, Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
-};
+use grpc_compio::server::{Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::transport;
-use oxia_auth::oidc::http::HttpClient;
-use oxia_auth::{AuthOptions, new_authentication_provider};
 use oxia_config::MetricOptions;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
@@ -44,15 +40,14 @@ use oxia_dsdp::slots::{DataSlot, InstanceId};
 use oxia_dsdp::wal::WalOptions;
 use oxia_metrics::{self as metric, PrometheusMetrics};
 use oxia_rt::Runtime;
-use oxia_tls::rustls::ServerConfig;
 use roble::Fs;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::oneshot;
 
 use super::server::Server;
 use crate::error::{SlotError, StartError};
-use crate::grpc::{build_server, resolve};
-use crate::option::{Options, PortOptions, StorageOptions};
+use crate::grpc::{Port, resolve};
+use crate::option::{Options, StorageOptions};
 use crate::service::{
     AuthorityCheck, InstanceCheck, Placed, internal_routes, public_routes, route_call,
 };
@@ -212,39 +207,6 @@ async fn start_metrics(options: &MetricOptions) -> Result<Option<PrometheusMetri
     let tls = options.tls.try_into_server_tls_conf()?;
     let address = resolve("metrics", &options.bind_address).await?;
     Ok(Some(PrometheusMetrics::start(address, tls).await?))
-}
-
-/// A port of the server.
-#[derive(Clone)]
-struct Port {
-    address: SocketAddr,
-    tls: Option<Arc<ServerConfig>>,
-    authentication: AuthOptions,
-}
-
-impl Port {
-    /// The port `name` of `options`, which no other server has.
-    async fn new(name: &str, options: &PortOptions) -> Result<Self, StartError> {
-        Ok(Port {
-            tls: options.tls.try_into_server_tls_conf()?,
-            authentication: options.auth.clone(),
-            address: resolve(name, &options.bind_address).await?,
-        })
-    }
-
-    /// The server of the port on the data slot of `runtime`.
-    async fn build_server(self, runtime: &Runtime) -> Result<server::Server, BoxError> {
-        let mut provider = None;
-        if self.authentication.is_enabled() {
-            let (client, options) = (HttpClient::system(), &self.authentication);
-            let made = new_authentication_provider(runtime, &client, options).await;
-            let made = made.inspect_err(|error| {
-                tracing::error!(?options, %error, "Failed to init authentication provider");
-            })?;
-            provider = Some(made);
-        }
-        Ok(build_server(self.tls, provider).listen(self.address))
-    }
 }
 
 /// The state of the data slot of `runtime`, with the storage of `options` on `fs`.
