@@ -29,7 +29,7 @@ use crate::controller::lead::leader_controller::tests::{
 use crate::controller::term::Role;
 use crate::error::FollowerError;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::statemachine::tests::write_entry;
+use crate::sm::tests::write_entry;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use oxia_db::tests::{batch_key, put, puts};

@@ -17,7 +17,7 @@
 //! ([`controller::shard_director`]), each with a controller, which leads the
 //! shard or follows its leader ([`controller::lead`], [`controller::follow`]), with its
 //! log and its database, the state machine that the log is applied to
-//! ([`statemachine`]); the calls of the clients to a shard
+//! ([`sm`]); the calls of the clients to a shard
 //! ([`handler::public`]), and those of its leader to its followers
 //! ([`handler::replication`], [`rpc`]); and the data slot that runs shards
 //! ([`slots`]).
@@ -34,7 +34,7 @@ pub mod handler;
 pub mod quorum;
 pub mod rpc;
 pub mod slots;
-pub mod statemachine;
+pub mod sm;
 pub mod wal;
 
 pub use self::checksum_scheduler::ChecksumScheduler;

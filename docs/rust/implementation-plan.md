@@ -360,7 +360,7 @@ elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.
 **The bytes of a write: the same.** The `db` module applies the writes and the control
 requests as the Go database does, with the callback that keeps the shadow keys of the
 sessions and the entries of the secondary indexes in step with the records, and
-`controller::statemachine` applies the entries of the log to it. On the entries of Go's
+`oxia_dsdp::sm` applies the entries of the log to it. On the entries of Go's
 golden lists, with either key encoding and the features of each release, each batch
 that roble commits is the one that the Go database commits, byte for byte, but for the
 sequence number that the commit gives it: its records, its notifications, and the

@@ -19,7 +19,7 @@ use crate::wal::ShardLog;
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use crate::controller::term::Role;
-use crate::statemachine::tests::control_entry;
+use crate::sm::tests::control_entry;
 use oxia_db::tests::{feature_enable, put, puts};
 
 use super::fixtures::simulate;

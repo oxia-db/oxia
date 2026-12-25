@@ -21,7 +21,7 @@ use oxia_proto::io::oxia::proto::v1::{CreateSessionRequest, Status};
 use std::future::ready;
 
 use crate::controller::term::Role;
-use crate::statemachine::tests::{control_entry, write_entry};
+use crate::sm::tests::{control_entry, write_entry};
 use oxia_db::tests::{feature_enable, get_value, put, put_raw, puts};
 use std::rc::Rc;
 

@@ -38,7 +38,7 @@ use crate::controller::shard_director::shard_controller::ShardController;
 use crate::controller::shard_director::shard_director::ShardDirector;
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::statemachine::tests::write_entry;
+use crate::sm::tests::write_entry;
 
 pub const NAMESPACE: &str = "default";
 

@@ -27,7 +27,7 @@ use crate::controller::follow::appended_entries::MAX_APPENDED_ENTRIES;
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::term::Role;
 use crate::error::{FollowerError, WalError};
-use crate::statemachine::tests::write_entry;
+use crate::sm::tests::write_entry;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::tests::{delete_range, list, put, puts};
 use oxia_db::{Db, INVALID_TERM};

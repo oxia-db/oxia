@@ -14,7 +14,7 @@
 
 //! The tests of the metrics.
 
-use crate::statemachine::tests::control_entry;
+use crate::sm::tests::control_entry;
 use crate::wal::ShardLog;
 use oxia_db::kvstore::tests::{kv_metric, metric};
 

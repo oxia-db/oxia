@@ -33,7 +33,7 @@ use crate::controller::lead::{
 };
 use crate::controller::term::{NewFollower, Observer};
 use crate::rpc::rpc_provider::tests::SnapshotEvent;
-use crate::statemachine::apply_log_entry;
+use crate::sm::apply_log_entry;
 use oxia_db::kvstore::tests::DirFs;
 use oxia_db::kvstore::{Comparison, Factory, FactoryOptions, GetBuf, IteratorOpts, StoreEnv};
 use oxia_db::split_deferred_filter::tests::control;

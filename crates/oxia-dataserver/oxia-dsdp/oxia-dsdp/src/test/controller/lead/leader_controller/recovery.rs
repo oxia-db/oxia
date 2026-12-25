@@ -24,7 +24,7 @@ use oxia_db::tests::{put, puts};
 use super::fixtures::{Lc, NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{become_leader, become_leader_request, head, new_term, read_value, write};
 use crate::error::{LeaderError, WalError};
-use crate::statemachine::tests::write_entry;
+use crate::sm::tests::write_entry;
 use crate::wal::INVALID_OFFSET;
 use buffa::Message;
 use oxia_db::INVALID_TERM;

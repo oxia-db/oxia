@@ -42,7 +42,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::controller::lead::secondary_indexes::tests::*;
 use crate::controller::lead::tests::{Write, assert_writes, keys, new_kv, put_records};
-use crate::statemachine::apply_log_entry;
+use crate::sm::apply_log_entry;
 use oxia_db::Db;
 use oxia_db::index_keys::*;
 use oxia_db::kvstore::{IteratorOpts, Kv};

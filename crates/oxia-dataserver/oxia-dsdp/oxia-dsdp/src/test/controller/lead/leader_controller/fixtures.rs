@@ -22,7 +22,7 @@ use roble::sim::SimFs;
 use std::time::Duration;
 
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
-use crate::statemachine::tests::write_entry;
+use crate::sm::tests::write_entry;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use oxia_db::tests::{put, puts};
@@ -33,7 +33,7 @@ use crate::controller::lead::leader_controller::leader_controller::LeaderControl
 use crate::controller::lead::session_manager::Sessions;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::statemachine::apply_log_entry;
+use crate::sm::apply_log_entry;
 use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
 use crate::wal::{INVALID_OFFSET, LogStart, ShardLog, WalOptions};
 use buffa::MessageView;

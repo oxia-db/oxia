@@ -36,7 +36,7 @@ use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::quorum_ack_tracker::{ProgressWaiter, QuorumAckTracker};
 use crate::error::LeaderError;
 use crate::error::{StateMachineError, WalError};
-use crate::statemachine::proposal::{ApplyResponse, Proposal as LogProposal};
+use crate::sm::proposal::{ApplyResponse, Proposal as LogProposal};
 use crate::wal::{ShardLog, set_applied, set_committed};
 use fanwal::Cursor as LogCursor;
 use fanwal::{CommitWatch, Log};

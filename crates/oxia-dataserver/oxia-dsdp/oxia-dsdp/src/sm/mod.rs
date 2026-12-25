@@ -12,20 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The application of the entries of the log to the database, as
-//! `oxiad/dataserver/controller/statemachine` is in Go: by a follower, and by
-//! a server that replays its log.
+//! The state machine of a shard, from `oxiad/dataserver/controller/statemachine`: the
+//! application of the entries of the log to the database, by a follower, and by a
+//! server that replays its log.
 //!
 //! A split child filters the entries of its parent to its hash range.
 //!
 //! The proposals of the leader, which the leader applies itself, are in
 //! [`proposal`].
 
+mod apply;
 pub mod proposal;
-mod statemachine;
 
-pub use self::statemachine::{apply_log_entry, apply_log_entry_with_split_filter};
+pub use self::apply::{apply_log_entry, apply_log_entry_with_split_filter};
 
-// The tests of `statemachine`, whose helpers the tests of other modules use
+// The tests of `apply`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
-pub use self::statemachine::tests;
+pub use self::apply::tests;
