@@ -23,9 +23,6 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
-buffa.workspace = true
-bytes.workspace = true
-futures-core.workspace = true
 grpc-compio.workspace = true
 oxia-config.workspace = true
 oxia-error.workspace = true
@@ -37,11 +34,8 @@ oxia-rt.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
-[features]
-# The client of the tests of the handlers
-test-util = []
-
 [dev-dependencies]
+buffa.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 

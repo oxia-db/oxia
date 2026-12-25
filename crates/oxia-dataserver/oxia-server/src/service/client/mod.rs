@@ -17,7 +17,7 @@
 //! `public_rpc_server.go`. A handler decodes the request, runs it on the leader
 //! of the shard, and encodes the answer: its error is the status that the call
 //! ends with. One that changes the shard must run to its end, even once the
-//! client is gone (see [`oxia_dsapi::stream`]).
+//! client is gone (see [`crate::stream`]).
 
 mod client;
 mod notifications;

@@ -27,6 +27,7 @@ mod route;
 mod server;
 mod service;
 mod slot;
+mod stream;
 
 pub use self::server::{DataServer, Server, ServerConfig, StandaloneShards};
 

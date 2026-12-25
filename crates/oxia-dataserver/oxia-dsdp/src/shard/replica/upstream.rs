@@ -19,11 +19,11 @@ use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
+use crate::stream::{Replies, Requests};
 use buffa::{Message, MessageView};
 use fanwal::Append;
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
 use oxia_db::INVALID_TERM;
-use oxia_dsapi::stream::{Replies, Requests};
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 

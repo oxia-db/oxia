@@ -2410,8 +2410,6 @@ name = "oxia-dsapi"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
- "bytes",
- "futures-core",
  "grpc-compio",
  "oxia-config",
  "oxia-db",
@@ -2647,6 +2645,7 @@ dependencies = [
  "compio-dst-tls",
  "compio-tls",
  "fanwal",
+ "futures-core",
  "futures-util",
  "grpc-compio",
  "http",

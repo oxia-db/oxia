@@ -30,6 +30,7 @@ pub mod rpc;
 pub mod shard;
 pub mod slots;
 pub mod sm;
+pub mod stream;
 pub mod wal;
 
 pub use self::checksum_scheduler::ChecksumScheduler;

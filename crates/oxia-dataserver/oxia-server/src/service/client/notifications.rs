@@ -16,8 +16,6 @@
 //! cancels them.
 
 use buffa::{Message, MessageView};
-use oxia_dsapi::error::decode_error;
-use oxia_dsapi::stream::ReplySink;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
@@ -26,6 +24,8 @@ use oxia_proto::io::oxia::proto::v1::{
 use roble::Fs;
 
 use super::client::Leaders;
+use crate::error::decode_error;
+use crate::stream::ReplySink;
 
 /// Serves `GetNotifications`: the changes of the shard from the offset that
 /// `message` names.

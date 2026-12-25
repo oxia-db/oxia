@@ -51,7 +51,6 @@ tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 oxia-rpc = { workspace = true, features = ["test-util"] }
-oxia-dsapi = { workspace = true, features = ["test-util"] }
 oxia-config.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 # The counter of the bytes that the tests of the data path allocate (D39)
@@ -65,4 +64,4 @@ workspace = true
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["dep:oxia-config", "oxia-dsapi/test-util", "oxia-rpc/test-util", "dep:tracing-subscriber", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]
+test-util = ["dep:oxia-config", "oxia-rpc/test-util", "dep:tracing-subscriber", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]

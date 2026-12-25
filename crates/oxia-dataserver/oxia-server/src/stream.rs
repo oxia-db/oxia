@@ -32,11 +32,11 @@ use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::codec::Streaming;
 use grpc_compio::{Request, Response};
+use oxia_dsdp::error::Cancelled;
+use oxia_dsdp::stream::{Replies, Requests};
 use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
 use tokio::sync::{mpsc, oneshot};
-
-use crate::error::Cancelled;
 
 #[cfg(test)]
 #[path = "test/stream.rs"]
@@ -46,30 +46,9 @@ mod tests;
 /// send them. The transport has a queue too.
 const REPLIES: usize = 16;
 
-/// The messages that a handler streams to its client. Their stream ends once
-/// the handler has returned.
-#[derive(Debug, Clone)]
-pub struct Replies(mpsc::Sender<Bytes>);
-
-impl Replies {
-    /// Sends `message`, once there is room for it.
-    ///
-    /// # Errors
-    ///
-    /// [`Cancelled`] once the client is gone.
-    pub async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
-        self.0.send(message.into()).await.map_err(|_| Cancelled)
-    }
-
-    /// Waits until the client is gone.
-    pub async fn client_gone(&self) {
-        self.0.closed().await;
-    }
-}
-
 /// Where a handler sends its replies: [`TaskReplies`] on the task of its call,
 /// or [`Replies`] on a task of its own.
-pub trait ReplySink {
+pub(crate) trait ReplySink {
     /// Sends `message`, once there is room for it.
     ///
     /// # Errors
@@ -84,29 +63,13 @@ impl ReplySink for Replies {
     }
 }
 
-/// The messages that a client streams to a handler on a task of its own.
-#[derive(Debug)]
-pub struct Requests(mpsc::Receiver<Option<Bytes>>);
-
-impl Requests {
-    /// The next message, or None once the client has sent them all. After
-    /// that, it waits until the client is gone.
-    ///
-    /// # Errors
-    ///
-    /// [`Cancelled`] once the client is gone.
-    pub async fn next(&mut self) -> Result<Option<Bytes>, Cancelled> {
-        self.0.recv().await.ok_or(Cancelled)
-    }
-}
-
 /// Runs `change` on a task of its own, to its end, even once the client is
 /// gone, and returns what it returns.
 ///
 /// # Errors
 ///
 /// Those of `change`.
-pub async fn run_to_end<T: 'static>(
+pub(crate) async fn run_to_end<T: 'static>(
     runtime: &Runtime,
     change: impl Future<Output = Result<T, Status>> + 'static,
 ) -> Result<T, Status> {
@@ -119,7 +82,7 @@ pub async fn run_to_end<T: 'static>(
 /// # Errors
 ///
 /// Those of `change`.
-pub async fn run_to_end_with<T, F>(
+pub(crate) async fn run_to_end_with<T, F>(
     runtime: &Runtime,
     change: impl FnOnce(ClientGone) -> F,
 ) -> Result<T, Status>
@@ -137,7 +100,7 @@ where
 /// # Errors
 ///
 /// Those of `handler`.
-pub async fn change<T: 'static, H>(
+pub(crate) async fn change<T: 'static, H>(
     runtime: &Runtime,
     shards: &Rc<T>,
     request: Request<Bytes>,
@@ -153,7 +116,7 @@ where
 
 /// Completes once the client of a call is gone.
 #[derive(Debug)]
-pub struct ClientGone(oneshot::Receiver<Infallible>);
+pub(crate) struct ClientGone(oneshot::Receiver<Infallible>);
 
 impl Future for ClientGone {
     type Output = ();
@@ -187,7 +150,7 @@ fn answer_of<T>(answer: Result<Result<T, Status>, oneshot::error::RecvError>) ->
 
 /// The replies of the handler that `handler` starts, which runs as the call
 /// reads them.
-pub fn stream_replies<F>(handler: impl FnOnce(TaskReplies) -> F) -> ReplyStream
+pub(crate) fn stream_replies<F>(handler: impl FnOnce(TaskReplies) -> F) -> ReplyStream
 where
     F: Future<Output = Result<(), Status>> + 'static,
 {
@@ -200,7 +163,7 @@ where
 /// one: the handler goes on once the call has taken it. It costs a call no
 /// channel, unlike [`Replies`]. The handler is dropped with its call.
 #[derive(Debug, Clone, Default)]
-pub struct TaskReplies(Rc<RefCell<Option<Bytes>>>);
+pub(crate) struct TaskReplies(Rc<RefCell<Option<Bytes>>>);
 
 impl ReplySink for TaskReplies {
     async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
@@ -236,7 +199,7 @@ impl Received {
 
 /// The replies of the handler that `handler` starts, on a task of its own, to
 /// the `requests` of the client, of which at most `ahead` wait for it.
-pub fn stream_apart<F>(
+pub(crate) fn stream_apart<F>(
     runtime: &Runtime,
     mut requests: Streaming<Bytes>,
     ahead: usize,
@@ -247,7 +210,10 @@ where
 {
     let (replies, received) = mpsc::channel(REPLIES);
     let (passed, taken) = mpsc::channel(ahead);
-    let mut answer = run_apart(runtime, handler(Requests(taken), Replies(replies)));
+    let mut answer = run_apart(
+        runtime,
+        handler(Requests::new(taken), Replies::new(replies)),
+    );
     // The transport passes the requests on the task of the call only
     let mut pass = Box::pin(async move {
         while let Ok(room) = passed.reserve().await {
@@ -276,7 +242,7 @@ type Running = Pin<Box<dyn Future<Output = Result<(), Status>>>>;
 
 /// The replies of a handler, and then the status that it ends the call with,
 /// if it isn't `Ok`.
-pub struct ReplyStream {
+pub(crate) struct ReplyStream {
     replies: Received,
     /// The handler, or what waits for it, until it ends.
     running: Option<Running>,
@@ -306,7 +272,7 @@ impl ReplyStream {
     /// # Errors
     ///
     /// The status of the handler, and `Internal` if it replied nothing.
-    pub async fn into_single(mut self) -> Result<Bytes, Status> {
+    pub(crate) async fn into_single(mut self) -> Result<Bytes, Status> {
         let mut single = None;
         while let Some(reply) = poll_fn(|cx| Pin::new(&mut self).poll_next(cx)).await {
             single = Some(reply?);
@@ -334,45 +300,5 @@ impl Stream for ReplyStream {
         }
         let status = std::mem::replace(&mut self.status, Ok(()));
         Poll::Ready(status.err().map(Err))
-    }
-}
-
-/// The client of a call that a test makes to a handler without a gRPC server.
-/// Dropped, the client is gone.
-#[cfg(any(test, feature = "test-util"))]
-#[derive(Debug)]
-pub struct LocalClient {
-    requests: mpsc::Sender<Option<Bytes>>,
-    replies: std::cell::RefCell<mpsc::Receiver<Bytes>>,
-}
-
-#[cfg(any(test, feature = "test-util"))]
-impl LocalClient {
-    /// Opens a call, in which `ahead` requests wait for the handler, and as
-    /// many replies for the client.
-    #[must_use]
-    pub fn open(ahead: usize) -> (LocalClient, Requests, Replies) {
-        let (requests, taken) = mpsc::channel(ahead);
-        let (replies, received) = mpsc::channel(ahead);
-        let client = LocalClient {
-            requests,
-            replies: received.into(),
-        };
-        (client, Requests(taken), Replies(replies))
-    }
-
-    /// Sends `message`, once there is room for it. The handler may have ended.
-    pub async fn send(&self, message: impl Into<Bytes>) {
-        let _ = self.requests.send(Some(message.into())).await;
-    }
-
-    /// Ends the requests, once there is room for it.
-    pub async fn finish(&self) {
-        let _ = self.requests.send(None).await;
-    }
-
-    /// The next reply, or None once the handler has returned.
-    pub async fn next(&self) -> Option<Bytes> {
-        poll_fn(|cx| self.replies.borrow_mut().poll_recv(cx)).await
     }
 }

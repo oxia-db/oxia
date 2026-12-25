@@ -32,8 +32,6 @@ use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_dsapi::assignment::Assignments;
-use oxia_dsapi::error::decode_error;
-use oxia_dsapi::stream::{change, run_to_end, run_to_end_with};
 use oxia_dscp::error::ManifestError;
 use oxia_dscp::slots::{CtlMessage, Data, key_sorting};
 use oxia_dsdp::error::ShardError;
@@ -60,6 +58,9 @@ use oxia_proto::replication::{
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use roble::Fs;
 use tokio::sync::oneshot;
+
+use crate::error::decode_error;
+use crate::stream::{change, run_to_end, run_to_end_with};
 
 /// The service of the coordinator on a data slot.
 #[derive(Debug)]

@@ -21,7 +21,6 @@ pub mod assignment;
 pub mod error;
 pub mod messages;
 pub mod sharding;
-pub mod stream;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

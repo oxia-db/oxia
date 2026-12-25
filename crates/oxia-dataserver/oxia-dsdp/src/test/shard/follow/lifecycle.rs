@@ -35,12 +35,12 @@ use super::fixtures::*;
 use crate::error::ShardError;
 use crate::shard::term::Role;
 use crate::sm::tests::{control_entry, write_entry};
+use crate::stream::LocalClient;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
 use oxia_db::{DbError, INVALID_TERM, TermOptions};
-use oxia_dsapi::stream::LocalClient;
 use tokio::sync::oneshot;
 
 #[test]

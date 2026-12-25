@@ -17,11 +17,10 @@
 use buffa::{DecodeError, EnumValue};
 use bytes::Bytes;
 use oxia_db::DbError;
-use oxia_dsapi::error::Cancelled;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::Feature;
 
-use super::{SessionError, StateMachineError, WalError};
+use super::{Cancelled, SessionError, StateMachineError, WalError};
 use crate::shard::term::Role;
 
 #[cfg(test)]

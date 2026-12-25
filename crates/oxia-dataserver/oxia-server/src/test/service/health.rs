@@ -23,8 +23,6 @@ use futures_util::Stream;
 use grpc_compio::{Code, Request, Response, Status};
 use oxia_db::tests::poll_now;
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::error::decode_error;
-use oxia_dsapi::stream::ReplyStream;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus::{
     NOT_SERVING, SERVICE_UNKNOWN, SERVING,
@@ -34,6 +32,8 @@ use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::services::health::health_server::Health;
 
 use super::{HealthService, READINESS};
+use crate::error::decode_error;
+use crate::stream::ReplyStream;
 
 #[test]
 fn test_shard_assignment_dispatcher_readiness_probe() {

@@ -14,8 +14,10 @@
 
 //! The errors of the data server.
 
+mod decode;
 mod option;
 mod server;
 
+pub(crate) use self::decode::decode_error;
 pub use self::option::OptionsError;
 pub use self::server::{BindError, SlotError, StartError};

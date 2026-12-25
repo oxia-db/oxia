@@ -17,9 +17,9 @@ use std::rc::Rc;
 
 use buffa::Message;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_dsapi::stream::LocalClient;
 use oxia_dsdp::shard::director::tests::{Env, NAMESPACE, Sd, simulate};
 use oxia_dsdp::shard::term::Leadership;
+use oxia_dsdp::stream::LocalClient;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
 use oxia_rpc::headers::{

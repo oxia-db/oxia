@@ -18,12 +18,12 @@ use std::future::pending;
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::stream::LocalClient;
 use crate::wal::INVALID_OFFSET;
 use buffa::Message;
 use oxia_db::kvstore;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
-use oxia_dsapi::stream::LocalClient;
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;

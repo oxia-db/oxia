@@ -15,11 +15,7 @@
 //! The errors of the data server's API.
 
 mod assignment;
-mod decode;
 mod messages;
-mod stream;
 
 pub use self::assignment::AssignmentError;
-pub use self::decode::decode_error;
 pub use self::messages::LeadError;
-pub use self::stream::Cancelled;

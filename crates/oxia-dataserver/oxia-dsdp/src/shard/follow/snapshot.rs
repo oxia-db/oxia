@@ -16,11 +16,11 @@
 
 use std::rc::Rc;
 
+use crate::stream::{Replies, Requests};
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_db::kvstore::SnapshotLoader;
 use oxia_db::{Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filter_db_for_split};
-use oxia_dsapi::stream::{Replies, Requests};
 use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 

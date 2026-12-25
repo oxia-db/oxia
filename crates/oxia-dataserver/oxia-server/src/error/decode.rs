@@ -19,7 +19,7 @@ use oxia_error::{Code, Status};
 
 /// The status of a request message that doesn't decode, as grpc-go answers it.
 #[must_use]
-pub fn decode_error(error: DecodeError) -> Status {
+pub(crate) fn decode_error(error: DecodeError) -> Status {
     Status::new(
         Code::Internal,
         format!("error decoding the request message: {error}"),

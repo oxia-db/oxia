@@ -22,10 +22,6 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::error::decode_error;
-use oxia_dsapi::stream::{
-    ReplySink, ReplyStream, TaskReplies, run_to_end, stream_apart, stream_replies,
-};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::rpc::ReplicationRpc;
@@ -38,7 +34,11 @@ use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use roble::Fs;
 
 use super::{notifications, reads, sessions, writes};
+use crate::error::decode_error;
 use crate::route::{AuthorityRefusal, CalledAuthority};
+use crate::stream::{
+    ReplySink, ReplyStream, TaskReplies, run_to_end, stream_apart, stream_replies,
+};
 
 /// The writes of a stream that wait for the shard, besides those that it has
 /// appended.

@@ -18,10 +18,12 @@ mod downstream;
 mod session_manager;
 mod shard;
 mod sm;
+mod stream;
 mod wal;
 
 pub use self::downstream::DownstreamError;
 pub use self::session_manager::SessionError;
 pub use self::shard::ShardError;
 pub use self::sm::StateMachineError;
+pub use self::stream::Cancelled;
 pub use self::wal::WalError;

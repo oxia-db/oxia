@@ -16,8 +16,6 @@
 
 use buffa::types::put_len_delimited_header;
 use buffa::{Message, MessageView, SizeCache};
-use oxia_dsapi::error::decode_error;
-use oxia_dsapi::stream::ReplySink;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
@@ -28,6 +26,8 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::client::{Called, Leaders};
+use crate::error::decode_error;
+use crate::stream::ReplySink;
 
 pub(super) const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
 pub(super) const MAX_TOTAL_LIST_KEY_SIZE: usize = 2 << (10 * 2);

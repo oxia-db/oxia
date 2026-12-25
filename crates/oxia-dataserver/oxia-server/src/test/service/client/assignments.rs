@@ -23,11 +23,11 @@ use buffa::Message;
 use bytes::Bytes;
 use oxia_db::tests::poll_now;
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::error::decode_error;
-use oxia_dsapi::stream::LocalClient;
+use oxia_dsdp::stream::LocalClient;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 
+use crate::error::decode_error;
 use crate::service::client::client::get_shard_assignments;
 use crate::service::tests::fixtures::{assignments, leading};
 

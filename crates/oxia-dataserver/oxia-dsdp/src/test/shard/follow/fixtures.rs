@@ -40,6 +40,7 @@ use crate::shard::term::{FencedHead, ShardStatus, SplitRange, TermConfig};
 use crate::shard::{Shard, ShardHandle};
 use crate::sm::apply_log_entry;
 use crate::sm::tests::write_entry;
+use crate::stream::{LocalClient, Replies, Requests};
 use crate::wal::tests::{
     TempDir as WalDir, append_all, open_watched, wal_buffer, wal_options_with,
 };
@@ -53,7 +54,6 @@ use oxia_db::tests::CapturedLogs;
 pub(super) use oxia_db::tests::logged_test;
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, INVALID_TERM, TermOptions};
-use oxia_dsapi::stream::{LocalClient, Replies, Requests};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;

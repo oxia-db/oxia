@@ -17,8 +17,8 @@ use std::rc::Rc;
 use buffa::{Message, MessageView};
 use oxia_db::tests::{get_value, put, puts};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::stream::LocalClient;
 use oxia_dsdp::shard::director::tests::simulate;
+use oxia_dsdp::stream::LocalClient;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListRequestView,

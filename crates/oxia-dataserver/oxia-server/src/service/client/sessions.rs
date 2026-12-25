@@ -16,7 +16,6 @@
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
-use oxia_dsapi::error::decode_error;
 use oxia_dsdp::error::{SessionError, ShardError};
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_error::Status;
@@ -26,6 +25,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use roble::Fs;
 
 use super::client::Leaders;
+use crate::error::decode_error;
 
 /// Serves `CreateSession`: starts a session of a client.
 pub(super) async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(

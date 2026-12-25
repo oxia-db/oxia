@@ -17,9 +17,9 @@
 
 use std::path::Path;
 
+use crate::stream::LocalClient;
 use oxia_db::tests::{put, puts};
 use oxia_db::{INVALID_TERM, read_checkpoint};
-use oxia_dsapi::stream::LocalClient;
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;

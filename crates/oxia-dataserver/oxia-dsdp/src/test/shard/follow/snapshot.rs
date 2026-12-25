@@ -25,11 +25,11 @@ use oxia_error::Code;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::shard::term::Role;
+use crate::stream::LocalClient;
 use crate::wal::tests::{assert_v1, copy_go_wal, shard_dir};
 use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::{DirFs, Op};
-use oxia_dsapi::stream::LocalClient;
 
 #[test]
 fn test_follower_handle_snapshot() {

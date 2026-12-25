@@ -17,8 +17,8 @@
 
 use std::path::Path;
 
+use crate::stream::{Replies, Requests};
 use oxia_db::Checkpoint;
-use oxia_dsapi::stream::{Replies, Requests};
 use roble::Fs;
 
 use super::ShardHandle;
