@@ -27,7 +27,7 @@ use crate::option::Options;
 /// `default`, with a replication factor of one, and tells the clients that the
 /// authority they connected to leads them.
 #[derive(Debug)]
-pub struct Standalone(Server);
+pub struct Standalone(pub(super) Server);
 
 impl Standalone {
     /// Starts a server that leads `shards`, as Go's `NewStandalone`. They lead

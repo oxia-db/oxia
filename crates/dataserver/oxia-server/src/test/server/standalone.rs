@@ -36,6 +36,7 @@ use oxia_rt::Runtime;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
 
+use super::close::fail_ctl_slot;
 use super::fixtures::{
     DataDir, READ, WRITE, are_free, assert_ready, authenticate, call, connect, options, ports, run,
 };
@@ -68,6 +69,7 @@ fn test_standalone_start_leads_the_shards() {
         for _ in 0..2 {
             let server = Standalone::start(options(3, &dir), SHARDS).await;
             let server = server.unwrap();
+            assert!(server.metrics_port().is_some());
             let client = connect(server.public_port());
             assert_ready(&client).await;
             for shard in 0..4 {
@@ -139,6 +141,20 @@ fn test_standalone_start_fails_when_a_shard_does_not_lead() {
         assert!(are_free([port, port]));
         let server = Standalone::start(options, shards).await;
         server.unwrap().close().await.unwrap();
+    });
+}
+
+/// One that fails stops as a member of a cluster does, and says why.
+#[test]
+fn test_standalone_wait_failed_says_why() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-standalone-failed");
+    run(async |_| {
+        let started = Standalone::start(options(1, &dir), ONE_SHARD).await;
+        let mut server = started.unwrap();
+        fail_ctl_slot(&server.0).await;
+        let error = server.wait_failed().await.to_string();
+        assert!(error.contains("slot ctl panicked"), "{error}");
     });
 }
 

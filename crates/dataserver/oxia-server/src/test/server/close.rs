@@ -215,7 +215,7 @@ fn test_server_stops_when_a_slot_fails() {
 
 /// Has the ctl slot of `server` panic: the one that waits for the answer to a
 /// message panics as it gets it.
-async fn fail_ctl_slot(server: &Server) {
+pub(super) async fn fail_ctl_slot(server: &Server) {
     struct Panicking(Sender<()>);
 
     impl Wake for Panicking {
