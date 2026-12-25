@@ -118,7 +118,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
             Ok(true) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
             Ok(false) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
             Err(CtlError::OtherInstanceId { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,
-            Err(error @ CtlError::EmptyInstanceId) => return Err(error.into()),
+            Err(error @ (CtlError::Closing | CtlError::EmptyInstanceId)) => {
+                return Err(error.into());
+            }
             Err(error) => {
                 tracing::warn!(%error, "Failed to bind instance id");
                 return Err(error.into());
