@@ -2192,6 +2192,20 @@ func goldenWriteRequests(t *testing.T) []*proto.WriteRequest {
 			Puts:    []*proto.PutRequest{{Key: "/o", Value: []byte("o"), OpIndex: 1}},
 			Deletes: []*proto.DeleteRequest{{Key: "/o"}, {Key: "/d", OpIndex: 2}},
 		},
+		// Records whose version id is the one that asserts that the record
+		// does not exist
+		{Shard: shard, Puts: []*proto.PutRequest{
+			{Key: "/n", Value: []byte("n"), OverrideVersionId: pb.Int64(-1)},
+			{Key: "/n2", Value: []byte("n"), OverrideVersionId: pb.Int64(-1)},
+		}},
+		// Without FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS, the records satisfy
+		// the assertion that they are not there, so the put overwrites "/n"
+		// and the delete removes "/n2"
+		{
+			Shard:   shard,
+			Puts:    []*proto.PutRequest{{Key: "/n", Value: []byte("n-2"), ExpectedVersionId: pb.Int64(-1)}},
+			Deletes: []*proto.DeleteRequest{{Key: "/n2", ExpectedVersionId: pb.Int64(-1)}},
+		},
 		// The end of the session, as the leader writes it, deletes its
 		// ephemeral records, and their index entries with
 		// FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP

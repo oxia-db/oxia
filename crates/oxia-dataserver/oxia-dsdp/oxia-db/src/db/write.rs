@@ -32,6 +32,12 @@ use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
 use crate::{DeferredSplitFilter, sequences};
 
+/// The expected version id of a put or a delete that asserts that the record
+/// does not exist. The server never assigns it, but a put can store it with
+/// `override_version_id`, so the check has to treat it as an assertion and not
+/// as a version id to compare.
+const VERSION_ID_NOT_EXISTS: i64 = -1;
+
 /// A write request being applied to its batch.
 pub(super) struct Write<'w, 'b, F: Fs, C> {
     pub(super) batch: &'w mut WriteBatch<'b, F>,
@@ -181,7 +187,9 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
             .as_deref()
             .map(|value| decode_record(key, value))
             .transpose()?;
-        if !sequential && !has_expected_version(existing.as_ref(), put.expected_version_id) {
+        if !sequential
+            && !has_expected_version(existing.as_ref(), put.expected_version_id, self.features)
+        {
             fail_put(response, Status::UNEXPECTED_VERSION_ID);
             return Ok(());
         }
@@ -275,7 +283,11 @@ impl<F: Fs, C: UpdateCallback> Write<'_, '_, F, C> {
             .as_deref()
             .map(|value| decode_record(delete.key, value))
             .transpose()?;
-        let status = if !has_expected_version(existing.as_ref(), delete.expected_version_id) {
+        let status = if !has_expected_version(
+            existing.as_ref(),
+            delete.expected_version_id,
+            self.features,
+        ) {
             Status::UNEXPECTED_VERSION_ID
         } else if let Some(existing) = &existing {
             let notifications = &mut self.scratch.notifications;
@@ -416,13 +428,27 @@ fn next_op(ordered: bool, put: Option<u32>, delete: Option<u32>, range: Option<u
 }
 
 /// Whether the record at the key of a write, whose entry is `existing` if it
-/// has one, has the version id that the write expects, if it expects one: -1
-/// expects no record.
-fn has_expected_version(existing: Option<&StorageEntryView<'_>>, expected: Option<i64>) -> bool {
+/// has one, has the version id that the write expects, if it expects one:
+/// [`VERSION_ID_NOT_EXISTS`] expects no record.
+///
+/// A record that exists never satisfies [`VERSION_ID_NOT_EXISTS`], not even
+/// one that holds it as its version id. The shard has to have negotiated
+/// `FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS` first: a replica that rejects the
+/// write while another applies it would commit different data at the same log
+/// offset.
+fn has_expected_version(
+    existing: Option<&StorageEntryView<'_>>,
+    expected: Option<i64>,
+    features: Features,
+) -> bool {
     match (existing, expected) {
         (_, None) => true,
-        (None, Some(expected)) => expected == -1,
-        (Some(existing), Some(expected)) => existing.version_id == expected,
+        (None, Some(expected)) => expected == VERSION_ID_NOT_EXISTS,
+        (Some(existing), Some(expected)) => {
+            let asserts_not_exists = expected == VERSION_ID_NOT_EXISTS
+                && features.contains(Feature::FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS);
+            !asserts_not_exists && existing.version_id == expected
+        }
     }
 }
 
