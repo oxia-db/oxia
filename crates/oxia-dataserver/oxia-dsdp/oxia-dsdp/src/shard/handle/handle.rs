@@ -80,13 +80,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Place<F, R> {
         }
     }
 
-    /// The leader of the shard in `term`, for a call of the coordinator: a call of another
-    /// term is told so, whatever the role of the shard, as it isn't to be tried again.
+    /// The leader of the shard in `term`, for a call of the coordinator. A call of an
+    /// earlier term is told so whatever the role of the shard: it isn't to be tried again.
     pub(super) fn leader_in(&self, term: i64) -> Result<&Leader<F, R>, ShardError> {
-        if let Place::Open(shard) = self {
+        if let Place::Open(shard) = self
+            && term < shard.storage().term
+        {
             shard.storage().check_term(term)?;
         }
-        self.leader()
+        let leader = self.leader()?;
+        leader.storage().check_term(term)?;
+        Ok(leader)
     }
 }
 

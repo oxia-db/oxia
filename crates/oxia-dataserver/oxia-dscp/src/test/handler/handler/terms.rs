@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::pin::pin;
 use std::rc::Rc;
+use std::time::Duration;
 
 use buffa::Message;
 use oxia_error::Code;
@@ -24,7 +24,6 @@ use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
 use crate::handler;
-use oxia_db::tests::poll_now;
 use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
 use oxia_dsdp::wal::INVALID_OFFSET;
 use oxia_dsdp::wal::tests::{append_all, open};
@@ -34,10 +33,7 @@ use tokio::sync::oneshot;
 fn test_internal_new_term_follower_error() {
     simulate(async |env| {
         let director = env.shard(1);
-        director
-            .get_or_create_follower(NAMESPACE, 2, None)
-            .await
-            .unwrap();
+        director.open(NAMESPACE, None).await.unwrap();
         let (response, status) = env.call(&director, NEW_TERM, &new_term(1, 2)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
@@ -138,11 +134,17 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let request = request.encode_to_vec();
         let (client, gone) = oneshot::channel::<()>();
         let gone = async { gone.await.unwrap_or_default() };
-        let mut served = pin!(handler::become_leader(&env.director, &request, gone));
-        assert!(poll_now(served.as_mut()).is_pending());
+        let served = {
+            let director = Rc::clone(&env.director);
+            env.runtime.spawn(async move {
+                let served = handler::become_leader(&director, &request, gone);
+                served.await
+            })
+        };
         fake.append("f1", 0).await;
-        assert!(poll_now(served.as_mut()).is_pending());
+        env.runtime.sleep(Duration::from_millis(10)).await;
         assert_eq!(fake.open.get(), 1);
+        assert!(!director.is_open(), "the election ended");
 
         drop(client);
         let status = served.await.unwrap_err();
@@ -169,8 +171,8 @@ fn test_internal_become_leader_get_or_create_leader_error() {
     });
 }
 
-/// A new term while the shard becomes a follower is the follower's, as Go's
-/// `NewTerm` waits for the lock of the director to get it: the follower stays.
+/// A new term while the shard changes waits for the change, as Go's `NewTerm` waits for
+/// the lock of the director.
 #[test]
 fn test_internal_new_term_while_the_shard_becomes_a_follower() {
     simulate(async |env| {
@@ -178,11 +180,10 @@ fn test_internal_new_term_while_the_shard_becomes_a_follower() {
         env.call(&director, NEW_TERM, &new_term(1, 1)).await;
 
         let (_, status) = env
-            .call_while_becoming_a_follower(&director, NEW_TERM, &new_term(1, 2))
+            .call_during_a_new_term(&director, 2, NEW_TERM, &new_term(1, 3))
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
-        let follower = Rc::clone(&director);
-        assert_eq!(follower.term(), 2);
+        assert_eq!(director.term(), 3);
         director.close().await.unwrap();
     });
 }
@@ -197,7 +198,7 @@ fn test_internal_new_term_leader_open_error() {
         env.fs.stop_failing();
         assert!(response.is_none());
         assert_ne!(status.code(), Code::Ok, "{status}");
-        assert!(director.leader().is_err());
+        assert!(!director.is_open());
         director.close().await.unwrap();
     });
 }

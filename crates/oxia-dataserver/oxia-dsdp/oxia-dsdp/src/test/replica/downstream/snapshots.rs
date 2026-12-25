@@ -73,7 +73,7 @@ fn test_follower_cursor_send_snapshot() {
 
 #[test]
 fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
-    simulate(async |mut env| {
+    simulate(async |env| {
         write(&env.db, &puts(vec![put("key", "value")]), 0)
             .await
             .unwrap();
@@ -119,7 +119,7 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
 #[test]
 fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
     for fail_read in [false, true] {
-        simulate(async |mut env| {
+        simulate(async |env| {
             write(&env.db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             env.db.flush().await.unwrap();
             env.start_after(0).await;

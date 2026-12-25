@@ -53,10 +53,7 @@ fn test_internal_freeze_shard_error() {
 fn test_internal_freeze_shard_not_leader() {
     simulate(async |env| {
         let director = env.shard(1);
-        director
-            .get_or_create_follower(NAMESPACE, 1, None)
-            .await
-            .unwrap();
+        director.open(NAMESPACE, None).await.unwrap();
         let request = FreezeShardRequest {
             shard: 1,
             term: 1,

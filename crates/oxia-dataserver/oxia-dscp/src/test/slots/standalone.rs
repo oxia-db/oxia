@@ -73,7 +73,7 @@ fn test_ctl_slot_lead_standalone() {
             steps.wait().await;
             if id == 1 {
                 let leader = state.director().leader(1).unwrap();
-                leader.new_term(i64::MAX, None).await.unwrap();
+                leader.new_term("default", i64::MAX, None).await.unwrap();
                 let error = lead(slot_ctx, 3).await.unwrap_err();
                 assert!(error.to_string().starts_with("failed to lead shard 1: "));
             }

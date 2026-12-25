@@ -91,10 +91,7 @@ fn test_internal_remove_observer() {
 fn test_internal_add_follower() {
     simulate(async |env| {
         let follower = env.shard(2);
-        follower
-            .get_or_create_follower(NAMESPACE, 1, None)
-            .await
-            .unwrap();
+        follower.open(NAMESPACE, None).await.unwrap();
         let request = AddFollowerRequest {
             shard: 2,
             term: 1,

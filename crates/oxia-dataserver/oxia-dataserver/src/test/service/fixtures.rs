@@ -337,7 +337,7 @@ impl Service for Whereabouts {
                 let method = find_method(DELETE_SHARD).unwrap();
                 let shard = method.find_shard(call.headers(), &message).unwrap();
                 let controller = director.get(shard).unwrap();
-                controller.delete_shard(NAMESPACE, -1).await.unwrap();
+                controller.delete(NAMESPACE, -1).await.unwrap();
                 TestData::release_shard(&self.0, shard).await;
             }
             let shards = (0..10).filter(|&shard| director.get(shard).is_some());

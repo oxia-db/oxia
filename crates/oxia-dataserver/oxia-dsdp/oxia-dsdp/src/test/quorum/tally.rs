@@ -92,3 +92,113 @@ fn a_follower_joins_only_where_there_is_room_and_with_entries_of_the_leader() {
         "too many cursors for a replication factor of 2"
     );
 }
+
+/// What Go's tests of the quorum ack tracker check of an ensemble: how far each ack commits.
+#[test]
+fn test_quorum_ack_tracker_no_follower() {
+    let watches = Watches::at(INVALID_OFFSET);
+    let tally = tally(1, 1, &watches);
+    assert_eq!(
+        (tally.durable_offset(), watches.commit_offset()),
+        (1, INVALID_OFFSET)
+    );
+    for offset in [5, 6] {
+        tally.durable(offset);
+        let offsets = (tally.durable_offset(), watches.commit_offset());
+        assert_eq!(offsets, (offset, offset));
+    }
+    // The head offset can't go back in time
+    tally.durable(2);
+    assert_eq!((tally.durable_offset(), watches.commit_offset()), (6, 6));
+}
+
+#[test]
+fn test_quorum_ack_tracker_commits_with_a_majority() {
+    for (replication_factor, required) in [(2, 1), (3, 1), (5, 2)] {
+        let watches = Watches::at(INVALID_OFFSET);
+        let tally = tally(replication_factor, 1, &watches);
+        tally.durable(2);
+        let voters: Vec<_> = (1..replication_factor)
+            .map(|_| tally.voter(INVALID_OFFSET))
+            .collect();
+        for (acks, voter) in (1..).zip(&voters) {
+            assert_eq!(tally.durable_offset(), 2);
+            voter.ack(2);
+            let committed = if acks < required { INVALID_OFFSET } else { 2 };
+            assert_eq!(
+                watches.commit_offset(),
+                committed,
+                "{acks} of {replication_factor}"
+            );
+        }
+    }
+}
+
+/// A follower that joins with entries of an earlier term commits none of them, unlike Go's:
+/// the leader's first entry does, with those before it.
+#[test]
+fn test_quorum_ack_tracker_adding_cursors() {
+    for replication_factor in [3, 5] {
+        let watches = Watches::at(5);
+        let tally = tally(replication_factor, 10, &watches);
+        let error = tally.join(11).unwrap_err();
+        assert!(
+            matches!(error, ShardError::AckOffsetPastHead { .. }),
+            "{error}"
+        );
+        let voters = [tally.voter(7), tally.voter(9)];
+        assert_eq!(watches.commit_offset(), 5);
+
+        tally.durable(11);
+        voters[0].ack(11);
+        let committed = if replication_factor == 3 { 11 } else { 5 };
+        assert_eq!(watches.commit_offset(), committed);
+        voters[1].ack(11);
+        assert_eq!(watches.commit_offset(), 11);
+    }
+}
+
+/// The acks are cumulative: one ack confirms every entry up to its offset, so that a
+/// follower acknowledges what a sync of its log wrote with one message.
+#[test]
+fn test_quorum_ack_tracker_cumulative_ack() {
+    let watches = Watches::at(INVALID_OFFSET);
+    let tally = tally(3, 1, &watches);
+    tally.durable(5);
+    let voter = tally.voter(INVALID_OFFSET);
+    // Stale and duplicate acks change nothing
+    for (ack, committed) in [(3, 3), (2, 3), (3, 3), (5, 5)] {
+        voter.ack(ack);
+        assert_eq!(watches.commit_offset(), committed, "{ack}");
+    }
+}
+
+/// With five members, the cumulative acks of two followers combine by offset: the commit
+/// offset advances only to what a majority confirmed.
+#[test]
+fn test_quorum_ack_tracker_cumulative_ack_quorum() {
+    let watches = Watches::at(INVALID_OFFSET);
+    let tally = tally(5, 1, &watches);
+    tally.durable(5);
+    let voters = [tally.voter(INVALID_OFFSET), tally.voter(INVALID_OFFSET)];
+    voters[0].ack(5);
+    assert_eq!(watches.commit_offset(), INVALID_OFFSET);
+    voters[1].ack(3);
+    assert_eq!(watches.commit_offset(), 3);
+    voters[1].ack(5);
+    assert_eq!(watches.commit_offset(), 5);
+}
+
+/// A replication factor of 0, that of a request that leaves it unset, commits as one of 1,
+/// and leaves room for any number of followers, as Go's unsigned arithmetic does.
+#[test]
+fn test_quorum_ack_tracker_replication_factor_zero() {
+    let watches = Watches::at(INVALID_OFFSET);
+    let tally = tally(0, 1, &watches);
+    tally.durable(2);
+    assert_eq!(watches.commit_offset(), 2);
+    for _ in 0..20 {
+        tally.voter(2).ack(2);
+    }
+    assert_eq!(watches.commit_offset(), 2);
+}

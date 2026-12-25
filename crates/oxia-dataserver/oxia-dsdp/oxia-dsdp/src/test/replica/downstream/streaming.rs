@@ -372,3 +372,46 @@ fn test_follower_cursor_close_cancels_the_stream() {
         env.no_append().await;
     });
 }
+
+/// The ack of an entry that the leader never wrote commits none of the entries that
+/// exist, and a later ack of the head still does.
+#[test]
+fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
+    simulate(async |mut env| {
+        let tally = env.tally(2, INVALID_OFFSET, INVALID_OFFSET);
+        env.append_entries(1).await;
+        tally.lead(0);
+        let fc = env.follower(&tally, INVALID_OFFSET, false);
+        assert_eq!(env.next_append().await.entry.offset, 0);
+
+        env.ack(100);
+        env.runtime.sleep(Duration::from_millis(50)).await;
+        assert_eq!(fc.ack_offset(), INVALID_OFFSET);
+        assert_eq!(env.commit_offset(), INVALID_OFFSET);
+
+        env.ack(0);
+        env.eventually(|| fc.ack_offset() == 0).await;
+        assert_eq!(env.commit_offset(), 0);
+        fc.close().await;
+    });
+}
+
+/// The acks of an observer are no votes: they commit nothing.
+#[test]
+fn test_observer_follower_cursor_does_not_affect_quorum() {
+    simulate(async |mut env| {
+        let tally = env.tally(3, 0, 0);
+        env.append_entries(2).await;
+        tally.lead(1);
+        let regular = tally.voter(0);
+        let fc = env.observer(0);
+        assert_eq!(env.next_append().await.entry.offset, 1);
+
+        env.ack(1);
+        env.eventually(|| fc.ack_offset() == 1).await;
+        assert_eq!(env.commit_offset(), 0);
+        regular.ack(1);
+        assert_eq!(env.commit_offset(), 1);
+        fc.close().await;
+    });
+}

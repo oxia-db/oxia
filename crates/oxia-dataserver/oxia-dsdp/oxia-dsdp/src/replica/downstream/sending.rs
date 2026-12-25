@@ -34,7 +34,7 @@ use super::snapshot_metrics::SnapshotMetrics;
 use crate::error::{DownstreamError, WalError};
 use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::shard::Storage;
-use crate::wal::INVALID_OFFSET;
+use crate::wal::{INVALID_OFFSET, ShardLog};
 
 /// The state of a [`Downstream`](super::Downstream).
 pub(super) struct Sending<F: Fs, R> {
@@ -147,8 +147,20 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         self.target.restart(offset);
     }
 
-    /// The member acknowledged the entries up to `offset`.
+    /// The member acknowledged the entries up to `offset`. An ack past the log is ignored: no
+    /// leader sent it that entry.
     fn ack(&self, offset: i64) {
+        if offset >= self.storage.log.head_offset() {
+            tracing::warn!(
+                namespace = self.storage.env.namespace,
+                shard = self.shard,
+                term = self.storage.term,
+                follower = self.member,
+                offset,
+                "Ignoring the ack of an entry past the head of the log"
+            );
+            return;
+        }
         self.acknowledged.set(true);
         let ack_offset = offset.max(self.ack_offset.get());
         self.ack_offset.set(ack_offset);

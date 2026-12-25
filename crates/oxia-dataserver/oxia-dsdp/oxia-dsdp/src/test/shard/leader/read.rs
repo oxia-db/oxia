@@ -31,7 +31,6 @@ use super::requests::{
     become_leader, capture_logs_at, head, list, new_term, new_term_with_features, range_scan,
     range_scan_with, read_all, read_one, scanned_keys, write,
 };
-use crate::controller::term::Role;
 use crate::error::ShardError;
 use crate::wal::{INVALID_OFFSET, ShardLog};
 use buffa::MessageView;

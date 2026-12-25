@@ -68,10 +68,7 @@ fn test_internal_replication_invalid_split_metadata() {
 fn test_internal_truncate() {
     simulate(async |env| {
         let director = env.shard(1);
-        director
-            .get_or_create_follower(NAMESPACE, 2, None)
-            .await
-            .unwrap();
+        director.open(NAMESPACE, None).await.unwrap();
         env.call(&director, NEW_TERM, &new_term(1, 2)).await;
         let request = TruncateRequest {
             namespace: NAMESPACE.into(),
@@ -136,10 +133,7 @@ fn test_internal_replicate_follower_error() {
 fn test_internal_replicate_fails_in_the_follower() {
     simulate(async |env| {
         let director = env.shard(1);
-        director
-            .get_or_create_follower(NAMESPACE, 2, None)
-            .await
-            .unwrap();
+        director.open(NAMESPACE, None).await.unwrap();
         env.call(&director, NEW_TERM, &new_term(1, 2)).await;
         let status = env.stream(&director, REPLICATE, &[]).await;
         assert_eq!(
@@ -156,11 +150,8 @@ fn test_internal_replicate_fails_in_the_follower() {
 fn test_internal_send_snapshot_fails_in_the_follower() {
     simulate(async |env| {
         let director = env.shard(1);
-        let follower = director
-            .get_or_create_follower(NAMESPACE, 1, None)
-            .await
-            .unwrap();
-        follower.close().await.unwrap();
+        director.open(NAMESPACE, None).await.unwrap();
+        director.close().await.unwrap();
         let status = env.stream(&director, SEND_SNAPSHOT, &[]).await;
         assert_ne!(status.code(), Code::Ok, "{status:?}");
     });
@@ -199,10 +190,7 @@ fn test_internal_replication_streams_that_the_leader_ends() {
     for path in [REPLICATE, SEND_SNAPSHOT] {
         simulate(async |env| {
             let director = env.shard(1);
-            director
-                .get_or_create_follower(NAMESPACE, 1, None)
-                .await
-                .unwrap();
+            director.open(NAMESPACE, None).await.unwrap();
             env.call(&director, NEW_TERM, &new_term(1, 1)).await;
             let status = env.stream(&director, path, &[]).await;
             assert_eq!(status.code(), Code::Ok, "{path}: {status}");

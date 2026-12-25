@@ -221,7 +221,7 @@ fn test_ctl_slot_left_places_the_shard_again() {
             steps.wait().await;
             if is_first {
                 let shard = director.get(1).unwrap();
-                shard.delete_shard("default", -1).await.unwrap();
+                shard.delete("default", -1).await.unwrap();
                 TestData::release_shard(slot_ctx, 1).await;
                 // The first slot has the most shards once it gets this one
                 assert_eq!(open(slot_ctx, 4).await, Some(0));

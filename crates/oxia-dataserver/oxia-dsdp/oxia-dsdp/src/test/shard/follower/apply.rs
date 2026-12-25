@@ -415,3 +415,20 @@ fn test_follower_does_not_apply_a_misplaced_entry() {
         assert!(logs.iter().any(|line| line.contains(failed)), "{logs:#?}");
     });
 }
+
+#[test]
+fn test_follower_controller_state_applier_logs_at_debug_level() {
+    simulate(async move |env| {
+        let logs = capture_logs();
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 1).await;
+        let stream = env.append_entries(&fc, 1);
+        stream.add_request(advertisement(0)).await;
+        env.eventually(|| fc.applied_offset() == 0).await;
+        stream.end().await.unwrap();
+        fc.close().await.unwrap();
+        let logs = logs.lines("oxia_dsdp::replica::local");
+        let applied = "Applying a committed entry";
+        assert!(logs.iter().any(|line| line.contains(applied)), "{logs:#?}");
+    });
+}

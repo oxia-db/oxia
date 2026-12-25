@@ -145,3 +145,7 @@ impl<F: Fs + 'static> StateMachine<F> {
         inner.expect("a handle drops the database first").db
     }
 }
+
+#[cfg(test)]
+#[path = "../test/sm/state_machine.rs"]
+mod tests;

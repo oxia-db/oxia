@@ -12,11 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::{pending, poll_fn};
+use std::future::pending;
 use std::pin::pin;
 use std::rc::Rc;
-use std::task::Poll;
-use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
@@ -32,10 +30,11 @@ use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsdp::controller::shard_director::{ShardController, ShardDirector};
+use oxia_dsdp::controller::shard_director::ShardDirector;
 use oxia_dsdp::controller::term::Leadership;
 use oxia_dsdp::handler::replication;
 use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::wal::tests::{TempDir, wal_buffer, wal_options};
 
 pub(super) const NAMESPACE: &str = "default";
@@ -95,7 +94,7 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
 
 pub(super) type Headers = &'static [(&'static str, &'static str)];
 
-pub(super) type Sd<R = ReplicationRpcProvider> = ShardController<SimFs, R>;
+pub(super) type Sd<R = ReplicationRpcProvider> = ShardHandle<SimFs, R>;
 
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
@@ -106,25 +105,22 @@ pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
-    /// The controller of `shard`, which the core runs.
+    /// The shard `shard`, which the core runs.
     pub(super) fn shard(&self, shard: i64) -> Rc<Sd<R>> {
         self.director.get_or_create(shard).unwrap()
     }
 
-    /// The director of `shard`, whose leader leads `term` alone.
+    /// The shard `shard`, which leads `term` alone.
     pub(super) async fn leader(&self, shard: i64, term: i64) -> Rc<Sd<R>> {
         let director = self.shard(shard);
-        let leader = director
-            .get_or_create_leader(NAMESPACE, None)
-            .await
-            .unwrap();
-        leader.new_term(term, None).await.unwrap();
+        director.new_term(NAMESPACE, term, None).await.unwrap();
         let leadership = Leadership {
             term,
             replication_factor: 1,
             ..Leadership::default()
         };
-        leader.become_leader(&leadership, pending()).await.unwrap();
+        let led = director.become_leader(NAMESPACE, &leadership, pending());
+        led.await.unwrap();
         director
     }
 
@@ -164,42 +160,22 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         self.stream_with(path, &headers).await
     }
 
-    /// Calls `path` of the shard of `director` with `request` while the shard,
-    /// whose leader is fenced, becomes a follower: once the leader is closed,
-    /// and while the follower opens its files.
-    pub(super) async fn call_while_becoming_a_follower(
+    /// Calls `path` of the shard of `director` with `request` while the shard takes
+    /// `term`, with its gate: the call waits for it.
+    pub(super) async fn call_during_a_new_term(
         &self,
         director: &Rc<Sd<R>>,
+        term: i64,
         path: &str,
         request: &impl Message,
     ) -> (Option<Bytes>, Status) {
-        let mut creating = pin!(director.get_or_create_follower(NAMESPACE, 1, None));
-        let between = || director.follower().is_err() && director.leader().is_err();
-        while !between() {
-            self.fs.pause_at(1);
-            assert!(poll_now(creating.as_mut()).is_pending());
-            self.runtime.sleep(Duration::from_millis(1)).await;
-        }
+        let mut fencing = pin!(director.new_term(NAMESPACE, term, None));
+        assert!(poll_now(fencing.as_mut()).is_pending());
+        assert!(!director.is_open(), "the new term passed the gate");
         let mut call = pin!(self.call(director, path, request));
-        let mut created = false;
-        // The call first, while the follower opens: the operation that
-        // resumes is counted already
-        self.fs.pause_at(2);
-        let answer = poll_fn(|cx| {
-            if let Poll::Ready(answer) = call.as_mut().poll(cx) {
-                return Poll::Ready(answer);
-            }
-            if !created && let Poll::Ready(created_follower) = creating.as_mut().poll(cx) {
-                created_follower.unwrap();
-                created = true;
-            }
-            Poll::Pending
-        })
-        .await;
-        if !created {
-            creating.await.unwrap();
-        }
-        answer
+        assert!(poll_now(call.as_mut()).is_pending());
+        fencing.await.unwrap();
+        call.await
     }
 
     /// The answer of the handler of `path` to `message`.

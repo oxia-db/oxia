@@ -200,6 +200,12 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Reads the entry at `offset`, and applies it.
     async fn read_and_apply(&mut self, offset: i64) -> Result<WriteResponse, ShardError> {
         let position = u64::try_from(offset).unwrap_or(0);
+        tracing::debug!(
+            namespace = self.storage.env.namespace,
+            shard = self.storage.env.shard,
+            offset,
+            "Applying a committed entry"
+        );
         let cursor = match &mut self.cursor {
             Some(cursor) if cursor.offset() == position => cursor,
             cursor => cursor.insert(self.storage.log.cursor(position).map_err(WalError::from)?),

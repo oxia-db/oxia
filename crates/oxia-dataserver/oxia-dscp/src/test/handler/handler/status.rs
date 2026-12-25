@@ -36,9 +36,8 @@ fn test_internal_get_status_follower_error() {
     });
 }
 
-/// A status asked while the shard becomes a follower waits for the follower,
-/// as Go's `GetFollower` waits for the lock of the director: the shard is
-/// never without a controller in between.
+/// A status asked while the shard changes waits for the change, as Go's `GetFollower`
+/// waits for the lock of the director: the shard is never seen in between.
 #[test]
 fn test_internal_get_status_while_the_shard_becomes_a_follower() {
     simulate(async |env| {
@@ -50,7 +49,7 @@ fn test_internal_get_status_while_the_shard_becomes_a_follower() {
             ..GetStatusRequest::default()
         };
         let (_, status) = env
-            .call_while_becoming_a_follower(&director, GET_STATUS, &request)
+            .call_during_a_new_term(&director, 2, GET_STATUS, &request)
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         director.close().await.unwrap();
@@ -96,10 +95,7 @@ fn test_internal_get_status_of_the_leader() {
 fn test_internal_get_status_of_a_closed_follower() {
     simulate(async |env| {
         let director = env.shard(1);
-        director
-            .get_or_create_follower(NAMESPACE, 1, None)
-            .await
-            .unwrap();
+        director.open(NAMESPACE, None).await.unwrap();
         director.close().await.unwrap();
         let request = GetStatusRequest {
             shard: 1,
@@ -109,7 +105,7 @@ fn test_internal_get_status_of_a_closed_follower() {
         assert!(response.is_none());
         assert_eq!(
             ProtocolError::from_status(&status),
-            Some(ProtocolError::ResourceConflict)
+            Some(ProtocolError::ResourceUnavailable)
         );
         director.close().await.unwrap();
     });
