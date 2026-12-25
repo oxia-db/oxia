@@ -1168,9 +1168,9 @@ dependencies = [
 
 [[package]]
 name = "fanwal"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64bfe8434114a6af8475cb3db6a3d7aff6dc8366464e544cefd80beab4543fcd"
+checksum = "e56b25e9bf29da43dd43f164aacc4e6e13c666e3005c0549b578d1f98b457ab5"
 dependencies = [
  "compio",
  "compio-dst",
@@ -1185,15 +1185,15 @@ dependencies = [
 
 [[package]]
 name = "fanwal-cache"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3af8e73686652fb9b5f34af1e7840e71734e1a606960109ba0d2d2db8f99c69b"
+checksum = "86a7e9b5b93926e9de81c4be68613fee28990cb384f578aca7d77c2befac16aa"
 
 [[package]]
 name = "fanwal-codec"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9e8d9dcb09392aa64eadca8246f3f3427dd9bed8fcf7ec5b9d20c90f4b94d5c5"
+checksum = "a3e8d74d8a857714c5144d146ee25a8827d7e178deb0895025a33654a6ed644e"
 dependencies = [
  "crc32c",
  "thiserror",
@@ -1201,9 +1201,9 @@ dependencies = [
 
 [[package]]
 name = "fanwal-segment"
-version = "0.8.0"
+version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "82e460a33502d3e3e56f2fc85e09257926f590f29257e60bf6cb5a311747b2c2"
+checksum = "a7b24659e02438de045add867f77829280d00ea1727e4cf690d01eb00d66ae40"
 dependencies = [
  "compio",
  "compio-dst",
@@ -2274,6 +2274,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-async"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-rt",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "oxia-auth"
 version = "0.0.0-dev"
 dependencies = [
@@ -2500,6 +2510,7 @@ dependencies = [
  "fanwal",
  "grpc-compio",
  "http",
+ "oxia-async",
  "oxia-backoff",
  "oxia-checksum",
  "oxia-config",
@@ -2515,6 +2526,7 @@ dependencies = [
  "roble",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]
@@ -4046,7 +4058,19 @@ dependencies = [
  "mio",
  "pin-project-lite",
  "socket2",
+ "tokio-macros",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "tokio-macros"
+version = "2.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "78773a2a397f451582ce068015985c33193cf6dea8b74d2a639fe457b2f07b0e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -4068,6 +4092,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
