@@ -104,6 +104,14 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         }
     }
 
+    /// Closes the log and the database, and opens them again with `key_sorting`, which
+    /// converts the database. After a failure, the shard [recovers](Self::recover).
+    pub(super) async fn convert(self, key_sorting: Encoder) -> Result<Self, ShardError> {
+        let env = Rc::clone(&self.env);
+        self.close().await?;
+        Storage::open(env, Some(key_sorting)).await
+    }
+
     /// Opens the log and the database as they are on disk, after a failure closed them: the
     /// shard goes on with them. None if they don't open: the next call that opens the shard
     /// tries again.

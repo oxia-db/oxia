@@ -19,8 +19,7 @@
 
 /// The number of the members of an ensemble of `n` that make a majority, as
 /// Go's `Majority`: two majorities of the same ensemble always share a member.
-#[must_use]
-pub const fn majority(n: u32) -> u32 {
+pub(super) const fn majority(n: u32) -> u32 {
     n / 2 + 1
 }
 

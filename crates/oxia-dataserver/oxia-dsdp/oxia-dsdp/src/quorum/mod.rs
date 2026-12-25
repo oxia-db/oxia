@@ -23,10 +23,10 @@ mod quorum;
 mod tally;
 mod votes;
 
-pub use self::majority::majority;
+use self::majority::majority;
 pub(crate) use self::quorum::{Proposed, Quorum};
 pub(crate) use self::tally::{Tally, Voter};
-pub use self::votes::Votes;
+use self::votes::Votes;
 
 // The tests of the tally, which gives votes to the tests of the replicas
 #[cfg(test)]

@@ -27,7 +27,7 @@ mod tests;
 ///
 /// Plain numbers: it waits for nothing, and does no I/O.
 #[derive(Debug)]
-pub struct Votes {
+pub(super) struct Votes {
     replication_factor: u32,
     /// The followers that must hold an entry, beside the leader, to commit it.
     required: usize,
@@ -40,8 +40,7 @@ pub struct Votes {
 impl Votes {
     /// The votes of the leader of an ensemble of `replication_factor` members,
     /// whose log is durable up to `durable_offset`, before any follower joins.
-    #[must_use]
-    pub fn new(replication_factor: u32, durable_offset: i64) -> Self {
+    pub(super) fn new(replication_factor: u32, durable_offset: i64) -> Self {
         Votes {
             replication_factor,
             required: majority(replication_factor) as usize - 1,
@@ -51,14 +50,13 @@ impl Votes {
     }
 
     /// The replication factor.
-    #[must_use]
-    pub fn replication_factor(&self) -> u32 {
+    pub(super) fn replication_factor(&self) -> u32 {
         self.replication_factor
     }
 
     /// Counts a follower that holds the entries up to `ack_offset`. Returns its
     /// slot, or none if the replication factor has no room for it.
-    pub fn join(&mut self, ack_offset: i64) -> Option<usize> {
+    pub(super) fn join(&mut self, ack_offset: i64) -> Option<usize> {
         // As Go's unsigned subtraction, a replication factor of 0, that of a
         // request that leaves it unset, leaves room for any number
         let room = self.replication_factor.wrapping_sub(1) as usize;
@@ -70,25 +68,24 @@ impl Votes {
     }
 
     /// The leader's log is durable up to `offset`.
-    pub fn durable(&mut self, offset: i64) {
+    pub(super) fn durable(&mut self, offset: i64) {
         self.durable_offset = self.durable_offset.max(offset);
     }
 
     /// The follower in `slot` holds the entries up to `offset`.
-    pub fn ack(&mut self, slot: usize, offset: i64) {
+    pub(super) fn ack(&mut self, slot: usize, offset: i64) {
         let ack_offset = &mut self.ack_offsets[slot];
         *ack_offset = offset.max(*ack_offset);
     }
 
     /// The follower in `slot` holds the entries up to `offset`, and none after it,
     /// whatever it acknowledged: it lost its files, or took a snapshot.
-    pub fn restart(&mut self, slot: usize, offset: i64) {
+    pub(super) fn restart(&mut self, slot: usize, offset: i64) {
         self.ack_offsets[slot] = offset;
     }
 
     /// The last entry that the leader made durable, as Go's head offset.
-    #[must_use]
-    pub fn durable_offset(&self) -> i64 {
+    pub(super) fn durable_offset(&self) -> i64 {
         self.durable_offset
     }
 
@@ -96,8 +93,7 @@ impl Votes {
     /// is of the replication factor, whoever has joined, and the leader is in
     /// it: a follower that acknowledges an entry that the leader doesn't have,
     /// which only a broken or hostile one does, commits nothing.
-    #[must_use]
-    pub fn commit_offset(&self) -> i64 {
+    pub(super) fn commit_offset(&self) -> i64 {
         if self.required == 0 {
             return self.durable_offset;
         }
@@ -110,8 +106,7 @@ impl Votes {
     }
 
     /// How many members hold the entry at `offset`, the leader with them.
-    #[must_use]
-    pub fn holders(&self, offset: i64) -> usize {
+    pub(super) fn holders(&self, offset: i64) -> usize {
         let acked = self.ack_offsets.iter();
         let followers = acked.filter(|acked| **acked >= offset).count();
         usize::from(self.durable_offset >= offset) + followers

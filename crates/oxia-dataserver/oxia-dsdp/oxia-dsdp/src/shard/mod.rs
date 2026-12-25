@@ -13,13 +13,12 @@
 // limitations under the License.
 
 //! A shard on this member, in the role that it has in its term, as Go's leader and
-//! follower controllers: [`NotMember`] before its first term, [`Fenced`] between two
-//! leaders, a [`Follower`] of the leader of its term, or its [`Leader`].
+//! follower controllers: `NotMember` before its first term, `Fenced` between two leaders,
+//! a `Follower` of the leader of its term, or its `Leader`.
 //!
-//! A [`Shard`] is one of them. Each has the same log and database, its [`Storage`],
-//! which stay open from one role to the next, and the parts of its own role, such as the
-//! [`Quorum`](crate::quorum::Quorum) of a leader. A [`ShardHandle`] is the gate that the
-//! calls to the shard pass.
+//! A `Shard` is one of them. Each has the same log and database, its `Storage`, which stay
+//! open from one role to the next, and the parts of its own role, such as the `Quorum` of
+//! a leader. A [`ShardHandle`] is the gate that the calls to the shard pass.
 
 mod env;
 mod fenced;

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The state machine of a shard, from `oxiad/dataserver/controller/statemachine`: its
-//! database, a [`StateMachine`], and the application of the entries of the log to it,
+//! database, a `StateMachine`, and the application of the entries of the log to it,
 //! by every member, and by a server that replays its log.
 //!
 //! A split child filters the entries of its parent to its hash range.

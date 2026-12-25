@@ -37,7 +37,8 @@ use crate::shard::{Change, Shard, ShardRole, Stopped, Storage};
 /// change of the shard passes it alone, and holds it until it ends.
 ///
 /// The coordinator's and the leaders' calls open the shard, as Go's `GetOrCreateLeader`
-/// and `GetOrCreateFollower` do, and move it from one role to the next.
+/// and `GetOrCreateFollower` do, and move it from one role to the next. Each of them must
+/// run to its end: dropped halfway, it takes the shard with it.
 pub struct ShardHandle<F: Fs + 'static, R: ReplicationRpc + 'static> {
     shard: i64,
     pub(super) shared: Rc<Shared<F, R>>,
@@ -50,6 +51,10 @@ pub struct ShardHandle<F: Fs + 'static, R: ReplicationRpc + 'static> {
 }
 
 /// What is behind the gate.
+#[expect(
+    clippy::large_enum_variant,
+    reason = "a shard has one place, which nearly always holds it"
+)]
 pub(super) enum Place<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// Nothing: no call opened the shard since the server started, or its files didn't
     /// open again after a failure. The next call that opens it does.

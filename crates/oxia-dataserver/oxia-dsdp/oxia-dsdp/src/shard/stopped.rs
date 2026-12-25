@@ -18,7 +18,6 @@ use std::rc::Rc;
 
 use oxia_db::INVALID_TERM;
 use oxia_db::feature;
-use oxia_key::compare::Encoder;
 use roble::Fs;
 
 use super::{Change, Fenced, NotMember, Shard, Storage};
@@ -61,56 +60,44 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Stopped<F, R> {
     /// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
     /// as it was, for the next new term to convert.
     pub(super) async fn fence(
-        mut self,
+        self,
         term: i64,
         config: Option<&TermConfig>,
     ) -> Change<F, R, FencedHead> {
-        let encoder = self.storage.sm.encoder();
+        let Stopped {
+            mut storage,
+            commit_offset,
+        } = self;
+        let encoder = storage.sm.encoder();
         let key_sorting = config.and_then(|config| config.key_sorting);
         if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != encoder) {
-            self = match self.convert(key_sorting).await {
+            let env = Rc::clone(&storage.env);
+            storage = match storage.convert(key_sorting).await {
                 Ok(converted) => converted,
-                Err((left, error)) => {
+                Err(error) => {
                     let error = error.unavailable("database conversion failed");
-                    return (left.map(Stopped::into_shard), Err(error));
+                    let storage = Storage::recover(env).await;
+                    let stopped = storage.map(|storage| Stopped {
+                        storage,
+                        commit_offset,
+                    });
+                    return (stopped.map(Stopped::into_shard), Err(error));
                 }
             };
         }
-        if let Err(error) = self.storage.record_term(term, config).await {
-            let error = error.unavailable("persistent term failed");
-            return (Some(self.into_shard()), Err(error));
-        }
-        let fenced = Fenced::new(self);
-        let head = fenced.head().await;
-        let head = head.map_err(|error| error.unavailable("get head entry failed"));
-        (Some(fenced.into()), head)
-    }
-
-    /// Closes the log and the database, and opens them again with `key_sorting`, which
-    /// converts the database.
-    ///
-    /// # Errors
-    ///
-    /// Why it couldn't, with the shard as it was, or without it if its files don't open
-    /// any more.
-    async fn convert(self, key_sorting: Encoder) -> Result<Self, (Option<Self>, ShardError)> {
-        let env = Rc::clone(&self.storage.env);
-        let commit_offset = self.commit_offset;
-        let stopped = |storage| Stopped {
+        let recorded = storage.record_term(term, config).await;
+        let stopped = Stopped {
             storage,
             commit_offset,
         };
-        let converted = async {
-            self.storage.close().await?;
-            Storage::open(Rc::clone(&env), Some(key_sorting)).await
-        };
-        match converted.await {
-            Ok(storage) => Ok(stopped(storage)),
-            Err(error) => {
-                let storage = Storage::recover(env).await;
-                Err((storage.map(stopped), error))
-            }
+        if let Err(error) = recorded {
+            let error = error.unavailable("persistent term failed");
+            return (Some(stopped.into_shard()), Err(error));
         }
+        let fenced = Fenced::new(stopped);
+        let head = fenced.head().await;
+        let head = head.map_err(|error| error.unavailable("get head entry failed"));
+        (Some(fenced.into()), head)
     }
 }
 
