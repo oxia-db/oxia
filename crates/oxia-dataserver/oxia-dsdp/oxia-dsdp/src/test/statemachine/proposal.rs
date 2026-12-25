@@ -21,7 +21,7 @@ use oxia_proto::proto::{
 use oxia_proto::replication::LogEntry;
 
 use super::*;
-use crate::controller::statemachine::tests::{control_entry, write_entry};
+use crate::statemachine::tests::{control_entry, write_entry};
 use oxia_db::tests::{get, get_value, put, puts, simulate};
 use oxia_db::{DbError, NoOpCallback};
 

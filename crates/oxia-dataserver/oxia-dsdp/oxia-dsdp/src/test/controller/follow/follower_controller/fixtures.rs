@@ -35,10 +35,10 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::super::follower_controller::FollowerController;
-use crate::controller::statemachine::apply_log_entry;
-use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{FencedHead, ShardStatus, TermConfig};
 use crate::error::FollowerError;
+use crate::statemachine::apply_log_entry;
+use crate::statemachine::tests::write_entry;
 use crate::wal::tests::{TempDir as WalDir, append_all, wal_buffer, wal_options_with};
 use crate::wal::{INVALID_OFFSET, LogStart, WalOptions};
 use fanwal::Buffer;

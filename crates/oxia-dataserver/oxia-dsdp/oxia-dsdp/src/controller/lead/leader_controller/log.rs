@@ -25,10 +25,10 @@ use roble::Fs;
 
 use super::leader_controller::LeaderController;
 use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::error::{StateMachineError, WalError};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::statemachine::apply_log_entry;
 use crate::wal::{FlushDatabase, INVALID_OFFSET, ShardLog, set_applied};
 use fanwal::Log;
 use oxia_db::{Db, DbError, INVALID_TERM};

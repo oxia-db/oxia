@@ -21,8 +21,8 @@ use oxia_proto::io::oxia::proto::v1::{
 use roble::sim::SimFs;
 use std::time::Duration;
 
-use crate::controller::statemachine::tests::write_entry;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::statemachine::tests::write_entry;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use oxia_db::tests::{put, puts};
@@ -31,9 +31,9 @@ use super::requests::{become_leader, get, new_term, write};
 use crate::controller::lead::WrapperUpdateCallback;
 use crate::controller::lead::leader_controller::leader_controller::LeaderController;
 use crate::controller::lead::session_manager::Sessions;
-use crate::controller::statemachine::apply_log_entry;
 use crate::error::LeaderError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::statemachine::apply_log_entry;
 use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
 use crate::wal::{INVALID_OFFSET, LogStart, ShardLog, WalOptions};
 use buffa::MessageView;

@@ -24,9 +24,9 @@ use super::follower_controller::FollowerController;
 use crate::controller::follow::log::{current_log, last_offset};
 use crate::controller::follow::log_synchronizer::unless_canceled;
 use crate::controller::lead::WrapperUpdateCallback;
-use crate::controller::statemachine::{apply_log_entry, apply_log_entry_with_split_filter};
 use crate::error::FollowerError;
 use crate::error::{StateMachineError, WalError};
+use crate::statemachine::{apply_log_entry, apply_log_entry_with_split_filter};
 use crate::wal::{ShardLog, set_applied};
 
 /// How long the state applier first waits to retry an entry that fails, as

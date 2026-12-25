@@ -36,9 +36,9 @@ use crate::controller::follow::follower_controller::FollowerController;
 use crate::controller::shard_director::LeaderLookup;
 use crate::controller::shard_director::shard_controller::ShardController;
 use crate::controller::shard_director::shard_director::ShardDirector;
-use crate::controller::statemachine::tests::write_entry;
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::statemachine::tests::write_entry;
 
 pub const NAMESPACE: &str = "default";
 

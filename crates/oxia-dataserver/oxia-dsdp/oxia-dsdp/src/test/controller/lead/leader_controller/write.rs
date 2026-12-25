@@ -23,7 +23,7 @@ use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
 use crate::controller::lead::session_manager::tests::{close_session, create_session};
-use crate::controller::statemachine::tests::write_entry;
+use crate::statemachine::tests::write_entry;
 use oxia_db::Rejection;
 use oxia_db::tests::{get_value, put, puts};
 

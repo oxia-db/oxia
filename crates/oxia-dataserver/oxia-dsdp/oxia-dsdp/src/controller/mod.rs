@@ -17,5 +17,4 @@
 pub mod follow;
 pub mod lead;
 pub mod shard_director;
-pub mod statemachine;
 pub mod term;

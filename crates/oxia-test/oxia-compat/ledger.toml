@@ -489,7 +489,7 @@ TestDurationMarshalJSONWritesDurationString = { not_applicable = "Command-side, 
 TestDurationJSONSchemaDescribesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: only oxia config createschema describes the schema of the options; the data server doesn't." }
 
 ["oxiad/common/quorum"]
-TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_dsdp::quorum::tests::test_majority_overlaps_any_other_majority" }
+TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_dsdp::quorum::majority::tests::test_majority_overlaps_any_other_majority" }
 TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's election uses MajorityOverlap, to know when the heads it fenced overlap every majority of an ensemble; the data server never calls it." }
 
 ["oxiad/common/rpc"]
@@ -1038,36 +1038,36 @@ TestLeaderControllerBecomeLeaderFailsWhenTheTermEntryCantBeAppended = { not_appl
 TestLeaderControllerBecomeLeaderReleasesTheTermItFailsToLead = { ported = "oxia_dsdp::controller::lead::leader_controller::tests::recovery::test_leader_controller_become_leader_releases_the_term_it_fails_to_lead" }
 
 ["oxiad/dataserver/controller/statemachine"]
-TestApplyLogEntry_WriteRequest = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_write_request" }
-TestApplyLogEntry_ControlRequest = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request" }
-TestApplyLogEntry_InvalidBytes = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_invalid_bytes" }
-TestApplyLogEntry_RejectedWrite = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_rejected_write" }
-TestApplyLogEntry_SplitFilter = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_split_filter" }
-TestApplyLogEntry_DeferredSplitFilter = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_deferred_split_filter" }
-TestApplyLogEntry_MultipleEntries = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_multiple_entries" }
-TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
-TestApplyLogEntryControlRequestError = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_control_request_error" }
-TestApplyLogEntryWriteError = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_write_error" }
-TestApplyLogEntryUnknownType = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_unknown_type" }
-TestApplyLogEntryWithSplitFilterControlRequest = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_control_request" }
-TestApplyLogEntryWithSplitFilterControlRequestError = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_control_request_error" }
-TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_invalid_bytes" }
-TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_write_error" }
-TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
-TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_unknown_type" }
-TestApplyProposal_Write = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_proposal_write" }
-TestApplyProposal_Control_FeatureEnable = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_proposal_control_feature_enable" }
-TestApplyProposal_Write_MultipleKeys = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_proposal_write_multiple_keys" }
-TestApplyProposal_ThenApplyLogEntry = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_apply_proposal_then_apply_log_entry" }
-TestNotificationsTrimmer_GapFromControlRequests = { ported = "oxia_dsdp::controller::statemachine::statemachine::tests::test_notifications_trimmer_gap_from_control_requests" }
+TestApplyLogEntry_WriteRequest = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_write_request" }
+TestApplyLogEntry_ControlRequest = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_control_request" }
+TestApplyLogEntry_InvalidBytes = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_invalid_bytes" }
+TestApplyLogEntry_RejectedWrite = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_rejected_write" }
+TestApplyLogEntry_SplitFilter = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_split_filter" }
+TestApplyLogEntry_DeferredSplitFilter = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_deferred_split_filter" }
+TestApplyLogEntry_MultipleEntries = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_multiple_entries" }
+TestApplyLogEntry_ControlRequestPersistsCommitOffsetForWalReplay = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay" }
+TestApplyLogEntryControlRequestError = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_control_request_error" }
+TestApplyLogEntryWriteError = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_write_error" }
+TestApplyLogEntryUnknownType = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_unknown_type" }
+TestApplyLogEntryWithSplitFilterControlRequest = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_control_request" }
+TestApplyLogEntryWithSplitFilterControlRequestError = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_control_request_error" }
+TestApplyLogEntryWithSplitFilterInvalidBytes = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_invalid_bytes" }
+TestApplyLogEntryWithSplitFilterWriteError = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_write_error" }
+TestApplyLogEntryWithSplitFilterSkipsEntryOutsideRange = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_skips_entry_outside_range" }
+TestApplyLogEntryWithSplitFilterUnknownType = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_log_entry_with_split_filter_unknown_type" }
+TestApplyProposal_Write = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_proposal_write" }
+TestApplyProposal_Control_FeatureEnable = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_proposal_control_feature_enable" }
+TestApplyProposal_Write_MultipleKeys = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_proposal_write_multiple_keys" }
+TestApplyProposal_ThenApplyLogEntry = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_apply_proposal_then_apply_log_entry" }
+TestNotificationsTrimmer_GapFromControlRequests = { ported = "oxia_dsdp::statemachine::statemachine::tests::test_notifications_trimmer_gap_from_control_requests" }
 TestNewWriteProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a write proposal." }
 TestNewControlProposal = { not_applicable = "The leader builds the values of its entries itself, in its propose, without a proposal: Proposal only rebuilds them from the log. test_new_proposal_from_log_entry checks the offset and the timestamp of a control proposal." }
-TestWriteProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a write entry." }
-TestControlProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a control entry." }
-TestControlProposalApplyReturnsDBError = { ported = "oxia_dsdp::controller::statemachine::proposal::tests::test_control_proposal_apply_returns_db_error" }
-TestNewProposalFromLogEntry = { ported = "oxia_dsdp::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry" }
-TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_dsdp::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_invalid_bytes" }
-TestNewProposalFromLogEntryUnknownType = { ported = "oxia_dsdp::controller::statemachine::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
+TestWriteProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a write entry." }
+TestControlProposal_ToLogEntry = { not_applicable = "The leader builds the values of its entries itself, in its propose: a proposal has no ToLogEntry. oxia_dataserver::statemachine::proposal::tests::test_new_proposal_from_log_entry applies the value of a control entry." }
+TestControlProposalApplyReturnsDBError = { ported = "oxia_dsdp::statemachine::proposal::tests::test_control_proposal_apply_returns_db_error" }
+TestNewProposalFromLogEntry = { ported = "oxia_dsdp::statemachine::proposal::tests::test_new_proposal_from_log_entry" }
+TestNewProposalFromLogEntryInvalidBytes = { ported = "oxia_dsdp::statemachine::proposal::tests::test_new_proposal_from_log_entry_invalid_bytes" }
+TestNewProposalFromLogEntryUnknownType = { ported = "oxia_dsdp::statemachine::proposal::tests::test_new_proposal_from_log_entry_unknown_type" }
 
 ["oxiad/dataserver/database"]
 TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles = { ported = "oxia_db::checkpoint::tests::test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files" }

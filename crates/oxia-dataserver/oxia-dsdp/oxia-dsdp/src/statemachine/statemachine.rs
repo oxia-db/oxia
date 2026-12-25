@@ -136,5 +136,5 @@ pub async fn apply_log_entry_with_split_filter<F: Fs>(
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../../test/controller/statemachine/statemachine.rs"]
+#[path = "../test/statemachine/statemachine.rs"]
 pub mod tests;

@@ -150,5 +150,5 @@ impl<'a> Proposal<'a> {
 }
 
 #[cfg(test)]
-#[path = "../../test/controller/statemachine/proposal.rs"]
+#[path = "../test/statemachine/proposal.rs"]
 mod tests;
