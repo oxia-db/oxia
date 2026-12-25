@@ -27,10 +27,10 @@ cd "$(git rev-parse --show-toplevel)"
 
 # The crates of the data plane
 readonly CRATES=(
-  crates/dataserver/oxia-dsdp
-  crates/dataserver/oxia-db
-  crates/dataserver/oxia-key
-  crates/dataserver/oxia-checksum
+  crates/oxia-dataserver/oxia-dsdp
+  crates/oxia-dataserver/oxia-db
+  crates/oxia-dataserver/oxia-key
+  crates/oxia-dataserver/oxia-checksum
 )
 
 # The messages and the enums of the OxiaCoordination service, with their views

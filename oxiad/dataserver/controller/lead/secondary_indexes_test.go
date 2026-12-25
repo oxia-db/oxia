@@ -1896,7 +1896,7 @@ var goldenFeaturesWithoutBatches = []proto.Feature{
 
 // TestWrapperUpdateCallbackGolden checks the write batches that a replica
 // commits as it applies the golden entries with the callback against the
-// committed ones that the Rust port is tested with (crates/dataserver), so
+// committed ones that the Rust port is tested with (crates/oxia-dataserver), so
 // that they can't drift from what the Go code writes: the batches feed the DB
 // checksum, which must be the same on every replica. There is a list of
 // batches for each key sorting and each set of features that a release enables.

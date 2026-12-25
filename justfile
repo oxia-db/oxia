@@ -286,7 +286,7 @@ rust-test:
 # tests"): test code, which isn't counted. llvm-cov names a test file by the
 # #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
 # pattern allows any directories between src/ and test/, and a crate may be in a
-# grouping directory of crates/ (dataserver, oxia-share, oxia-test).
+# grouping directory of crates/ (oxia-dataserver, oxia-share, oxia-test).
 
 coverage_ignore := '/crates/(.+/)?[^/]+/src/(.*/)?test/'
 

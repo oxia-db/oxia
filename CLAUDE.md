@@ -117,7 +117,7 @@ each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
-`crates/oxia-cli`; `crates/dataserver/` for the data server: the assembly (`oxia-server`), the control plane
+`crates/oxia-cli`; `crates/oxia-dataserver/` for the data server: the assembly (`oxia-server`), the control plane
 (`oxia-dscp`), the data plane (`oxia-dsdp`) with its storage (`oxia-db`, `oxia-key`, `oxia-checksum`), and what they
 share (`oxia-dsapi`); `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/` for
 `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. A grouping directory never has the name of a crate.

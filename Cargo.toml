@@ -15,13 +15,13 @@
 # The Rust implementation of Oxia, beside the Go one (docs/rust).
 [workspace]
 members = [
-    "crates/dataserver/oxia-checksum",
-    "crates/dataserver/oxia-db",
-    "crates/dataserver/oxia-dsapi",
-    "crates/dataserver/oxia-dscp",
-    "crates/dataserver/oxia-dsdp",
-    "crates/dataserver/oxia-key",
-    "crates/dataserver/oxia-server",
+    "crates/oxia-dataserver/oxia-checksum",
+    "crates/oxia-dataserver/oxia-db",
+    "crates/oxia-dataserver/oxia-dsapi",
+    "crates/oxia-dataserver/oxia-dscp",
+    "crates/oxia-dataserver/oxia-dsdp",
+    "crates/oxia-dataserver/oxia-key",
+    "crates/oxia-dataserver/oxia-server",
     "crates/oxia-cli",
     "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
@@ -140,20 +140,20 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
-oxia-checksum = { path = "crates/dataserver/oxia-checksum" }
+oxia-checksum = { path = "crates/oxia-dataserver/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
-oxia-dsapi = { path = "crates/dataserver/oxia-dsapi" }
-oxia-dscp = { path = "crates/dataserver/oxia-dscp" }
-oxia-dsdp = { path = "crates/dataserver/oxia-dsdp" }
-oxia-db = { path = "crates/dataserver/oxia-db" }
+oxia-dsapi = { path = "crates/oxia-dataserver/oxia-dsapi" }
+oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
+oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp" }
+oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
-oxia-key = { path = "crates/dataserver/oxia-key" }
+oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
-oxia-server = { path = "crates/dataserver/oxia-server" }
+oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
 # The code that the build script of oxia-proto generates, as tokens, for

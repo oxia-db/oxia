@@ -28,7 +28,7 @@ slots. The state of each slot is its plane's: the data slot's in `oxia-dsdp`, an
 slot's, with the table of shards and their slots, in `oxia-dscp` ([routing](3-routing.md)
 §1). What the three share, the assignments of the shards, the headers of a call, and how
 its handler runs, is in `oxia-dsapi`, which uses none of them. The four are in
-`crates/dataserver/`, with the crates of the data plane's storage.
+`crates/oxia-dataserver/`, with the crates of the data plane's storage.
 The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
 `OxiaCoordination` and moves a shard between terms and roles with plain arguments and the data
 plane's types (`oxia_dsdp::shard::term`), whose results it encodes in the responses. The
