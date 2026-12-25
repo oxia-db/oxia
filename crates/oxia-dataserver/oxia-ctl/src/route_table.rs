@@ -27,7 +27,7 @@ mod tests;
 /// A shard keeps its slot until it is deleted, or the process ends: nothing
 /// is written to the disk.
 #[derive(Debug)]
-pub struct RouteTable {
+pub(crate) struct RouteTable {
     routes: HashMap<i64, SlotId>,
     /// How many shards each data slot has: a slot without any has no route.
     shards: Vec<usize>,
@@ -35,7 +35,7 @@ pub struct RouteTable {
 
 impl RouteTable {
     /// A table with no shards, for `data_slots`.
-    pub fn new(data_slots: usize) -> Self {
+    pub(crate) fn new(data_slots: usize) -> Self {
         RouteTable {
             routes: HashMap::new(),
             shards: vec![0; data_slots],
@@ -43,18 +43,18 @@ impl RouteTable {
     }
 
     /// The data slots.
-    pub fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
+    pub(crate) fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
         (0..).map(SlotId::new).take(self.shards.len())
     }
 
     /// The slot that has `shard`.
-    pub fn get(&self, shard: i64) -> Option<SlotId> {
+    pub(crate) fn get(&self, shard: i64) -> Option<SlotId> {
         self.routes.get(&shard).copied()
     }
 
     /// The slot that has `shard`, which is the one with the fewest shards,
     /// the first one of them, if none had it.
-    pub fn assign(&mut self, shard: i64) -> SlotId {
+    pub(crate) fn assign(&mut self, shard: i64) -> SlotId {
         if let Some(slot) = self.get(shard) {
             return slot;
         }
@@ -66,7 +66,7 @@ impl RouteTable {
     }
 
     /// Forgets `shard`, which was deleted.
-    pub fn remove(&mut self, shard: i64) {
+    pub(crate) fn remove(&mut self, shard: i64) {
         if let Some(slot) = self.routes.remove(&shard) {
             self.shards[slot.index()] -= 1;
         }

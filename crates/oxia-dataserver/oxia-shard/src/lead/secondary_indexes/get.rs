@@ -31,7 +31,7 @@ use oxia_db::index_keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
 /// keys: a key before the keys that extend it, and the others in the order of
 /// the store. Fails on an entry whose key of a record doesn't unescape, and, as
 /// Go's does, with an unknown comparison once it is on an entry.
-pub async fn secondary_index_get<F: Fs>(
+pub(crate) async fn secondary_index_get<F: Fs>(
     db: &Db<F>,
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
@@ -63,7 +63,7 @@ fn secondary_get_skip_end(prefix: &[u8], request: &GetRequestView<'_>) -> Vec<u8
 /// across them makes a get allocate nothing of its own once it has grown
 /// (D39).
 #[derive(Debug, Default)]
-pub struct IndexGetBuf {
+pub(crate) struct IndexGetBuf {
     /// The prefix of the entries of the index.
     pub(super) prefix: Vec<u8>,
     /// The key that the get seeks from: the prefix, the requested key and the

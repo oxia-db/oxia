@@ -14,6 +14,7 @@
 
 //! The reads of the clients from a shard that leads.
 
+use std::marker::PhantomData;
 use std::mem;
 use std::slice;
 
@@ -83,7 +84,7 @@ impl<F: Fs + 'static> Reader<F> {
     /// # Errors
     ///
     /// Those of the database.
-    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
+    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<'_, F>, ShardError> {
         tracing::debug!(
             shard = self.shard,
             start_inclusive = %request.start_inclusive.escape_ascii(),
@@ -95,7 +96,11 @@ impl<F: Fs + 'static> Reader<F> {
         } else {
             KeyIter::Records(self.sm.list(request).await?)
         };
-        Ok(Keys { it, given: false })
+        Ok(Keys {
+            it,
+            given: false,
+            reader: PhantomData,
+        })
     }
 
     /// The records in the range of `request`, as Go's `RangeScan`, through the index that it
@@ -107,7 +112,7 @@ impl<F: Fs + 'static> Reader<F> {
     pub async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
-    ) -> Result<Records<F>, ShardError> {
+    ) -> Result<Records<'_, F>, ShardError> {
         tracing::debug!(
             shard = self.shard,
             start_inclusive = %request.start_inclusive.escape_ascii(),
@@ -120,7 +125,11 @@ impl<F: Fs + 'static> Reader<F> {
             let it = self.sm.range_scan(request).await?;
             RecordIter::Records(it, GetResponse::default())
         };
-        Ok(Records { it, given: false })
+        Ok(Records {
+            it,
+            given: false,
+            reader: PhantomData,
+        })
     }
 
     /// The last key of the sequence `key`, as Go's `GetSequenceUpdates`: first the one that
@@ -219,10 +228,12 @@ impl<F: Fs> Gets<'_, F> {
 
 /// The keys of a list, in their order.
 #[derive(Debug)]
-pub struct Keys<F: Fs> {
+pub struct Keys<'a, F: Fs> {
     it: KeyIter<F>,
     /// Whether `next` gave the key that the iterator is on.
     given: bool,
+    /// It keeps the database open.
+    reader: PhantomData<&'a Reader<F>>,
 }
 
 #[derive(Debug)]
@@ -235,7 +246,7 @@ enum KeyIter<F: Fs> {
     Index(IndexListIter<F>),
 }
 
-impl<F: Fs> Keys<F> {
+impl<F: Fs> Keys<'_, F> {
     /// The next key, or none after the last one.
     ///
     /// # Errors
@@ -262,10 +273,12 @@ impl<F: Fs> Keys<F> {
 
 /// The records of a range scan, in their order.
 #[derive(Debug)]
-pub struct Records<F: Fs> {
+pub struct Records<'a, F: Fs> {
     it: RecordIter<F>,
     /// Whether `next` gave the record that the iterator is on.
     given: bool,
+    /// It keeps the database open.
+    reader: PhantomData<&'a Reader<F>>,
 }
 
 #[derive(Debug)]
@@ -280,7 +293,7 @@ enum RecordIter<F: Fs> {
     Index(IndexRangeScanIter<F>),
 }
 
-impl<F: Fs> Records<F> {
+impl<F: Fs> Records<'_, F> {
     /// The next record, or none after the last one.
     ///
     /// # Errors

@@ -49,7 +49,7 @@ const IDLE_EXPIRY_WAIT: Duration = Duration::from_secs(60 * 60);
 /// [`SessionManager::requeue_refreshed`]. No lock: the tasks of the leader run
 /// one at a time, on the core of its shard.
 #[derive(Debug)]
-pub struct Session {
+pub(crate) struct Session {
     /// The id of the session: the offset of the entry that created it.
     pub(super) id: i64,
     /// The identity of the client that created it.
@@ -81,7 +81,7 @@ impl SessionManager {
     /// to look again. A stopped manager starts no session, and returns
     /// `false`: the leader of the next term restores the sessions from the
     /// database.
-    pub fn start_session(
+    pub(crate) fn start_session(
         &mut self,
         id: i64,
         timeout_ms: u32,
@@ -128,7 +128,10 @@ impl SessionManager {
     /// Returns the due sessions, which stay live until the expiry task deletes
     /// them, and the earliest deadline still queued, which the task sleeps
     /// until, if any.
-    pub fn collect_due_sessions(&mut self, now: Instant) -> (Vec<Rc<Session>>, Option<Instant>) {
+    pub(crate) fn collect_due_sessions(
+        &mut self,
+        now: Instant,
+    ) -> (Vec<Rc<Session>>, Option<Instant>) {
         let mut due = Vec::new();
         while let Some(&(queued_at, id)) = self.queue.first() {
             if queued_at > now {
@@ -156,7 +159,11 @@ impl SessionManager {
     /// Returns the others, which are expired. A session closed since it was
     /// taken out is among them if its deadline has passed, as in Go: its key is
     /// deleted again.
-    pub fn requeue_refreshed(&mut self, batch: &[Rc<Session>], now: Instant) -> Vec<Rc<Session>> {
+    pub(crate) fn requeue_refreshed(
+        &mut self,
+        batch: &[Rc<Session>],
+        now: Instant,
+    ) -> Vec<Rc<Session>> {
         let mut expired = Vec::with_capacity(batch.len());
         for session in batch {
             let deadline = session.deadline.get();

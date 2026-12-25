@@ -29,7 +29,7 @@ use oxia_db::{Db, DbError, UpdateCallback};
 
 /// A request of a leader at an offset of its log, as Go's `Proposal`.
 #[derive(Debug)]
-pub enum Proposal<'a> {
+pub(crate) enum Proposal<'a> {
     /// The writes of a client.
     Write(WriteProposal<'a>),
     /// A request of the leader itself.
@@ -38,7 +38,7 @@ pub enum Proposal<'a> {
 
 /// A write of a client, as Go's `WriteProposal`.
 #[derive(Debug)]
-pub struct WriteProposal<'a> {
+pub(crate) struct WriteProposal<'a> {
     offset: i64,
     timestamp: u64,
     request: WriteRequestView<'a>,
@@ -47,7 +47,7 @@ pub struct WriteProposal<'a> {
 /// A request of the leader itself, like the record of a checksum, as Go's
 /// `ControlProposal`.
 #[derive(Debug)]
-pub struct ControlProposal<'a> {
+pub(crate) struct ControlProposal<'a> {
     offset: i64,
     timestamp: u64,
     request: ControlRequestView<'a>,
@@ -57,7 +57,7 @@ pub struct ControlProposal<'a> {
 /// responses of the writes, and the checksum of the database that a control
 /// request returns.
 #[derive(Debug, Default)]
-pub struct ApplyResponse {
+pub(crate) struct ApplyResponse {
     /// The responses of the writes, for the client.
     pub write_response: WriteResponse,
     /// The checksum of the database after a control request.
@@ -69,7 +69,7 @@ impl<'a> Proposal<'a> {
     /// `NewProposalFromLogEntry`. Fails when the value of the entry doesn't
     /// decode, or holds no request, or other than one write request: a leader
     /// appends one per entry.
-    pub fn from_log_entry(entry: &LogEntryView<'a>) -> Result<Self, ShardError> {
+    pub(crate) fn from_log_entry(entry: &LogEntryView<'a>) -> Result<Self, ShardError> {
         let value = decode_value(entry)?;
         let (offset, timestamp) = (entry.offset, entry.timestamp);
         match value.value {
@@ -98,7 +98,7 @@ impl<'a> Proposal<'a> {
     /// Applies the proposal to `db`, with `callback`, as Go's `Apply`. Unlike
     /// a follower, which applies the entry all the same, a write that the
     /// database rejects fails with the rejection, for the client.
-    pub async fn apply<F: Fs>(
+    pub(crate) async fn apply<F: Fs>(
         self,
         db: &Db<F>,
         callback: &mut impl UpdateCallback,

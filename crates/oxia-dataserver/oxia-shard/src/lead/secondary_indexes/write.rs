@@ -33,7 +33,7 @@ use oxia_db::index_keys::index_key;
 /// sessions in step with the records, then the entries of their secondary
 /// indexes. It keeps the buffers of its keys from one write to the next (D39).
 #[derive(Debug, Default)]
-pub struct WrapperUpdateCallback {
+pub(crate) struct WrapperUpdateCallback {
     /// A key that it reads, writes or deletes.
     key: Vec<u8>,
     /// The key of an ephemeral record of a session that ends.

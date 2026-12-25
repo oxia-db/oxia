@@ -28,7 +28,7 @@ use oxia_db::index_keys::{
 /// secondary key in the range of the request, positioned on the first, as
 /// Go's `newSecondaryIndexListIterator`: in the order of the secondary keys,
 /// and a record once for each of its entries in the range.
-pub async fn secondary_index_list<F: Fs>(
+pub(crate) async fn secondary_index_list<F: Fs>(
     db: &Db<F>,
     request: &ListRequestView<'_>,
 ) -> Result<IndexListIter<F>, DbError> {
@@ -48,7 +48,7 @@ pub async fn secondary_index_list<F: Fs>(
 /// and returns whether it is on an entry: it is on none past the end of the
 /// range, and after an error.
 #[derive(Debug)]
-pub struct IndexListIter<F: Fs = FileFs> {
+pub(crate) struct IndexListIter<F: Fs = FileFs> {
     /// The entries of the index, from the start of the range to its end.
     pub(super) it: ListPrefixIter<F>,
     /// The encoding of the keys, which gives their order in the store.
@@ -127,18 +127,18 @@ impl<F: Fs> IndexListIter<F> {
 
     /// Whether it is on an entry.
     #[must_use]
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.valid
     }
 
     /// The key of the record of the entry it is on.
     #[must_use]
-    pub fn key(&self) -> &[u8] {
+    pub(crate) fn key(&self) -> &[u8] {
         &self.primary_key
     }
 
     /// Moves to the next entry.
-    pub async fn next(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
         self.valid = false;
         self.it.next().await?;
         self.read_key().await

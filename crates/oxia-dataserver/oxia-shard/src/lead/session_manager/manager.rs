@@ -28,7 +28,7 @@ use crate::term::Role;
 
 /// Checks the timeout of a new session, `timeout_ms`, against the bounds of
 /// the timeouts, as Go's `createSession` does.
-pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), ShardError> {
+pub(super) fn validate_session_timeout(timeout_ms: u32) -> Result<(), ShardError> {
     let timeout = Duration::from_millis(u64::from(timeout_ms));
     if timeout > MAX_SESSION_TIMEOUT || timeout < MIN_SESSION_TIMEOUT {
         return Err(ShardError::InvalidSessionTimeout { timeout_ms });
@@ -42,7 +42,7 @@ pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), ShardError> {
 /// shard, and stops it when the term ends. It reads no clock: the times are
 /// those that the caller passes.
 #[derive(Debug)]
-pub struct SessionManager {
+pub(crate) struct SessionManager {
     /// The live sessions, by id.
     pub(in crate::lead) sessions: HashMap<i64, Rc<Session>>,
     /// The expiry queue: the live sessions that the expiry task didn't take
@@ -98,7 +98,7 @@ impl SessionManager {
     /// A manager without sessions, whose metrics have `labels`: those of
     /// its shard.
     #[must_use]
-    pub fn new(labels: &[KeyValue]) -> Self {
+    pub(crate) fn new(labels: &[KeyValue]) -> Self {
         SessionManager {
             sessions: HashMap::new(),
             queue: BTreeSet::new(),
@@ -109,14 +109,14 @@ impl SessionManager {
 
     /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
     /// plus its timeout. Allocates nothing.
-    pub fn keep_alive(&self, id: i64, now: Instant) -> Result<(), ShardError> {
+    pub(crate) fn keep_alive(&self, id: i64, now: Instant) -> Result<(), ShardError> {
         self.get_session(id)?.heartbeat(now);
         Ok(())
     }
 
     /// Ends the session `id`, which its client closes. The leader then
     /// deletes its key, which deletes its ephemeral records.
-    pub fn close_session(&mut self, id: i64) -> Result<(), ShardError> {
+    pub(crate) fn close_session(&mut self, id: i64) -> Result<(), ShardError> {
         let session = Rc::clone(self.get_session(id)?);
         self.remove_session(id);
         tracing::debug!(
@@ -130,7 +130,7 @@ impl SessionManager {
     /// Takes the session `id` out of the live sessions and of the expiry
     /// queue, if it is live: the expiry task and the client that closes the
     /// session can both remove it.
-    pub fn remove_session(&mut self, id: i64) {
+    pub(crate) fn remove_session(&mut self, id: i64) {
         if let Some(session) = self.sessions.remove(&id) {
             self.unqueue(&session);
             self.metrics.active.dec();
@@ -142,7 +142,7 @@ impl SessionManager {
     /// database, and fails the calls that come after with
     /// [`ShardError::NotLeader`], as Go's `ErrNodeIsNotLeader`: the clients try again on the
     /// leader of the shard.
-    pub fn stop(&mut self) {
+    pub(crate) fn stop(&mut self) {
         self.stopped = true;
         self.metrics.active.sub(self.sessions.len() as i64);
         self.sessions.clear();
@@ -154,7 +154,7 @@ impl SessionManager {
     /// session is gone, which the leader deletes.
     ///
     /// [`read_sessions`]: super::read_sessions
-    pub fn initialize(&mut self, stored: StoredSessions, now: Instant) -> Vec<Vec<u8>> {
+    pub(crate) fn initialize(&mut self, stored: StoredSessions, now: Instant) -> Vec<Vec<u8>> {
         for (id, (timeout_ms, client_identity)) in stored.sessions {
             self.start_session(id, timeout_ms, &client_identity, now);
         }

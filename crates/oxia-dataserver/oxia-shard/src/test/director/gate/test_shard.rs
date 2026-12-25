@@ -233,7 +233,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> TestShard<F, R> {
         request: &ListRequestView<'_>,
         mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), ShardError>,
     ) -> Result<(), ShardError> {
-        let mut keys = self.reader().await?.list(request).await?;
+        let reader = self.reader().await?;
+        let mut keys = reader.list(request).await?;
         while let Some(key) = keys.next().await? {
             on_next(key).await?;
         }
@@ -245,7 +246,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> TestShard<F, R> {
         request: &RangeScanRequestView<'_>,
         mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), ShardError>,
     ) -> Result<(), ShardError> {
-        let mut records = self.reader().await?.range_scan(request).await?;
+        let reader = self.reader().await?;
+        let mut records = reader.range_scan(request).await?;
         while let Some(record) = records.next().await? {
             on_next(record).await?;
         }

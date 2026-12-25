@@ -29,7 +29,7 @@ use oxia_db::session_keys::{SESSION_KEY_LENGTH, as_session_key, key_to_id};
 
 /// What a new leader reads of the sessions, with [`read_sessions`].
 #[derive(Debug, Default)]
-pub struct StoredSessions {
+pub(crate) struct StoredSessions {
     /// The sessions, by id: the timeout of each, in milliseconds, and the
     /// identity of its client.
     pub(super) sessions: HashMap<i64, (u32, Box<[u8]>)>,
@@ -44,7 +44,7 @@ pub struct StoredSessions {
 ///
 /// The metadata of a session is read with its key, where Go reads it again
 /// with a get.
-pub async fn read_sessions<F: Fs>(db: &Db<F>) -> Result<StoredSessions, db::DbError> {
+pub(crate) async fn read_sessions<F: Fs>(db: &Db<F>) -> Result<StoredSessions, db::DbError> {
     let request = ListRequestView {
         start_inclusive: b"__oxia/session/",
         // Not "__oxia/session//": with the natural key sorting, '/' sorts

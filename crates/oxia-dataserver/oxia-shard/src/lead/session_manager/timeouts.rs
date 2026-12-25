@@ -17,7 +17,7 @@
 use std::time::Duration;
 
 /// The longest timeout of a session.
-pub const MAX_SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
+pub(crate) const MAX_SESSION_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 /// The shortest timeout of a session.
-pub const MIN_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
+pub(crate) const MIN_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
