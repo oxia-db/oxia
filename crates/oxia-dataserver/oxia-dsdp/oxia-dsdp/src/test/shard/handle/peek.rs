@@ -25,11 +25,11 @@ use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::quorum::Quorum;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::handle::ShardHandle;
 use crate::shard::handle::handle::Place;
 use crate::shard::lead::session_manager::Sessions;
+use crate::shard::quorum::Quorum;
 use crate::shard::term::Role;
 use crate::shard::{Shard, ShardRole, Storage};
 use crate::sm::StateMachine;
@@ -85,7 +85,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     }
 
     /// The quorum of the term that the shard leads.
-    pub(crate) fn quorum(&self) -> Rc<Quorum<F, R>> {
+    pub(in crate::shard) fn quorum(&self) -> Rc<Quorum<F, R>> {
         let quorum = self.peek(|shard| shard.leader().map(|leader| Rc::clone(leader.quorum())));
         quorum.expect("the shard is open").expect("the shard leads")
     }

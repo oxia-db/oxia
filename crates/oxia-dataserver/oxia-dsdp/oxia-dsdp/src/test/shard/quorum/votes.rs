@@ -16,24 +16,28 @@ use super::*;
 
 /// The votes of a term whose members the test moves by hand, beside a leader whose log is
 /// durable up to `durable_offset`.
-pub(crate) fn votes(replication_factor: u32, durable_offset: i64, watches: &Watches) -> Rc<Votes> {
+pub(in crate::shard) fn votes(
+    replication_factor: u32,
+    durable_offset: i64,
+    watches: &Watches,
+) -> Rc<Votes> {
     let watches = watches.clone();
     Votes::new("votes", 0, replication_factor, durable_offset, watches)
 }
 
 impl Votes {
     /// The leader made the entries up to `offset` durable.
-    pub(crate) fn lead(&self, offset: i64) {
+    pub(in crate::shard) fn lead(&self, offset: i64) {
         self.durable(offset);
     }
 
     /// How many members hold the entry at `offset`, the leader with them.
-    pub(crate) fn members_with(&self, offset: i64) -> usize {
+    pub(in crate::shard) fn members_with(&self, offset: i64) -> usize {
         self.holders(offset)
     }
 
     /// The vote of a follower that holds the entries up to `ack_offset`.
-    pub(crate) fn voter(self: &Rc<Self>, ack_offset: i64) -> Voter {
+    pub(in crate::shard) fn voter(self: &Rc<Self>, ack_offset: i64) -> Voter {
         self.join(ack_offset).unwrap()
     }
 }

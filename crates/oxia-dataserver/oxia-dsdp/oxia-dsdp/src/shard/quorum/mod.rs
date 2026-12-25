@@ -12,17 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The sizes of the quorums of an ensemble, from `oxiad/common/quorum`.
-//!
-//! Not ported yet: `MajorityOverlap`, which only the elections of the
-//! coordinator use.
+//! The quorums of an ensemble: how many of its members make a [`majority`], which
+//! entries of the log a majority holds, by their [`Votes`], and the [`Quorum`] of the
+//! term that this member leads.
 
-/// The number of the members of an ensemble of `n` that make a majority, as
-/// Go's `Majority`: two majorities of the same ensemble always share a member.
-pub(super) const fn majority(n: u32) -> u32 {
-    n / 2 + 1
-}
+mod agree;
+mod majority;
+mod members;
+mod quorum;
+mod votes;
 
+use self::majority::majority;
+pub(super) use self::quorum::{Proposed, Quorum};
+pub(super) use self::votes::{Voter, Votes};
+
+// The tests of the votes, whose helpers the tests of the replicas use
 #[cfg(test)]
-#[path = "../test/quorum/majority.rs"]
-mod tests;
+pub(super) use self::votes::tests;

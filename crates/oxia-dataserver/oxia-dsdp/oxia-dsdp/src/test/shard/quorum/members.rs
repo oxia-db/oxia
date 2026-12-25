@@ -17,7 +17,7 @@ use super::*;
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// The members that get the entries, in the order in which they close: the followers,
     /// then the observers with the shard that they observe for.
-    pub(crate) fn members(&self) -> Vec<String> {
+    pub(in crate::shard) fn members(&self) -> Vec<String> {
         let downstreams = self.downstreams.borrow();
         let names = downstreams.keys().map(|member| match member {
             Member::Follower(name) => name.clone(),

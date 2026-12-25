@@ -22,9 +22,9 @@ use roble::Fs;
 
 use super::snapshot;
 use crate::error::ShardError;
-use crate::replica::{Applying, Heard, Local, Replica, Stream, Upstream};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::fenced::truncate_log;
+use crate::shard::replica::{Applying, Heard, Local, Replica, Stream, Upstream};
 use crate::shard::stopped::check_new_term;
 use crate::shard::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use crate::shard::{Change, Fenced, ShardRole, Stopped, Storage};

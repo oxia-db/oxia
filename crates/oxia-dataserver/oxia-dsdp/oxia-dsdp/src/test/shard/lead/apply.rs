@@ -31,7 +31,7 @@ use super::requests::{
     new_term, new_term_with_features, read_value, write,
 };
 use crate::error::ShardError;
-use crate::quorum::Proposed;
+use crate::shard::quorum::Proposed;
 use crate::sm::proposal::write_entry_value;
 use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
@@ -167,7 +167,7 @@ fn test_leader_controller_logs_a_failed_apply() {
         .iter()
         .filter(|line| {
             line.starts_with(
-                "ERROR oxia_dsdp::replica::local: Failed to apply \
+                "ERROR oxia_dsdp::shard::replica::local: Failed to apply \
                  a committed entry, retrying namespace=\"default\" shard=1 term=1 offset=0 \
                  error=unknown proposal type retry_after=",
             )

@@ -12,16 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The entries that a leader sends to another member, from
-//! `follower_cursor.go`: a snapshot first to one too far behind the log, then a
-//! stream of the durable entries after the last one that the member acknowledged.
+//! The sizes of the quorums of an ensemble, from `oxiad/common/quorum`.
+//!
+//! Not ported yet: `MajorityOverlap`, which only the elections of the
+//! coordinator use.
 
-mod downstream;
-mod sending;
-mod snapshot_metrics;
-
-pub(crate) use self::downstream::{Downstream, Target, split_metadata};
+/// The number of the members of an ensemble of `n` that make a majority, as
+/// Go's `Majority`: two majorities of the same ensemble always share a member.
+pub(super) const fn majority(n: u32) -> u32 {
+    n / 2 + 1
+}
 
 #[cfg(test)]
-#[path = "../../test/replica/downstream/mod.rs"]
+#[path = "../../test/shard/quorum/majority.rs"]
 mod tests;

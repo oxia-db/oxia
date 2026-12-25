@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 use super::Votes;
 use super::members::Member;
 use crate::error::{ShardError, WalError};
-use crate::replica::{Answer, Answers, Replica};
+use crate::shard::replica::{Answer, Answers, Replica};
 use crate::shard::term::Role;
 use crate::shard::{ShardEnv, Storage};
 use crate::wal::{ShardLog, max_entry_size};
@@ -41,9 +41,9 @@ use crate::wal::{ShardLog, max_entry_size};
 /// while the term lasts: it gives the entries their offsets, sends them to the
 /// followers, counts who holds them, and moves the commit offset once a majority does.
 ///
-/// A proposal is answered by the [`Local`](crate::replica::Local) of the leader, which
+/// A proposal is answered by the [`Local`](crate::shard::replica::Local) of the leader, which
 /// applies its entry once it is committed.
-pub(crate) struct Quorum<F: Fs, R> {
+pub(in crate::shard) struct Quorum<F: Fs, R> {
     pub(super) storage: Storage<F, R>,
     /// Where the log ended when the member was elected, which the truncation of the
     /// followers compares theirs with.
@@ -71,7 +71,7 @@ enum Appended {
 /// A proposal, whose entry is in the log. Awaiting it returns what its apply did, or
 /// [`ShardError::NotApplied`] once the term ended before that.
 #[derive(Debug)]
-pub(crate) struct Proposed {
+pub(in crate::shard) struct Proposed {
     offset: i64,
     applied: Promise<Result<WriteResponse, ShardError>>,
 }
@@ -89,8 +89,8 @@ impl Future for Proposed {
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// Leads the term of `storage`, in an ensemble of `replication_factor` members, none
     /// of which gets its entries yet. `election_head` is where the log ends. Returns the
-    /// answers of its proposals too, for the [`Local`](crate::replica::Local) of the leader.
-    pub(crate) fn new(
+    /// answers of its proposals too, for the [`Local`](crate::shard::replica::Local) of the leader.
+    pub(in crate::shard) fn new(
         ctx: CancellationToken,
         storage: Storage<F, R>,
         election_head: EntryId,
@@ -129,12 +129,12 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 
     /// The log and the database of the shard, in the term of the quorum.
-    pub(crate) fn storage(&self) -> &Storage<F, R> {
+    pub(in crate::shard) fn storage(&self) -> &Storage<F, R> {
         &self.storage
     }
 
     /// The context of the term, cancelled once it ends.
-    pub(crate) fn ctx(&self) -> &CancellationToken {
+    pub(in crate::shard) fn ctx(&self) -> &CancellationToken {
         self.tasks.ctx()
     }
 
@@ -145,7 +145,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     ///
     /// - [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
     /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
-    pub(crate) fn propose(
+    pub(in crate::shard) fn propose(
         &self,
         value: impl FnOnce(i64) -> Vec<u8>,
     ) -> Result<Proposed, ShardError> {
@@ -190,7 +190,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 
     /// Waits until the entries proposed so far are durable, or dropped by the log.
-    pub(crate) async fn settled(&self) {
+    pub(in crate::shard) async fn settled(&self) {
         let (resolver, settled) = promise();
         let _ = self.appended.send(Appended::Settled(resolver));
         // Broken once the term ended, with every entry settled
@@ -202,7 +202,10 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// # Errors
     ///
     /// The log dropped it.
-    pub(crate) async fn durable(&self, proposed: &mut Proposed) -> Result<(), ShardError> {
+    pub(in crate::shard) async fn durable(
+        &self,
+        proposed: &mut Proposed,
+    ) -> Result<(), ShardError> {
         tokio::select! {
             biased;
             // Applied already, or dropped
@@ -214,7 +217,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// Refuses the new proposals, for a split, or takes them again. The members still
     /// get the entries of the log. Once frozen, every entry proposed before is durable:
     /// returns the offset of the last one, which the split children must reach.
-    pub(crate) async fn freeze(&self, frozen: bool) -> i64 {
+    pub(in crate::shard) async fn freeze(&self, frozen: bool) -> i64 {
         self.frozen.set(frozen);
         if frozen {
             self.settled().await;
@@ -223,18 +226,18 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 
     /// The last entry that this member made durable.
-    pub(crate) fn head_offset(&self) -> i64 {
+    pub(in crate::shard) fn head_offset(&self) -> i64 {
         self.votes.durable_offset()
     }
 
     /// Whether a majority of the members holds the entry at `offset`.
-    pub(crate) fn majority_holds(&self, offset: i64) -> bool {
+    pub(in crate::shard) fn majority_holds(&self, offset: i64) -> bool {
         self.votes.majority_holds(offset)
     }
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for
     /// those in flight. The log then ends where the member says it does.
-    pub(crate) async fn close(&self) {
+    pub(in crate::shard) async fn close(&self) {
         self.tasks.ctx().cancel();
         let downstreams = self.downstreams.take();
         for downstream in downstreams.into_values() {
@@ -296,5 +299,5 @@ async fn settle<F: Fs, R>(
 }
 
 #[cfg(test)]
-#[path = "../test/quorum/quorum.rs"]
+#[path = "../../test/shard/quorum/quorum.rs"]
 mod tests;

@@ -21,7 +21,7 @@ use super::{Downstream, Local, Upstream};
 /// One end of the replication of a shard on this member, which runs from the `new` of
 /// its variant to its [`close`](Self::close).
 #[derive(Debug)]
-pub(crate) enum Replica {
+pub(in crate::shard) enum Replica {
     /// Applies the committed entries to the state machine, on every member.
     Local(Local),
     /// Takes the entries of the leader, on a follower.
@@ -40,12 +40,12 @@ impl Replica {
     }
 
     /// Whether it ended by itself, as the stream of a leader does.
-    pub(crate) fn has_ended(&self) -> bool {
+    pub(in crate::shard) fn has_ended(&self) -> bool {
         self.tasks().is_empty()
     }
 
     /// Ends it, and waits until it has.
-    pub(crate) async fn close(self) {
+    pub(in crate::shard) async fn close(self) {
         self.tasks().close().await;
     }
 }

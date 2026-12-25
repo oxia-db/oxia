@@ -26,8 +26,8 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::quorum::Quorum;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::quorum::Quorum;
 use crate::sm::proposal::control_entry_value;
 
 pub(super) const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);

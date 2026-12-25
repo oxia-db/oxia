@@ -20,7 +20,8 @@
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
 //! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`). Every role has
 //! the same log and database, its `Storage`, which stay open from one role to the next, and
-//! the parts of its own, such as the `Quorum` of a leader.
+//! the parts of its own: its ends of the replication (`replica`), and the `Quorum` of a
+//! leader (`quorum`).
 
 pub mod director;
 mod env;
@@ -29,6 +30,8 @@ mod follow;
 mod handle;
 pub(crate) mod lead;
 mod not_member;
+mod quorum;
+mod replica;
 mod shard;
 mod stopped;
 mod storage;
@@ -38,7 +41,6 @@ use oxia_async::Promise;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replica::Stream;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 pub(crate) use self::env::{ShardEnv, ShardMetrics};
@@ -47,6 +49,7 @@ use self::follow::Follower;
 pub use self::handle::ShardHandle;
 use self::lead::Leader;
 use self::not_member::NotMember;
+use self::replica::Stream;
 use self::shard::Shard;
 use self::stopped::Stopped;
 pub(crate) use self::storage::Storage;

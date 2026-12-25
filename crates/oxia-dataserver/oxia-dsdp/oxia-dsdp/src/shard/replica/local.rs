@@ -36,16 +36,16 @@ use crate::sm::{apply_log_entry, apply_log_entry_with_split_filter};
 
 /// Who waits for the entry of a proposal to be applied.
 #[derive(Debug)]
-pub(crate) struct Answer {
+pub(in crate::shard) struct Answer {
     /// The offset of the entry.
-    pub(crate) offset: i64,
+    pub(in crate::shard) offset: i64,
     /// When it was proposed, which its write latency runs from.
-    pub(crate) proposed_at: Instant,
-    pub(crate) resolver: Resolver<Result<WriteResponse, ShardError>>,
+    pub(in crate::shard) proposed_at: Instant,
+    pub(in crate::shard) resolver: Resolver<Result<WriteResponse, ShardError>>,
 }
 
 impl Answer {
-    pub(crate) fn give<F: Fs, R>(
+    pub(in crate::shard) fn give<F: Fs, R>(
         self,
         env: &ShardEnv<F, R>,
         result: Result<WriteResponse, ShardError>,
@@ -57,7 +57,7 @@ impl Answer {
 }
 
 /// The answers of the durable entries of a term, in the order of their offsets.
-pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
+pub(in crate::shard) type Answers = mpsc::UnboundedReceiver<Answer>;
 
 /// Applies the committed entries to the state machine, one at a time and in the
 /// order of their offsets, on every member. It is the only writer of the state
@@ -67,13 +67,13 @@ pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
 /// gives are of the proposals of its term. Closed, it ends after the entry that it
 /// applies, if it applies one: an apply is never cut.
 #[derive(Debug)]
-pub(crate) struct Local {
-    pub(in crate::replica) tasks: Tasks,
+pub(in crate::shard) struct Local {
+    pub(in crate::shard::replica) tasks: Tasks,
 }
 
 impl Local {
     /// Starts to apply the entries after the last one that `applying` applied.
-    pub(crate) fn new<F: Fs + 'static, R: 'static>(
+    pub(in crate::shard) fn new<F: Fs + 'static, R: 'static>(
         ctx: CancellationToken,
         applying: Applying<F, R>,
     ) -> Local {
@@ -84,7 +84,7 @@ impl Local {
 }
 
 /// The state of a [`Local`].
-pub(crate) struct Applying<F: Fs, R> {
+pub(in crate::shard) struct Applying<F: Fs, R> {
     storage: Storage<F, R>,
     /// The hash range of the split child that this member observes the parent for:
     /// it filters the entries of the parent.
@@ -105,7 +105,7 @@ pub(crate) struct Applying<F: Fs, R> {
 impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// Applies the log of `storage` to its state machine, after the last entry that it
     /// applied.
-    pub(crate) fn new(storage: Storage<F, R>) -> Self {
+    pub(in crate::shard) fn new(storage: Storage<F, R>) -> Self {
         Applying {
             next_offset: storage.watches.applied_offset() + 1,
             storage,
@@ -119,20 +119,20 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     }
 
     /// Filters the entries to `split_hash_range`, if any.
-    pub(crate) fn filter(mut self, split_hash_range: Option<HashRange>) -> Self {
+    pub(in crate::shard) fn filter(mut self, split_hash_range: Option<HashRange>) -> Self {
         self.split_hash_range = split_hash_range;
         self
     }
 
     /// Gives `answers`, once their entries are applied.
-    pub(crate) fn answering(mut self, answers: Answers) -> Self {
+    pub(in crate::shard) fn answering(mut self, answers: Answers) -> Self {
         self.answers = Some(answers);
         self
     }
 
     /// Applies the entries up to `offset`, which are committed, and fails on the
     /// first that doesn't apply.
-    pub(crate) async fn apply_up_to(&mut self, offset: i64) -> Result<(), ShardError> {
+    pub(in crate::shard) async fn apply_up_to(&mut self, offset: i64) -> Result<(), ShardError> {
         while self.next_offset <= offset {
             self.apply_next().await?;
         }

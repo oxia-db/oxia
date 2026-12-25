@@ -17,10 +17,10 @@
 use oxia_async::Promise;
 use roble::Fs;
 
+use super::replica::Stream;
 use super::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use super::{Change, Fenced, Follower, Leader, NotMember, ShardRole, Stopped, Storage};
 use crate::error::ShardError;
-use crate::replica::Stream;
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// A shard on this member, in the role that it has in its term.

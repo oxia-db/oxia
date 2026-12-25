@@ -12,20 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The quorums of an ensemble: how many of its members make a [`majority`], which
-//! entries of the log a majority holds, by their [`Votes`], and the [`Quorum`] of the
-//! term that this member leads.
+//! The entries that a leader sends to another member, from
+//! `follower_cursor.go`: a snapshot first to one too far behind the log, then a
+//! stream of the durable entries after the last one that the member acknowledged.
 
-mod agree;
-mod majority;
-mod members;
-mod quorum;
-mod votes;
+mod downstream;
+mod sending;
+mod snapshot_metrics;
 
-use self::majority::majority;
-pub(crate) use self::quorum::{Proposed, Quorum};
-pub(crate) use self::votes::{Voter, Votes};
+pub(in crate::shard) use self::downstream::{Downstream, Target, split_metadata};
 
-// The tests of the votes, whose helpers the tests of the replicas use
 #[cfg(test)]
-pub(crate) use self::votes::tests;
+#[path = "../../../test/shard/replica/downstream/mod.rs"]
+mod tests;

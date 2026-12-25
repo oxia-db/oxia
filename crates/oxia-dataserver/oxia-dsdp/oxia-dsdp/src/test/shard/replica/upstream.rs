@@ -28,9 +28,9 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::replica::Replica;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::shard::director::Shared;
+use crate::shard::replica::Replica;
 use crate::wal::INVALID_OFFSET;
 use crate::wal::tests::{TempDir, append_all, entry_at, wal_buffer, wal_options};
 
@@ -225,7 +225,7 @@ fn test_upstream_logs_requests_at_debug_level() {
         env.add_request(advertisement(0)).await;
         env.eventually(|| env.heard.commit_offset() == 0).await;
         upstream.close().await;
-        let logs = logs.lines("oxia_dsdp::replica::upstream");
+        let logs = logs.lines("oxia_dsdp::shard::replica::upstream");
         for message in [
             "Add entry",
             "Ignoring duplicated entry",

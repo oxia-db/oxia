@@ -33,7 +33,7 @@ use crate::wal::FlushDatabase;
 /// another handle on the same database, which closes once each of them is dropped:
 /// nothing ever reads a database that is closed, or replaced.
 ///
-/// One task writes to it: the [`Local`](crate::replica::Local) of the shard. A
+/// One task writes to it: the [`Local`](crate::shard::replica::Local) of the shard. A
 /// leader reads from it for the clients, and sends snapshots of it to the members
 /// too far behind its log.
 pub(crate) struct StateMachine<F: Fs> {

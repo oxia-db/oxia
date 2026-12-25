@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::quorum::Votes;
-use crate::replica::{Downstream, Replica, Target, split_metadata};
 use crate::shard::Storage;
 use crate::shard::director::Shared;
+use crate::shard::quorum::Votes;
+use crate::shard::replica::{Downstream, Replica, Target, split_metadata};
 use crate::sm::StateMachine;
 use crate::wal::ShardLog;
 use crate::wal::tests::{TempDir, append_all, wal_buffer, wal_options_with};
@@ -93,7 +93,7 @@ impl Env {
     ) -> Rc<Votes> {
         let watches = &self.storage.watches;
         watches.set_commit(commit_offset);
-        crate::quorum::tests::votes(replication_factor, durable_offset, watches)
+        crate::shard::quorum::tests::votes(replication_factor, durable_offset, watches)
     }
 
     pub(super) fn commit_offset(&self) -> i64 {

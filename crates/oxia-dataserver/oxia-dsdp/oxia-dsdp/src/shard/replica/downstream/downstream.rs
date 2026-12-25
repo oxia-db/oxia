@@ -24,13 +24,13 @@ use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use roble::Fs;
 
 use super::sending::Sending;
-use crate::quorum::Voter;
 use crate::rpc::rpc_provider::ReplicateStreamProvider;
 use crate::shard::Storage;
+use crate::shard::quorum::Voter;
 
 /// What a leader sends the entries for.
 #[derive(Debug)]
-pub(crate) enum Target {
+pub(in crate::shard) enum Target {
     /// A follower of the shard: its acks are votes.
     Follower {
         voter: Voter,
@@ -85,14 +85,14 @@ impl Target {
 ///
 /// Closed, it cancels the stream, and removes the files of a snapshot that it sends.
 #[derive(Debug)]
-pub(crate) struct Downstream {
-    pub(in crate::replica) tasks: Tasks,
+pub(in crate::shard) struct Downstream {
+    pub(in crate::shard::replica) tasks: Tasks,
 }
 
 impl Downstream {
     /// Sends the entries of `storage` to `member`, which holds those up to
     /// `ack_offset`. Reports its acks to `ack_offset_gauge`.
-    pub(crate) fn new<F: Fs + 'static, R: ReplicateStreamProvider + 'static>(
+    pub(in crate::shard) fn new<F: Fs + 'static, R: ReplicateStreamProvider + 'static>(
         ctx: CancellationToken,
         storage: Storage<F, R>,
         member: String,
@@ -118,7 +118,7 @@ impl Downstream {
 /// The headers of the streams of a split observer, as Go's `withSplitMetadata`:
 /// the hash range of the child, and the one of the parent if known. None for
 /// any other observer.
-pub(crate) fn split_metadata(
+pub(in crate::shard) fn split_metadata(
     split_hash_range: Option<&Int32HashRange>,
     split_parent_hash_range: Option<&Int32HashRange>,
 ) -> Vec<(&'static str, String)> {
@@ -149,5 +149,5 @@ pub(crate) fn split_metadata(
 }
 
 #[cfg(test)]
-#[path = "../../test/replica/downstream/downstream.rs"]
+#[path = "../../../test/shard/replica/downstream/downstream.rs"]
 mod tests;

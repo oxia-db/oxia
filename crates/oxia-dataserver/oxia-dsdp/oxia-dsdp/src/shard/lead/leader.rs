@@ -26,9 +26,9 @@ use roble::Fs;
 
 use super::session_manager::Sessions;
 use crate::error::ShardError;
-use crate::quorum::{Proposed, Quorum};
-use crate::replica::{Replica, Stream};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::quorum::{Proposed, Quorum};
+use crate::shard::replica::{Replica, Stream};
 use crate::shard::stopped::check_new_term;
 use crate::shard::term::{
     FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig,
@@ -37,7 +37,7 @@ use crate::shard::{Change, Fenced, ShardRole, Stopped, Storage};
 use crate::sm::proposal::{control_entry_value, write_entry_value};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
-/// writes to its quorum, whose [`Local`](crate::replica::Local) answers them once they are
+/// writes to its quorum, whose [`Local`](crate::shard::replica::Local) answers them once they are
 /// applied, and reads from the state machine.
 pub(in crate::shard) struct Leader<F: Fs, R> {
     pub(super) storage: Storage<F, R>,

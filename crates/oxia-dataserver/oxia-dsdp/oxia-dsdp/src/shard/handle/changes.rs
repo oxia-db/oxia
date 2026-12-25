@@ -23,9 +23,9 @@ use roble::Fs;
 
 use super::ShardHandle;
 use crate::error::ShardError;
-use crate::replica::Stream;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::ShardRole;
+use crate::shard::replica::Stream;
 use crate::shard::term::{
     FencedHead, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig,
 };

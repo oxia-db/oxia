@@ -30,7 +30,7 @@ use crate::wal::{INVALID_OFFSET, Watches};
 /// The [`Quorum`](super::Quorum) of the term owns it. The task that settles its appends
 /// votes for the leader, and each follower votes through its [`Voter`].
 #[derive(Debug)]
-pub(crate) struct Votes {
+pub(in crate::shard) struct Votes {
     replication_factor: u32,
     /// The followers that must hold an entry, beside the leader, to commit it.
     required: usize,
@@ -163,7 +163,7 @@ impl Votes {
 
 /// The vote of a follower.
 #[derive(Debug)]
-pub(crate) struct Voter {
+pub(in crate::shard) struct Voter {
     votes: Rc<Votes>,
     /// Its slot in the votes.
     slot: usize,
@@ -171,19 +171,19 @@ pub(crate) struct Voter {
 
 impl Voter {
     /// The follower holds the entries up to `offset`.
-    pub(crate) fn ack(&self, offset: i64) {
+    pub(in crate::shard) fn ack(&self, offset: i64) {
         let acked = self.votes.ack_offsets.borrow()[self.slot];
         self.restart(offset.max(acked));
     }
 
     /// The follower holds the entries up to `offset`, and none after it, whatever it
     /// acknowledged: it lost its files, or took a snapshot.
-    pub(crate) fn restart(&self, offset: i64) {
+    pub(in crate::shard) fn restart(&self, offset: i64) {
         self.votes.ack_offsets.borrow_mut()[self.slot] = offset;
         self.votes.count();
     }
 }
 
 #[cfg(test)]
-#[path = "../test/quorum/votes.rs"]
-pub(crate) mod tests;
+#[path = "../../test/shard/quorum/votes.rs"]
+pub(in crate::shard) mod tests;

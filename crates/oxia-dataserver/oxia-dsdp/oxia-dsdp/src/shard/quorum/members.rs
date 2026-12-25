@@ -21,8 +21,8 @@ use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
-use crate::replica::{Downstream, Replica, Target, split_metadata};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::replica::{Downstream, Replica, Target, split_metadata};
 use crate::shard::term::{FollowerHead, Observer};
 
 /// A member that gets the entries of a quorum. The quorum closes them in this order:
@@ -52,7 +52,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// - [`ShardError::Rpc`]: its truncation failed.
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for it.
     /// - Those of the log.
-    pub(crate) async fn add_follower(&self, follower: &FollowerHead) -> Result<(), ShardError> {
+    pub(in crate::shard) async fn add_follower(
+        &self,
+        follower: &FollowerHead,
+    ) -> Result<(), ShardError> {
         let member = Member::Follower(follower.name.clone());
         if self.downstreams.borrow().contains_key(&member) {
             return Ok(());
@@ -101,11 +104,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     }
 
     /// Whether the replication factor has no room for another follower.
-    pub(crate) fn is_full(&self) -> bool {
+    pub(in crate::shard) fn is_full(&self) -> bool {
         self.votes.is_full()
     }
 
-    pub(crate) fn has_follower(&self, name: &str) -> bool {
+    pub(in crate::shard) fn has_follower(&self, name: &str) -> bool {
         let member = Member::Follower(name.to_owned());
         self.downstreams.borrow().contains_key(&member)
     }
@@ -118,7 +121,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// # Errors
     ///
     /// Those of [`add_follower`](Self::add_follower).
-    pub(crate) async fn add_observer(
+    pub(in crate::shard) async fn add_observer(
         &self,
         observer: &Observer,
         member: &FollowerHead,
@@ -174,7 +177,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     }
 
     /// Detaches the observer `name` for `shard`. One not attached is left as it is.
-    pub(crate) async fn remove_observer(&self, name: &str, shard: i64) {
+    pub(in crate::shard) async fn remove_observer(&self, name: &str, shard: i64) {
         let member = Member::Observer {
             name: name.to_owned(),
             shard,
@@ -222,5 +225,5 @@ fn ack_offset_gauge(name: &'static str, shard: i64, follower: String) -> SyncGau
 }
 
 #[cfg(test)]
-#[path = "../test/quorum/members.rs"]
+#[path = "../../test/shard/quorum/members.rs"]
 mod tests;

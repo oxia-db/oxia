@@ -31,7 +31,7 @@ use oxia_rt::Instant;
 use roble::Fs;
 
 use super::session_manager::{SessionManager, Sessions};
-use crate::quorum::Quorum;
+use crate::shard::quorum::Quorum;
 
 /// The sessions that the expiry task deletes in one write, as Go's
 /// `expiryBatchSize`.
@@ -186,7 +186,7 @@ impl SessionManager {
 impl Sessions {
     /// The expiry task, as Go's `expiryLoop`: it expires the sessions whose
     /// deadline has passed, and ends once the manager is stopped.
-    pub(crate) async fn expiry_loop<F: Fs + 'static, R: 'static>(
+    pub(in crate::shard) async fn expiry_loop<F: Fs + 'static, R: 'static>(
         self: Rc<Self>,
         quorum: Rc<Quorum<F, R>>,
     ) {

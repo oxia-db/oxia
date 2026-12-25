@@ -26,8 +26,8 @@ use roble::Fs;
 
 use super::Follower;
 use crate::error::ShardError;
-use crate::replica::Stream;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::replica::Stream;
 use crate::shard::storage::delete_log;
 use crate::shard::term::SplitRange;
 use crate::shard::{Change, ShardEnv, ShardRole, Stopped, Storage};

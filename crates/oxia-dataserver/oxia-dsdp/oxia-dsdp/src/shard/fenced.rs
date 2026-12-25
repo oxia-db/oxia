@@ -20,11 +20,11 @@ use oxia_db::INVALID_TERM;
 use roble::Fs;
 
 use super::follow::snapshot;
+use super::replica::{Applying, Local, Replica, Stream};
 use super::stopped::check_new_term;
 use super::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use super::{Change, Follower, Leader, ShardRole, Stopped, Storage};
 use crate::error::{ShardError, WalError};
-use crate::replica::{Applying, Local, Replica, Stream};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::wal::ShardLog;
 

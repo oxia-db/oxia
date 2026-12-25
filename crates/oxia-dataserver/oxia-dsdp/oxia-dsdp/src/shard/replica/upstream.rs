@@ -33,22 +33,22 @@ use crate::wal::ShardLog;
 
 /// A stream of the leader: what it sends, and the replies to it.
 #[derive(Debug)]
-pub(crate) struct Stream {
-    pub(crate) requests: Requests,
-    pub(crate) replies: Replies,
+pub(in crate::shard) struct Stream {
+    pub(in crate::shard) requests: Requests,
+    pub(in crate::shard) replies: Replies,
 }
 
 /// What a follower heard from the leader of its term. Its [`Upstream`] sets it, and
 /// the shard reads it.
 #[derive(Debug)]
-pub(crate) struct Heard {
+pub(in crate::shard) struct Heard {
     commit_offset: Cell<i64>,
     joined: Cell<bool>,
 }
 
 impl Heard {
     /// Nothing yet, but for `commit_offset`, which an earlier leader told.
-    pub(crate) fn new(commit_offset: i64) -> Self {
+    pub(in crate::shard) fn new(commit_offset: i64) -> Self {
         Heard {
             commit_offset: Cell::new(commit_offset),
             joined: Cell::new(false),
@@ -57,18 +57,18 @@ impl Heard {
 
     /// The highest commit offset that a leader told this member. It can be past what
     /// the member holds, unlike the one of its watches.
-    pub(crate) fn commit_offset(&self) -> i64 {
+    pub(in crate::shard) fn commit_offset(&self) -> i64 {
         self.commit_offset.get()
     }
 
     /// Whether the member has something of the leader: a stream alone makes no
     /// follower, as in Go, but its first entry does.
-    pub(crate) fn has_joined(&self) -> bool {
+    pub(in crate::shard) fn has_joined(&self) -> bool {
         self.joined.get()
     }
 
     /// The leader truncated the log, sent a snapshot, or an entry.
-    pub(crate) fn join(&self) {
+    pub(in crate::shard) fn join(&self) {
         self.joined.set(true);
     }
 }
@@ -79,14 +79,14 @@ impl Heard {
 /// It is the only writer of the log of a follower. Closed, it ends the stream, and
 /// waits for the entries in flight: the log then ends where the member says it does.
 #[derive(Debug)]
-pub(crate) struct Upstream {
-    pub(in crate::replica) tasks: Tasks,
+pub(in crate::shard) struct Upstream {
+    pub(in crate::shard::replica) tasks: Tasks,
 }
 
 impl Upstream {
     /// Serves `stream`, into `storage`. The promise is kept once it ends, with how it
     /// does, for the leader.
-    pub(crate) fn new<F: Fs + 'static, R: 'static>(
+    pub(in crate::shard) fn new<F: Fs + 'static, R: 'static>(
         ctx: CancellationToken,
         storage: Storage<F, R>,
         heard: Rc<Heard>,
@@ -288,5 +288,5 @@ async fn next_settled(in_flight: &mut VecDeque<InFlight>) -> Result<i64, WalErro
 }
 
 #[cfg(test)]
-#[path = "../test/replica/upstream.rs"]
+#[path = "../../test/shard/replica/upstream.rs"]
 mod tests;

@@ -30,7 +30,7 @@ use tokio::sync::Notify;
 use super::manager::{SessionManager, validate_session_timeout};
 use super::read::StoredSessions;
 use crate::error::{SessionError, ShardError};
-use crate::quorum::Quorum;
+use crate::shard::quorum::Quorum;
 use crate::sm::proposal::write_entry_value;
 use oxia_db::session_keys::session_key;
 
@@ -84,7 +84,7 @@ impl Sessions {
     /// - [`ShardError::Session`] with [`SessionError::InvalidSessionTimeout`]:
     ///   the timeout is out of bounds.
     /// - Those of [`Quorum::propose`], and of the apply of the write.
-    pub(crate) async fn create_session<F: Fs + 'static, R: 'static>(
+    pub(in crate::shard) async fn create_session<F: Fs + 'static, R: 'static>(
         &self,
         quorum: &Quorum<F, R>,
         request: &CreateSessionRequestView<'_>,
@@ -139,7 +139,7 @@ impl Sessions {
     ///
     /// - [`ShardError::Session`]: the session isn't live.
     /// - Those of [`Quorum::propose`], and of the apply of the write.
-    pub(crate) async fn close_session<F: Fs + 'static, R: 'static>(
+    pub(in crate::shard) async fn close_session<F: Fs + 'static, R: 'static>(
         &self,
         quorum: &Quorum<F, R>,
         request: &CloseSessionRequestView<'_>,
