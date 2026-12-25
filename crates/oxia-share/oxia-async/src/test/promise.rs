@@ -1,0 +1,56 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::time::Duration;
+
+use oxia_rt::Runtime;
+
+use super::*;
+
+#[test]
+fn a_promise_gives_the_value_of_its_resolver() {
+    Runtime::block_on_compio(|runtime| async move {
+        let (resolver, promise) = promise();
+        let task = runtime.clone();
+        runtime
+            .spawn(async move {
+                task.sleep(Duration::from_millis(1)).await;
+                resolver.resolve(7);
+            })
+            .detach();
+        assert_eq!(promise.await, Ok(7));
+    })
+    .expect("compio starts");
+}
+
+#[test]
+fn a_promise_breaks_without_its_resolver() {
+    Runtime::block_on_compio(|_| async move {
+        let (resolver, promise) = promise::<()>();
+        drop(resolver);
+        let broken = promise.await.unwrap_err();
+        assert_eq!(
+            broken.to_string(),
+            "the promise is broken: its resolver is gone"
+        );
+    })
+    .expect("compio starts");
+}
+
+#[test]
+fn a_promise_that_no_one_waits_for_is_kept_all_the_same() {
+    let (resolver, promise) = promise();
+    drop(promise);
+    resolver.resolve(7);
+}

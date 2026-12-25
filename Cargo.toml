@@ -23,6 +23,7 @@ members = [
     "crates/oxia-dataserver/oxia-dsdp/oxia-db",
     "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp",
     "crates/oxia-dataserver/oxia-dsdp/oxia-key",
+    "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
     "crates/oxia-share/oxia-config",
@@ -134,6 +135,7 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
     "experimental_metrics_producer",
 ] }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
+oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-checksum = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
@@ -202,6 +204,9 @@ thiserror = "2"
 # The locks of the log, and the queues between the cores, with none of tokio's
 # runtime: its default features are none.
 tokio = "1"
+# The contexts and the trackers of the tasks: futures that run on any runtime. The
+# trackers are behind the feature that turns on tokio's, which nothing starts.
+tokio-util = { version = "0.7", default-features = false, features = ["rt"] }
 # The logs (D23), which roble writes through too. Its default features add the
 # `#[instrument]` macro, which nothing uses.
 tracing = { version = "0.1", default-features = false, features = ["std"] }

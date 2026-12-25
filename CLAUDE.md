@@ -103,7 +103,7 @@ On top of the guide, the module files and the names of the API follow the conven
 
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/implementation-plan.md) §2):
-- foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
+- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-dsdp` opens;
 - the server: `oxia-dsapi` (what the planes share: the assignments, the headers and the checks of a call, and how

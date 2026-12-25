@@ -2401,6 +2401,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-async"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-rt",
+ "thiserror",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "oxia-auth"
 version = "0.0.0-dev"
 dependencies = [
@@ -4195,6 +4205,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "libc",
  "pin-project-lite",
  "tokio",
