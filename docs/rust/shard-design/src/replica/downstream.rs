@@ -136,6 +136,7 @@ impl Sending {
         // A cursor of its own for each stream: a snapshot can take the member back
         let mut cursor = log.cursor_after(self.ack_offset)?;
         let stream = rpc.replicate(&self.member, *term).await?;
+        let mut commit = watches.subscribe();
         let mut sent_commit = NO_OFFSET;
         loop {
             tokio::select! { biased;
@@ -158,7 +159,7 @@ impl Sending {
                         previous_entry_crc: entry.previous_crc,
                     }).await?;
                 }
-                () = watches.committed(sent_commit + 1) => {
+                () = commit.wait((sent_commit + 1) as u64) => {
                     sent_commit = watches.commit_offset();
                     stream.send(Append {
                         term: *term,

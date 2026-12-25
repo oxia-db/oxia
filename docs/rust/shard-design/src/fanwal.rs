@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! A model of fanwal, in memory, with the API that the design asks of 0.9:
-//! strict appends, `next_offset`, `reset`, and watches with many waiters. What
+//! strict appends, `next_offset`, `reset`, and watches to subscribe to. What
 //! a failed sync does is what 0.8 does: the generation ends, every append not
 //! durable fails, and the log goes on at its durable head.
 use std::cell::{Cell, RefCell};
@@ -57,10 +57,28 @@ impl CommitWatch {
     pub fn get(&self) -> Option<u64> {
         self.0.offset.get()
     }
-    pub async fn wait(&self, offset: u64) {
+    pub fn subscribe(&self) -> CommitSubscription {
+        CommitSubscription(self.clone())
+    }
+}
+
+/// Reads the offset of a watch, and waits for it. It can't set it.
+pub struct CommitSubscription(CommitWatch);
+impl CommitSubscription {
+    pub fn get(&self) -> Option<u64> {
+        self.0.get()
+    }
+    /// Returns once the watch is at `offset` or past it, at once if it is already.
+    pub async fn wait(&mut self, offset: u64) {
         loop {
-            let moved = self.0.moved.notified();
+            let moved = self.0.0.moved.notified();
             if self.get().is_some_and(|now| now >= offset) {
+                return;
+            }
+            moved.await;
+        }
+    }
+}|now| now >= offset) {
                 return;
             }
             moved.await;

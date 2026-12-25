@@ -45,4 +45,5 @@ real database, or gRPC.
 3. `Log::reset(offset, previous_crc)`: empties the log, which goes on at `offset`, chained after
    `previous_crc`. The first entry after a snapshot brings that CRC, and the log's handles stay
    valid.
-4. `CommitWatch::wait(offset)`, with any number of waiters.
+4. `CommitWatch::subscribe()`: a subscription reads the commit offset and waits for one, and
+   can't set it. Any number at once.

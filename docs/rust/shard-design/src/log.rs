@@ -15,7 +15,7 @@
 //! A shard's view of its fanwal log: `LogEntry`s, and offsets that are `i64`,
 //! -1 for none, as on the wire.
 use crate::error::Result;
-use crate::fanwal::{self, Append, CommitWatch, Cursor, Log};
+use crate::fanwal::{self, Append, CommitSubscription, CommitWatch, Cursor, Log};
 
 pub const NO_OFFSET: i64 = -1;
 pub const NO_TERM: i64 = -1;
@@ -88,10 +88,9 @@ impl Watches {
             self.applied.set(offset);
         }
     }
-    pub async fn committed(&self, offset: i64) {
-        if let Ok(offset) = u64::try_from(offset) {
-            self.commit.wait(offset).await;
-        }
+    /// For a task that waits for the commit offset, and never moves it.
+    pub fn subscribe(&self) -> CommitSubscription {
+        self.commit.subscribe()
     }
 }
 

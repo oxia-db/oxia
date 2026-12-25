@@ -65,10 +65,11 @@ async fn apply_committed(
     state_machine: StateMachine,
     mut resolvers: Option<ResolverReceiver>,
 ) -> Error {
+    let mut commit = watches.subscribe();
     let mut waiting = None;
     loop {
         let offset = cursor.offset() as i64;
-        watches.committed(offset).await;
+        commit.wait(cursor.offset()).await;
         let entry = match cursor.next().await {
             Ok(Some(entry)) => LogEntry::decode(&entry.bytes),
             Ok(None) => return crate::fanwal::Error::Closed.into(),
