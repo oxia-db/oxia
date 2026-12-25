@@ -24,5 +24,5 @@ pub(super) const fn majority(n: u32) -> u32 {
 }
 
 #[cfg(test)]
-#[path = "../../test/shard/quorum/majority.rs"]
+#[path = "../../../test/shard/lead/quorum/majority.rs"]
 mod tests;

@@ -27,7 +27,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
-use crate::shard::quorum::Quorum;
+use crate::shard::lead::quorum::Quorum;
 use crate::sm::proposal::control_entry_value;
 
 pub(super) const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);

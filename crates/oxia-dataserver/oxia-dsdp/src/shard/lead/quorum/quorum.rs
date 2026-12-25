@@ -300,5 +300,5 @@ async fn settle<F: Fs, R>(
 }
 
 #[cfg(test)]
-#[path = "../../test/shard/quorum/quorum.rs"]
+#[path = "../../../test/shard/lead/quorum/quorum.rs"]
 mod tests;

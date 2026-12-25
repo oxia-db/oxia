@@ -14,7 +14,7 @@
 
 //! A shard that leads its term, from `oxiad/dataserver/controller/lead`: its election, what
 //! it does with the calls of the clients and of the coordinator, and what a split child
-//! does once it leads.
+//! does once it leads. The [`quorum`] of the term has what a majority of its members holds.
 //!
 //! It also has what its clients need beside plain writes and reads: the sessions of its term,
 //! [`session_manager::SessionManager`]; the reads through the secondary indexes,
@@ -25,6 +25,7 @@
 
 mod election;
 mod leader;
+pub(super) mod quorum;
 mod secondary_indexes;
 mod session;
 pub(crate) mod session_manager;

@@ -26,7 +26,7 @@ use roble::Fs;
 use super::sending::Sending;
 use crate::rpc::ReplicateStreamProvider;
 use crate::shard::Storage;
-use crate::shard::quorum::Voter;
+use crate::shard::lead::quorum::Voter;
 
 /// What a leader sends the entries for.
 #[derive(Debug)]

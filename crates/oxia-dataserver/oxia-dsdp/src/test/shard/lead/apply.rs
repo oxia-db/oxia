@@ -31,7 +31,7 @@ use super::requests::{
     new_term, new_term_with_features, read_value, write,
 };
 use crate::error::ShardError;
-use crate::shard::quorum::Proposed;
+use crate::shard::lead::quorum::Proposed;
 use crate::sm::proposal::write_entry_value;
 use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;

@@ -225,5 +225,5 @@ fn ack_offset_gauge(name: &'static str, shard: i64, follower: String) -> SyncGau
 }
 
 #[cfg(test)]
-#[path = "../../test/shard/quorum/members.rs"]
+#[path = "../../../test/shard/lead/quorum/members.rs"]
 mod tests;

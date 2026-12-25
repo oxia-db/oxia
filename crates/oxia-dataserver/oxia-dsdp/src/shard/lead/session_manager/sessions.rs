@@ -30,7 +30,7 @@ use tokio::sync::Notify;
 use super::manager::{SessionManager, validate_session_timeout};
 use super::read::StoredSessions;
 use crate::error::{SessionError, ShardError};
-use crate::shard::quorum::Quorum;
+use crate::shard::lead::quorum::Quorum;
 use crate::sm::proposal::write_entry_value;
 use oxia_db::session_keys::session_key;
 

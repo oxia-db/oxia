@@ -30,7 +30,7 @@ use super::session_manager::{Sessions, StoredSessions, read_sessions};
 use super::split_filter;
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
-use crate::shard::quorum::Quorum;
+use crate::shard::lead::quorum::Quorum;
 use crate::shard::replica::{Applying, Local, Replica};
 use crate::shard::term::Leadership;
 use crate::shard::{ShardRole, Storage};

@@ -14,7 +14,7 @@
 
 use crate::shard::Storage;
 use crate::shard::director::Shared;
-use crate::shard::quorum::Votes;
+use crate::shard::lead::quorum::Votes;
 use crate::shard::replica::{Downstream, Replica, Target, split_metadata};
 use crate::sm::StateMachine;
 use crate::wal::ShardLog;
@@ -92,7 +92,7 @@ impl Env {
     ) -> Rc<Votes> {
         let watches = &self.storage.watches;
         watches.set_commit(commit_offset);
-        crate::shard::quorum::tests::votes(replication_factor, durable_offset, watches)
+        crate::shard::lead::quorum::tests::votes(replication_factor, durable_offset, watches)
     }
 
     pub(super) fn commit_offset(&self) -> i64 {

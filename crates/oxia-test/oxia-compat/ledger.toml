@@ -489,7 +489,7 @@ TestDurationMarshalJSONWritesDurationString = { not_applicable = "Command-side, 
 TestDurationJSONSchemaDescribesDurationString = { not_applicable = "Command-side, ported with the commands in phase 5: only oxia config createschema describes the schema of the options; the data server doesn't." }
 
 ["oxiad/common/quorum"]
-TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_dsdp::shard::quorum::majority::tests::test_majority_overlaps_any_other_majority" }
+TestMajorityOverlapsAnyOtherMajority = { ported = "oxia_dsdp::shard::lead::quorum::majority::tests::test_majority_overlaps_any_other_majority" }
 TestMajorityOverlapOverlapsEveryMajority = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: only the coordinator's election uses MajorityOverlap, to know when the heads it fenced overlap every majority of an ensemble; the data server never calls it." }
 
 ["oxiad/common/rpc"]
@@ -804,7 +804,7 @@ TestFollowerCursor = { ported = "oxia_dsdp::shard::replica::downstream::tests::s
 TestFollowerCursor_StreamToFollowerRightBeforeWalStart = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor_stream_to_follower_right_before_wal_start" }
 TestFollowerCursor_StreamToEmptyFollowerWhenWalComplete = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor_stream_to_empty_follower_when_wal_complete" }
 TestFollowerCursorAdvertisesCommitOffsetAtHeadWhenTheTermPinsIt = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it" }
-TestNewFollowerCursorFailsWithoutRoomInTheTracker = { ported = "oxia_dsdp::shard::quorum::votes::tests::a_follower_joins_only_where_there_is_room_and_with_entries_of_the_leader" }
+TestNewFollowerCursorFailsWithoutRoomInTheTracker = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::a_follower_joins_only_where_there_is_room_and_with_entries_of_the_leader" }
 TestFollowerCursorRestartsWhenTheFollowerIsNotAMember = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor_restarts_when_the_follower_is_not_a_member" }
 TestFollowerCursorRetriesTheEntriesWhenTheyCantBeStreamed = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor_retries_the_entries_when_they_cant_be_streamed" }
 TestFollowerCursorRetriesWhenTheCommitAdvertisementFails = { ported = "oxia_dsdp::shard::replica::downstream::tests::commit_offset::test_follower_cursor_retries_when_the_commit_advertisement_fails" }
@@ -819,25 +819,25 @@ TestObserverFollowerCursor_AdvertisesCommitOffsetAtHead = { ported = "oxia_dsdp:
 TestObserverFollowerCursor_SeedsChildWithAnEntry = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_observer_follower_cursor_seeds_child_with_an_entry" }
 TestFollowerCursorHoldsBackTheCommitAdvertisement = { not_applicable = "It tests Go's failpoint holdBackCommitAdvertisement, which delays the commit-only message to a follower at the head. The Rust cursor has no failpoints, so no such delay; oxia-test/oxia-integration tests/races.rs::test_followers_learn_the_commit_offset_with_the_next_entry_or_alone tests the commit offset sent with a new entry and alone." }
 TestFollowerCursorSendsTheHeldBackCommitOffsetWithANewEntry = { ported = "oxia-test/oxia-integration tests/races.rs::test_followers_learn_the_commit_offset_with_the_next_entry_or_alone" }
-TestBitSet = { not_applicable = "The votes of a Rust leader are one offset per member, not a set of the members per entry: oxia_dsdp::shard::quorum::votes::tests checks them." }
-TestBitSetPanic = { not_applicable = "The votes of a Rust leader are one offset per member, not a set of the members per entry: oxia_dsdp::shard::quorum::votes::tests checks them." }
-TestQuorumAckTrackerNoFollower = { ported = "oxia_dsdp::shard::quorum::votes::tests::test_quorum_ack_tracker_no_follower" }
-TestQuorumAckTrackerRF2 = { ported = "oxia_dsdp::shard::quorum::votes::tests::test_quorum_ack_tracker_commits_with_a_majority" }
+TestBitSet = { not_applicable = "The votes of a Rust leader are one offset per member, not a set of the members per entry: oxia_dsdp::shard::lead::quorum::votes::tests checks them." }
+TestBitSetPanic = { not_applicable = "The votes of a Rust leader are one offset per member, not a set of the members per entry: oxia_dsdp::shard::lead::quorum::votes::tests checks them." }
+TestQuorumAckTrackerNoFollower = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::test_quorum_ack_tracker_no_follower" }
+TestQuorumAckTrackerRF2 = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::test_quorum_ack_tracker_commits_with_a_majority" }
 TestQuorumAckTrackerAckBeyondHead = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor_ignores_an_ack_beyond_the_head" }
-TestQuorumAckTrackerRF3 = { ported = "oxia_dsdp::shard::quorum::votes::tests::test_quorum_ack_tracker_commits_with_a_majority" }
-TestQuorumAckTrackerRF5 = { ported = "oxia_dsdp::shard::quorum::votes::tests::test_quorum_ack_tracker_commits_with_a_majority" }
-TestQuorumAckTrackerMaxCursors = { ported = "oxia_dsdp::shard::quorum::votes::tests::a_follower_joins_only_where_there_is_room_and_with_entries_of_the_leader" }
+TestQuorumAckTrackerRF3 = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::test_quorum_ack_tracker_commits_with_a_majority" }
+TestQuorumAckTrackerRF5 = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::test_quorum_ack_tracker_commits_with_a_majority" }
+TestQuorumAckTrackerMaxCursors = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::a_follower_joins_only_where_there_is_room_and_with_entries_of_the_leader" }
 TestQuorumAckTracker_WaitForHeadOffset = { not_applicable = "A Downstream waits for the entries with a cursor of the log, which waits at its durable end: oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor checks that the follower gets an entry once it is there." }
-TestQuorumAckTracker_WaitForCommitOffset = { not_applicable = "The Rust tasks wait for the commit offset with a subscription to fanwal's CommitWatch, which fanwal tests, and end with their context. oxia_dsdp::shard::quorum::votes::tests checks that the acks move the watch." }
-TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_dsdp::shard::quorum::votes::tests::test_quorum_ack_tracker_adding_cursors" }
-TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_dsdp::shard::quorum::votes::tests::test_quorum_ack_tracker_adding_cursors" }
+TestQuorumAckTracker_WaitForCommitOffset = { not_applicable = "The Rust tasks wait for the commit offset with a subscription to fanwal's CommitWatch, which fanwal tests, and end with their context. oxia_dsdp::shard::lead::quorum::votes::tests checks that the acks move the watch." }
+TestQuorumAckTracker_AddingCursors_RF3 = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::test_quorum_ack_tracker_adding_cursors" }
+TestQuorumAckTracker_AddingCursors_RF5 = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::test_quorum_ack_tracker_adding_cursors" }
 TestNoOpCursorAcker_DoesNotAffectQuorum = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_observer_follower_cursor_does_not_affect_quorum" }
 TestQuorumAckTracker_ClearPending = { not_applicable = "The Rust tasks wait for the commit offset with a subscription to fanwal's CommitWatch, which fanwal tests, and end with their context. oxia_dsdp::shard::lead::tests::apply::test_leader_controller_failed_apply_until_new_term checks that a new term fails the writes that wait." }
 TestQuorumAckTracker_CallbacksOffTheAckPath = { not_applicable = "An ack only moves the commit watch, which wakes the Local of the leader: the entries are applied, and the clients answered, in its own task." }
 TestQuorumAckTracker_OutOfOrderWait = { not_applicable = "The Rust tasks wait for the commit offset with a subscription to fanwal's CommitWatch, which fanwal tests, and end with their context." }
 TestQuorumAckTracker_CloseWaitsForInFlightCallback = { ported = "oxia-test/oxia-integration tests/races.rs::test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it" }
-TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dsdp::shard::quorum::votes::tests::test_quorum_ack_tracker_cumulative_ack" }
-TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dsdp::shard::quorum::votes::tests::test_quorum_ack_tracker_cumulative_ack_quorum" }
+TestQuorumAckTracker_CumulativeAck = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::test_quorum_ack_tracker_cumulative_ack" }
+TestQuorumAckTracker_CumulativeAckQuorum = { ported = "oxia_dsdp::shard::lead::quorum::votes::tests::test_quorum_ack_tracker_cumulative_ack_quorum" }
 TestQuorumAckTracker_WaitForHeadOffsetOrCommitAdvance = { ported = "oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it" }
 TestCursorAckerAckAfterTrackerClose = { not_applicable = "The Downstreams of a term, which take the acks, close before its votes go: oxia_dsdp::shard::replica::downstream::tests::streaming::test_follower_cursor_close_cancels_the_stream checks that no stream is left." }
 TestQuorumAckTrackerWaitForCommitOffsetCanceled = { not_applicable = "The Rust tasks wait for the commit offset with a subscription to fanwal's CommitWatch, which fanwal tests, and end with their context." }

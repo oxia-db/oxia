@@ -185,5 +185,5 @@ impl Voter {
 }
 
 #[cfg(test)]
-#[path = "../../test/shard/quorum/votes.rs"]
+#[path = "../../../test/shard/lead/quorum/votes.rs"]
 pub(in crate::shard) mod tests;

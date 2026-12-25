@@ -23,9 +23,9 @@ mod quorum;
 mod votes;
 
 use self::majority::majority;
-pub(super) use self::quorum::{Proposed, Quorum};
-pub(super) use self::votes::{Voter, Votes};
+pub(in crate::shard) use self::quorum::{Proposed, Quorum};
+pub(in crate::shard) use self::votes::{Voter, Votes};
 
 // The tests of the votes, whose helpers the tests of the replicas use
 #[cfg(test)]
-pub(super) use self::votes::tests;
+pub(in crate::shard) use self::votes::tests;

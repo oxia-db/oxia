@@ -18,10 +18,9 @@
 //!
 //! A `Shard` is in the role that it has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
-//! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`). Every role has
-//! the same log and database, its `Storage`, which stay open from one role to the next, and
-//! the parts of its own: its ends of the replication (`replica`), and the `Quorum` of a
-//! leader (`quorum`).
+//! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`), which has the
+//! `Quorum`. Every role has the same log and database, its `Storage`, which stay open from
+//! one role to the next, and its own ends of the replication (`replica`).
 
 pub mod director;
 mod env;
@@ -30,7 +29,6 @@ mod follow;
 mod handle;
 pub(crate) mod lead;
 mod not_member;
-mod quorum;
 mod replica;
 mod shard;
 mod stopped;

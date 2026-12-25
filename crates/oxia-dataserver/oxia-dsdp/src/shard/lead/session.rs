@@ -30,7 +30,7 @@ use std::time::{Duration, Instant};
 use roble::Fs;
 
 use super::session_manager::{SessionManager, Sessions};
-use crate::shard::quorum::Quorum;
+use crate::shard::lead::quorum::Quorum;
 
 /// The sessions that the expiry task deletes in one write, as Go's
 /// `expiryBatchSize`.
