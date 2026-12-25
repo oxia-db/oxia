@@ -13,10 +13,10 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Checks that the data plane, the crates of crates/oxia-dataserver/oxia-dsdp/,
-# sees no message of the coordinator (docs/rust/2-architecture.md §1): the
-# control plane, oxia-dscp, decodes the calls of the OxiaCoordination service
-# and passes the shard plain arguments. The messages share the protobuf package
+# Checks that the data plane, oxia-dsdp and the crates of its storage, sees no
+# message of the coordinator (docs/rust/2-architecture.md §1): the control
+# plane, oxia-dscp, decodes the calls of the OxiaCoordination service and
+# passes the shard plain arguments. The messages share the protobuf package
 # `replication` with those of the replication, which the data plane uses, so
 # the check is on their names, in the code, the tests and the comments alike.
 #
@@ -24,6 +24,14 @@
 set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
+
+# The crates of the data plane
+readonly CRATES=(
+  crates/dataserver/oxia-dsdp
+  crates/dataserver/oxia-db
+  crates/dataserver/oxia-key
+  crates/dataserver/oxia-checksum
+)
 
 # The messages and the enums of the OxiaCoordination service, with their views
 readonly MESSAGES=(
@@ -43,19 +51,21 @@ readonly MESSAGES=(
 pattern="($(IFS='|'; echo "${MESSAGES[*]}"))(View)?"
 
 files=()
-while IFS= read -r -d '' f; do
-  if [ -f "$f" ]; then files+=("$f"); fi
-done < <(git ls-files --cached --others --exclude-standard -z -- crates/oxia-dataserver/oxia-dsdp)
-if [ "${#files[@]}" -eq 0 ]; then
-  echo "no file under crates/oxia-dataserver/oxia-dsdp" >&2
-  exit 2
-fi
+for crate in "${CRATES[@]}"; do
+  if [ ! -f "$crate/Cargo.toml" ]; then
+    echo "no crate at $crate: update CRATES" >&2
+    exit 2
+  fi
+  while IFS= read -r -d '' f; do
+    if [ -f "$f" ]; then files+=("$f"); fi
+  done < <(git ls-files --cached --others --exclude-standard -z -- "$crate")
+done
 
 rc=0
 grep -nwE "$pattern" -- "${files[@]}" || rc=$?
 case "$rc" in
   0)
-    echo "oxia-dsdp uses the coordinator's messages above: oxia-dscp decodes them," \
+    echo "the data plane uses the coordinator's messages above: oxia-dscp decodes them," \
       "and calls the shard with the data plane's own types" >&2
     exit 1
     ;;

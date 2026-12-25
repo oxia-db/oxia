@@ -98,7 +98,7 @@ const goldenPreviousCrc uint32 = 0x0a1b2c3d
 
 // TestCodecGolden checks a segment and its index, as each codec writes them,
 // against the committed files that the Rust port is tested with
-// (crates/oxia-dataserver), so that the files can't drift from what the Go
+// (crates/dataserver), so that the files can't drift from what the Go
 // code does. Regenerate them with:
 //
 //	go test ./oxiad/dataserver/wal/codec -run TestCodecGolden -update

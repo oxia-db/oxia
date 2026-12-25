@@ -295,7 +295,7 @@ const goldenSegmentSize = 512
 const goldenTimestamp uint64 = 1_767_225_600_000
 
 // TestWalGolden checks the logs that the wal writes against the committed
-// ones that the Rust port is tested with (crates/oxia-dataserver), so that
+// ones that the Rust port is tested with (crates/dataserver), so that
 // they can't drift from what the Go code does. Shard 0's log starts empty,
 // and its segments are in the format written today. Shard 1's starts from an
 // empty file named as a segment of the older format: the wal appends to it in

@@ -248,9 +248,9 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
-# The data plane, the crates of crates/oxia-dataserver/oxia-dsdp/, sees no message
-# of the coordinator (docs/rust/2-architecture.md §1): oxia-dscp decodes them. No
-# build needed.
+# The data plane, oxia-dsdp and the crates of its storage, sees no message of the
+# coordinator (docs/rust/2-architecture.md §1): oxia-dscp decodes them. No build
+# needed.
 
 # Check that the data plane names no message of the coordinator
 rust-dsdp-boundary:
@@ -286,7 +286,7 @@ rust-test:
 # tests"): test code, which isn't counted. llvm-cov names a test file by the
 # #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
 # pattern allows any directories between src/ and test/, and a crate may be in a
-# grouping directory of crates/ (oxia-dataserver, oxia-share, oxia-test).
+# grouping directory of crates/ (dataserver, oxia-share, oxia-test).
 
 coverage_ignore := '/crates/(.+/)?[^/]+/src/(.*/)?test/'
 

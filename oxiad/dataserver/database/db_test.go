@@ -204,7 +204,7 @@ var goldenShards = []struct {
 }
 
 // TestDBGolden checks the databases that the shards write against the
-// committed ones that the Rust port is tested with (crates/oxia-dataserver), so
+// committed ones that the Rust port is tested with (crates/dataserver), so
 // that their records can't drift from what the Go code writes. Every shard
 // applies the same entries, with every feature enabled, and is flushed after
 // the second and the third: Pebble compacts those two tables into one in the

@@ -48,7 +48,7 @@ pub const NAMESPACE: &str = "default";
 /// The logs that the Go tests wrote, as `TestWalGolden`, in the Go tree.
 pub const GO_LOGS_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
-    "/../../../../oxiad/dataserver/wal/testdata/default"
+    "/../../../oxiad/dataserver/wal/testdata/default"
 );
 
 /// A directory of its own for a test, removed once dropped: in memory when

@@ -65,8 +65,7 @@ fn roots(crates: &Path) -> HashMap<String, PathBuf> {
 }
 
 /// The directories of the crates under `dir`, at any depth: a crate may be in a
-/// grouping directory of crates/ (oxia-dataserver, oxia-share, oxia-test, and
-/// oxia-dataserver/oxia-dsdp).
+/// grouping directory of crates/ (dataserver, oxia-share, oxia-test).
 fn crate_dirs(dir: &Path) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
     let Ok(entries) = fs::read_dir(dir) else {
