@@ -90,8 +90,8 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
 
     /// Runs the replicate stream of a leader to the data server, as Go's
     /// `runReplicateStream`, until either ends it, and then tears it down:
-    /// its late appends are dropped, and the leader is told, so that its
-    /// follower cursor opens a new one.
+    /// its late appends are dropped, and the leader is told, so that it
+    /// opens a new one.
     async fn run_replicate_stream(
         self: Rc<Self>,
         key: (String, i64),

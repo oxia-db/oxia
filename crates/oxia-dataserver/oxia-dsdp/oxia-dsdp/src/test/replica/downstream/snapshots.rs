@@ -14,8 +14,9 @@
 
 use crate::wal::INVALID_OFFSET;
 
-use oxia_error::Code;
-use oxia_error::Status;
+use std::cell::Cell;
+
+use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::LogEntry;
 
 use std::path::Path;
@@ -202,4 +203,41 @@ fn test_follower_cursor_records_its_snapshots() {
             fc.close().await;
         });
     }
+}
+
+/// A member that lost its files gets a snapshot that can be older than its last ack: the
+/// leader sends the entries after the snapshot, and no longer counts the member for those
+/// that it lost. Not in the Go tests.
+#[test]
+fn test_follower_cursor_sends_the_entries_after_a_snapshot_older_than_an_ack() {
+    simulate(async |mut env| {
+        env.append_entries(4).await;
+        let tally = env.tally(5, 3, 0);
+        let fc = env.follower(&tally, 0, false);
+        for offset in 1..4 {
+            assert_eq!(env.next_append().await.entry.offset, offset);
+        }
+        env.ack(3);
+        env.eventually(|| tally.votes_for(3) == 2).await;
+
+        let lost = Cell::new(true);
+        *env.provider.get_replicate_stream.borrow_mut() = Box::new(move |_| {
+            if lost.replace(false) {
+                return Err(ProtocolError::NodeIsNotMember.into());
+            }
+            Ok(())
+        });
+        let restarted = Status::new(Code::Unavailable, "restarted");
+        env.provider.reply("f1", Err(restarted));
+        env.next_snapshot().await;
+        assert_eq!(tally.votes_for(0), 1);
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: 1,
+            ..SnapshotResponse::default()
+        }));
+
+        assert_eq!(env.next_append().await.entry.offset, 2);
+        assert_eq!((tally.votes_for(1), tally.votes_for(2)), (2, 1));
+        fc.close().await;
+    });
 }

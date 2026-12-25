@@ -92,7 +92,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     }
 
     /// Fails the replicate stream `stream_id`, which its follower declared
-    /// dead: the leader's follower cursor opens a new one.
+    /// dead: the leader opens a new one.
     pub fn handle_stream_error(&self, stream_id: i64) {
         if let Some(acks) = self.lock_streams().remove(&stream_id) {
             let reset = Status::new(Code::Unavailable, "replicate stream reset by peer");
@@ -244,7 +244,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpc for CoreReplicationRpc<W> {
 }
 
 /// A replicate stream of a leader to `follower`, as Go's
-/// `maelstromReplicateClient`. Dropped, as when the follower cursor ends it,
+/// `maelstromReplicateClient`. Dropped, as when the leader ends it,
 /// it tells the follower, whose side of it would otherwise wait for
 /// appends forever: there is no connection to break.
 #[derive(Debug)]

@@ -15,6 +15,8 @@
 //! The tests of the stream of a leader, from Go's log synchronizer.
 
 use std::cell::RefCell;
+use std::future::poll_fn;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use oxia_db::kvstore::{self, StoreEnv};
@@ -191,7 +193,8 @@ fn test_upstream_fails_when_an_append_fails() {
 }
 
 /// The entries in flight are durable, or dropped, once the stream is closed: the log ends
-/// where the member says it does.
+/// where the member says it does, and the stream that takes its place acks those that the
+/// leader sends again.
 #[test]
 fn test_upstream_close_waits_for_the_entries_in_flight() {
     simulate(async |env| {
@@ -199,11 +202,14 @@ fn test_upstream_close_waits_for_the_entries_in_flight() {
         for offset in 0..5 {
             env.add_request(append(offset)).await;
         }
-        env.eventually(|| env.log().next_entry_offset() > 0).await;
-        upstream.close().await;
         let log = env.log();
+        while log.next_entry_offset() == 0 {
+            yield_now().await;
+        }
+        assert_eq!(log.head_offset(), 0);
+        upstream.close().await;
+        assert!(log.head_offset() > 0);
         assert_eq!(log.next_entry_offset(), log.head_offset());
-        assert!(log.last_offset() >= 0);
     });
 }
 
@@ -259,6 +265,19 @@ fn test_upstream_rejects_another_term_and_undecodable_messages() {
         assert!(matches!(err, ShardError::InvalidMessage(_)), "{err}");
         upstream.close().await;
     });
+}
+
+/// Lets the other tasks run, once each.
+async fn yield_now() {
+    let mut yielded = false;
+    let ready = |cx: &mut Context<'_>| {
+        if std::mem::replace(&mut yielded, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    };
+    poll_fn(ready).await;
 }
 
 /// The messages that wait for either end of the call.

@@ -28,6 +28,11 @@ impl Tally {
         self.durable(offset);
     }
 
+    /// How many members hold the entry at `offset`, the leader with them.
+    pub(crate) fn votes_for(&self, offset: i64) -> usize {
+        self.holders(offset)
+    }
+
     /// The vote of a follower that holds the entries up to `ack_offset`.
     pub(crate) fn voter(self: &Rc<Self>, ack_offset: i64) -> Voter {
         self.join(ack_offset).unwrap()

@@ -32,7 +32,7 @@ pub struct Checkpoint<F: Fs = FileFs> {
     pub snapshot: Snapshot<F>,
     /// The generation of the database that the checkpoint was taken from
     /// ([`Factory::database_generation`](super::kvstore::Factory::database_generation)),
-    /// which the `with_database` of the controllers compares.
+    /// which the `with_database` of the shard compares.
     pub generation: u64,
 }
 

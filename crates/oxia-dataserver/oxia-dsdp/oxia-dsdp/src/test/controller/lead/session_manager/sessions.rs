@@ -135,7 +135,8 @@ fn test_session_manager_mass_expiry() {
         for _ in 0..2 * 128 + 10 {
             ids.push(create_session(&lc, 2000).await.unwrap());
         }
-        put_ephemeral(&lc, b"/mass-expiry-ephemeral", ids[0]).await;
+        // On a slow disk, the first ones expire before the last ones are there
+        put_ephemeral(&lc, b"/mass-expiry-ephemeral", *ids.last().unwrap()).await;
 
         env.runtime.sleep(Duration::from_secs(3)).await;
         for id in ids {
@@ -211,8 +212,8 @@ fn test_session_manager_session_calls_during_new_terms() {
         let kept_alive = create_session(&lc, 60_000).await.unwrap();
         let runtime = env.runtime.clone();
         // The terms change for 2 seconds, and on until the client created a
-        // session: a slow disk (fanwal's fsync on macOS) takes most of the
-        // time between two terms
+        // session, each for longer than the one before: a slow disk (fanwal's
+        // fsync on macOS) takes most of the time between two terms
         let deadline = runtime.now() + Duration::from_secs(2);
         let limit = runtime.now() + Duration::from_secs(60);
         let created = Rc::new(Cell::new(0));
@@ -255,6 +256,7 @@ fn test_session_manager_session_calls_during_new_terms() {
             }
         });
         let mut term = 2;
+        let mut leads_for = Duration::from_millis(1);
         while runtime.now() < deadline || created.get() == 0 {
             assert!(
                 runtime.now() < limit,
@@ -262,7 +264,10 @@ fn test_session_manager_session_calls_during_new_terms() {
             );
             new_term(&lc, term).await.unwrap();
             become_leader(&lc, term, 1, &[]).await.unwrap();
-            runtime.sleep(Duration::from_millis(1)).await;
+            runtime.sleep(leads_for).await;
+            if runtime.now() >= deadline {
+                leads_for *= 2;
+            }
             term += 1;
         }
         churning.set(false);

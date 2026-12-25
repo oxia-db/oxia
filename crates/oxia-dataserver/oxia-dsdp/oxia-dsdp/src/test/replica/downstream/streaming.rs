@@ -257,8 +257,7 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
         let tally = env.tally(3, 1, 0);
 
         let fc = env.follower(&tally, 0, false);
-        // The follower lost its log, and a cursor's ack never goes back: it
-        // gets a snapshot
+        // The follower lost its files: it takes nothing but a snapshot
         env.next_snapshot().await;
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
         env.provider.respond_snapshot(Ok(SnapshotResponse {
