@@ -357,7 +357,8 @@ integers are 32 bits, big-endian.
 | Opening an empty directory | A segment at the offset after the database's commit offset: `0.txnx` for a new shard. |
 | Recovery | The last segment is scanned. A damaged tail that starts past the committed offset (the database's, when the log opens) is a write that a crash cut short: it is dropped, and its bytes are zeroed. Damage at or below it fails the open. |
 | Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. A truncation that would drop a committed entry fails. |
-| Installing a snapshot | The log's directory is renamed, then removed: a crash leaves the whole log or none. The first entry after the snapshot creates the log again at its offset, chained after the CRC the leader sends. |
+| Installing a snapshot | The log's directory is renamed, then removed: a crash leaves the whole log or none. The log then opens again, empty, after the last entry of the snapshot, and starts over at the first entry that the leader sends, chained after the CRC that comes with it. |
+| Starting over at an offset | The new first segment is written as `reset-<offset>.pending`, a name that the Go server doesn't list. The old segments are removed, then it takes its own name: a crash leaves the old log or the new one, empty. |
 | Trimming | Once the database applied the last entry of the oldest sealed segment, the database is flushed, then the segment is deleted. `storage.wal.retention` is ignored, with a warning. |
 
 **Durability.** Every entry is acknowledged once it is on the disk:
