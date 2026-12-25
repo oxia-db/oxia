@@ -13,10 +13,10 @@ it is in `main` at `a804a440`.
 | Component | What it does | Crate, module |
 |---|---|---|
 | Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-server`, `oxia-auth` and `oxia-tls` |
-| Services | Find the shard of a call and its core, check the call, and pass it to its handler ([routing](3-routing.md)). | `oxia-server`, with the headers and the messages of `oxia-dsapi` |
+| Services | Find the shard of a call and its core, check the call, and run its handler, which decodes the request, runs it on the shard and encodes the answer ([routing](3-routing.md)). | `oxia-server`, with the headers and the messages of `oxia-dsapi` |
 | Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dscp` |
-| Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
-| Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
+| Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the handlers of the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
+| Shard | A leader or a follower of one shard: its log, its database, its sessions and its streams (§3). | `oxia-dsdp`, the data plane |
 | Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-dsdp` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | The tasks of a core, whose panics stop it. The clock, the timers and the random numbers are std's and compio's. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |

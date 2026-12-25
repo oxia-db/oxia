@@ -563,9 +563,9 @@ TestInternalBecomeLeaderError = { ported = "oxia_dscp::handler::handler::tests::
 TestInternalNewTermGetOrCreateLeaderError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_new_term_get_or_create_leader_error" }
 TestInternalBecomeLeaderGetOrCreateLeaderError = { ported = "oxia_dscp::handler::handler::tests::terms::test_internal_become_leader_get_or_create_leader_error" }
 TestInternalAddFollower = { ported = "oxia_dscp::handler::handler::tests::followers::test_internal_add_follower" }
-TestInternalTruncate = { ported = "oxia_dscp::handler::handler::tests::replication::test_internal_truncate" }
-TestInternalReplicateFollowerError = { ported = "oxia_dscp::handler::handler::tests::replication::test_internal_replicate_follower_error" }
-TestInternalSendSnapshotFollowerError = { ported = "oxia_dscp::handler::handler::tests::replication::test_internal_replicate_follower_error" }
+TestInternalTruncate = { ported = "oxia_server::service::replication::tests::test_internal_truncate" }
+TestInternalReplicateFollowerError = { ported = "oxia_server::service::replication::tests::test_internal_replicate_follower_error" }
+TestInternalSendSnapshotFollowerError = { ported = "oxia_server::service::replication::tests::test_internal_replicate_follower_error" }
 TestInternalGetStatusFollowerError = { ported = "oxia_dscp::handler::handler::tests::status::test_internal_get_status_follower_error" }
 TestInternalGetStatusDirectorError = { ported = "oxia_dscp::handler::handler::tests::status::test_internal_get_status_director_error" }
 TestInternalRemoveObserver = { ported = "oxia_dscp::handler::handler::tests::followers::test_internal_remove_observer" }
@@ -611,10 +611,10 @@ TestInternalPushShardAssignmentsError = { ported = "oxia_dscp::handler::cluster:
 TestReadSplitHashRange = { ported = "oxia_dsapi::headers::tests::test_read_split_hash_range" }
 TestReadSplitParentHashRange = { ported = "oxia_dsapi::headers::tests::test_read_split_parent_hash_range" }
 TestInternalReplicateInvalidMetadata = { ported = "oxia_server::service::tests::internal::test_internal_services_serve_each_method" }
-# TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dscp::handler::handler::tests::replication::test_internal_replication_invalid_split_metadata.
+# TestInternalReplicateInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_server::service::replication::tests::test_internal_replication_invalid_split_metadata.
 TestInternalSendSnapshotInvalidMetadata = { ported = "oxia_server::service::tests::internal::test_internal_services_serve_each_method" }
-# TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_dscp::handler::handler::tests::replication::test_internal_replication_invalid_split_metadata.
-TestSetSplitHashRange = { ported = "oxia_dsdp::handler::replication::tests::test_set_split_hash_range" }
+# TestInternalSendSnapshotInvalidMetadata: its split hash ranges, which the shard's core reads, are checked by oxia_server::service::replication::tests::test_internal_replication_invalid_split_metadata.
+TestSetSplitHashRange = { ported = "oxia_server::service::replication::tests::test_set_split_hash_range" }
 TestReadHeader = { ported = "oxia_dsapi::headers::tests::test_read_header" }
 TestReadHeaderInt64 = { ported = "oxia_dsapi::headers::tests::test_read_header_int64" }
 TestReadTerm = { ported = "oxia_dsapi::headers::tests::test_read_term" }

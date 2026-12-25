@@ -20,8 +20,11 @@
 //! [`route_call`]), where the layer of the port ([`AuthorityCheck`] or
 //! [`InstanceCheck`]) checks it before its service gets it. The services
 //! ([`ClientService`] on the public port, [`CoordinationService`] and
-//! [`ReplicationService`] on the internal one) pass it to its handler.
-//! [`public_routes`] and [`internal_routes`] are the services of each port.
+//! [`ReplicationService`] on the internal one) then run its handler on the
+//! shard. The handlers of the clients' calls and of the leaders' are with their
+//! services, and those of the coordinator's in the control plane
+//! (`oxia_dscp::handler`). [`public_routes`] and [`internal_routes`] are the
+//! services of each port.
 
 mod checks;
 mod client;

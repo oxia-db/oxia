@@ -18,9 +18,6 @@ use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
-use http::{HeaderMap, HeaderName};
-use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
-use oxia_dsapi::stream::LocalClient;
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
@@ -30,7 +27,6 @@ use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsdp::handler::replication;
 use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::shard::director::ShardDirector;
@@ -40,14 +36,11 @@ use oxia_dsdp::wal::tests::{TempDir, wal_buffer, wal_options};
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
 pub(super) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
-pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
-pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
 pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
-pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 pub(super) fn new_term(shard: i64, term: i64) -> NewTermRequest {
     NewTermRequest {
@@ -84,15 +77,10 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| {
-            line.contains(" oxia_dscp::handler::")
-                || line.contains(" oxia_dsdp::handler::replication::")
-        })
+        .filter(|line| line.contains(" oxia_dscp::handler::"))
         .map(str::to_owned)
         .collect()
 }
-
-pub(super) type Headers = &'static [(&'static str, &'static str)];
 
 pub(super) type Sd<R = ReplicationRpcProvider> = ShardHandle<SimFs, R>;
 
@@ -122,42 +110,6 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         let led = director.become_leader(NAMESPACE, &leadership, pending());
         led.await.unwrap();
         director
-    }
-
-    /// Serves a stream of `path` with `headers`, which the client ends at once:
-    /// the status it ends with.
-    pub(super) async fn stream_with(&self, path: &str, headers: &HeaderMap) -> Status {
-        let (client, requests, replies) = LocalClient::open(1);
-        client.finish().await;
-        let served = match path {
-            REPLICATE => replication::replicate(&self.director, headers, requests, replies).await,
-            SEND_SNAPSHOT => {
-                replication::send_snapshot(&self.director, headers, requests, replies).await
-            }
-            path => unreachable!("{path} is not a stream"),
-        };
-        served.err().unwrap_or_else(|| Status::ok(""))
-    }
-
-    /// As [`stream_with`](Self::stream_with), to the shard of `handle`, of
-    /// term 1 in the default namespace, with `headers` too.
-    pub(super) async fn stream(
-        &self,
-        handle: &Rc<Sd<R>>,
-        path: &str,
-        headers: &[(&'static str, &str)],
-    ) -> Status {
-        let shard = handle.shard().to_string();
-        let head = [
-            (METADATA_NAMESPACE, NAMESPACE),
-            (METADATA_SHARD_ID, &shard),
-            (METADATA_TERM, "1"),
-        ];
-        let headers = head.iter().chain(headers);
-        let headers = headers
-            .map(|&(name, value)| (HeaderName::from_static(name), value.parse().unwrap()))
-            .collect();
-        self.stream_with(path, &headers).await
     }
 
     /// Calls `path` of the shard of `director` with `request` while the shard takes
@@ -192,7 +144,6 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             REMOVE_OBSERVER => handler::remove_observer(director, message).await,
             FREEZE_SHARD => handler::freeze_shard(director, message).await,
             GET_STATUS => handler::get_status(director, message).await,
-            TRUNCATE => replication::truncate(director, message).await,
             path => unreachable!("{path} is a stream"),
         }
     }

@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-server"
-description = "The Oxia data server, as oxiad/dataserver is in Go: the gRPC servers of its ports, and the assembly of its control plane (oxia-dscp) and its data plane (oxia-dsdp)"
+description = "The Oxia data server, as oxiad/dataserver is in Go: the gRPC servers of its ports, with the calls of the clients and of the leaders, and the assembly of its control plane (oxia-dscp) and its data plane (oxia-dsdp)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

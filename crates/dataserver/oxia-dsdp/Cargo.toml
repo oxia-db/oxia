@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-dsdp"
-description = "The data plane of the Oxia data server: its shards, as leaders and followers, and the calls of the clients and of the leaders to them"
+description = "The data plane of the Oxia data server: its shards, as leaders and followers, with their logs and their databases"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

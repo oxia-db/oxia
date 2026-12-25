@@ -2435,7 +2435,6 @@ dependencies = [
  "compio-dst",
  "futures-util",
  "grpc-compio",
- "http",
  "oxia-db",
  "oxia-dsapi",
  "oxia-dsdp",

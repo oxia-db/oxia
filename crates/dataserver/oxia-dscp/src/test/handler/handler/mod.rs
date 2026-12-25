@@ -12,13 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The handlers of the internal port on a shard, by behavior: those of the
-//! coordinator, and those of the leaders, whose follower they change too.
+//! The handlers of the coordinator's calls to a shard, by behavior.
 
 mod calls;
 mod fixtures;
 mod followers;
-mod replication;
 mod shards;
 mod status;
 mod terms;

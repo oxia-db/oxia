@@ -42,7 +42,6 @@ tracing.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
-http.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-dsapi = { workspace = true, features = ["test-util"] }
 oxia-dsdp = { workspace = true, features = ["test-util"] }

@@ -16,17 +16,16 @@
 //! `oxiad/dataserver` are in Go: the shards of a data slot
 //! ([`shard::director`]), each of which leads its term or follows its leader
 //! ([`shard`]), with its log ([`wal`]) and its database, the state machine that the log is
-//! applied to ([`sm`]). Then the calls of a leader to its followers
-//! ([`handler::replication`], [`rpc`]); and the data slot that runs shards ([`slots`]).
+//! applied to ([`sm`]); the calls of a leader to its followers ([`rpc`]); and the data slot
+//! that runs shards ([`slots`]).
 //!
 //! It knows nothing of the coordinator and of the cores: the control plane
 //! (`oxia-dscp`) places the shards on the slots and moves them between terms and
-//! roles, and the data server (`oxia-server`) passes each call to its
-//! handler.
+//! roles, and the data server (`oxia-server`) serves on them the calls of the clients and
+//! of the leaders of other servers.
 
 mod checksum_scheduler;
 pub mod error;
-pub mod handler;
 pub mod rpc;
 pub mod shard;
 pub mod slots;
