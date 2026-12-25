@@ -711,90 +711,90 @@ TestLogSynchronizerSyncEndsOnNilRequest = { ported = "oxia_dsdp::replica::upstre
 TestLogSynchronizerSyncFailsWhenAckFails = { ported = "oxia_dsdp::replica::upstream::tests::test_upstream_fails_when_an_ack_fails" }
 TestLogSynchronizerSyncFailsWhenAppendFails = { ported = "oxia_dsdp::replica::upstream::tests::test_upstream_fails_when_an_append_fails" }
 TestLogSynchronizerLogsRequestsAtDebugLevel = { ported = "oxia_dsdp::replica::upstream::tests::test_upstream_logs_requests_at_debug_level" }
-TestFollower_RestoreCommitOffset = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_restore_commit_offset" }
-TestFollower_NewTerm = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_new_term" }
-TestFollower_TruncateAfterRestart = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_truncate_after_restart" }
-TestFollower_PersistentTerm = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_persistent_term" }
-TestFollower_RejectTruncateInvalidTerm = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_reject_truncate_invalid_term" }
-TestFollower_DuplicateEntryAckAfterReconnect = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_duplicate_entry_ack_after_reconnect" }
-TestFollower_DuplicateEntryAckConcurrentAppends = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_duplicate_entry_ack_concurrent_appends" }
-TestFollowerController_RejectEntriesWithDifferentTerm = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_controller_reject_entries_with_different_term" }
-TestFollower_DisconnectLeader = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_disconnect_leader" }
-TestFollower_DupEntries = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_dup_entries" }
-TestFollowerControllerAppendEntriesReplacesStaleStream = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_controller_append_entries_replaces_stale_stream" }
-TestFollowerControllerAppendEntriesKeepsStreamOfCurrentTerm = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_controller_append_entries_keeps_stream_of_current_term" }
-TestFollower_RejectGapOnEmptyWal = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_reject_gap_on_empty_wal" }
-TestFollower_CumulativeAcks = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_cumulative_acks" }
-TestFollowerControllerAppendEntriesRejectsNotMember = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_controller_append_entries_rejects_not_member" }
-TestFollowerController_DeleteShard = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_delete_shard" }
-TestFollower_HandleSnapshot = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_handle_snapshot" }
-TestFollower_SnapshotRecoveryFromNotMember = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_snapshot_recovery_from_not_member" }
-TestFollower_NewTermAfterSnapshot = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_new_term_after_snapshot" }
-TestFollower_FailedSnapshotInstall = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_failed_snapshot_install" }
-TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_handle_snapshot_with_wrong_term" }
-TestFollower_HandleSnapshotWithFailingDatabaseClose = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
-TestFollower_SplitHashRangeFiltering = { ported = "oxia_dsdp::shard::follower::tests::split::test_follower_split_hash_range_filtering" }
-TestFollower_SplitSnapshotFilterSurvivesCrash = { ported = "oxia_dsdp::shard::follower::tests::split::test_follower_split_snapshot_filter_survives_crash" }
-TestFollower_SplitReplayAfterCrashKeepsFilter = { ported = "oxia_dsdp::shard::follower::tests::split::test_follower_split_replay_after_crash_keeps_filter" }
-TestFollower_SplitHashRangeEndsAtNewTerm = { ported = "oxia_dsdp::shard::follower::tests::split::test_follower_split_hash_range_ends_at_new_term" }
-TestFollower_SplitDeferredFilter = { ported = "oxia_dsdp::shard::follower::tests::split::test_follower_split_deferred_filter" }
-TestFollower_SplitDeferredFilterNotifications = { ported = "oxia_dsdp::shard::follower::tests::split::test_follower_split_deferred_filter_notifications" }
-TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_delete_shard_wrong_term" }
-TestFollowerController_Closed = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_closed" }
-TestFollower_GetStatus = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_get_status" }
-TestFollower = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower" }
-TestReadingUpToCommitOffset = { ported = "oxia_dsdp::shard::follower::tests::apply::test_reading_up_to_commit_offset" }
-TestFollower_AdvanceCommitOffsetToHead = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_advance_commit_offset_to_head" }
-TestFollower_DuplicateNewTermInFollowerState = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_duplicate_new_term_in_follower_state" }
-TestFollower_CommitOffsetLastEntry = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_commit_offset_last_entry" }
-TestFollower_RejectedWrite = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_rejected_write" }
-TestFollower_CrashAfterWalTrim = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_crash_after_wal_trim" }
+TestFollower_RestoreCommitOffset = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_restore_commit_offset" }
+TestFollower_NewTerm = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_new_term" }
+TestFollower_TruncateAfterRestart = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_truncate_after_restart" }
+TestFollower_PersistentTerm = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_persistent_term" }
+TestFollower_RejectTruncateInvalidTerm = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_reject_truncate_invalid_term" }
+TestFollower_DuplicateEntryAckAfterReconnect = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_duplicate_entry_ack_after_reconnect" }
+TestFollower_DuplicateEntryAckConcurrentAppends = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_duplicate_entry_ack_concurrent_appends" }
+TestFollowerController_RejectEntriesWithDifferentTerm = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_controller_reject_entries_with_different_term" }
+TestFollower_DisconnectLeader = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_disconnect_leader" }
+TestFollower_DupEntries = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_dup_entries" }
+TestFollowerControllerAppendEntriesReplacesStaleStream = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_controller_append_entries_replaces_stale_stream" }
+TestFollowerControllerAppendEntriesKeepsStreamOfCurrentTerm = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_controller_append_entries_keeps_stream_of_current_term" }
+TestFollower_RejectGapOnEmptyWal = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_reject_gap_on_empty_wal" }
+TestFollower_CumulativeAcks = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_cumulative_acks" }
+TestFollowerControllerAppendEntriesRejectsNotMember = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_controller_append_entries_rejects_not_member" }
+TestFollowerController_DeleteShard = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_delete_shard" }
+TestFollower_HandleSnapshot = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_handle_snapshot" }
+TestFollower_SnapshotRecoveryFromNotMember = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_snapshot_recovery_from_not_member" }
+TestFollower_NewTermAfterSnapshot = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_new_term_after_snapshot" }
+TestFollower_FailedSnapshotInstall = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_failed_snapshot_install" }
+TestFollower_HandleSnapshotWithWrongTerm = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_handle_snapshot_with_wrong_term" }
+TestFollower_HandleSnapshotWithFailingDatabaseClose = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
+TestFollower_SplitHashRangeFiltering = { ported = "oxia_dsdp::shard::follow::tests::split::test_follower_split_hash_range_filtering" }
+TestFollower_SplitSnapshotFilterSurvivesCrash = { ported = "oxia_dsdp::shard::follow::tests::split::test_follower_split_snapshot_filter_survives_crash" }
+TestFollower_SplitReplayAfterCrashKeepsFilter = { ported = "oxia_dsdp::shard::follow::tests::split::test_follower_split_replay_after_crash_keeps_filter" }
+TestFollower_SplitHashRangeEndsAtNewTerm = { ported = "oxia_dsdp::shard::follow::tests::split::test_follower_split_hash_range_ends_at_new_term" }
+TestFollower_SplitDeferredFilter = { ported = "oxia_dsdp::shard::follow::tests::split::test_follower_split_deferred_filter" }
+TestFollower_SplitDeferredFilterNotifications = { ported = "oxia_dsdp::shard::follow::tests::split::test_follower_split_deferred_filter_notifications" }
+TestFollowerController_DeleteShard_WrongTerm = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_delete_shard_wrong_term" }
+TestFollowerController_Closed = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_closed" }
+TestFollower_GetStatus = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_get_status" }
+TestFollower = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower" }
+TestReadingUpToCommitOffset = { ported = "oxia_dsdp::shard::follow::tests::apply::test_reading_up_to_commit_offset" }
+TestFollower_AdvanceCommitOffsetToHead = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_advance_commit_offset_to_head" }
+TestFollower_DuplicateNewTermInFollowerState = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_duplicate_new_term_in_follower_state" }
+TestFollower_CommitOffsetLastEntry = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_commit_offset_last_entry" }
+TestFollower_RejectedWrite = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_rejected_write" }
+TestFollower_CrashAfterWalTrim = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_crash_after_wal_trim" }
 TestFollower_InstallSnapshotWhileApplyingEntries = { ported = "oxia-test/oxia-integration tests/races.rs::test_follower_discards_the_entries_it_read_before_a_snapshot_installs" }
 TestFollower_InstallSnapshotBelowAppliedEntries = { not_applicable = "Go forces a snapshot below the entries that the follower applied, through a failpoint that holds its applier. In a cluster a leader sends a snapshot of its own commit offset, which is at or above what any follower applied, and the Rust server has no failpoints: oxia-test/oxia-integration tests/races.rs::test_follower_discards_the_entries_it_read_before_a_snapshot_installs tests the discard of the entries read before the install." }
 TestFollower_AppliesReceivedEntriesWithoutReadingWal = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot." }
 TestFollower_ReadsEachCommittedEntryOnce = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot. One cursor reads them all, in their order." }
 TestFollower_ReadsEntriesPastAppendedBoundFromWal = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot." }
 TestFollower_AppliesEntriesOnceSynced = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
-TestFollower_AppliesEntriesReplacedAfterTruncate = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_applies_entries_replaced_after_truncate" }
-TestFollower_NewTermWaitsForPendingSyncs = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_new_term_waits_for_pending_syncs" }
+TestFollower_AppliesEntriesReplacedAfterTruncate = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_applies_entries_replaced_after_truncate" }
+TestFollower_NewTermWaitsForPendingSyncs = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_new_term_waits_for_pending_syncs" }
 TestFollowerControllerStateApplierRetriesWalReadFailures = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
-TestFollowerControllerProcessCommittedEntriesLoopStopsAfterMaxInclusive = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_applies_what_is_committed_and_held" }
+TestFollowerControllerProcessCommittedEntriesLoopStopsAfterMaxInclusive = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_applies_what_is_committed_and_held" }
 TestFollowerStateApplierRetriesFailedApply = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
-TestFollowerControllerNewTermWakesTheStateApplier = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_controller_new_term_wakes_the_state_applier" }
+TestFollowerControllerNewTermWakesTheStateApplier = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_controller_new_term_wakes_the_state_applier" }
 TestFollowerControllerStateApplierIgnoresReaderCloseError = { not_applicable = "The close of a reader of the Rust log can't fail: Wal's Reader::close returns nothing." }
-TestFollowerControllerStateApplierRetriesEntriesFailingToApply = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_controller_state_applier_retries_entries_failing_to_apply" }
-TestFollowerControllerProcessCommittedEntriesLoopStopsAtWalEnd = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_applies_what_is_committed_and_held" }
-TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dsdp::shard::follower::tests::apply::test_follower_controller_state_applier_logs_at_debug_level" }
-TestFollower_NewTermRejectsUnsupportedFeature = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_new_term_rejects_unsupported_feature" }
-TestFollower_InvalidNamespaceDoesNotEscapeDataDir = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_invalid_namespace_does_not_escape_data_dir" }
-TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_closes_database_on_wal_failure" }
-TestFollowerControllerCheckpointReadsTheDatabase = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_checkpoint_reads_the_database" }
-TestFollowerControllerCheckpointReturnsSnapshotError = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_checkpoint_returns_snapshot_error" }
-TestFollowerControllerNewFollowerControllerAppliesNewTermOptions = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_new_follower_controller_applies_new_term_options" }
-TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting" }
-TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_new_follower_controller_fails_when_database_open_fails" }
-TestFollowerControllerNewFollowerControllerFailsOnCorruptState = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_new_follower_controller_fails_on_corrupt_state" }
+TestFollowerControllerStateApplierRetriesEntriesFailingToApply = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_controller_state_applier_retries_entries_failing_to_apply" }
+TestFollowerControllerProcessCommittedEntriesLoopStopsAtWalEnd = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_applies_what_is_committed_and_held" }
+TestFollowerControllerStateApplierLogsAtDebugLevel = { ported = "oxia_dsdp::shard::follow::tests::apply::test_follower_controller_state_applier_logs_at_debug_level" }
+TestFollower_NewTermRejectsUnsupportedFeature = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_new_term_rejects_unsupported_feature" }
+TestFollower_InvalidNamespaceDoesNotEscapeDataDir = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_invalid_namespace_does_not_escape_data_dir" }
+TestFollower_ClosesDatabaseOnWalFailure = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_closes_database_on_wal_failure" }
+TestFollowerControllerCheckpointReadsTheDatabase = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_checkpoint_reads_the_database" }
+TestFollowerControllerCheckpointReturnsSnapshotError = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_checkpoint_returns_snapshot_error" }
+TestFollowerControllerNewFollowerControllerAppliesNewTermOptions = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_new_follower_controller_applies_new_term_options" }
+TestFollowerControllerNewFollowerControllerOpensDatabaseWithTermKeySorting = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_new_follower_controller_opens_database_with_term_key_sorting" }
+TestFollowerControllerNewFollowerControllerFailsWhenDatabaseOpenFails = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_new_follower_controller_fails_when_database_open_fails" }
+TestFollowerControllerNewFollowerControllerFailsOnCorruptState = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_new_follower_controller_fails_on_corrupt_state" }
 TestFollowerControllerCloseReportsWalCloseError = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
 TestFollowerControllerFlushDatabaseFailsWhileBusy = { not_applicable = "The flush before a trim takes a handle on the state machine, which no change of the shard closes meanwhile, so it never finds it busy. oxia_dsdp::sm::state_machine::tests::the_log_flushes_the_database_while_it_is_open checks it." }
-TestFollowerControllerRejectsRequestsOnceClosed = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_rejects_requests_once_closed" }
-TestFollowerControllerRejectsRequestsClosedWhileWaitingForTheLock = { ported = "oxia_dsdp::shard::follower::tests::lifecycle::test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock" }
-TestFollowerControllerNewTermFailsWhenTermUpdateFails = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
-TestFollowerControllerNewTermFailsWhenWalSyncFails = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
-TestFollowerControllerNewTermFailsWhenHeadEntryReadFails = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
-TestFollowerControllerNewTermRejectsTermFencedWhileWaitingForTheLock = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_lock" }
-TestFollowerControllerNewTermConvertsDatabaseToTermKeySorting = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_new_term_converts_database_to_term_key_sorting" }
-TestFollowerControllerNewTermConvertsDatabaseWithRecords = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_new_term_converts_database_with_records" }
-TestFollowerControllerNewTermRecoversFromFailedConversion = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_new_term_recovers_from_failed_conversion" }
-TestFollowerControllerNewTermFailsToRecoverDatabase = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_new_term_fails_to_recover_database" }
-TestFollowerControllerTruncateFailsWhenWalTruncateFails = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_truncate_fails_below_the_committed_offset" }
-TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dsdp::shard::follower::tests::term::test_follower_controller_truncate_refuses_below_the_commit_offset" }
-TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating = { ported = "oxia_dsdp::shard::follower::tests::replication::test_follower_controller_rejects_truncate_and_snapshot_while_replicating" }
+TestFollowerControllerRejectsRequestsOnceClosed = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_rejects_requests_once_closed" }
+TestFollowerControllerRejectsRequestsClosedWhileWaitingForTheLock = { ported = "oxia_dsdp::shard::follow::tests::lifecycle::test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock" }
+TestFollowerControllerNewTermFailsWhenTermUpdateFails = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
+TestFollowerControllerNewTermFailsWhenWalSyncFails = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
+TestFollowerControllerNewTermFailsWhenHeadEntryReadFails = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_new_term_fails_when_term_update_or_wal_sync_fails" }
+TestFollowerControllerNewTermRejectsTermFencedWhileWaitingForTheLock = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_new_term_rejects_term_fenced_while_waiting_for_the_lock" }
+TestFollowerControllerNewTermConvertsDatabaseToTermKeySorting = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_new_term_converts_database_to_term_key_sorting" }
+TestFollowerControllerNewTermConvertsDatabaseWithRecords = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_new_term_converts_database_with_records" }
+TestFollowerControllerNewTermRecoversFromFailedConversion = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_new_term_recovers_from_failed_conversion" }
+TestFollowerControllerNewTermFailsToRecoverDatabase = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_new_term_fails_to_recover_database" }
+TestFollowerControllerTruncateFailsWhenWalTruncateFails = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_truncate_fails_below_the_committed_offset" }
+TestFollowerControllerTruncateRefusesBelowTheCommitOffset = { ported = "oxia_dsdp::shard::follow::tests::term::test_follower_controller_truncate_refuses_below_the_commit_offset" }
+TestFollowerControllerRejectsTruncateAndSnapshotWhileReplicating = { ported = "oxia_dsdp::shard::follow::tests::replication::test_follower_controller_rejects_truncate_and_snapshot_while_replicating" }
 TestFollowerControllerNewTermReportsTheAdvertisedCommitOffset = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
-TestFollowerControllerInstallSnapshotEndsOnEmptyStream = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_controller_install_snapshot_ends_on_empty_stream" }
-TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_controller_install_snapshot_fails_when_first_chunk_fails" }
-TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
-TestFollowerControllerInstallSnapshotFailsToRecoverDatabase = { ported = "oxia_dsdp::shard::follower::tests::snapshot::test_follower_controller_install_snapshot_fails_to_recover_database" }
-TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxia_dsdp::shard::follower::tests::split::test_follower_controller_install_snapshot_fails_when_split_filter_fails" }
+TestFollowerControllerInstallSnapshotEndsOnEmptyStream = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_controller_install_snapshot_ends_on_empty_stream" }
+TestFollowerControllerInstallSnapshotFailsWhenFirstChunkFails = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_controller_install_snapshot_fails_when_first_chunk_fails" }
+TestFollowerControllerInstallSnapshotRecoversFromFailures = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_controller_install_snapshot_recovers_from_failures" }
+TestFollowerControllerInstallSnapshotFailsToRecoverDatabase = { ported = "oxia_dsdp::shard::follow::tests::snapshot::test_follower_controller_install_snapshot_fails_to_recover_database" }
+TestFollowerControllerInstallSnapshotFailsWhenSplitFilterFails = { ported = "oxia_dsdp::shard::follow::tests::split::test_follower_controller_install_snapshot_fails_when_split_filter_fails" }
 TestFollowerControllerInstallSnapshotFailsWhenResponseFails = { ported = "oxia-test/oxia-integration tests/races.rs::test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow" }
 TestFollowerControllerDeleteFailsWhenCloseFails = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }
 TestFollowerControllerDeleteFailsWhenWalDeleteFails = { not_applicable = "It injects faults into the files of the log, which the old oxia-wal kept on the simulated filesystem of the unit tests. The log is fanwal on the disk: the scenarios of oxia-integration reach its faults on the disk of compio-sim, and fanwal's own tests the faults of the log." }

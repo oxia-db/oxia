@@ -1,0 +1,26 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! A shard that follows the leader of its term, from `oxiad/dataserver/controller/follow`:
+//! the entries that it takes from the leader, and the snapshot of the leader that it goes on
+//! from, when the leader no longer has the entries that it misses.
+
+mod follower;
+pub(super) mod snapshot;
+
+pub(super) use self::follower::Follower;
+
+#[cfg(test)]
+#[path = "../../test/shard/follow/mod.rs"]
+mod tests;

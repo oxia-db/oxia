@@ -18,19 +18,18 @@
 //!
 //! A `Shard` is in the role that it has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
-//! `Follower` of the leader of its term, or its `Leader`. Every role has the same log and
-//! database, its `Storage`, which stay open from one role to the next, and the parts of its
-//! own, such as the `Quorum` of a leader.
+//! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`). Every role has
+//! the same log and database, its `Storage`, which stay open from one role to the next, and
+//! the parts of its own, such as the `Quorum` of a leader.
 
 pub mod director;
 mod env;
 mod fenced;
-mod follower;
+mod follow;
 mod handle;
 pub mod lead;
 mod not_member;
 mod shard;
-mod snapshot;
 mod stopped;
 mod storage;
 pub mod term;
@@ -44,7 +43,7 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 
 pub(crate) use self::env::{ShardEnv, ShardMetrics};
 use self::fenced::Fenced;
-use self::follower::Follower;
+use self::follow::Follower;
 pub use self::handle::ShardHandle;
 use self::lead::Leader;
 use self::not_member::NotMember;

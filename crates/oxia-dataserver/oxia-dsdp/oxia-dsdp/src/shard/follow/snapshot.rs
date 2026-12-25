@@ -24,12 +24,13 @@ use oxia_dsapi::stream::{Replies, Requests};
 use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
-use super::storage::delete_log;
-use super::term::SplitRange;
-use super::{Change, Follower, ShardEnv, ShardRole, Stopped, Storage};
+use super::Follower;
 use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::storage::delete_log;
+use crate::shard::term::SplitRange;
+use crate::shard::{Change, ShardEnv, ShardRole, Stopped, Storage};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`,
 /// whose records outside the range of `split`, if any, go. The shard then follows the
@@ -44,7 +45,7 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 /// - [`ShardError::InvalidTerm`]: the snapshot isn't of the term of the shard.
 /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the files of the
 ///   snapshot failed.
-pub(super) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(in crate::shard) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
     role: impl ShardRole<F, R>,
     split: Option<SplitRange>,
     stream: Stream,

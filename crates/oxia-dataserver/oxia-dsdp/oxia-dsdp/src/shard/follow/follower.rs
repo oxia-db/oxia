@@ -20,17 +20,18 @@ use oxia_async::Promise;
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
-use super::fenced::truncate_log;
-use super::stopped::check_new_term;
-use super::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
-use super::{Change, Fenced, ShardRole, Stopped, Storage, snapshot};
+use super::snapshot;
 use crate::error::ShardError;
 use crate::replica::{Applying, Heard, Local, Replica, Stream, Upstream};
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::fenced::truncate_log;
+use crate::shard::stopped::check_new_term;
+use crate::shard::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
+use crate::shard::{Change, Fenced, ShardRole, Stopped, Storage};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
-pub(super) struct Follower<F: Fs, R> {
+pub(in crate::shard) struct Follower<F: Fs, R> {
     storage: Storage<F, R>,
     local: Replica,
     /// The last stream of the leader, a [`Replica::Upstream`], which may have ended.
@@ -43,7 +44,7 @@ pub(super) struct Follower<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
     /// A follower that has nothing of the leader yet, and that keeps only what is in the
     /// range of `split`, if any, of what it applies.
-    pub(super) fn new(stopped: Stopped<F, R>, split: Option<SplitRange>) -> Self {
+    pub(in crate::shard) fn new(stopped: Stopped<F, R>, split: Option<SplitRange>) -> Self {
         let Stopped {
             storage,
             commit_offset,
@@ -63,12 +64,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
     }
 
     /// The leader truncated the log, or sent a snapshot: the shard reports that it follows.
-    pub(super) fn join(&self) {
+    pub(in crate::shard) fn join(&self) {
         self.heard.join();
     }
 
     /// Takes the entries of `stream`, once the one before has ended.
-    pub(super) fn follow(&mut self, stream: Stream) -> Promise<Result<(), ShardError>> {
+    pub(in crate::shard) fn follow(&mut self, stream: Stream) -> Promise<Result<(), ShardError>> {
         let ctx = self.storage.env.ctx.child_token();
         let (storage, heard) = (self.storage.clone(), Rc::clone(&self.heard));
         let (upstream, ended) = Upstream::new(ctx, storage, heard, stream);
@@ -76,7 +77,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
         ended
     }
 
-    fn is_streaming(&self) -> bool {
+    pub(super) fn is_streaming(&self) -> bool {
         let upstream = self.upstream.as_ref();
         upstream.is_some_and(|upstream| !upstream.has_ended())
     }
@@ -196,7 +197,3 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         snapshot::install(self, split, stream).await
     }
 }
-
-#[cfg(test)]
-#[path = "../test/shard/follower/mod.rs"]
-mod tests;
