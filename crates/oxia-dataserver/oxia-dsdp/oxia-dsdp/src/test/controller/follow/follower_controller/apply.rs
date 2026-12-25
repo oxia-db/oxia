@@ -14,6 +14,7 @@
 
 use crate::controller::follow::log::{close_log, current_log, delete_log};
 use crate::wal::ShardLog;
+use buffa::Message;
 use std::time::Duration;
 
 use oxia_proto::io::oxia::proto::v1::{ListRequest, WriteRequest};
@@ -566,16 +567,14 @@ fn test_follower_controller_apply_wal_entries_without_a_log() {
     });
 }
 
-/// An entry that the log put at another offset than its own, as after a
-/// failed append, fails its apply: the stream drops it.
+/// An entry at another offset than its own, which a log written before the log
+/// refused such an append can hold, fails its apply.
 #[test]
 fn test_follower_controller_apply_wal_entries_fails_on_a_misplaced_entry() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
         let wal = current_log(&fc.wal).unwrap();
-        wal.append_entry(&entry(1, 7), &mut Vec::new())
-            .await
-            .unwrap();
+        wal.append(0, &entry(1, 7).encode_to_vec()).await.unwrap();
         let generation = fc.snapshot_generation.get();
         let mut callback = WrapperUpdateCallback::default();
         let err = fc

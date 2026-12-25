@@ -21,10 +21,12 @@ use crate::controller::lead::session_manager::tests::create_session;
 use crate::controller::term::Role;
 use oxia_db::tests::{put, puts};
 
-use super::fixtures::{Lc, for_each_failing_op, simulate};
+use super::fixtures::{Lc, NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{become_leader, become_leader_request, head, new_term, read_value, write};
 use crate::error::{LeaderError, WalError};
+use crate::statemachine::tests::write_entry;
 use crate::wal::INVALID_OFFSET;
+use buffa::Message;
 use oxia_db::INVALID_TERM;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::replication::LogEntry;
@@ -196,4 +198,33 @@ fn assert_released(lc: &Lc) {
     assert!(state.leading.is_none());
     assert!(state.followers.is_empty());
     assert!(state.observers.is_empty());
+}
+
+/// An entry at another offset than its own fails the election, rather than be applied
+/// there: a log written before the log refused such an append can hold one, after an
+/// append that failed and a crash. Not in the Go tests.
+#[test]
+fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
+    simulate(async |env| {
+        let wal = env.open_wal(NAMESPACE).await;
+        let entry = write_entry(7, puts(vec![put("a", "0")]));
+        wal.append(0, &entry.encode_to_vec()).await.unwrap();
+        wal.close().await.unwrap();
+
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                LeaderError::Wal(WalError::Misplaced {
+                    expected: 7,
+                    actual: 0
+                })
+            ),
+            "{err}"
+        );
+        assert_eq!(lc.commit_offset(), INVALID_OFFSET);
+        lc.close().await.unwrap();
+    });
 }

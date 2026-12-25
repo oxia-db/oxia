@@ -207,7 +207,7 @@ the shard concerned waits.
 ## 4. The log
 
 The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2.
-The log is [fanwal](https://crates.io/crates/fanwal) 0.7, in the Go log's format
+The log is [fanwal](https://crates.io/crates/fanwal) 0.9, in the Go log's format
 (`Format::V1`): `oxia_dsdp::wal` opens it for each shard, with no layer of Oxia's own
 on top of it.
 
@@ -217,12 +217,13 @@ on top of it.
   order and moves its own durable offset: the leader's head offset, which the commit
   offset follows, or the offset a follower acks. Every write waits for the disk;
   `storage.wal.sync` is ignored, with a warning.
-- **A failed append.** fanwal gives the entries their offsets as they are appended,
-  and an entry holds its own. When an append fails, as when the disk has no room for
-  the next segment (`DiskFull`) or a write or sync of the disk failed (`WriteFailed`,
-  after which fanwal cuts the log back to its last durable entry and goes on), the
-  appends after it move down: the shard drops them all (a truncation to the failed
-  offset), fails their writes, and the next entry takes the failed offset again.
+- **A failed append.** An entry holds its own offset, and is appended there: the log
+  refuses it at any other (`OutOfOrder`). When an append fails, as when the disk has no
+  room for the next segment (`DiskFull`) or a write or sync of the disk failed
+  (`WriteFailed`), every entry that isn't durable yet fails with it, and fanwal goes on
+  at its last durable entry: the shard fails their writes, and the next entry takes the
+  failed offset again. So an entry is never at another offset than its own, whatever
+  a crash leaves. The replay checks it all the same, for the logs written before.
 - **Reading.** Each follower has one cursor of the leader's log for its life: each
   stream acks the follower's offset on it (`ack`, which only moves forward) and
   rewinds it there (`rewind`), and a cursor below the log's first entry gets

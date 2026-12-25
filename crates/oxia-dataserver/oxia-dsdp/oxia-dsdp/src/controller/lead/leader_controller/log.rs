@@ -54,6 +54,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 .ok_or(WalError::Log(fanwal::Error::Closed))?;
             let view =
                 LogEntryView::decode_view(&entry).map_err(StateMachineError::InvalidEntry)?;
+            if view.offset != offset {
+                // The log refuses such an append; one written before it did may hold
+                // it, after an append that failed and a crash
+                return Err(WalError::Misplaced {
+                    expected: view.offset,
+                    actual: offset,
+                }
+                .into());
+            }
             response.clear();
             let checksum =
                 apply_log_entry(&*self.db()?, &view, &mut callback, &mut response).await?;

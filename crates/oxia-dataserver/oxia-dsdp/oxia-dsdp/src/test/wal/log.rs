@@ -603,24 +603,26 @@ fn test_shard_log_delete_and_remove() {
     });
 }
 
-/// An append that resolved to another offset than its entry's is misplaced:
-/// one before it failed.
+/// The log refuses an entry at another offset than its own: one before it failed,
+/// or is missing. It takes no offset, and the next one is as it was.
 #[test]
-fn test_appended_crc_fails_on_a_misplaced_entry() {
-    run("misplaced", async |_, dir| {
+fn test_append_entry_refuses_another_offset_than_the_next() {
+    run("out-of-order", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
         let appended = wal.append_entry(&entry(1, 1, 10), &mut Vec::new()).await;
         let error = appended_crc(appended, 1).unwrap_err();
         assert!(
             matches!(
                 error,
-                WalError::Misplaced {
-                    expected: 1,
-                    actual: 0
-                }
+                WalError::Log(fanwal::Error::OutOfOrder {
+                    offset: 1,
+                    expected: 0
+                })
             ),
             "{error}"
         );
+        append_all(&wal, [entry(1, 0, 10)]).await;
+        assert_eq!(wal.last_offset(), 0);
         let failed = appended_crc(Err(fanwal::Error::DiskFull), 1).unwrap_err();
         assert!(matches!(failed, WalError::Log(fanwal::Error::DiskFull)));
         wal.close().await.unwrap();
@@ -658,7 +660,7 @@ fn test_shard_hooks_log_what_happens_to_the_log() {
 fn test_shard_log_highest_entry_of_term_fails_on_an_undecodable_entry() {
     run("undecodable", async |_, dir| {
         let wal = open(&dir, 0, INVALID_OFFSET).await.unwrap();
-        wal.append(&[0xff]).await.unwrap();
+        wal.append(0, &[0xff]).await.unwrap();
         let error = wal.highest_entry_of_term(1).await.unwrap_err();
         assert!(
             matches!(error, WalError::Decode { offset: 0, .. }),

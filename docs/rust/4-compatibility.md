@@ -341,7 +341,7 @@ integers are 32 bits, big-endian.
 - **The payload** is a `LogEntry` (term, offset, value, timestamp), encoded by the node
   that appends it. A follower encodes the entry again, it doesn't copy the leader's
   bytes (§3).
-- **Which format.** The Rust log is fanwal 0.7 in `Format::V1`, which writes the
+- **Which format.** The Rust log is fanwal 0.9 in `Format::V1`, which writes the
   newer format byte for byte, at Go's segment size. It reads segments in the older
   format that come before the newer ones, as Go leaves them, until they are trimmed,
   and writes new segments in the newer format.

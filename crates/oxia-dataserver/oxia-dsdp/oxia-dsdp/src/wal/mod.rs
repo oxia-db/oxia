@@ -62,9 +62,11 @@ pub(crate) trait ShardLog {
     /// Whether the log holds no entry.
     fn is_empty(&self) -> bool;
 
-    /// Appends `entry`, encoded in `buf`: the future resolves once it is
-    /// durable, to the offset that the log gave it and its CRC. The entries
-    /// get their offsets in the order of the appends.
+    /// Appends `entry`, encoded in `buf`, at its own offset: the future resolves
+    /// once it is durable, to its offset and its CRC. It fails at once with
+    /// [`fanwal::Error::OutOfOrder`], and nothing is written, unless the offset
+    /// is the next one of the log: an append before it failed, or an entry is
+    /// missing.
     fn append_entry(&self, entry: &LogEntry, buf: &mut Vec<u8>) -> Append;
 
     /// Drops the entries after `last_safe_offset`.

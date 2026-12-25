@@ -53,7 +53,8 @@ impl ShardLog for Log {
     fn append_entry(&self, entry: &LogEntry, buf: &mut Vec<u8>) -> Append {
         buf.clear();
         entry.encode(buf);
-        self.append(buf)
+        // An entry holds its own offset: the log refuses it at any other
+        self.append(u64::try_from(entry.offset).unwrap_or(u64::MAX), buf)
     }
 
     async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), WalError> {

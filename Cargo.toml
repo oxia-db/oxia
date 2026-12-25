@@ -230,6 +230,8 @@ twox-hash = { version = "2", default-features = false, features = ["xxhash3_64"]
 # as nanometer patches them: patching only the SDK pulls in a second copy of the
 # API crate.
 [patch.crates-io]
+# fanwal 0.9, before its release: appends that say their offset.
+fanwal = { git = "https://github.com/mattisonchao/fanwal", rev = "dad881f00b1338e2ae822abcc60fdb4659653bf6" }
 opentelemetry = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 opentelemetry_sdk = { git = "https://github.com/merlimat/opentelemetry-rust", branch = "metric-producer-0.33.1" }
 

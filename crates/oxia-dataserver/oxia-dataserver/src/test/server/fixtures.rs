@@ -118,7 +118,10 @@ pub(super) fn seed_shard(
         for offset in 0..=entries.end().max(&applied).to_owned() {
             let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
             if entries.contains(&offset) {
-                let appended = wal.append(&entry.encode_to_vec()).await.unwrap();
+                let appended = wal
+                    .append(wal.next_offset(), &entry.encode_to_vec())
+                    .await
+                    .unwrap();
                 assert_eq!(appended.offset, offset as u64);
             }
             if offset <= applied {

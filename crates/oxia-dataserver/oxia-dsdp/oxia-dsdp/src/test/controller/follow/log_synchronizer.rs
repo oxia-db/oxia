@@ -238,10 +238,10 @@ fn test_log_synchronizer_sync_fails_when_append_fails() {
     });
 }
 
-/// An append that the log puts at another offset than its entry's ends the
-/// stream, and the log drops it and the entries after it.
+/// An append that the log refuses, as it isn't at the next offset, ends the stream,
+/// and the log drops the entries after it.
 #[test]
-fn test_log_synchronizer_drops_a_misplaced_append() {
+fn test_log_synchronizer_drops_a_refused_append() {
     simulate(async |env| {
         env.append_and_sync(0..1).await;
         let ls = env.log_synchronizer(0);
@@ -255,11 +255,11 @@ fn test_log_synchronizer_drops_a_misplaced_append() {
         })
         .await;
         let err = ls.sync().await.unwrap_err();
-        let misplaced = FollowerError::Wal(WalError::Misplaced {
-            expected: 1,
-            actual: 2,
-        });
-        assert_eq!(err.to_string(), misplaced.to_string());
+        let refused = FollowerError::Wal(WalError::Log(fanwal::Error::OutOfOrder {
+            offset: 1,
+            expected: 2,
+        }));
+        assert_eq!(err.to_string(), refused.to_string());
         // The stream appends no more
         env.add_request(Append {
             term: 1,

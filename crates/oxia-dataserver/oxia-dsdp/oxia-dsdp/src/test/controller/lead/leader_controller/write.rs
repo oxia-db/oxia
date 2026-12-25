@@ -490,11 +490,11 @@ fn assert_proposal_error(err: &LeaderError) {
     );
 }
 
-/// An append that the log puts at another offset than its entry's, as after a
-/// failed append, fails its write, and the log drops it and the entries after
-/// it: the next write takes its offset. Not in the Go tests.
+/// An append that isn't at the next offset of the log, as after a failed append, is
+/// refused, and fails its write; the log drops the entries after it, and the next
+/// write takes its offset. Not in the Go tests.
 #[test]
-fn test_leader_controller_write_rewinds_after_a_misplaced_append() {
+fn test_leader_controller_write_rewinds_after_a_refused_append() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
@@ -509,8 +509,8 @@ fn test_leader_controller_write_rewinds_after_a_misplaced_append() {
 
         let err = write(&lc, "b").await.unwrap_err();
         assert!(
-            matches!(err, LeaderError::Wal(WalError::Misplaced { expected, actual })
-                if expected == next && actual == next + 1),
+            matches!(err, LeaderError::Wal(WalError::Log(fanwal::Error::OutOfOrder { offset, expected }))
+                if offset as i64 == next && expected as i64 == next + 1),
             "{err}"
         );
         // The write fails before the log drops its entry
@@ -526,7 +526,7 @@ fn test_leader_controller_write_rewinds_after_a_misplaced_append() {
 }
 
 /// A proposal that no client waits for, as the leader's own, is dropped with
-/// the others when the log puts it at another offset. Not in the Go tests.
+/// the others when the log refuses its offset. Not in the Go tests.
 #[test]
 fn test_leader_controller_rewind_drops_a_proposal_without_a_client() {
     simulate(async |env| {
@@ -636,8 +636,8 @@ fn test_leader_controller_rewind_logs_a_truncation_below_the_commit_offset() {
             let err = write(&lc, "b").await.unwrap_err();
             assert!(matches!(err, LeaderError::Wal(_)), "{err}");
             env.eventually(|| lc.rewinds() == 1).await;
-            // The stray entry and the misplaced one stay
-            assert_eq!(lc.wal.last_offset(), next + 1);
+            // The stray entry stays
+            assert_eq!(lc.wal.last_offset(), next);
             let _ = lc.close().await;
         });
     });
