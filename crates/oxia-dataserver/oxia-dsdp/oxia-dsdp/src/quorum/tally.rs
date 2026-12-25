@@ -25,7 +25,7 @@ use crate::wal::Watches;
 
 /// Counts the votes of a term, and moves the commit offset of the shard with them.
 ///
-/// The quorum of the term owns it. The task that settles its
+/// The [`Quorum`](super::Quorum) of the term owns it. The task that settles its
 /// appends votes for the leader, and each follower votes through its [`Voter`].
 #[derive(Debug)]
 pub(crate) struct Tally {

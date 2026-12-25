@@ -12,13 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The quorums of an ensemble: how many of its members make a [`majority`], and
-//! which entries of the log a majority holds, by their [`Votes`].
+//! The quorums of an ensemble: how many of its members make a [`majority`], which
+//! entries of the log a majority holds, by their [`Votes`], and the [`Quorum`] of the
+//! term that this member leads.
 
+mod agree;
 mod majority;
+mod members;
+mod quorum;
 mod tally;
 mod votes;
 
 pub use self::majority::majority;
+pub(crate) use self::quorum::{Proposed, Quorum};
 pub(crate) use self::tally::{Tally, Voter};
 pub use self::votes::Votes;
