@@ -403,6 +403,44 @@ func TestDataServerControllerVerifyAfterWatchFailureFencesDeadNode(t *testing.T)
 	assert.NoError(t, nc.Close())
 }
 
+func TestDataServerControllerVerifyAfterWatchFailureReportsExitOfUnavailableNode(t *testing.T) {
+	addr := &proto.DataServerIdentity{
+		Public:   "my-server:9190",
+		Internal: "my-server:8190",
+	}
+	dataServer := &proto.DataServer{Identity: addr, Metadata: &proto.DataServerMetadata{}}
+
+	sap := rpctest.NewShardAssignmentsProvider()
+	nal := rpctest.NewNodeAvailabilityListener()
+	rpc := rpctest.NewRpcProvider()
+	nc := NewController(context.Background(), dataServer, newTestMetadata(t), sap, nal, rpc, "test-instance", 1*time.Second, slowPingHealthPolicy)
+
+	node := rpc.GetNode(addr)
+
+	assert.Eventually(t, func() bool {
+		return nc.GetStatus().IsAvailable()
+	}, 10*time.Second, 10*time.Millisecond)
+
+	node.HealthClient.SetStatus(grpc_health_v1.HealthCheckResponse_NOT_SERVING)
+	select {
+	case unavailableNode := <-nal.Events:
+		assert.Equal(t, addr, unavailableNode)
+	case <-time.After(10 * time.Second):
+		require.Fail(t, "a node that is not serving must be fenced")
+	}
+	assert.False(t, nc.GetStatus().IsAvailable())
+
+	node.HealthClient.SetError(grpcstatus.Error(codes.Unavailable, "connection refused"))
+	select {
+	case exitedNode := <-nal.Events:
+		assert.Equal(t, addr, exitedNode)
+	case <-time.After(10 * time.Second):
+		assert.Fail(t, "the exit of a node that is unavailable already must be reported")
+	}
+
+	assert.NoError(t, nc.Close())
+}
+
 func TestDataServerControllerVerifyAfterWatchFailureToleratesSlowNode(t *testing.T) {
 	addr := &proto.DataServerIdentity{
 		Public:   "my-server:9190",

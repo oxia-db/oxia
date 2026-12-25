@@ -378,7 +378,7 @@ func (n *controller) healthPingWithRetries() {
 			slog.Duration("retry-after", duration),
 			slog.Any("error", err),
 		)
-		n.becomeUnavailable(failureEpoch)
+		n.becomeUnavailable(failureEpoch, false)
 	})
 }
 
@@ -408,7 +408,7 @@ func (n *controller) healthWatchWithRetries() {
 					// The data server deliberately reported NOT_SERVING: fail
 					// it right away, and keep watching for it to come back.
 					n.logger.Warn("Data server reported it is not serving")
-					n.becomeUnavailable(epoch)
+					n.becomeUnavailable(epoch, false)
 				default:
 					// A broken watch stream is an ambiguous signal: it breaks
 					// right away when the process dies (the fast-detection
@@ -452,7 +452,7 @@ func (n *controller) verifyAfterWatchFailure() {
 		// The node is alive: the watch stream reset was transient
 	case errors.Is(err, errNotServing):
 		n.logger.Warn("Data server reported it is not serving")
-		n.becomeUnavailable(epoch)
+		n.becomeUnavailable(epoch, false)
 	case errors.Is(err, context.Canceled) || grpcstatus.Code(err) == codes.Canceled || isTransportClosing(err):
 		// The controller is shutting down, or the probe rode a connection
 		// that was itself being torn down: neither proves anything about the
@@ -464,7 +464,7 @@ func (n *controller) verifyAfterWatchFailure() {
 	default:
 		n.logger.Warn("Data server is gone after its health watch failed",
 			slog.Any("error", err))
-		n.becomeUnavailable(epoch)
+		n.becomeUnavailable(epoch, true)
 	}
 }
 
@@ -476,7 +476,7 @@ func isTransportClosing(err error) bool {
 	return err != nil && strings.Contains(grpcstatus.Convert(err).Message(), "transport is closing")
 }
 
-func (n *controller) becomeUnavailable(observedEpoch int64) {
+func (n *controller) becomeUnavailable(observedEpoch int64, exited bool) {
 	n.mu.Lock()
 	status := n.status.Load()
 	if status.epoch != observedEpoch {
@@ -489,6 +489,9 @@ func (n *controller) becomeUnavailable(observedEpoch int64) {
 	}
 	if !status.IsAvailable() {
 		n.mu.Unlock()
+		if exited {
+			n.listener.BecameUnavailable(n.dataServer.GetIdentity())
+		}
 		return
 	}
 	status.SetAvailable(false)
