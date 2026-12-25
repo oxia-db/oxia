@@ -15,7 +15,6 @@
 use std::time::Duration;
 
 use oxia_error::Code;
-use oxia_rt::Runtime;
 
 use super::fixtures::{
     AUTHORITY, CREATE_SESSION, GET_INFO, GET_SHARD_ASSIGNMENTS, GET_STATUS, HANDSHAKE,
@@ -86,7 +85,7 @@ fn test_public_calls_name_an_allowed_authority() {
         let answered = loop {
             match invoke(&allowed, CREATE_SESSION, &[], b"\x08\x01").await {
                 Err(status) if status.code() == Code::Unavailable => {
-                    Runtime::compio().sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                 }
                 answered => break answered,
             }

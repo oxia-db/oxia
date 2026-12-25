@@ -108,13 +108,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
         &self,
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<ReplyStream>, Status> {
-        let director = Rc::clone(self.slot_ctx.local().director());
-        let runtime = director.runtime().clone();
+        let slot = self.slot_ctx.local();
+        let director = Rc::clone(slot.director());
         let shard = public::write_stream_shard(request.metadata().as_ref())?;
         refuse_authority(&request, &[])?;
         let writes = request.into_inner();
         Ok(Response::new(stream_apart(
-            &runtime,
+            slot.runtime(),
             writes,
             WRITES_AHEAD,
             |requests, replies| async move {

@@ -153,7 +153,7 @@ fn test_calls_are_counted() {
         stream.message().await.unwrap().unwrap();
         drop(stream);
         while count("server_handled", "Replicate", "bidi_stream", "Canceled") == 0 {
-            runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
         server.close().await;
     });
@@ -238,7 +238,7 @@ impl Service for Echo {
 struct TokenProvider;
 
 impl AuthenticationProvider for TokenProvider {
-    fn authenticate<'a>(&'a self, _: &'a Runtime, token: &'a str) -> Authenticated<'a> {
+    fn authenticate<'a>(&'a self, token: &'a str) -> Authenticated<'a> {
         Box::pin(async move {
             match token {
                 "good" => Ok("user".to_owned()),
@@ -252,12 +252,12 @@ impl AuthenticationProvider for TokenProvider {
 /// socket that doesn't listen.
 #[test]
 fn test_build_server_fails_when_its_socket_fails() {
-    run(|runtime| async move {
+    run(|_| async move {
         let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         socket.bind(&address.into()).unwrap();
         let listener = Listener::from_std(socket.into()).unwrap();
-        let mut server = build_server(&runtime, None, None).listener(listener);
+        let mut server = build_server(None, None).listener(listener);
         assert!(server.fallback(Echo).serve().await.is_err());
     });
 }
@@ -279,7 +279,7 @@ impl TestServer {
         let listener = Listener::bind(address, ListenerOptions::new());
         let listener = listener.await.unwrap();
         let address = listener.local_addr().unwrap();
-        let router = build_server(runtime, tls, authentication)
+        let router = build_server(tls, authentication)
             .listener(listener)
             .fallback(Echo);
         let (close, closed) = oneshot::channel();

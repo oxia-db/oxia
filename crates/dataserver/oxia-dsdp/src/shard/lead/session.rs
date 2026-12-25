@@ -25,9 +25,8 @@
 
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use oxia_rt::Instant;
 use roble::Fs;
 
 use super::session_manager::{SessionManager, Sessions};
@@ -196,14 +195,16 @@ impl Sessions {
                 if manager.stopped {
                     return;
                 }
-                manager.collect_due_sessions(self.runtime.now())
+                manager.collect_due_sessions(Instant::now())
             };
             if !due.is_empty() {
                 self.expire_sessions(&quorum, &due).await;
                 continue;
             }
-            let wait = next.map_or(IDLE_EXPIRY_WAIT, |next| next - self.runtime.now());
-            let _ = self.runtime.timeout(wait, self.wake.notified()).await;
+            let wait = next.map_or(IDLE_EXPIRY_WAIT, |next| {
+                next.saturating_duration_since(Instant::now())
+            });
+            let _ = oxia_rt::timeout(wait, self.wake.notified()).await;
         }
     }
 
@@ -221,7 +222,7 @@ impl Sessions {
             let expired = self
                 .manager
                 .borrow_mut()
-                .requeue_refreshed(batch, self.runtime.now());
+                .requeue_refreshed(batch, Instant::now());
             if expired.is_empty() {
                 continue;
             }

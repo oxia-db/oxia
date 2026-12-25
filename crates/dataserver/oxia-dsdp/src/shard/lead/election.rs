@@ -87,7 +87,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         };
         let env = &storage.env;
         let labels = labels_for_shard(&env.namespace, env.shard);
-        let sessions = Rc::new(Sessions::new(env.runtime.clone(), &labels));
+        let sessions = Rc::new(Sessions::new(&labels));
         let orphaned_ephemerals = sessions.initialize(stored_sessions);
         let leader = Leader {
             local: Replica::Local(Local::new(tasks.ctx().child_token(), applying)),

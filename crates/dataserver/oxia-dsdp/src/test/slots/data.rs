@@ -105,8 +105,9 @@ fn on_data_slot(check: impl AsyncFn(&SlotContext<Slot>, &Script) + Send + Sync +
         let mail = SlotBridge::<Ctl, Slot>::new();
         let data = Slots::new("data", 1)
             .mailbox(|_: SlotContext| {
-                let director = Env::new(Runtime::compio()).director;
-                Slot::new(director, Rc::default(), InstanceId::default())
+                let runtime = Runtime::compio();
+                let director = Env::new(runtime.clone()).director;
+                Slot::new(runtime, director, Rc::default(), InstanceId::default())
             })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<Slot>| {
@@ -157,8 +158,8 @@ async fn lead(slot_ctx: &SlotContext<Slot>, shards: Vec<i64>) -> Result<(), Lead
 fn test_data_slot_learn_keeps_the_first_instance() {
     simulate(async |env| {
         let slot = || {
-            let director = Rc::clone(&env.director);
-            Slot::new(director, Rc::default(), InstanceId::default())
+            let (runtime, director) = (Runtime::compio(), Rc::clone(&env.director));
+            Slot::new(runtime, director, Rc::default(), InstanceId::default())
         };
         let standalone = slot();
         assert_eq!(standalone.status(), SlotStatus::Pending);

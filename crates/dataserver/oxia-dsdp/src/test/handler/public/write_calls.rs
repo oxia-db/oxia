@@ -240,7 +240,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
         let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
         let mut sent = 0;
-        while sent < total && within(&led, caller.send(message(&request(sent)))).await {
+        while sent < total && within(caller.send(message(&request(sent)))).await {
             sent += 1;
         }
         assert!(sent >= MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
@@ -321,7 +321,7 @@ fn test_write_stream_ends_at_once_when_a_write_fails() {
         let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
-        settle(&led).await;
+        settle().await;
         leader.freeze(1, true).await.unwrap();
         write_on(&caller, &puts(vec![put("b", "v")])).await;
 
@@ -346,7 +346,7 @@ fn test_write_stream_ends_while_waiting_for_a_response() {
         let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
-        settle(&led).await;
+        settle().await;
         let pending = led.get_status().await.unwrap();
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
 
@@ -364,13 +364,13 @@ fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let mut sent = 0;
         let request = |i: usize| message(&puts(vec![put(format!("k-{i}"), "v")]));
-        while within(&led, caller.send(request(sent))).await {
+        while within(caller.send(request(sent))).await {
             sent += 1;
         }
         assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
 
         drop(caller);
-        assert!(within(&led, served).await);
+        assert!(within(served).await);
         led.close().await.unwrap();
     });
 }
@@ -385,10 +385,10 @@ fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         caller.half_close().await;
-        settle(&led).await;
+        settle().await;
 
         drop(caller);
-        assert!(within(&led, served).await);
+        assert!(within(served).await);
         led.close().await.unwrap();
     });
 }
@@ -401,13 +401,13 @@ fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let mut sent = 0;
         let request = |i: usize| puts((0..64).map(|j| put(format!("k-{i}-{j}"), "v")).collect());
-        while within(&led, caller.send(message(&request(sent)))).await {
+        while within(caller.send(message(&request(sent)))).await {
             sent += 1;
         }
         assert!(sent > MAX_WRITE_STREAM_PENDING_WRITES, "{sent}");
 
         let mut received = 0;
-        while !within(&led, caller.half_close()).await {
+        while !within(caller.half_close()).await {
             assert!(matches!(caller.next().await, ToCaller::Message(_)));
             received += 1;
         }

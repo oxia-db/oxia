@@ -121,13 +121,12 @@ Go client and the Go servers in theirs. They are not run from Go against a Rust 
   of `tests/control` read the checksums out of the shards' controllers.
 - **What it asks of the Rust client.** Today its only transport is HTTP/2 over a socket,
   and it takes its timers from compio directly. On loopback sockets it runs as it is,
-  in real time. To run under the simulation (§5), it needs two things: a transport that
-  hands its frames to a server in the same process ([routing](3-routing.md) §11), and
-  its clock through the runtime's seam.
-  Both are what a host that embeds Oxia wants from the client anyway. The client lives
-  in a repository of its own, so the seam it shares with the server is a crate both
-  depend on: the runtime crate, published on its own (D36,
-  [implementation plan](implementation-plan.md) §2).
+  in real time. To run under the simulation (§5), it needs a transport that hands its
+  frames to a server in the same process ([routing](3-routing.md) §11), which a host that
+  embeds Oxia wants from the client anyway. The client lives in a repository of its own,
+  so what it shares with the server, the tasks of a thread, is a crate both depend on: the
+  runtime crate, published on its own (D36, [implementation plan](implementation-plan.md)
+  §2).
 - **Across the two implementations**, one process isn't possible, and containers do
   it (D28): integration tests of the Go client against a Rust server, and the mixed
   clusters, where a Rust test starts its Go nodes from the Go image. The Rust client
@@ -209,9 +208,14 @@ own, `sim/Cargo.lock` ([sim/README.md](../../sim/README.md)), so roble's files a
 the simulated disk too. The simulated build has its own target directory, `target/sim`,
 and compiles on Linux only.
 
-`compio_sim` appears in the code of the other crates only where it puts the real server
-on the simulation: the runtime's clock and random numbers (`oxia-rt`), the choice
-of compio or compio-dst in their dependencies. It appears in no test of theirs.
+compio-sim replaces libc's clocks and its random numbers too. So the servers read time
+with std's `Instant` and `SystemTime`, sleep on compio's timers, and draw their random
+numbers from the system, with no seam of Oxia's own: a simulation gives them virtual time
+and the numbers of its seed.
+
+`compio_sim` appears in the code of the other crates only for the choice of compio or
+compio-dst in their dependencies, and for the HTTP client of an OIDC issuer, which runs on
+the real compio. It appears in no test of theirs.
 
 ### 5.2 `oxia-integration`
 

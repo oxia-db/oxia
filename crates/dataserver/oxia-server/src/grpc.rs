@@ -37,7 +37,6 @@ use oxia_metrics::grpc::GoMetrics;
 use oxia_rpc::grpc::{
     MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
 };
-use oxia_rt::Runtime;
 use socket2::{Domain, Protocol, Socket, Type};
 
 use crate::error::BindError;
@@ -68,7 +67,6 @@ const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
 /// ends with `Unauthenticated`.
 #[must_use]
 pub fn build_server(
-    runtime: &Runtime,
     tls: Option<Arc<ServerConfig>>,
     authentication: Option<Rc<dyn AuthenticationProvider>>,
 ) -> Server {
@@ -89,9 +87,10 @@ pub fn build_server(
         .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
         .observer(GoMetrics::Server);
     let mut server = match authentication {
-        Some(provider) => server.authenticate(InterceptorLayer::new(
-            GrpcAuthenticationDelegator::new(runtime.clone(), provider),
-        )),
+        Some(provider) => {
+            let delegator = GrpcAuthenticationDelegator::new(provider);
+            server.authenticate(InterceptorLayer::new(delegator))
+        }
         None => server,
     };
     if let Some(tls) = tls {

@@ -21,7 +21,6 @@ use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
 use oxia_metrics::{Counter, Histogram, LatencyHistogram};
-use oxia_rt::Runtime;
 use roble::{Db, FileFs, Fs, Scan};
 
 use super::factory::database_replaced;
@@ -67,7 +66,6 @@ pub struct Kv<F: Fs = FileFs> {
     pub(in crate::kvstore) snapshot_counter: Rc<Cell<i64>>,
     pub(super) generations: Rc<RefCell<HashMap<String, u64>>>,
     pub(super) generation_key: String,
-    pub(super) runtime: Runtime,
     pub(super) batch_commit_latency: LatencyHistogram,
     pub(super) read_latency: LatencyHistogram,
     pub(super) write_bytes: Counter,
@@ -84,11 +82,6 @@ impl<F: Fs> Kv<F> {
     /// The encoding of the keys in the store.
     pub fn encoder(&self) -> Encoder {
         self.encoder
-    }
-
-    /// The runtime of the store's core, whose clock times its operations.
-    pub(crate) fn runtime(&self) -> &Runtime {
-        &self.runtime
     }
 
     /// A batch of writes to the store.

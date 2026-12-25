@@ -81,7 +81,7 @@ pub(crate) struct NotificationsTrimmer {
 }
 
 impl NotificationsTrimmer {
-    /// Starts trimming the batches of `kv` past `retention`, by the clock of
+    /// Starts trimming the batches of `kv` past `retention`, in a task of
     /// `runtime`, every tenth of it, within 500 ms and 5 minutes.
     pub(crate) fn start<F: Fs>(
         runtime: &Runtime,
@@ -98,17 +98,16 @@ impl NotificationsTrimmer {
         let kv = Rc::downgrade(kv);
         let scratch = Rc::downgrade(scratch);
         let tracker = Rc::downgrade(tracker);
-        let runtime = runtime.clone();
-        let task = runtime.clone().spawn({
+        let task = runtime.spawn({
             let stop = Rc::clone(&stop);
             async move {
-                while runtime.timeout(interval, stop.notified()).await.is_err() {
+                while oxia_rt::timeout(interval, stop.notified()).await.is_err() {
                     let (Some(kv), Some(scratch), Some(tracker)) =
                         (kv.upgrade(), scratch.upgrade(), tracker.upgrade())
                     else {
                         return;
                     };
-                    let now = runtime.system_time();
+                    let now = SystemTime::now();
                     if let Err(error) =
                         trim_notifications(&kv, &scratch, &tracker, now, retention).await
                     {

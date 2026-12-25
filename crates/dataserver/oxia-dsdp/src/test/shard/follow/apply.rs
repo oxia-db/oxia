@@ -194,7 +194,7 @@ fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the_datab
         truncate(&fc, 1, 7).await.unwrap();
         let stream = env.append_entries(&fc, 1);
         stream.add_request(advertisement(7)).await;
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(fc.applied_offset(), INVALID_OFFSET);
         assert!(matches!(
             stream.cancel().await,
@@ -248,7 +248,7 @@ fn test_follower_rejected_write() {
                 assert_eq!(stream.get_response().await, offset);
             }
             while fc.applied_offset() != 2 {
-                env.runtime.sleep(Duration::from_millis(10)).await;
+                oxia_rt::sleep(Duration::from_millis(10)).await;
             }
 
             let keys = list(&fc.db().unwrap(), &ListRequest::default()).await;
@@ -276,7 +276,7 @@ fn test_follower_controller_state_applier_retries_entries_failing_to_apply() {
         append.entry.as_option_mut().unwrap().value = vec![0xff];
         stream.add_request(append).await;
         assert_eq!(stream.get_response().await, 0);
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(fc.applied_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
         stream.join().await.unwrap_err();
@@ -382,7 +382,7 @@ fn test_follower_applies_what_is_committed_and_held() {
     simulate(async |env| {
         let fc = env.replicating_follower().await;
         env.append_uncommitted_entries(&fc, 2).await;
-        env.runtime.sleep(Duration::from_millis(50)).await;
+        oxia_rt::sleep(Duration::from_millis(50)).await;
         assert_eq!(fc.applied_offset(), INVALID_OFFSET);
 
         let stream = env.append_entries(&fc, 1);
@@ -406,7 +406,7 @@ fn test_follower_does_not_apply_a_misplaced_entry() {
         fc.wal().append(0, &misplaced).await.unwrap();
         let stream = env.append_entries(&fc, 1);
         stream.add_request(advertisement(0)).await;
-        env.runtime.sleep(Duration::from_millis(500)).await;
+        oxia_rt::sleep(Duration::from_millis(500)).await;
         assert_eq!(fc.applied_offset(), INVALID_OFFSET);
         stream.end().await.unwrap();
         fc.close().await.unwrap();

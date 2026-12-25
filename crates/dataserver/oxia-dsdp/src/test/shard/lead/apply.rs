@@ -67,7 +67,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
             quorum.settled().await;
             drop(quorum);
 
-            env.runtime.sleep(Duration::from_secs(1)).await;
+            oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(!is_answered(&mut failure));
             assert!(!is_answered(&mut next_failure));
             assert_eq!(lc.applied_offset(), INVALID_OFFSET);
@@ -93,7 +93,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         let failure = quorum.propose(|_| vec![0xff]).unwrap();
         quorum.settled().await;
         drop(quorum);
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         lc.close().await.unwrap();
         let err = failure.await.unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
@@ -122,7 +122,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         let mut c_failure = quorum.propose(|_| value).unwrap();
         quorum.settled().await;
         drop(quorum);
-        env.runtime.sleep(Duration::from_millis(10)).await;
+        oxia_rt::sleep(Duration::from_millis(10)).await;
         env.fs.stop_failing();
         assert!(env.fs.ops() > ops);
         assert!(!is_answered(&mut b_failure));
@@ -158,7 +158,7 @@ fn test_leader_controller_logs_a_failed_apply() {
             let failure = quorum.propose(|_| value).unwrap();
             quorum.settled().await;
             drop(quorum);
-            env.runtime.sleep(Duration::from_secs(1)).await;
+            oxia_rt::sleep(Duration::from_secs(1)).await;
             lc.close().await.unwrap();
             failure.await.unwrap_err();
         });

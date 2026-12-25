@@ -11,21 +11,15 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
-
-//! Each core's clock, random numbers and tasks, behind one handle, [`Runtime`], so
-//! that tests can replace them. No code built on it reads the clock, sleeps, spawns
-//! a task or draws a random number except through its core's runtime, and none
-//! keeps a core's state in thread-locals.
+//! What Oxia adds to compio, which runs its threads: the tasks of a thread, whose panics
+//! end it ([`Runtime`]), and a [`timeout`] that a simulation replays.
 //!
-//! - **In production**, [`Runtime::block_on_compio`] runs a thread with compio, and
-//!   the runtime that it gives serves the thread: it reads the monotonic clock,
-//!   sleeps on compio's timers, spawns on compio's executor, and seeds its random
-//!   numbers from the OS.
-//! - **In simulated builds** (`RUSTFLAGS="--cfg compio_sim"`), compio-sim
-//!   simulates compio itself: a seeded scheduler, virtual time, and simulated
-//!   machines, disks and networks. The runtime reads its virtual clock and its
-//!   seeded random numbers. The scenarios of oxia-integration run there
-//!   (docs/rust/5-testing.md).
+//! The clocks and the timers are those of std and of compio, [`std::time::Instant`],
+//! [`std::time::SystemTime`], [`sleep`] and [`sleep_until`], which code reads from
+//! wherever it runs. In simulated builds (`RUSTFLAGS="--cfg compio_sim"`), compio-sim
+//! simulates compio itself, and the clocks and the random numbers of the system: the
+//! same code reads virtual time, and draws the numbers of the seed. The scenarios of
+//! oxia-integration run there (docs/rust/5-testing.md).
 //!
 //! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
 //! process: [`Runtime::block_on_compio`] panics with it, whether its handle is
@@ -36,16 +30,14 @@
 #[cfg(all(any(test, feature = "test-util"), not(target_env = "msvc")))]
 pub mod allocation;
 mod error;
-mod rng;
 mod runtime;
 mod test_global_allocator;
 mod time;
 
+pub use compio::time::{sleep, sleep_until};
 pub use error::Elapsed;
 pub use runtime::{JoinHandle, Runtime, panic_message};
-pub use time::Instant;
-#[cfg(compio_sim)]
-pub use time::start_date;
+pub use time::timeout;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 crate::test_global_allocator!();

@@ -29,7 +29,7 @@ fn the_entries_after_one_that_fails_are_rewound() {
             let (resolver, applied) = promise();
             let answer = Answer {
                 offset,
-                proposed_at: env.runtime.now(),
+                proposed_at: Instant::now(),
                 resolver,
             };
             let _ = quorum.appended.send(Appended::Entry { append, answer });

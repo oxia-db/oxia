@@ -79,13 +79,14 @@ impl TestServer {
         let slot_logs = logs.clone();
         let data = Slots::new("data", 1)
             .mailbox(|_: SlotContext| {
-                let director = Env::new(Runtime::compio()).director;
-                TestData::new(director, Rc::default(), Rc::default())
+                let runtime = Runtime::compio();
+                let director = Env::new(runtime.clone()).director;
+                TestData::new(runtime, director, Rc::default(), Rc::default())
             })
             .bridge(&bridge)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let watch = watch_leaders(slot_ctx.clone(), seen.clone());
-                Runtime::compio().spawn(watch).detach();
+                slot_ctx.local().runtime().spawn(watch).detach();
                 let service = Coordination {
                     slot_ctx,
                     _logged: capture_logs(&slot_logs),

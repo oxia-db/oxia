@@ -16,11 +16,10 @@
 
 use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::shard::lead::session_manager::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 use oxia_metrics::{Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter};
-use oxia_rt::Instant;
 
 use super::read::StoredSessions;
 use crate::error::SessionError;

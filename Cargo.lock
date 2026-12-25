@@ -2442,7 +2442,7 @@ name = "oxia-backoff"
 version = "0.0.0-dev"
 dependencies = [
  "backon",
- "oxia-rt",
+ "getrandom 0.4.3",
 ]
 
 [[package]]
@@ -2760,7 +2760,6 @@ version = "0.0.0-dev"
 dependencies = [
  "compio",
  "compio-dst",
- "compio-sim",
  "libc",
  "rustix",
  "thiserror",

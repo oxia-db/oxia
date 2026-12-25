@@ -345,7 +345,7 @@ impl<F: Fs + 'static> Env<F> {
             if condition() {
                 return;
             }
-            self.runtime.sleep(Duration::from_millis(10)).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         }
         panic!("the condition never held");
     }

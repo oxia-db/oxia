@@ -14,6 +14,8 @@
 
 use std::net::TcpListener;
 
+use oxia_rt::Runtime;
+
 use super::*;
 
 /// The address of a bind, as Go's `net.Listen` takes it.

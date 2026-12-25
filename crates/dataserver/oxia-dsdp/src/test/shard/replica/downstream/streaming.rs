@@ -190,7 +190,7 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
         let regular = votes.voter(INVALID_OFFSET);
 
         let fc = env.observer(INVALID_OFFSET);
-        env.runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
         assert_eq!(
             env.provider.snapshots.borrow().len(),
             0,
@@ -300,7 +300,7 @@ fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
         let fc = env.follower(&votes, 0, false);
         env.eventually(|| env.provider.streams.borrow().len() == 1)
             .await;
-        env.runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
 
         env.append_entries(2).await;
         votes.lead(1);
@@ -384,7 +384,7 @@ fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
         assert_eq!(env.next_append().await.entry.offset, 0);
 
         env.ack(100);
-        env.runtime.sleep(Duration::from_millis(50)).await;
+        oxia_rt::sleep(Duration::from_millis(50)).await;
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
         assert_eq!(env.commit_offset(), INVALID_OFFSET);
 

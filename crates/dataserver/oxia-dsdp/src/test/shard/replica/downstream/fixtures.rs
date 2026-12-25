@@ -47,7 +47,6 @@ pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 2;
 
 pub(super) struct Env {
-    pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
     /// What a leader of term 1 has, whose log and commit offset the test moves by hand.
     pub(super) storage: Storage<SimFs, FakeReplicationRpc>,
@@ -164,9 +163,7 @@ impl Env {
     pub(super) async fn next_snapshot(&mut self) -> Vec<SnapshotChunk> {
         let mut chunks = Vec::new();
         loop {
-            let event = self
-                .runtime
-                .timeout(Duration::from_secs(10), self.provider.snapshot_event())
+            let event = oxia_rt::timeout(Duration::from_secs(10), self.provider.snapshot_event())
                 .await
                 .expect("the follower got no snapshot");
             match event {
@@ -214,20 +211,18 @@ impl Env {
     }
 
     pub(super) async fn next_append(&mut self) -> Append {
-        let append = self
-            .runtime
-            .timeout(
-                Duration::from_secs(10),
-                self.provider.append("f1", self.appended),
-            )
-            .await
-            .expect("the follower got no append");
+        let append = oxia_rt::timeout(
+            Duration::from_secs(10),
+            self.provider.append("f1", self.appended),
+        )
+        .await
+        .expect("the follower got no append");
         self.appended += 1;
         append
     }
 
     pub(super) async fn no_append(&mut self) {
-        self.runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
         let appends = self.provider.appends("f1");
         let unexpected = appends.get(self.appended);
         assert!(unexpected.is_none(), "unexpected append: {unexpected:?}");
@@ -242,7 +237,7 @@ impl Env {
             if condition() {
                 return;
             }
-            self.runtime.sleep(Duration::from_millis(10)).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         }
         panic!("the condition never held");
     }
@@ -281,7 +276,6 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     let mut storage = opened.unwrap();
     storage.term = 1;
     test(Env {
-        runtime: runtime.clone(),
         fs,
         wal: storage.log.clone(),
         db: storage.sm.clone(),

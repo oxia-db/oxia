@@ -55,7 +55,7 @@ fn test_leader_controller_notifications() {
         assert_eq!(notification.r#type, NotificationType::KEY_CREATED);
         assert_eq!(notification.version_id, Some(0));
 
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!subscription.is_finished());
         drop(subscription);
         lc.close().await.unwrap();
@@ -142,7 +142,7 @@ fn test_leader_controller_notifications_resume_before_the_first_batch() {
         env.eventually(|| batches.borrow().len() == 1).await;
         assert_eq!(batches.borrow()[0].offset, -5);
         assert!(batches.borrow()[0].notifications.is_empty());
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(batches.borrow().len(), 1);
 
         write(&lc, "a").await.unwrap();
@@ -217,7 +217,7 @@ fn test_leader_controller_notifications_close_leader() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(batches.borrow().len(), 1);
         assert!(!subscription.is_finished());
 
@@ -239,7 +239,7 @@ fn test_leader_controller_notifications_new_term() {
         env.eventually(|| batches.borrow().len() == 1).await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!subscription.is_finished());
 
         write(&lc, "a").await.unwrap();

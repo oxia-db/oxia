@@ -456,7 +456,7 @@ fn test_shard_log_set_applied_commits() {
 #[test]
 fn test_shard_log_trims_the_applied_segments_after_a_flush() {
     for fails in [false, true] {
-        run("trim", async |runtime, dir| {
+        run("trim", async |_, dir| {
             let options = wal_options_with(&dir, SEGMENT_SIZE);
             let (flush, flushes) = count_flush();
             let flush = if fails { fail_flush() } else { flush };
@@ -471,7 +471,7 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
                 if wal.first_entry_offset() > 0 {
                     break;
                 }
-                runtime.sleep(Duration::from_millis(10)).await;
+                oxia_rt::sleep(Duration::from_millis(10)).await;
             }
             if fails {
                 assert_eq!(wal.first_entry_offset(), 0);

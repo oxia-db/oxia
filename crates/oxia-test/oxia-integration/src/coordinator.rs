@@ -214,7 +214,7 @@ impl<'c> Coordinator<'c> {
         loop {
             match self.elect().await {
                 Ok(leader) => return leader,
-                Err(_) => self.cluster.runtime().sleep(ELECTION_RETRY).await,
+                Err(_) => oxia_rt::sleep(ELECTION_RETRY).await,
             }
         }
     }
@@ -231,8 +231,7 @@ impl<'c> Coordinator<'c> {
     /// `ErrInvalidTerm`.
     pub async fn add_follower_with_retries(&self, i: usize) -> Result<(), Status> {
         let term = self.term.get();
-        let mut back_off =
-            new_back_off_with_initial_interval(self.cluster.runtime(), ELECTION_RETRY);
+        let mut back_off = new_back_off_with_initial_interval(ELECTION_RETRY);
         loop {
             if self.term.get() != term {
                 return Err(Status::new(Code::Aborted, "a new term started"));
@@ -242,7 +241,7 @@ impl<'c> Coordinator<'c> {
                 Err(status) if status.code() == Code::FailedPrecondition => return Err(status),
                 Err(_) => {
                     let wait = back_off.next().expect("the backoff never ends");
-                    self.cluster.runtime().sleep(wait).await;
+                    oxia_rt::sleep(wait).await;
                 }
             }
         }
@@ -326,9 +325,8 @@ impl<'c> Coordinator<'c> {
                 return Poll::Ready(());
             }
             if heads.len() >= majority {
-                let runtime = self.cluster.runtime();
                 let grace = grace
-                    .get_or_insert_with(|| Box::pin(runtime.sleep(QUORUM_FENCING_GRACE_PERIOD)));
+                    .get_or_insert_with(|| Box::pin(oxia_rt::sleep(QUORUM_FENCING_GRACE_PERIOD)));
                 return grace.as_mut().poll(cx);
             }
             Poll::Pending
@@ -399,10 +397,10 @@ impl<'c> Coordinator<'c> {
     /// a server that its health checks, which bind it, find available
     /// (`openAssignmentsStream`).
     async fn push_assignments_with_retries(&self, i: usize, leader: usize) {
-        let mut back_off = new_back_off(self.cluster.runtime());
+        let mut back_off = new_back_off();
         while self.handshake(i).await.is_err() || self.push_assignments(i, leader).await.is_err() {
             let wait = back_off.next().expect("the backoff never ends");
-            self.cluster.runtime().sleep(wait).await;
+            oxia_rt::sleep(wait).await;
         }
     }
 

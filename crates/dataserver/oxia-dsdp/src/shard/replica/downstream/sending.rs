@@ -18,6 +18,7 @@ use std::cell::Cell;
 use std::future::poll_fn;
 use std::pin::pin;
 use std::task::Poll;
+use std::time::Instant;
 
 use buffa::Message;
 use fanwal::{Cursor, Entry};
@@ -83,7 +84,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     /// Sends a stream after another, until it is cancelled.
     pub(super) async fn run(self) {
         let (env, term) = (&self.storage.env, self.storage.term);
-        let mut back_off = new_back_off(&env.runtime);
+        let mut back_off = new_back_off();
         let mut needs_snapshot = false;
         loop {
             let result = self.send_from_last_ack(needs_snapshot).await;
@@ -120,7 +121,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 needs_snapshot = true;
             }
             if self.acknowledged.take() {
-                back_off = new_back_off(&env.runtime);
+                back_off = new_back_off();
             }
             let retry_after = back_off.next().unwrap_or_default();
             tracing::warn!(
@@ -132,7 +133,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 ?retry_after,
                 "Error while pushing entries to follower"
             );
-            let sleep = env.runtime.sleep(retry_after);
+            let sleep = oxia_rt::sleep(retry_after);
             if self.ctx.run_until_cancelled(sleep).await.is_none() {
                 return;
             }
@@ -233,7 +234,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let (env, term) = (&self.storage.env, self.storage.term);
         let mut chunks_count = 0u64;
         let mut total_size = 0u64;
-        let start = env.runtime.now();
+        let start = Instant::now();
         while snapshot.valid() {
             let chunk = snapshot.chunk().await?;
             tracing::debug!(
@@ -267,7 +268,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             "Sent the complete snapshot, waiting for response"
         );
         let response = stream.close_and_recv().await?;
-        let elapsed = env.runtime.now() - start;
+        let elapsed = start.elapsed();
         tracing::info!(
             namespace = env.namespace,
             shard = self.shard,

@@ -19,7 +19,7 @@ it is in `main` at `a804a440`.
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
 | Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-dsdp` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
-| Runtime | Clock, random numbers and tasks of a core, real or simulated. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
+| Runtime | The tasks of a core, whose panics stop it. The clock, the timers and the random numbers are std's and compio's. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
 The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-server` is the
 assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither. Only

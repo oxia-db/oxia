@@ -11,6 +11,14 @@
 // WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
 // See the License for the specific language governing permissions and
 // limitations under the License.
+/// A random number of the system's, which a simulation takes from its seed. std's
+/// `RandomState` doesn't replay there: each hash map of the thread takes one of
+/// its keys too.
+pub(crate) fn random_u64() -> u64 {
+    // Without one, the waits lose their jitter only
+    getrandom::u64().unwrap_or_default()
+}
 
-mod compio_runtime;
-mod simulated;
+#[cfg(test)]
+#[path = "test/random.rs"]
+mod tests;

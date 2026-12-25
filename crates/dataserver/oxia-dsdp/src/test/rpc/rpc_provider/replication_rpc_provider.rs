@@ -231,7 +231,7 @@ fn test_replicate_client_drop_cancels_the_call() {
             {
                 break;
             }
-            runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
         assert_eq!(fake.events().last().unwrap(), "replicate ended");
         provider.close().await;

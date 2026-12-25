@@ -59,7 +59,7 @@ pub const MAX_SNAPSHOT_CHUNK_SIZE: u64 = 1024 * 1024;
 pub const DEFAULT_NOTIFICATIONS_RETENTION: Duration = Duration::from_secs(60 * 60);
 
 /// What the stores of a core run on: a filesystem, and the core's runtime,
-/// which runs their flushes and compactions.
+/// which runs their tasks, such as their flushes and compactions.
 #[derive(Clone, Debug)]
 pub struct StoreEnv<F: Fs = FileFs> {
     pub(in crate::kvstore) fs: F,
@@ -170,6 +170,11 @@ impl<F: Fs> Factory<F> {
             snapshot_counter: Rc::default(),
             generations: Rc::default(),
         }
+    }
+
+    /// What runs the tasks of the stores.
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.env.runtime
     }
 
     /// Exports roble's metrics through `provider` (D21): those of each store,
@@ -306,7 +311,6 @@ impl<F: Fs> Factory<F> {
                 generations: Rc::clone(&self.generations),
                 generation_key: generation_key(namespace, shard),
                 dir,
-                runtime: self.env.runtime.clone(),
                 batch_commit_latency: new_latency_histogram(
                     "oxia_server_kv_batch_commit_latency",
                     "The latency for committing a batch into the database",

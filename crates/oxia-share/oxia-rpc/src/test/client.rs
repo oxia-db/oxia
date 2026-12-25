@@ -37,16 +37,14 @@ const HANG: &str = "/test.Fake/Hang";
 /// A service whose methods answer as their names say, and whose health is
 /// `health`, if it has any.
 struct Fake {
-    runtime: Runtime,
     health: Cell<Option<ServingStatus>>,
     /// The headers `x-test` of the calls.
     seen: RefCell<Vec<String>>,
 }
 
 impl Fake {
-    fn new(runtime: &Runtime) -> Rc<Self> {
+    fn new() -> Rc<Self> {
         Rc::new(Fake {
-            runtime: runtime.clone(),
             health: Cell::default(),
             seen: RefCell::default(),
         })
@@ -101,7 +99,7 @@ impl Fake {
                     .await?;
                 sent = health;
             }
-            self.runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
     }
 }
@@ -149,13 +147,13 @@ async fn call(client: &Client, method: &str) -> Result<Bytes, Code> {
 }
 
 /// Waits until `client` answers `expected`, for 10 s at most.
-async fn until(runtime: &Runtime, client: &Client, expected: Result<Bytes, Code>) {
+async fn until(client: &Client, expected: Result<Bytes, Code>) {
     let answered = async {
         while call(client, ECHO).await != expected {
-            runtime.sleep(Duration::from_millis(5)).await;
+            oxia_rt::sleep(Duration::from_millis(5)).await;
         }
     };
-    let answered = runtime.timeout(Duration::from_secs(10), answered).await;
+    let answered = oxia_rt::timeout(Duration::from_secs(10), answered).await;
     assert!(answered.is_ok(), "not {expected:?} after 10 s");
 }
 
@@ -163,7 +161,7 @@ async fn until(runtime: &Runtime, client: &Client, expected: Result<Bytes, Code>
 #[test]
 fn test_client_invoke() {
     run(|runtime| async move {
-        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let server = start(&runtime, &Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         assert_eq!(call(&client, ECHO).await, Ok(Bytes::from("a")));
@@ -183,7 +181,7 @@ fn test_client_invoke() {
 #[test]
 fn test_client_invoke_sends_metadata_as_large_as_grpc_go_takes() {
     run(|runtime| async move {
-        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let server = start(&runtime, &Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         let mut headers = HeaderMap::new();
@@ -202,19 +200,18 @@ fn test_client_invoke_sends_metadata_as_large_as_grpc_go_takes() {
 fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
     run(|runtime| async move {
         const WINDOW: usize = 65_535;
-        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let server = start(&runtime, &Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         let stream = client.open(HANG, HeaderMap::new(), None);
         let stream = stream.await.unwrap();
         let mut sent = 0;
         let message = Bytes::from(vec![0; 16 * 1024]);
-        while let Ok(taken) = runtime
-            .timeout(
-                Duration::from_millis(200),
-                stream.send_message(message.clone()),
-            )
-            .await
+        while let Ok(taken) = oxia_rt::timeout(
+            Duration::from_millis(200),
+            stream.send_message(message.clone()),
+        )
+        .await
         {
             taken.unwrap();
             sent += message.len();
@@ -231,7 +228,7 @@ fn test_client_open_holds_back_a_sender_that_the_server_doesnt_read() {
 #[test]
 fn test_client_pool_adds_its_headers() {
     run(|runtime| async move {
-        let fake = Fake::new(&runtime);
+        let fake = Fake::new();
         let server = start(&runtime, &fake).await;
         let calls = Cell::new(0);
         let headers: HeadersOf = Rc::new(move || {
@@ -279,7 +276,7 @@ fn test_client_pool_refuses_malformed_targets() {
 fn test_client_reconnects_to_a_restarted_server() {
     let _ports = ports();
     run(|runtime| async move {
-        let fake = Fake::new(&runtime);
+        let fake = Fake::new();
         let server = start(&runtime, &fake).await;
         let target = target_of(&server);
         let pool = ClientPool::new(None, None);
@@ -290,7 +287,7 @@ fn test_client_reconnects_to_a_restarted_server() {
         assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
 
         let server = TestServer::start_on(&runtime, port, fake, None).await;
-        until(&runtime, &client, Ok(Bytes::from("a"))).await;
+        until(&client, Ok(Bytes::from("a"))).await;
         server.close().await;
     });
 }
@@ -300,7 +297,7 @@ fn test_client_reconnects_to_a_restarted_server() {
 #[test]
 fn test_client_pool_watches_the_health() {
     run(|runtime| async move {
-        let fake = Fake::new(&runtime);
+        let fake = Fake::new();
         fake.health.set(Some(ServingStatus::SERVING));
         let server = start(&runtime, &fake).await;
         let pool = ClientPool::new(None, None);
@@ -311,7 +308,7 @@ fn test_client_pool_watches_the_health() {
             (ServingStatus::SERVING, Ok(Bytes::from("a"))),
         ] {
             fake.health.set(Some(status));
-            until(&runtime, &client, expected).await;
+            until(&client, expected).await;
         }
         pool.close();
         server.close().await;
@@ -321,7 +318,7 @@ fn test_client_pool_watches_the_health() {
 #[test]
 fn test_client_pool_close_ends_the_calls() {
     run(|runtime| async move {
-        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let server = start(&runtime, &Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         let stream = client.open(HANG, HeaderMap::new(), None);
@@ -340,7 +337,7 @@ fn test_client_pool_close_ends_the_calls() {
 fn test_calls_are_counted() {
     let _ports = ports();
     run(|runtime| async move {
-        let server = start(&runtime, &Fake::new(&runtime)).await;
+        let server = start(&runtime, &Fake::new()).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
         // None of Oxia's: neither side counts it
@@ -351,7 +348,7 @@ fn test_calls_are_counted() {
         {
             let mut abandoned = pin!(call(&client, KEEP_ALIVE));
             while count("server_msg_received", "KeepAlive", "unary", "") == 0 {
-                let waited = runtime.timeout(Duration::from_millis(1), abandoned.as_mut());
+                let waited = oxia_rt::timeout(Duration::from_millis(1), abandoned.as_mut());
                 assert!(waited.await.is_err());
             }
         }
@@ -373,23 +370,16 @@ fn test_calls_are_counted() {
         stream.message().await.unwrap().unwrap();
         drop(stream);
         for (method, rpc_type) in [("KeepAlive", "unary"), ("Replicate", "bidi_stream")] {
-            until_counted(&runtime, "server_handled", method, rpc_type, "Canceled").await;
+            until_counted("server_handled", method, rpc_type, "Canceled").await;
         }
 
         // Closed, the pool ends the call before it is read
         let stream = open(LIST).await.unwrap();
         stream.send_last_message(Bytes::from("a")).await.unwrap();
-        until_counted(&runtime, "server_msg_received", "List", "server_stream", "").await;
+        until_counted("server_msg_received", "List", "server_stream", "").await;
         pool.close();
         assert_eq!(stream.message().await.unwrap_err().code(), Code::Cancelled);
-        until_counted(
-            &runtime,
-            "server_handled",
-            "List",
-            "server_stream",
-            "Canceled",
-        )
-        .await;
+        until_counted("server_handled", "List", "server_stream", "Canceled").await;
         server.close().await;
 
         // The calls that reach no server
@@ -458,9 +448,9 @@ const COUNTED: [(&str, &str, &str, Counts, Counts); 9] = [
 ];
 
 /// Waits until a counter of the calls to `method` isn't 0.
-async fn until_counted(runtime: &Runtime, counter: &str, method: &str, rpc_type: &str, code: &str) {
+async fn until_counted(counter: &str, method: &str, rpc_type: &str, code: &str) {
     while count(counter, method, rpc_type, code) == 0 {
-        runtime.sleep(Duration::from_millis(1)).await;
+        oxia_rt::sleep(Duration::from_millis(1)).await;
     }
 }
 

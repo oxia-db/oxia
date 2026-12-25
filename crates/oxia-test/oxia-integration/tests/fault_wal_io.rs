@@ -30,7 +30,6 @@ use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
     counter, join, join_all, scenario, wait_caught_up,
 };
-use oxia_rt::Runtime;
 
 const CATCH_UP: Duration = Duration::from_secs(120);
 
@@ -52,7 +51,7 @@ const PADS: usize = 5;
 fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
     costly_scenario(
         "test_leader_retries_the_apply_whose_wal_read_fails_past_retention",
-        |runtime| async move {
+        |_| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
             let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
@@ -81,9 +80,9 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
             let mut writes: Vec<Pin<Box<dyn Future<Output = _>>>> =
                 vec![Box::pin(client.write(leader, "k", b"v1"))];
             for n in 0..PADS {
-                let (runtime, client) = (&runtime, &client);
+                let client = &client;
                 writes.push(Box::pin(async move {
-                    wait_for(runtime, || counter(KV_READ_ERRORS) > kv_errors).await;
+                    wait_for(|| counter(KV_READ_ERRORS) > kv_errors).await;
                     client
                         .write(leader, &format!("pad-{n}"), &vec![b'p'; MIB])
                         .await
@@ -95,10 +94,10 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
                     status.is_ok_and(|status| status.commit_offset > PADS as i64)
                 };
                 while !appended().await {
-                    runtime.sleep(Duration::from_millis(100)).await;
+                    oxia_rt::sleep(Duration::from_millis(100)).await;
                 }
                 disk.fail_at(1, libc::EIO, wal_reads.clone());
-                runtime.sleep(WAL_FAULT).await;
+                oxia_rt::sleep(WAL_FAULT).await;
                 disk.stop_failing();
             };
             let (written, ()) = join(join_all(writes), faults).await;
@@ -112,10 +111,10 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
                 history.record(&key, &value, written);
                 let applied = async {
                     while client.get(leader, &key).await.ok().flatten().as_ref() != Some(&value) {
-                        runtime.sleep(Duration::from_millis(100)).await;
+                        oxia_rt::sleep(Duration::from_millis(100)).await;
                     }
                 };
-                if runtime.timeout(CATCH_UP, applied).await.is_err() {
+                if oxia_rt::timeout(CATCH_UP, applied).await.is_err() {
                     failures.push(format!(
                         "{key} isn't applied {CATCH_UP:?} after the disk heals"
                     ));
@@ -145,7 +144,7 @@ const IN_FLIGHT: usize = 20;
 fn test_wal_survives_a_leader_crash_mid_append() {
     scenario(
         "test_wal_survives_a_leader_crash_mid_append",
-        |runtime| async move { crash_mid_append(&runtime, |leader| leader).await },
+        |_| async move { crash_mid_append(|leader| leader).await },
     );
 }
 
@@ -156,11 +155,11 @@ fn test_wal_survives_a_leader_crash_mid_append() {
 fn test_wal_survives_a_follower_crash_mid_append() {
     scenario(
         "test_wal_survives_a_follower_crash_mid_append",
-        |runtime| async move { crash_mid_append(&runtime, |leader| (leader + 1) % 3).await },
+        |_| async move { crash_mid_append(|leader| (leader + 1) % 3).await },
     );
 }
 
-async fn crash_mid_append(runtime: &Runtime, crashed: impl Fn(usize) -> usize) -> Vec<String> {
+async fn crash_mid_append(crashed: impl Fn(usize) -> usize) -> Vec<String> {
     let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
     let coordinator = Coordinator::new(&cluster);
     let client = Client::new(&cluster);
@@ -185,8 +184,8 @@ async fn crash_mid_append(runtime: &Runtime, crashed: impl Fn(usize) -> usize) -
         })
         .collect();
     let crash = async {
-        let delay = Duration::from_millis(1 + runtime.random_below(50));
-        runtime.sleep(delay).await;
+        let delay = Duration::from_millis(1 + compio_sim::rand::below(50));
+        oxia_rt::sleep(delay).await;
         cluster.crash(server);
     };
     let (written, ()) = join(join_all(writes), crash).await;
@@ -214,7 +213,7 @@ async fn crash_mid_append(runtime: &Runtime, crashed: impl Fn(usize) -> usize) -
 fn test_wal_restarts_after_a_snapshot_install() {
     costly_scenario(
         "test_wal_restarts_after_a_snapshot_install",
-        |runtime| async move {
+        |_| async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -236,10 +235,10 @@ fn test_wal_restarts_after_a_snapshot_install() {
                 let written = client.write(leader, &key, &value).await;
                 history.record(&key, &value, &written);
             }
-            wait_for(&runtime, || counter(TRIMS) > trims).await;
+            wait_for(|| counter(TRIMS) > trims).await;
             let snapshots = counter(SNAPSHOTS);
             net::heal_all();
-            wait_for(&runtime, || counter(SNAPSHOTS) > snapshots).await;
+            wait_for(|| counter(SNAPSHOTS) > snapshots).await;
             cluster.crash(follower);
             cluster
                 .start(follower)
@@ -267,7 +266,7 @@ fn test_wal_restarts_after_a_snapshot_install() {
 /// goes on once the disk has room again. Every acknowledged write survives.
 #[test]
 fn test_wal_goes_on_after_a_full_disk() {
-    costly_scenario("test_wal_goes_on_after_a_full_disk", |runtime| async move {
+    costly_scenario("test_wal_goes_on_after_a_full_disk", |_| async move {
         let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
         let coordinator = Coordinator::new(&cluster);
         let client = Client::new(&cluster);
@@ -308,7 +307,7 @@ fn test_wal_goes_on_after_a_full_disk() {
                 "the write after the disk has room failed: {status}"
             ));
         }
-        runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
             failures.extend(caught_up);
         }
@@ -323,51 +322,48 @@ fn test_wal_goes_on_after_a_full_disk() {
 /// acknowledged write survives.
 #[test]
 fn test_wal_goes_on_after_a_write_error() {
-    scenario(
-        "test_wal_goes_on_after_a_write_error",
-        |runtime| async move {
-            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
-            let coordinator = Coordinator::new(&cluster);
-            let client = Client::new(&cluster);
-            let mut history = History::new();
-            for i in 0..cluster.len() {
-                cluster.start(i).await.expect("a server starts");
-            }
-            let leader = coordinator.elect_and_add_followers().await;
-            let follower = (leader + 1) % cluster.len();
-            let writes = OpFilter::any().under(WAL_DIR).kinds([DiskOp::Write]);
-            for (server, key) in [(follower, "follower-fails"), (leader, "leader-fails")] {
-                cluster.disk(server).fail_at(1, libc::EIO, writes.clone());
-                let written = client.write(leader, key, b"v").await;
-                history.record(key, b"v", &written);
-            }
-            for server in [leader, follower] {
-                cluster.disk(server).stop_failing();
-            }
-            // The writes that the failed ones dropped fail too, until the leader
-            // has rewound: a client writes again
-            let mut written = client.write(leader, "after", b"a").await;
-            for _ in 0..50 {
-                if written.is_ok() {
-                    break;
-                }
-                history.record("after", b"a", &written);
-                runtime.sleep(Duration::from_millis(100)).await;
-                written = client.write(leader, "after", b"a").await;
+    scenario("test_wal_goes_on_after_a_write_error", |_| async move {
+        let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+        let coordinator = Coordinator::new(&cluster);
+        let client = Client::new(&cluster);
+        let mut history = History::new();
+        for i in 0..cluster.len() {
+            cluster.start(i).await.expect("a server starts");
+        }
+        let leader = coordinator.elect_and_add_followers().await;
+        let follower = (leader + 1) % cluster.len();
+        let writes = OpFilter::any().under(WAL_DIR).kinds([DiskOp::Write]);
+        for (server, key) in [(follower, "follower-fails"), (leader, "leader-fails")] {
+            cluster.disk(server).fail_at(1, libc::EIO, writes.clone());
+            let written = client.write(leader, key, b"v").await;
+            history.record(key, b"v", &written);
+        }
+        for server in [leader, follower] {
+            cluster.disk(server).stop_failing();
+        }
+        // The writes that the failed ones dropped fail too, until the leader
+        // has rewound: a client writes again
+        let mut written = client.write(leader, "after", b"a").await;
+        for _ in 0..50 {
+            if written.is_ok() {
+                break;
             }
             history.record("after", b"a", &written);
+            oxia_rt::sleep(Duration::from_millis(100)).await;
+            written = client.write(leader, "after", b"a").await;
+        }
+        history.record("after", b"a", &written);
 
-            let mut failures = Vec::new();
-            if let Err(status) = &written {
-                failures.push(format!("the write after the recovery failed: {status}"));
-            }
-            if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
-                failures.extend(caught_up);
-            }
-            failures.extend(check_history(&client, &history, leader).await);
-            failures
-        },
-    );
+        let mut failures = Vec::new();
+        if let Err(status) = &written {
+            failures.push(format!("the write after the recovery failed: {status}"));
+        }
+        if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+            failures.extend(caught_up);
+        }
+        failures.extend(check_history(&client, &history, leader).await);
+        failures
+    });
 }
 
 const TRIMS: &str = "fanwal_trims_total";
@@ -376,8 +372,8 @@ const SNAPSHOTS: &str = "oxia_server_snapshots_completed_count_total";
 
 const APPEND_ERRORS: &str = "fanwal_append_errors_total";
 
-async fn wait_for(runtime: &Runtime, done: impl Fn() -> bool) {
+async fn wait_for(done: impl Fn() -> bool) {
     while !done() {
-        runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
     }
 }

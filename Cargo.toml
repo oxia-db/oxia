@@ -96,6 +96,9 @@ fanwal = "0.9"
 futures-core = "0.3"
 # The streams that the services of the tests reply with.
 futures-util = { version = "0.3", default-features = false }
+# The random numbers of the system, for the jitter of the backoffs: compio-sim
+# gives those of the seed.
+getrandom = "0.4"
 # gRPC on compio: the servers and clients of the TCP and TLS ports. Its API
 # may change between minor versions before 1.0.
 grpc-compio = { version = "0.13.0", default-features = false, features = ["client", "server", "io-uring", "polling", "tls"] }

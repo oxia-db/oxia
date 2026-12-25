@@ -188,7 +188,7 @@ impl Env {
             if condition() {
                 return;
             }
-            self.runtime.sleep(Duration::from_millis(10)).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         }
         panic!("the condition never held");
     }
@@ -316,7 +316,7 @@ impl Env {
     /// -1, as it needs a snapshot.
     pub(super) async fn check_first_append(&self, follower: &str, first_append: i64) {
         if first_append == INVALID_OFFSET {
-            self.runtime.sleep(Duration::from_secs(1)).await;
+            oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(
                 self.rpc.entries(follower).is_empty(),
                 "the follower got entries"

@@ -218,7 +218,7 @@ impl<F: Fs> Db<F> {
             &labels,
         ));
         let notifications_trimmer = NotificationsTrimmer::start(
-            kv.runtime(),
+            factory.runtime(),
             namespace,
             shard,
             &kv,

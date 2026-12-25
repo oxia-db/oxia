@@ -15,7 +15,7 @@
 //! What never changes for a shard on this server.
 
 use std::rc::Rc;
-use std::time::UNIX_EPOCH;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fanwal::Buffer;
 use oxia_async::CancellationToken;
@@ -30,7 +30,7 @@ use roble::Fs;
 use crate::wal::WalOptions;
 
 /// What never changes for a shard on this server, which its parts share: its name,
-/// its core's runtime, where its files are, the calls to the other members, its
+/// what runs its tasks, where its files are, the calls to the other members, its
 /// context and its metrics.
 pub(crate) struct ShardEnv<F: Fs, R> {
     pub(crate) namespace: String,
@@ -48,7 +48,7 @@ pub(crate) struct ShardEnv<F: Fs, R> {
 
 impl<F: Fs, R> ShardEnv<F, R> {
     pub(crate) fn now_millis(&self) -> u64 {
-        let now = self.runtime.system_time().duration_since(UNIX_EPOCH);
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
         now.map_or(0, |now| now.as_millis() as u64)
     }
 }

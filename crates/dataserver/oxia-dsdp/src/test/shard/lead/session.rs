@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::LazyLock;
+
 use super::*;
 use crate::error::SessionError;
 
@@ -191,7 +193,8 @@ fn test_session_queue_ordering() {
 
 /// The time `secs` seconds into a test.
 fn at(secs: u64) -> Instant {
-    Instant::default() + Duration::from_secs(secs)
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    *START + Duration::from_secs(secs)
 }
 
 /// Starts the session `id`, with `timeout`, at `now`, and returns whether it

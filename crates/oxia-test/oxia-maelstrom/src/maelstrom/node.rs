@@ -153,9 +153,7 @@ async fn start_data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let started = Server::start_with_rpc(options, FileFs, move |runtime, _| {
-        replication.for_core(runtime)
-    });
+    let started = Server::start_with_rpc(options, FileFs, move |_, _| replication.for_core());
     Ok(started.await?)
 }
 

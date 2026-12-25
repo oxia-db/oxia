@@ -57,7 +57,7 @@ gone:
 | Crate | Contents | Shipped |
 |---|---|---|
 | `oxia-proto` | The messages of `common/proto` and the server traits of the gRPC services, generated at build time, the table of gRPC methods, and for each method where its shard is ([routing](3-routing.md) §3). | Yes |
-| `oxia-rt` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
+| `oxia-rt` | What Oxia adds to compio: the tasks of a core, whose panics end it, and a timeout that a simulation replays (§3). Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
 | `oxia-async` | What the tasks of a component are made of: the promise of a value that another task gives, and the tasks that share a context and end together. A context is a `CancellationToken` of tokio-util, as Go's `context.Context`. | Yes |
 | `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the log's records and the database's batches; the backoff of the retries; the reading of the configuration files. `oxia-key` and `oxia-checksum`, which only the data server uses, are in `crates/dataserver/`. | Yes |
 | `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc` | TLS; the options of the servers; their logger; the metrics and `/metrics`; the authentication of the calls; the gRPC clients, with their pool and keep-alive. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
@@ -85,14 +85,12 @@ one unit. There is no common crate: each crate is named after its function, and 
 crates form layers, each using only the ones above it (foundation, infrastructure,
 storage, the server, the binaries).
 
-**The runtime is a crate of its own, shared** (D36). Each core's clock, random numbers
-and tasks (§3), on compio in production and simulated on one thread in tests, depend on
-nothing but compio, and Oxia's servers are not their only user. The Rust client lives
-in another repository and needs the same seam for the end-to-end tests
-([testing](5-testing.md) §3), and any other project built this way on compio can use
-it. So the runtime is one crate, published on its own. It lives in this repository for
-now (D42), as `oxia-rt`, named as the other crates are. Until it is published, the
-Rust client takes it as a pinned commit of this repository.
+**The runtime is a crate of its own, shared** (D36). The tasks of a core depend on
+nothing but compio, and Oxia's servers are not their only user: the Rust client, which
+lives in another repository, starts tasks too, and so does any other project built this
+way on compio. So the runtime is one crate, published on its own. It lives in this
+repository for now (D42), as `oxia-rt`, named as the other crates are. Until it is
+published, the Rust client takes it as a pinned commit of this repository.
 
 From roble it takes its edition (2024) and minimum Rust version, its compio
 version, its metrics stack (nanometer over OpenTelemetry, with the version nanometer
@@ -109,20 +107,23 @@ job that needs both, such as a cluster with Go and Rust nodes, builds both.
 
 ## 3. Seams
 
-Everything that a test replaces goes through an interface, from the start:
+Everything that a test replaces goes through an interface, from the start. For time and
+randomness, that is std and compio themselves: compio-sim simulates compio, and replaces
+libc's clocks and random numbers ([testing](5-testing.md) §5.1).
 
 | Seam | In production | In tests |
 |---|---|---|
-| Time | compio's timers, and the system's wall clock. | A virtual clock, which jumps to the next timer when every task waits. |
-| Randomness | Seeded from the OS. | One seed per run. |
+| Time | compio's timers, and std's clocks. | A virtual clock, which jumps to the next timer when every task waits. |
+| Randomness | The system's. | One seed per run. |
 | Network | HTTP/2 over TCP, and direct calls in process, both carrying the frames of [routing](3-routing.md) §4. | Connections in memory that carry the same frames, and that a test can delay, break and cut. |
 | Disk | Files on compio. roble takes its disk through its `Fs` trait, and the log through the same one. | roble's simulated filesystem, which fails or crashes at any single operation. |
 | Cores | One runtime per core. | Every core of every server, as tasks on one thread. |
 | Failpoints | Compiled out. | The named points of the Go code, with the same names ([testing](5-testing.md) §4). |
 
-Two rules follow. No code reads the clock, sleeps, spawns a task
-or draws a random number except through its core's runtime. And no core keeps its state
-in thread-locals: its state is passed to it, so that many cores share one thread in a
+Two rules follow. Code reads the clock with std, sleeps with compio's timers, and starts
+its tasks with the runtime of its slot, which hears of their panics: the slot hands the
+runtime down to what starts tasks, and to nothing else (D50). And no core keeps its state in
+thread-locals: its state is passed to it, so that many cores share one thread in a
 simulation, and two servers share one process when embedded (D3).
 
 The clock matters for more than tests. Session expiry and the timestamps of records

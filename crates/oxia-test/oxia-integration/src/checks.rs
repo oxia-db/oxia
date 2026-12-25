@@ -54,12 +54,12 @@ pub async fn wait_caught_up(
             loop {
                 match coordinator.check_status(i).await {
                     Ok(status) if status.head_offset >= head => return Ok(status.head_offset),
-                    Ok(_) => cluster.runtime().sleep(CATCH_UP_POLL).await,
+                    Ok(_) => oxia_rt::sleep(CATCH_UP_POLL).await,
                     Err(status) => return Err(status),
                 }
             }
         };
-        match cluster.runtime().timeout(catch_up, caught_up).await {
+        match oxia_rt::timeout(catch_up, caught_up).await {
             Ok(Ok(offset)) if offset == head => {}
             Ok(Ok(offset)) => failures.push(format!(
                 "follower {i} is at {offset}, past the leader's head {head}"

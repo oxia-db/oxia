@@ -15,6 +15,7 @@
 //! The apply of the committed entries to the state machine.
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use buffa::MessageView;
 use fanwal::Cursor;
@@ -24,7 +25,6 @@ use oxia_checksum::Checksum;
 use oxia_db::DbError;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
-use oxia_rt::Instant;
 use roble::Fs;
 use tokio::sync::mpsc;
 
@@ -50,8 +50,7 @@ impl Answer {
         env: &ShardEnv<F, R>,
         result: Result<WriteResponse, ShardError>,
     ) {
-        let latency = env.runtime.now() - self.proposed_at;
-        env.metrics.write_latency.record(latency);
+        env.metrics.write_latency.record(self.proposed_at.elapsed());
         self.resolver.resolve(result);
     }
 }
@@ -142,7 +141,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     async fn run(mut self, ctx: CancellationToken) {
         let env = Rc::clone(&self.storage.env);
         let mut commit = self.storage.watches.subscribe();
-        let mut back_off = new_back_off(&env.runtime);
+        // From the first failure of an entry until it applies
+        let mut back_off = None;
         loop {
             // Between two entries: here it can end
             let next = u64::try_from(self.next_offset).unwrap_or(0);
@@ -150,12 +150,13 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 break;
             }
             let Err(error) = self.apply_next().await else {
-                back_off = new_back_off(&env.runtime);
+                back_off = None;
                 continue;
             };
             // Moving on would apply the next entries without this one: it stays on
             // it, until the database takes it or the role ends
-            let retry_after = back_off.next().unwrap_or_default();
+            let waits = back_off.get_or_insert_with(new_back_off);
+            let retry_after = waits.next().unwrap_or_default();
             tracing::error!(
                 namespace = env.namespace,
                 shard = env.shard,
@@ -165,7 +166,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 ?retry_after,
                 "Failed to apply a committed entry, retrying"
             );
-            let sleep = env.runtime.sleep(retry_after);
+            let sleep = oxia_rt::sleep(retry_after);
             if ctx.run_until_cancelled(sleep).await.is_none() {
                 break;
             }

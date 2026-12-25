@@ -39,6 +39,7 @@
 use std::io;
 use std::ops::Bound;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use oxia_key::compare::Encoder;
 use roble::{Access, Caches, Db, Disk, Fs, Options, ReadBuf, Wal, WriteBuf};
@@ -179,7 +180,7 @@ impl<'a, F: Fs> DbConversion<'a, F> {
     }
 
     async fn convert_db(&self, old_encoder: Encoder, new_encoder: Encoder) -> Result<(), DbError> {
-        let start_time = self.env.runtime.now();
+        let start_time = Instant::now();
         let old_db = roble::open_with(self.env, self.db_path, self.options())
             .await
             .map_err(self.failed("failed to open old database"))?;
@@ -203,7 +204,7 @@ impl<'a, F: Fs> DbConversion<'a, F> {
             .await
             .map_err(self.failed("failed to clean up old database backup"))?;
 
-        let elapsed = self.env.runtime.now() - start_time;
+        let elapsed = start_time.elapsed();
         let old_db_size_mb = old_db_size as f64 / 1024.0 / 1024.0;
         tracing::info!(
             path = %self.db_path.display(),

@@ -64,7 +64,7 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
         return;
     }
     while !quorum.majority_holds(offset) {
-        let sleep = env.runtime.sleep(SPLIT_FILTER_QUORUM_CHECK_INTERVAL);
+        let sleep = oxia_rt::sleep(SPLIT_FILTER_QUORUM_CHECK_INTERVAL);
         if quorum.ctx().run_until_cancelled(sleep).await.is_none() {
             tracing::info!(
                 namespace = env.namespace,
@@ -93,13 +93,15 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>
         term,
         "Deleting the records outside the hash range of the shard, held since its split"
     );
-    let mut back_off = new_back_off(&env.runtime);
+    // From the first failure of a step until one applies
+    let mut back_off = None;
     while storage.sm.deferred_split_filter().is_some() {
         let Err(error) = delete_next_records(quorum).await else {
-            back_off = new_back_off(&env.runtime);
+            back_off = None;
             continue;
         };
-        let retry_after = back_off.next().unwrap_or_default();
+        let waits = back_off.get_or_insert_with(new_back_off);
+        let retry_after = waits.next().unwrap_or_default();
         if !quorum.ctx().is_cancelled() {
             tracing::warn!(
                 namespace = env.namespace,
@@ -110,7 +112,7 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>
                 "Failed to delete records outside the hash range of the shard, retrying"
             );
         }
-        let sleep = env.runtime.sleep(retry_after);
+        let sleep = oxia_rt::sleep(retry_after);
         if quorum.ctx().run_until_cancelled(sleep).await.is_none() {
             tracing::info!(
                 namespace = env.namespace,

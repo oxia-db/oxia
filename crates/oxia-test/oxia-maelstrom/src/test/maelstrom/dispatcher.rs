@@ -191,7 +191,7 @@ fn test_dispatcher_received_message_routes_replicate_streams() {
             "n1",
             "127.0.0.1:1",
         );
-        let rpc = leader.replication_provider.for_core(&follower.runtime);
+        let rpc = leader.replication_provider.for_core();
         let client = rpc
             .get_replicate_stream("n2", "default", 0, 1, &[])
             .await
@@ -361,10 +361,9 @@ fn test_dispatcher_received_message_ignores_answers_to_no_proxied_request() {
 fn test_dispatcher_received_message_answers_calls_of_the_leaders() {
     run("n2", |env| async move {
         let provider = Arc::clone(&env.dispatcher.replication_provider);
-        let runtime = env.runtime.clone();
         let call = env.runtime.spawn(async move {
             provider
-                .rpc_request(&runtime, "n3", MsgType::TruncateRequest, &json!({}))
+                .rpc_request("n3", MsgType::TruncateRequest, &json!({}))
                 .await
         });
         let msg_id = serde_json::from_str::<Value>(&env.wait_for_lines(1).await[0]).unwrap()["body"]["msg_id"].clone();
@@ -373,10 +372,9 @@ fn test_dispatcher_received_message_answers_calls_of_the_leaders() {
         assert!(matches!(call.await, Ok(OxiaProto::TruncateResponse(_))));
 
         let provider = Arc::clone(&env.dispatcher.replication_provider);
-        let runtime = env.runtime.clone();
         let call = env.runtime.spawn(async move {
             provider
-                .rpc_request(&runtime, "n3", MsgType::TruncateRequest, &json!({}))
+                .rpc_request("n3", MsgType::TruncateRequest, &json!({}))
                 .await
         });
         let msg_id = serde_json::from_str::<Value>(&env.wait_for_lines(2).await[1]).unwrap()["body"]["msg_id"].clone();
@@ -429,7 +427,7 @@ impl<W: io::Write + Send + 'static> Env<W> {
             if self.buffer.lines().len() >= count {
                 break;
             }
-            self.runtime.sleep(Duration::from_millis(10)).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         }
         let lines = self.buffer.lines();
         assert_eq!(lines.len(), count, "{lines:?}");

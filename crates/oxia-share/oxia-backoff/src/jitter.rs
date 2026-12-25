@@ -16,20 +16,20 @@
 
 use std::time::Duration;
 
-use oxia_rt::Runtime;
+use crate::random::random_u64;
 
 /// A duration drawn uniformly from `[interval - max_deviation, interval +
-/// max_deviation)` with the random numbers of `runtime`, as Go's `Jitter`:
-/// `interval` itself if `max_deviation` is zero. The draw has a precision of
-/// a nanosecond, and saturates at zero and at the largest duration.
+/// max_deviation)`, as Go's `Jitter`: `interval` itself if `max_deviation` is
+/// zero. The draw has a precision of a nanosecond, and saturates at zero and at
+/// the largest duration.
 #[must_use]
-pub fn jitter(runtime: &Runtime, interval: Duration, max_deviation: Duration) -> Duration {
+pub fn jitter(interval: Duration, max_deviation: Duration) -> Duration {
     if max_deviation.is_zero() {
         return interval;
     }
     let span = u64::try_from(max_deviation.as_nanos().saturating_mul(2)).unwrap_or(u64::MAX);
     interval
-        .saturating_add(Duration::from_nanos(runtime.random_below(span)))
+        .saturating_add(Duration::from_nanos(random_u64() % span))
         .saturating_sub(max_deviation)
 }
 

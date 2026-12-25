@@ -191,7 +191,7 @@ fn test_leader_controller_close_waits_for_inflight_read() {
                 result
             }
         });
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(
             !closed.get(),
             "close returned while two reads were in flight"
@@ -199,7 +199,7 @@ fn test_leader_controller_close_waits_for_inflight_read() {
 
         release_first.send(()).unwrap();
         assert_eq!(first.await.unwrap(), 2);
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!closed.get(), "close returned while a read was in flight");
 
         release_second.send(()).unwrap();
@@ -273,7 +273,7 @@ fn test_leader_controller_reads_wait_for_a_new_term() {
                 }
             })),
         ];
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(ended.get(), 0, "served during the new term");
 
         taking.await.unwrap();

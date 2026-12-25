@@ -251,7 +251,7 @@ impl ReplicateServerStream {
         if advanced || gap_timer.is_none() {
             let gap = self.next_seq.get();
             let stream = Rc::clone(self);
-            let sleep = runtime.sleep(REPLICATE_STREAM_GAP_TIMEOUT);
+            let sleep = oxia_rt::sleep(REPLICATE_STREAM_GAP_TIMEOUT);
             *gap_timer = Some(runtime.spawn(async move {
                 sleep.await;
                 stream.on_gap_timeout(gap);

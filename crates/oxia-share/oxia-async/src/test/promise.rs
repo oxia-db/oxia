@@ -22,10 +22,9 @@ use super::*;
 fn a_promise_gives_the_value_of_its_resolver() {
     Runtime::block_on_compio(|runtime| async move {
         let (resolver, promise) = promise();
-        let task = runtime.clone();
         runtime
             .spawn(async move {
-                task.sleep(Duration::from_millis(1)).await;
+                oxia_rt::sleep(Duration::from_millis(1)).await;
                 resolver.resolve(7);
             })
             .detach();

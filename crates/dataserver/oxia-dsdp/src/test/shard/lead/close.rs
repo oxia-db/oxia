@@ -38,7 +38,7 @@ fn test_leader_controller_close_waits_for_the_reads() {
     simulate(async |env| {
         let lc = env.open().await;
         let db = lc.db().unwrap();
-        let closed = env.runtime.timeout(Duration::from_millis(50), lc.close());
+        let closed = oxia_rt::timeout(Duration::from_millis(50), lc.close());
         assert!(closed.await.is_err(), "closed under a read");
         drop(db);
         lc.close().await.unwrap();

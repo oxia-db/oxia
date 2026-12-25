@@ -58,10 +58,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
     }
 
     async fn become_leader(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let director = Rc::clone(self.slot_ctx.local().director());
-        let runtime = director.runtime().clone();
-        let message = request.into_inner();
-        let led = run_to_end_with(&runtime, |client_gone| async move {
+        let slot = self.slot_ctx.local();
+        let (director, message) = (Rc::clone(slot.director()), request.into_inner());
+        let led = run_to_end_with(slot.runtime(), |client_gone| async move {
             handler::become_leader(&director, &message, client_gone).await
         });
         led.await.map(Response::new)
@@ -78,10 +77,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
     }
 
     async fn delete_shard(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let slot_ctx = self.slot_ctx.clone();
-        let runtime = slot_ctx.local().director().runtime().clone();
-        let message = request.into_inner();
-        let deleted = run_to_end(&runtime, async move {
+        let (slot_ctx, message) = (self.slot_ctx.clone(), request.into_inner());
+        let deleted = run_to_end(self.slot_ctx.local().runtime(), async move {
             // Both steps, so that no client that goes away leaves a deleted shard
             // in its slot
             let leave = async |shard| DataSlot::release_shard(&slot_ctx, shard).await;

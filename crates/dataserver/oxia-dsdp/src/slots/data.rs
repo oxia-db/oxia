@@ -22,6 +22,7 @@ use std::rc::Rc;
 
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
+use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -51,6 +52,8 @@ pub type InstanceId = Rc<OnceCell<String>>;
 
 /// A data slot: the shards that run there, and what their calls need.
 pub struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
+    /// Runs the tasks of the slot: those of its shards, and of their handlers.
+    runtime: Runtime,
     status: Cell<SlotStatus>,
     director: Rc<ShardDirector<F, R>>,
     /// The slot's copy of the assignments.
@@ -74,14 +77,16 @@ where
     R: ReplicationRpc + 'static,
     C: CtlPeer + Bridged<Peer = Self>,
 {
-    /// The data slot whose shards `director` runs. The slot keeps the
-    /// `assignments` and the `instance_id` that they read up to date.
+    /// The data slot of `runtime`, whose shards `director` runs. The slot keeps
+    /// the `assignments` and the `instance_id` that they read up to date.
     pub fn new(
+        runtime: Runtime,
         director: Rc<ShardDirector<F, R>>,
         assignments: Rc<ShardAssignmentsDispatcher>,
         instance_id: InstanceId,
     ) -> Self {
         DataSlot {
+            runtime,
             status: Cell::new(SlotStatus::Pending),
             director,
             assignments,
@@ -90,6 +95,11 @@ where
             left: Cell::new(0),
             ctl: PhantomData,
         }
+    }
+
+    /// What runs the tasks of the slot.
+    pub fn runtime(&self) -> &Runtime {
+        &self.runtime
     }
 
     /// The shards that the slot runs.

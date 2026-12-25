@@ -22,7 +22,7 @@
 
 use std::future::{Future, pending};
 use std::io;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use compio_sim::machine::{self, Machine};
@@ -56,19 +56,19 @@ const HANG: &str = "/test.Fake/Hang";
 fn test_connection_reconnects_to_new_address_of_restarted_server() {
     simulated(
         "test_connection_reconnects_to_new_address_of_restarted_server",
-        |runtime| async move {
+        |_| async move {
             let old = machine::add("old", machine::add_datacenter());
             let new = machine::add("new", machine::add_datacenter());
             net::add_host("oxia.test", old.ip());
             let server = serve_on(old);
             let (_pool, client) = connect(&format!("oxia.test:{PORT}"));
-            until_answered(&runtime, &client).await;
+            until_answered(&client).await;
 
             process::kill(server);
             net::remove_host("oxia.test");
             net::add_host("oxia.test", new.ip());
             let _server = serve_on(new);
-            until_answered(&runtime, &client).await;
+            until_answered(&client).await;
         },
     );
 }
@@ -81,7 +81,7 @@ fn test_connection_reconnects_to_new_address_of_restarted_server() {
 fn test_client_pool_reaches_a_server_soon_after_an_outage() {
     simulated(
         "test_client_pool_reaches_a_server_soon_after_an_outage",
-        |runtime| async move {
+        |_| async move {
             let machine = machine::add("server", machine::add_datacenter());
             let server = serve_on(machine);
             let (_pool, client) = connect(&target_of(machine));
@@ -89,19 +89,19 @@ fn test_client_pool_reaches_a_server_soon_after_an_outage() {
             unary().await.unwrap();
 
             process::kill(server);
-            let outage = runtime.now();
-            while runtime.now() - outage < Duration::from_secs(10) {
+            let outage = Instant::now();
+            while Instant::now() - outage < Duration::from_secs(10) {
                 assert_eq!(unary().await.unwrap_err().code(), Code::Unavailable);
-                runtime.sleep(Duration::from_millis(100)).await;
+                oxia_rt::sleep(Duration::from_millis(100)).await;
             }
             let _server = serve_on(machine);
-            let back = runtime.now();
+            let back = Instant::now();
             while unary().await.is_err() {
-                runtime.sleep(Duration::from_millis(10)).await;
+                oxia_rt::sleep(Duration::from_millis(10)).await;
             }
 
             // A second, with gRPC's jitter of 20%, and the dial
-            let waited = runtime.now() - back;
+            let waited = Instant::now() - back;
             assert!(waited <= Duration::from_millis(1300), "{waited:?}");
         },
     );
@@ -114,19 +114,19 @@ fn test_client_pool_reaches_a_server_soon_after_an_outage() {
 fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
     simulated(
         "test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer",
-        |runtime| async move {
+        |_| async move {
             let server = machine::add("server", machine::add_datacenter());
             let _process = serve_on(server);
             let (_pool, client) = connect(&target_of(server));
-            until_answered(&runtime, &client).await;
+            until_answered(&client).await;
             let stream = client.open(HANG, HeaderMap::new(), None).await.unwrap();
-            let started = runtime.now();
+            let started = Instant::now();
             net::partition(Group::outside(), server);
 
             let status = stream.message().await.unwrap_err();
 
             assert_eq!(status.code(), Code::Unavailable, "{status}");
-            let waited = runtime.now() - started;
+            let waited = Instant::now() - started;
             assert!(waited >= Duration::from_secs(10), "{waited:?}");
             assert!(waited <= Duration::from_secs(14), "{waited:?}");
         },
@@ -140,16 +140,16 @@ fn test_connection_keepalive_fails_a_connection_whose_server_doesnt_answer() {
 fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
     simulated(
         "test_connection_keepalive_keeps_a_connection_whose_server_answers",
-        |runtime| async move {
+        |_| async move {
             let server = machine::add("server", machine::add_datacenter());
             let _process = serve_on(server);
             let (_pool, client) = connect(&target_of(server));
-            until_answered(&runtime, &client).await;
+            until_answered(&client).await;
             let stream = client.open(HANG, HeaderMap::new(), None).await.unwrap();
-            let received = runtime.timeout(Duration::from_secs(120), stream.message());
+            let received = oxia_rt::timeout(Duration::from_secs(120), stream.message());
             assert!(received.await.is_err(), "the call ended");
             drop(stream);
-            runtime.sleep(Duration::from_secs(120)).await;
+            oxia_rt::sleep(Duration::from_secs(120)).await;
             invoke(&client, UNARY).await.unwrap();
         },
     );
@@ -161,19 +161,19 @@ fn test_connection_keepalive_keeps_a_connection_whose_server_answers() {
 fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
     simulated(
         "test_connection_invoke_fails_with_unavailable_when_the_dial_times_out",
-        |runtime| async move {
+        |_| async move {
             let server = machine::add("server", machine::add_datacenter());
             let _process = serve_on(server);
             net::partition(Group::outside(), server);
             let target = target_of(server);
             let (_pool, client) = connect(&target);
-            let started = runtime.now();
+            let started = Instant::now();
 
             let status = invoke(&client, UNARY).await.unwrap_err();
 
             assert_eq!(status.code(), Code::Unavailable, "{status}");
             assert!(status.message().contains(&target), "{status}");
-            let waited = runtime.now() - started;
+            let waited = Instant::now() - started;
             assert!(waited >= Duration::from_secs(20), "{waited:?}");
         },
     );
@@ -187,7 +187,7 @@ fn test_connection_invoke_fails_with_unavailable_when_the_dial_times_out() {
 fn test_build_server_takes_the_pings_of_oxias_clients() {
     simulated(
         "test_build_server_takes_the_pings_of_oxias_clients",
-        |runtime| async move {
+        |_| async move {
             let machine = machine::add("server", machine::add_datacenter());
             let _process = serve_on(machine);
             let pinging = |interval| {
@@ -203,7 +203,7 @@ fn test_build_server_takes_the_pings_of_oxias_clients() {
             // which a stricter server sends GOAWAY
             let at_the_limit = pinging(GO_KEEP_ALIVE_MIN_TIME + Duration::from_millis(100));
             assert!(call(&at_the_limit, UNARY, b"before").await.is_ok());
-            runtime.sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
+            oxia_rt::sleep(GO_KEEP_ALIVE_MIN_TIME * 4).await;
             assert_eq!(
                 call(&at_the_limit, UNARY, b"after").await.unwrap(),
                 vec![Bytes::from("after")]
@@ -213,7 +213,7 @@ fn test_build_server_takes_the_pings_of_oxias_clients() {
             // with the call that it carries
             let too_often = pinging(Duration::from_millis(100));
             let hung = call(&too_often, HANG, b"");
-            let status = runtime.timeout(Duration::from_secs(60), hung).await;
+            let status = oxia_rt::timeout(Duration::from_secs(60), hung).await;
             let status = status
                 .expect("the server keeps the connection")
                 .unwrap_err();
@@ -275,7 +275,7 @@ fn target_of(machine: Machine) -> String {
 /// is killed.
 fn serve_on(machine: Machine) -> Process {
     process::spawn_on(machine, "server", || async {
-        let server = build_server(&Runtime::compio(), None, None);
+        let server = build_server(None, None);
         let server = server.listen(([0, 0, 0, 0], PORT).into()).fallback(Fake);
         server.serve().await.expect("the server serves");
     })
@@ -298,12 +298,12 @@ async fn invoke(client: &Client, method: &str) -> Result<Bytes, Status> {
 
 /// Calls [`UNARY`] with `client` until it answers, for 3 s at most: about
 /// gRPC's backoff of a redial, 1 s with a jitter of 20%.
-async fn until_answered(runtime: &Runtime, client: &Client) {
+async fn until_answered(client: &Client) {
     for _ in 0..300 {
         if invoke(client, UNARY).await.is_ok() {
             return;
         }
-        runtime.sleep(Duration::from_millis(10)).await;
+        oxia_rt::sleep(Duration::from_millis(10)).await;
     }
     panic!("no answer after 3 s");
 }

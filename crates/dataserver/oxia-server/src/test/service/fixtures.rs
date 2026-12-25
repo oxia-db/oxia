@@ -114,8 +114,9 @@ impl TestServer {
         let validate = matches!(start, Start::Unbound);
         let data = Slots::new("data", 2)
             .mailbox(|_: SlotContext| {
-                let director = Env::new(Runtime::compio()).director;
-                TestData::new(director, Rc::default(), Rc::default())
+                let runtime = Runtime::compio();
+                let director = Env::new(runtime.clone()).director;
+                TestData::new(runtime, director, Rc::default(), Rc::default())
             })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
@@ -318,7 +319,7 @@ async fn serve(
     let listener = Listener::bind(address, ListenerOptions::new()).await?;
     let number = listener.local_addr()?.port();
     ports.lock().unwrap()[slot_ctx.id().index()][port as usize] = number;
-    Ok(build_server(&Runtime::compio(), None, None)
+    Ok(build_server(None, None)
         .listener(listener)
         .route_by(Placed(slot_ctx.clone()), route_call)
         .fallback(Whereabouts(slot_ctx.clone())))

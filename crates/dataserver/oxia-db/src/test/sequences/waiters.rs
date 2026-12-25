@@ -119,7 +119,7 @@ fn test_sequence_waiter_receives_the_last_key() {
             key
         });
         // The task waits for the key
-        runtime.sleep(Duration::from_millis(1)).await;
+        oxia_rt::sleep(Duration::from_millis(1)).await;
         waiters.updated(b"a", b"a-5");
         assert_eq!(task.await, b"a-5");
     })
@@ -147,7 +147,7 @@ fn test_sequence_waiter_wakes_its_task_when_ended() {
         let waiters = SequenceWaiters::default();
         let mut waiter = waiters.register(b"a");
         let task = runtime.spawn(async move { waiter.receive(&mut Vec::new()).await });
-        runtime.sleep(Duration::from_millis(1)).await;
+        oxia_rt::sleep(Duration::from_millis(1)).await;
         drop(waiters);
         assert!(!task.await);
     })

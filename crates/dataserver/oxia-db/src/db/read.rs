@@ -13,12 +13,12 @@
 // limitations under the License.
 
 use std::rc::Rc;
+use std::time::Instant;
 
 use oxia_metrics::LatencyHistogram;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequestView, GetResponse, KeyComparisonType, ListRequestView, RangeScanRequestView,
 };
-use oxia_rt::{Instant, Runtime};
 use roble::Fs;
 
 use super::db::{COMMIT_OFFSET_KEY, Db, INVALID_OFFSET};
@@ -237,17 +237,15 @@ impl<F: Fs> Db<F> {
     }
 
     fn list_timer(&self) -> ListTimer {
-        let runtime = self.kv.runtime().clone();
-        let start = runtime.now();
-        (Rc::clone(&self.list_latency_histo), runtime, start)
+        (Rc::clone(&self.list_latency_histo), Instant::now())
     }
 }
 
-/// The latency of a list or of a scan, from its start: the histogram, the clock
-/// and the start, which its iterator records once its caller drops it, as Go's
-/// iterators record theirs once closed.
-pub(super) type ListTimer = (Rc<LatencyHistogram>, Runtime, Instant);
+/// The latency of a list or of a scan: the histogram and its start, which its
+/// iterator records once its caller drops it, as Go's iterators record theirs
+/// once closed.
+pub(super) type ListTimer = (Rc<LatencyHistogram>, Instant);
 
-pub(super) fn record_list((histogram, runtime, start): &ListTimer) {
-    histogram.record(runtime.now() - *start);
+pub(super) fn record_list((histogram, start): &ListTimer) {
+    histogram.record(start.elapsed());
 }

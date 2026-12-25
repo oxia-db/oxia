@@ -24,9 +24,9 @@ use oxia_db::kvstore::WriteBatch;
 use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
-use oxia_rt::Instant;
 use std::rc::Rc;
-use std::time::Duration;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
@@ -153,7 +153,7 @@ pub(in crate::shard::lead::session_manager) async fn put_ephemeral(
 
 /// Makes the session `id` due right away, and wakes the expiry task.
 pub(in crate::shard::lead::session_manager) fn expire_now(sessions: &Sessions, id: i64) {
-    let now = sessions.runtime.now();
+    let now = Instant::now();
     let mut manager = sessions.manager.borrow_mut();
     let session = Rc::clone(&manager.sessions[&id]);
     manager.unqueue(&session);
@@ -216,7 +216,8 @@ pub(in crate::shard::lead::session_manager) async fn session_on_delete(
 
 /// The time `secs` seconds into a test.
 pub(in crate::shard::lead::session_manager) fn at(secs: u64) -> Instant {
-    Instant::default() + Duration::from_secs(secs)
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    *START + Duration::from_secs(secs)
 }
 
 /// The value of the key of a session: its metadata, with the timeout

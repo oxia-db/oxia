@@ -98,7 +98,7 @@ async fn started() -> Cluster {
 /// one slot that runs it.
 async fn check_one_slot(cluster: &Cluster, shard: i64, term: i64) -> Vec<String> {
     let mut failures = Vec::new();
-    cluster.runtime().sleep(Duration::from_secs(1)).await;
+    oxia_rt::sleep(Duration::from_secs(1)).await;
     let fenced = new_term(cluster, shard, term).await;
     if let Err(error) = &fenced
         && Race::of(error) == Race::Unexpected
@@ -151,48 +151,45 @@ fn test_first_calls_for_a_shard_on_every_slot() {
 /// connections to every slot.
 #[test]
 fn test_a_shard_is_deleted_as_calls_open_it() {
-    scenario(
-        "test_a_shard_is_deleted_as_calls_open_it",
-        |runtime| async move {
-            const SHARDS: i64 = 2;
-            let cluster = started().await;
-            let terms = Cell::new(0);
-            let caller = async || {
-                let mut failures = Vec::new();
-                for _ in 0..12 {
-                    let shard = i64::from(runtime.random_below(2) == 1);
-                    let term = terms.get() + 1;
-                    let answer = match runtime.random_below(3) {
-                        0 => {
-                            terms.set(term);
-                            new_term(&cluster, shard, term).await
-                        }
-                        1 => {
-                            let request = DeleteShardRequest {
-                                namespace: NAMESPACE.into(),
-                                shard,
-                                term,
-                                ..DeleteShardRequest::default()
-                            };
-                            call(&cluster, "DeleteShard", &request).await.map(drop)
-                        }
-                        _ => status(&cluster, shard).await.map(drop),
-                    };
-                    if let Err(error) = answer
-                        && Race::of(&error) == Race::Unexpected
-                    {
-                        failures.push(format!("shard {shard}: {error}"));
+    scenario("test_a_shard_is_deleted_as_calls_open_it", |_| async move {
+        const SHARDS: i64 = 2;
+        let cluster = started().await;
+        let terms = Cell::new(0);
+        let caller = async || {
+            let mut failures = Vec::new();
+            for _ in 0..12 {
+                let shard = i64::from(compio_sim::rand::below(2) == 1);
+                let term = terms.get() + 1;
+                let answer = match compio_sim::rand::below(3) {
+                    0 => {
+                        terms.set(term);
+                        new_term(&cluster, shard, term).await
                     }
+                    1 => {
+                        let request = DeleteShardRequest {
+                            namespace: NAMESPACE.into(),
+                            shard,
+                            term,
+                            ..DeleteShardRequest::default()
+                        };
+                        call(&cluster, "DeleteShard", &request).await.map(drop)
+                    }
+                    _ => status(&cluster, shard).await.map(drop),
+                };
+                if let Err(error) = answer
+                    && Race::of(&error) == Race::Unexpected
+                {
+                    failures.push(format!("shard {shard}: {error}"));
                 }
-                failures
-            };
-            let mut failures: Vec<_> = together(8, &caller).await.into_iter().flatten().collect();
-            for shard in 0..SHARDS {
-                failures.extend(check_one_slot(&cluster, shard, terms.get() + 10).await);
             }
             failures
-        },
-    );
+        };
+        let mut failures: Vec<_> = together(8, &caller).await.into_iter().flatten().collect();
+        for shard in 0..SHARDS {
+            failures.extend(check_one_slot(&cluster, shard, terms.get() + 10).await);
+        }
+        failures
+    });
 }
 
 /// What the error of a call that races says.

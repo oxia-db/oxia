@@ -101,12 +101,12 @@ fn test_server_close_as_soon_as_it_starts() {
 fn test_server_drop_closes() {
     let _ports = ports();
     let dir = DataDir::new("slots-drop");
-    run(async |runtime| {
+    run(async |_| {
         let server = Server::start(options(1, &dir)).await.unwrap();
         let ports = [server.public_port(), server.internal_port()];
         drop(server);
         while !are_free(ports) {
-            runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
     });
 }
@@ -130,12 +130,12 @@ fn test_server_stops_when_a_task_panics() {
     });
     // No one waits for it any more once it stops
     let dir = DataDir::new("slots-task-kept");
-    run(async |runtime| {
+    run(async |_| {
         let mut server = start_panicking(options(2, &dir)).await;
         call_follower(server.internal_port()).await;
         while server.stopped.is_none() {
             assert!(poll_now(pin!(server.wait_failed())).is_pending());
-            runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
         assert_eq!(server.wait_failed().await.to_string(), panicked);
     });

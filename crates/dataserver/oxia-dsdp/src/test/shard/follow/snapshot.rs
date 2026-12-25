@@ -155,7 +155,7 @@ fn test_follower_failed_snapshot_install() {
         };
         caller.send(chunks[0].encode_to_vec()).await;
         env.eventually(|| !fc.is_open()).await;
-        env.runtime.sleep(Duration::from_millis(50)).await;
+        oxia_rt::sleep(Duration::from_millis(50)).await;
         drop(caller);
         let err = install.await.unwrap_err();
         assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");

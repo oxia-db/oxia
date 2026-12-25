@@ -14,8 +14,7 @@
 
 //! What a timeout returns when its future doesn't finish in time.
 
-/// What [`Runtime::timeout`](crate::Runtime::timeout) returns when its future
-/// doesn't finish in time.
+/// What [`timeout`](crate::timeout) returns when its future doesn't finish in time.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
 #[error("deadline elapsed")]
 pub struct Elapsed;

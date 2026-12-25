@@ -29,7 +29,7 @@ use grpc_compio::server::{
 };
 use grpc_compio::transport;
 use oxia_auth::oidc::http::HttpClient;
-use oxia_auth::{AuthOptions, AuthenticationProvider, new_authentication_provider};
+use oxia_auth::{AuthOptions, new_authentication_provider};
 use oxia_config::MetricOptions;
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
@@ -89,7 +89,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
                 let runtime = Runtime::compio_reporting(move |message| {
                     let _ = panicked.send(SlotError::Panicked { slot, message });
                 });
-                build_data_slot(&runtime, &options, &fs, &permits, &new_rpc)
+                build_data_slot(runtime, &options, &fs, &permits, &new_rpc)
             })
             .bridge(&bridge)
             // They close in this order, as Go's
@@ -234,22 +234,22 @@ impl Port {
 
     /// The server of the port on the data slot of `runtime`.
     async fn build_server(self, runtime: &Runtime) -> Result<server::Server, BoxError> {
-        let mut provider: Option<Rc<dyn AuthenticationProvider>> = None;
+        let mut provider = None;
         if self.authentication.is_enabled() {
             let (client, options) = (HttpClient::system(), &self.authentication);
             let made = new_authentication_provider(runtime, &client, options).await;
             let made = made.inspect_err(|error| {
                 tracing::error!(?options, %error, "Failed to init authentication provider");
             })?;
-            provider = Some(Rc::from(made as Box<dyn AuthenticationProvider>));
+            provider = Some(made);
         }
-        Ok(build_server(runtime, self.tls, provider).listen(self.address))
+        Ok(build_server(self.tls, provider).listen(self.address))
     }
 }
 
-/// The state of a data slot with the storage of `options` on `fs`.
+/// The state of the data slot of `runtime`, with the storage of `options` on `fs`.
 fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
-    runtime: &Runtime,
+    runtime: Runtime,
     options: &Options,
     fs: &F,
     permits: &Permits,
@@ -258,13 +258,13 @@ fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     let instance_id = InstanceId::default();
     let known = Rc::clone(&instance_id);
     let rpc = new_rpc(
-        runtime,
+        &runtime,
         Box::new(move || known.get().cloned().unwrap_or_default()),
     );
     let assignments = Rc::new(ShardAssignmentsDispatcher::new());
     let slots = options.server.cores().get();
     let director = new_director(
-        runtime,
+        &runtime,
         fs,
         &options.storage,
         slots,
@@ -274,10 +274,10 @@ fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     );
     let interval = options.scheduler.checksum.interval.to_duration();
     if !interval.is_zero() {
-        let scheduler = ChecksumScheduler::new(runtime.clone(), interval, &director);
+        let scheduler = ChecksumScheduler::new(interval, &director);
         runtime.spawn(scheduler.run()).detach();
     }
-    DataSlot::new(director, assignments, instance_id)
+    DataSlot::new(runtime, director, assignments, instance_id)
 }
 
 /// The director of the shards of a data slot on `runtime`, one of `slots`, with
@@ -331,9 +331,7 @@ async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     while is_standalone && !assignments.initialized() {
         assignments.changed().await;
     }
-    let server = port
-        .build_server(slot_ctx.local().director().runtime())
-        .await?;
+    let server = port.build_server(slot_ctx.local().runtime()).await?;
     let check = AuthorityCheck {
         assignments,
         validate,
@@ -349,9 +347,7 @@ async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: SlotContext<Data<F, R>>,
     port: Port,
 ) -> Result<Router, BoxError> {
-    let server = port
-        .build_server(slot_ctx.local().director().runtime())
-        .await?;
+    let server = port.build_server(slot_ctx.local().runtime()).await?;
     let routes = internal_routes(&slot_ctx);
     Ok(server
         .route_by(Placed(slot_ctx.clone()), route_call)

@@ -105,9 +105,7 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
             .unwrap();
         add_follower(&lc, 2, "f1", (-1, -1), None).await.unwrap();
 
-        env.runtime
-            .sleep(10 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
-            .await;
+        oxia_rt::sleep(10 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
         assert_eq!(
             lc.wal().last_offset(),
             -1,
@@ -147,14 +145,10 @@ fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() 
         become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
             .await
             .unwrap();
-        env.runtime
-            .sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
-            .await;
+        oxia_rt::sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
 
         new_term(&lc, 3).await.unwrap();
-        env.runtime
-            .sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL)
-            .await;
+        oxia_rt::sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
         assert_eq!(lc.role(), Role::Fenced);
         assert_eq!(lc.term(), 3);
         assert!(lc.db().unwrap().deferred_split_filter().is_some());
@@ -175,7 +169,7 @@ fn test_leader_controller_start_deferred_split_filter_without_feature() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        env.runtime.sleep(Duration::from_millis(500)).await;
+        oxia_rt::sleep(Duration::from_millis(500)).await;
         assert!(lc.db().unwrap().deferred_split_filter().is_some());
         assert_eq!(
             lc.wal().last_offset(),
@@ -207,7 +201,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
                     stopped.set(true);
                 })
             };
-            env.runtime.sleep(Duration::from_secs(1)).await;
+            oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(!stopped.get(), "the deletion stopped while the shard leads");
             new_term(&lc, 3).await.unwrap();
             deletion.await;
@@ -255,7 +249,7 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
                     stopped.set(true);
                 })
             };
-            env.runtime.sleep(Duration::from_secs(1)).await;
+            oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(!stopped.get(), "the deletion stopped while the shard leads");
             new_term(&lc, 3).await.unwrap();
             deletion.await;

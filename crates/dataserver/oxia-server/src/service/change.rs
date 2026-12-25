@@ -37,9 +37,9 @@ where
     R: ReplicationRpc + 'static,
     H: AsyncFnOnce(&ShardDirector<F, R>, &[u8]) -> Result<Bytes, Status> + 'static,
 {
-    let director = Rc::clone(slot_ctx.local().director());
-    let runtime = director.runtime().clone();
-    let message = request.into_inner();
-    let changed = run_to_end(&runtime, async move { handler(&director, &message).await });
-    changed.await.map(Response::new)
+    let slot = slot_ctx.local();
+    let (director, message) = (Rc::clone(slot.director()), request.into_inner());
+    let handled = async move { handler(&director, &message).await };
+    let changed = run_to_end(slot.runtime(), handled).await;
+    changed.map(Response::new)
 }

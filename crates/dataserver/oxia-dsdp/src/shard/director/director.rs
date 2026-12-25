@@ -51,8 +51,8 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
 }
 
 /// What the shards of a core share: the factories of their databases and of
-/// their logs, on the core's runtime, and the calls of their leaders to their
-/// followers.
+/// their logs, the core's runtime, which runs their tasks, and the calls of their
+/// leaders to their followers.
 #[derive(Debug)]
 pub(crate) struct Shared<F: Fs, R> {
     pub(crate) runtime: Runtime,
@@ -68,8 +68,8 @@ pub(crate) struct Shared<F: Fs, R> {
 }
 
 impl<F: Fs, R> Shared<F, R> {
-    /// What the shards on `runtime` share, whose databases and logs the factories open, and
-    /// whose leaders call their followers through `rpc`.
+    /// What the shards share whose tasks `runtime` runs, whose databases and logs the
+    /// factories open, and whose leaders call their followers through `rpc`.
     pub(crate) fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
@@ -118,9 +118,9 @@ impl<F: Fs, R> Shared<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// The director of the shards of a core, whose databases and logs the
-    /// factories open, on `runtime`, and whose leaders call their followers
-    /// through `rpc`. The public calls that reach a shard it doesn't lead get
-    /// the leader that `assignments` name, as Go's `resolveLeader`.
+    /// factories open, whose tasks `runtime` runs, and whose leaders call their
+    /// followers through `rpc`. The public calls that reach a shard it doesn't lead
+    /// get the leader that `assignments` name, as Go's `resolveLeader`.
     pub fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
@@ -140,8 +140,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         })
     }
 
-    /// The runtime of the core.
-    pub fn runtime(&self) -> &Runtime {
+    /// What runs the tasks of the shards.
+    pub(crate) fn runtime(&self) -> &Runtime {
         &self.shared.runtime
     }
 

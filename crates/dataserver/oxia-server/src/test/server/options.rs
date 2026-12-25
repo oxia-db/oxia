@@ -14,7 +14,6 @@
 
 use std::time::Duration;
 
-use oxia_rt::Runtime;
 use tokio::sync::watch;
 use tracing::Level;
 
@@ -40,16 +39,16 @@ fn test_server_watch_options_changes_the_level_of_the_logs() {
         server.watch_options(watched);
         assert!(!tracing::enabled!(Level::DEBUG));
         assert!(publish_level("debug"));
-        eventually(&runtime, || tracing::enabled!(Level::DEBUG)).await;
+        eventually(|| tracing::enabled!(Level::DEBUG)).await;
         // The same one, written in another way, which the task sees before the
         // next change
         assert!(publish_level("DEBUG"));
         runtime.spawn(async {}).await;
         assert!(publish_level("error"));
-        eventually(&runtime, || !tracing::enabled!(Level::DEBUG)).await;
+        eventually(|| !tracing::enabled!(Level::DEBUG)).await;
         server.close().await.unwrap();
         // Its task ends once the runtime comes to it
-        eventually(&runtime, || !publish_level("debug")).await;
+        eventually(|| !publish_level("debug")).await;
         assert!(!tracing::enabled!(Level::DEBUG));
 
         // It runs on when no more changes can come
@@ -62,12 +61,12 @@ fn test_server_watch_options_changes_the_level_of_the_logs() {
     });
 }
 
-async fn eventually(runtime: &Runtime, condition: impl Fn() -> bool) {
+async fn eventually(condition: impl Fn() -> bool) {
     for _ in 0..1000 {
         if condition() {
             return;
         }
-        runtime.sleep(Duration::from_millis(10)).await;
+        oxia_rt::sleep(Duration::from_millis(10)).await;
     }
     panic!("the condition never held");
 }

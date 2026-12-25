@@ -248,12 +248,12 @@ fn test_become_leader_ends_as_the_coordinator_goes_away() {
                 Ok(dialed) => break dialed,
                 Err(error) => assert_eq!(error.kind(), io::ErrorKind::WouldBlock),
             }
-            runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         };
         drop(leading);
 
         let next = call(&client, BECOME_LEADER, become_leader(1, 2, None));
-        let next = runtime.timeout(Duration::from_secs(30), next).await;
+        let next = oxia_rt::timeout(Duration::from_secs(30), next).await;
         next.expect("the first leader still waits").unwrap();
     });
 }
@@ -278,7 +278,7 @@ fn test_delete_shard_leaves_the_slot_when_the_coordinator_goes_away_in_between()
             error == Some(ProtocolError::ResourceUnavailable)
         };
         while !closed(get_status(&client, 1).await) {
-            runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
         // The shard is deleted, and its slot can't tell the ctl slot
         assert!(poll_now(pin!(&mut deleting)).is_pending());
@@ -294,7 +294,7 @@ fn test_delete_shard_leaves_the_slot_when_the_coordinator_goes_away_in_between()
                 Ok(_) => break,
                 Err(status) => assert_eq!(status.code(), Code::Unavailable, "{status}"),
             }
-            runtime.sleep(Duration::from_millis(5)).await;
+            oxia_rt::sleep(Duration::from_millis(5)).await;
         }
         for accepting in [0, 1] {
             let status = get_status(&internal(server, accepting), 1).await;

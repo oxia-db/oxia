@@ -21,18 +21,18 @@ use super::*;
 #[test]
 fn a_close_cancels_the_tasks_and_waits_for_them() {
     Runtime::block_on_compio(|runtime| async move {
-        let tasks = Tasks::new(runtime.clone(), CancellationToken::new());
+        let tasks = Tasks::new(runtime, CancellationToken::new());
         let ended = Rc::new(Cell::new(0));
         for _ in 0..3 {
-            let (ctx, ended, runtime) = (tasks.ctx().clone(), Rc::clone(&ended), runtime.clone());
+            let (ctx, ended) = (tasks.ctx().clone(), Rc::clone(&ended));
             tasks.spawn(async move {
                 ctx.cancelled().await;
                 // What a task does before it ends, the close waits for
-                runtime.sleep(Duration::from_millis(5)).await;
+                oxia_rt::sleep(Duration::from_millis(5)).await;
                 ended.set(ended.get() + 1);
             });
         }
-        runtime.sleep(Duration::from_millis(1)).await;
+        oxia_rt::sleep(Duration::from_millis(1)).await;
         assert_eq!(ended.get(), 0);
         tasks.close().await;
         assert_eq!(ended.get(), 3);

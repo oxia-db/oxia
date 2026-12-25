@@ -99,6 +99,10 @@ The Rust workspace (`crates/`, [docs/rust](docs/rust)) follows the
 On top of the guide, the module files and the names of the API follow the conventions of grpc-compio
 (its `style/api.md`), the gRPC library that the Rust servers use.
 
+Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `oxia_rt::{sleep, sleep_until, timeout}`:
+the simulation replaces both. Only what starts tasks takes a `Runtime`: the slot owns it, hears of the panics of its
+tasks, and hands it down.
+
 ### Crates
 
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,

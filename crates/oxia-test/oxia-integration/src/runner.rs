@@ -39,10 +39,9 @@ pub const REAL_CALLS: &[&str] = &["stat"];
 const TIME_LIMIT: Duration = Duration::from_secs(24 * 3600);
 
 /// Runs the simulated test `name`, whose body is `body`, once per seed of the
-/// environment ([`ENV_PREFIX`]), on compio-sim, in virtual time from
-/// [`oxia_rt::start_date`], allowing the calls [`REAL_CALLS`]. A seed that
-/// fails prints the command that replays it, `just sim-replay <seed> <name>`,
-/// so `name` is the name of the test function.
+/// environment ([`ENV_PREFIX`]), on compio-sim, in virtual time, allowing the
+/// calls [`REAL_CALLS`]. A seed that fails prints the command that replays it,
+/// `just sim-replay <seed> <name>`, so `name` is the name of the test function.
 ///
 /// The logs of a seed are written to nowhere, at the trace level, so that the
 /// fields of every log of the servers are evaluated, as in a server that logs
@@ -156,10 +155,7 @@ where
         let escapes = REAL_CALLS
             .iter()
             .fold(Escapes::fail(), |escapes, call| escapes.allow(call));
-        builder
-            .time_limit(TIME_LIMIT)
-            .wall_clock(oxia_rt::start_date())
-            .escapes(escapes);
+        builder.time_limit(TIME_LIMIT).escapes(escapes);
     }
 
     fn run(&self, sim: &mut Sim) -> Result<(), compio_sim::Error> {

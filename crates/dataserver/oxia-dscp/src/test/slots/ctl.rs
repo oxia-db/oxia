@@ -85,8 +85,9 @@ pub(in crate::slots) fn on_data_slots(
         let mail = SlotBridge::<Ctl, TestData>::new();
         let data = Slots::new("data", 2)
             .mailbox(|_: SlotContext| {
-                let director = Env::new(Runtime::compio()).director;
-                TestData::new(director, Rc::default(), Rc::default())
+                let runtime = Runtime::compio();
+                let director = Env::new(runtime.clone()).director;
+                TestData::new(runtime, director, Rc::default(), Rc::default())
             })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
@@ -229,7 +230,7 @@ fn test_ctl_slot_left_places_the_shard_again() {
                 assert!(director.get(1).is_none());
                 // An answer that waited while a shard left isn't kept
                 while state.recall_slot(1).is_none() {
-                    Runtime::compio().sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                     assert_eq!(open(slot_ctx, 1).await, Some(1));
                 }
                 assert_eq!(state.recall_slot(1), Some(SlotId::new(1)));
@@ -239,7 +240,7 @@ fn test_ctl_slot_left_places_the_shard_again() {
                 steps.wait().await;
                 // It was mailed before the shard had a slot again
                 while state.recall_slot(1).is_some() {
-                    Runtime::compio().sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                 }
                 assert_eq!(open(slot_ctx, 1).await, Some(1));
                 assert!(director.get(1).is_some());

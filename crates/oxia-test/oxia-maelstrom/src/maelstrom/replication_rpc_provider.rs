@@ -28,7 +28,6 @@ use oxia_dsdp::rpc::rpc_provider::{
 };
 use oxia_error::{Code, Status};
 use oxia_proto::replication as pb;
-use oxia_rt::Runtime;
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
@@ -72,11 +71,10 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
         })
     }
 
-    /// The provider of the leaders of a core, whose calls run on `runtime`.
-    pub fn for_core(self: &Arc<Self>, runtime: &Runtime) -> Rc<CoreReplicationRpc<W>> {
+    /// The provider of the leaders of a core.
+    pub fn for_core(self: &Arc<Self>) -> Rc<CoreReplicationRpc<W>> {
         Rc::new(CoreReplicationRpc {
             provider: Arc::clone(self),
-            runtime: runtime.clone(),
         })
     }
 
@@ -113,8 +111,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     }
 
     /// Calls `msg_type` on `dest` with `message`, as Go's `RpcRequest`, and
-    /// waits on `runtime` for the answer, for at most
-    /// [`RPC_REQUEST_TIMEOUT`].
+    /// waits for the answer, for at most [`RPC_REQUEST_TIMEOUT`].
     ///
     /// # Errors
     ///
@@ -122,7 +119,6 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     /// answer comes in time: the text of the error.
     pub async fn rpc_request(
         &self,
-        runtime: &Runtime,
         dest: &str,
         msg_type: MsgType,
         message: &impl Serialize,
@@ -148,7 +144,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
             self.lock_requests().remove(&msg_id);
             return Err(error.to_string());
         }
-        match runtime.timeout(RPC_REQUEST_TIMEOUT, answered).await {
+        match oxia_rt::timeout(RPC_REQUEST_TIMEOUT, answered).await {
             Ok(Ok(response)) => response,
             // The request stays for an answer that comes late, as one to no
             // request stops the node
@@ -171,12 +167,11 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     }
 }
 
-/// The provider of the leaders of a core: [`ReplicationRpcProvider`] on the
-/// core's runtime.
+/// The provider of the leaders of a core, over the node's
+/// [`ReplicationRpcProvider`].
 #[derive(Debug)]
 pub struct CoreReplicationRpc<W> {
     provider: Arc<ReplicationRpcProvider<W>>,
-    runtime: Runtime,
 }
 
 impl<W: io::Write + Send + 'static> ReplicateStreamProvider for CoreReplicationRpc<W> {
@@ -227,9 +222,9 @@ impl<W: io::Write + Send + 'static> ReplicationRpc for CoreReplicationRpc<W> {
         request: &pb::TruncateRequest,
     ) -> Result<pb::TruncateResponse, Status> {
         let request: TruncateRequest = convert(request);
-        let response =
-            self.provider
-                .rpc_request(&self.runtime, follower, MsgType::TruncateRequest, &request);
+        let response = self
+            .provider
+            .rpc_request(follower, MsgType::TruncateRequest, &request);
         match response.await {
             Ok(OxiaProto::TruncateResponse(response)) => Ok(convert(&response)),
             Ok(other) => Err(Status::new(

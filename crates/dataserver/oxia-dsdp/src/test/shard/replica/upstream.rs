@@ -70,7 +70,7 @@ fn test_upstream_close_ends_the_acks_that_wait_for_room() {
                 }
             })
         };
-        env.runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
 
         upstream.close().await;
         let acks = env.responses().await;
@@ -354,7 +354,7 @@ impl Env {
             if condition() {
                 return;
             }
-            self.runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
         panic!("the condition never held");
     }

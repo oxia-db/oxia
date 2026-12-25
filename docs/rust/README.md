@@ -35,9 +35,9 @@ Each document ends with its open questions.
 
 ## 2. Decisions
 
-D1 to D47 were made by Matteo Merli from 2026-12-01 to 2026-12-18, and D48 and D49 on
-2026-12-20, when the simulation moved out of the unit tests. The other documents refer
-to them as D1 to D49.
+D1 to D47 were made by Matteo Merli from 2026-12-01 to 2026-12-18, D48 and D49 on
+2026-12-20, when the simulation moved out of the unit tests, and D50 on 2026-12-25, in
+the review of the data plane. The other documents refer to them as D1 to D50.
 D1 to D7 were stated as decisions. D8 to D11 were said more loosely, as answers to a
 proposal, and are recorded with the words used: they are the direction, and still open
 to change. D12 to D14, D17 and D18 came from the review of the [goals](1-goals.md), D15
@@ -100,6 +100,7 @@ implementation, and D48 and D49 from the first weeks of the simulation
 | D47 | Oxia's latencies are nanometer's: timed with the CPU's counter, in nanometer's buckets, Renard's R5 from 100 ns to 63 s, and exported in seconds, so their names end in `_seconds` where Go's end in `_milliseconds` ([compatibility](4-compatibility.md) §4). | Of the latencies that PR 2043 kept in Go's units: "I want to use nanometer instead". Asked whether to use nanometer's latency as it is, or to give nanometer Go's units first: "nanometer's latency as is". On nanometer 0.2, not 0.1: "cannot we just pickup latest version of nanometer?" roble moved to 0.2 first, in 0.3.4, since a producer exports the histograms of its own version only. |
 | D48 | Unit tests are plain tests on compio, run once, without the simulation. The simulation runs only black-box end-to-end tests, in one crate, `oxia-integration`: real data servers and the coordinator, reached only through gRPC, under network, process, disk and gRPC faults, with checkers of what the clients saw; and a few scenarios of one component that need schedules explored, through its public API ([testing](5-testing.md) §5). | "make the SIM only for e2e black box. And all of them should be single crates". "We need to write a lot of e2e testing like chaos". The crate's name: `oxia-integration`. |
 | D49 | The Rust code is covered 100%, in lines, regions and functions, by the unit tests alone; a block that no test can reach is marked `// coverage-ignore: <reason>`, as in Go, for process termination and what CI can't provide ([testing](5-testing.md) §6). | "And then the unit test should be 100". Of the measure: lines, regions and functions. |
+| D50 | The servers read std's clocks, sleep on compio's timers and draw the system's random numbers, all of which compio-sim simulates, with no seam of Oxia's own. A data slot owns its runtime, which hears of the panics of its tasks, and hands it only to what starts them ([implementation plan](implementation-plan.md) §3). | Of the runtime that every function took: "I think we don't need it". "we could give the runtime to the slot. and then pass from slot to the following if someone really need it". |
 
 D4 and D8 together: "the current release" is the Go release at the commit the port
 matches. That was `v0.18.1-rc3` when the work began, and it moves with `main`, so a
@@ -114,7 +115,7 @@ compatibility is broken. What those coordinators write stays the same
 
 Three kinds of statements appear in these documents, and they shouldn't be read alike:
 
-- **Decided.** A statement followed by one of D1 to D49.
+- **Decided.** A statement followed by one of D1 to D50.
 - **Proposed.** Everything else. It is a proposal for review, however plainly it is
   written: who owns the table of shards, the queues between cores, where a request is
   decoded, the crates, the phases.

@@ -67,13 +67,13 @@ pub(super) async fn fence(led: &Sd) {
     led.new_term(DEFAULT_NAMESPACE, 2, None).await.unwrap();
 }
 
-pub(super) async fn settle(director: &Sd) {
-    director.runtime().sleep(Duration::from_secs(1)).await;
+pub(super) async fn settle() {
+    oxia_rt::sleep(Duration::from_secs(1)).await;
 }
 
-pub(super) async fn within(director: &Sd, call: impl Future<Output = ()>) -> bool {
+pub(super) async fn within(call: impl Future<Output = ()>) -> bool {
     let mut call = pin!(call);
-    let mut settled = pin!(settle(director));
+    let mut settled = pin!(settle());
     poll_fn(|cx| {
         if call.as_mut().poll(cx).is_ready() {
             return Poll::Ready(true);

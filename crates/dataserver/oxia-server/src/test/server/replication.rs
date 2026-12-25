@@ -103,7 +103,7 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
                 shard: 0,
                 ..GetStatusRequest::default()
             };
-            wait_status(&runtime, &leader, 0, |status| status.commit_offset >= HEAD).await;
+            wait_status(&leader, 0, |status| status.commit_offset >= HEAD).await;
             let follower: GetStatusResponse = coordinate(&follower, GET_STATUS, &status).await;
             assert!(follower.head_offset >= HEAD, "{follower:?}");
             for server in servers {
@@ -172,7 +172,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
         .chain((0..10).map(|i| format!("written-{i}")))
         .collect();
 
-    run(async |runtime| {
+    run(async |_| {
         let mut servers = Vec::new();
         for dir in &dirs {
             let mut options = options(1, dir);
@@ -243,7 +243,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
         assert!(frozen.head_offset >= 10, "{frozen:?}");
         for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
             let applied = |status: &GetStatusResponse| status.commit_offset >= frozen.head_offset;
-            wait_status(&runtime, coordinator, child, applied).await;
+            wait_status(coordinator, child, applied).await;
         }
 
         let observed = |text: &str| {
@@ -273,7 +273,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
             if observed(&text) {
                 break;
             }
-            runtime.sleep(Duration::from_millis(10)).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         }
         assert!(observed(&text), "{text}");
 
@@ -351,7 +351,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
         for (child, coordinator) in CHILDREN.into_iter().zip(&coordinators[1..]) {
             // The records of the other child go
             let deleted = |status: &GetStatusResponse| !status.shard_stats.split_filter_pending;
-            wait_status(&runtime, coordinator, child, deleted).await;
+            wait_status(coordinator, child, deleted).await;
         }
         for server in servers {
             server.close().await.unwrap();
@@ -454,12 +454,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
 }
 
 /// Waits until the status of `shard` on the server of `client` is as `expected`.
-async fn wait_status(
-    runtime: &Runtime,
-    client: &Client,
-    shard: i64,
-    expected: impl Fn(&GetStatusResponse) -> bool,
-) {
+async fn wait_status(client: &Client, shard: i64, expected: impl Fn(&GetStatusResponse) -> bool) {
     let request = GetStatusRequest {
         shard,
         ..GetStatusRequest::default()
@@ -470,7 +465,7 @@ async fn wait_status(
         if expected(&status) {
             return;
         }
-        runtime.sleep(Duration::from_millis(10)).await;
+        oxia_rt::sleep(Duration::from_millis(10)).await;
     }
     panic!("the shard {shard} never got there: {status:?}");
 }

@@ -43,7 +43,6 @@ use oxia_proto::replication::{
     HandshakeRequest, HandshakeResponse, HandshakeStatus, NewTermRequest, ServingStatus,
 };
 use oxia_rpc::client::{Client, build_endpoint};
-use oxia_rt::Runtime;
 
 /// The cores of the server.
 const CORES: usize = 3;
@@ -117,9 +116,9 @@ fn test_internal_handshake_from_two_coordinators() {
                 let shakes: Vec<_> = [INSTANCE, other]
                     .into_iter()
                     .map(|id| {
-                        let (runtime, target) = (runtime.clone(), target.clone());
-                        runtime.clone().spawn(async move {
-                            pause(&runtime).await;
+                        let target = target.clone();
+                        runtime.spawn(async move {
+                            pause().await;
                             let connection = connect(&target);
                             (id, handshake(&connection, id).await)
                         })
@@ -166,16 +165,15 @@ fn test_push_shard_assignments_in_one_order() {
             let pushes: Vec<_> = ["a", "b"]
                 .into_iter()
                 .map(|name| {
-                    let (runtime, target, public) =
-                        (runtime.clone(), target.clone(), public.clone());
-                    runtime.clone().spawn(async move {
+                    let (target, public) = (target.clone(), public.clone());
+                    runtime.spawn(async move {
                         let connection = connect(&target);
                         let stream = connection
                             .open(PUSH, instance(INSTANCE), None)
                             .await
                             .expect("the push opens");
                         for i in 0..5 {
-                            pause(&runtime).await;
+                            pause().await;
                             let leader = format!("{name}{i}");
                             let pushed = stream.send_message(assignments(&leader, &public)).await;
                             pushed.expect("the push goes through");
@@ -188,7 +186,7 @@ fn test_push_shard_assignments_in_one_order() {
             for push in pushes {
                 push.await;
             }
-            settle(&runtime).await;
+            settle().await;
 
             let mut leaders = Vec::new();
             for connection in connections(&public, CONNECTIONS) {
@@ -227,13 +225,13 @@ fn test_calls_find_the_shards_that_come_and_go() {
                 .expect("the push opens");
             let pushed = push.send_message(assignments(&public, &public)).await;
             pushed.expect("the push goes through");
-            settle(&runtime).await;
+            settle().await;
 
             let terms = Rc::new(Cell::new(0));
             let callers: Vec<_> = (0..9)
                 .map(|_| {
                     let targets = (internal.clone(), public.clone());
-                    runtime.spawn(call_any(runtime.clone(), targets, Rc::clone(&terms)))
+                    runtime.spawn(call_any(targets, Rc::clone(&terms)))
                 })
                 .collect();
             let calls = async {
@@ -241,9 +239,9 @@ fn test_calls_find_the_shards_that_come_and_go() {
                     caller.await;
                 }
             };
-            let ended = runtime.timeout(Duration::from_secs(60), calls).await;
+            let ended = oxia_rt::timeout(Duration::from_secs(60), calls).await;
             assert!(ended.is_ok(), "a call doesn't end");
-            settle(&runtime).await;
+            settle().await;
 
             let everywhere = connections(&internal, CONNECTIONS);
             for shard in 0..SHARDS {
@@ -272,15 +270,15 @@ fn test_calls_find_the_shards_that_come_and_go() {
 /// Makes a few calls, one after the other, each to any method and any shard,
 /// with a new term for those that take one, and checks the answer of each:
 /// one of Oxia's protocol, from a shard that the server opened once.
-async fn call_any(runtime: Runtime, (internal, public): (String, String), terms: Rc<Cell<i64>>) {
+async fn call_any((internal, public): (String, String), terms: Rc<Cell<i64>>) {
     let internal = connect(&internal);
     let public = connect(&public);
     for _ in 0..5 {
-        let shard = i64::try_from(runtime.random_below(3)).expect("a shard");
+        let shard = i64::try_from(compio_sim::rand::below(3)).expect("a shard");
         let term = terms.get() + 1;
         terms.set(term);
         let call = async {
-            match runtime.random_below(5) {
+            match compio_sim::rand::below(5) {
                 0 => new_term(&internal, shard, term).await,
                 1 => become_leader(&internal, shard, term).await,
                 2 => delete_shard(&internal, shard, DELETE_TERMS + term).await,
@@ -291,15 +289,15 @@ async fn call_any(runtime: Runtime, (internal, public): (String, String), terms:
                 _ => read(&public, shard).await,
             }
         };
-        if runtime.random_below(8) == 0 {
+        if compio_sim::rand::below(8) == 0 {
             // A client that goes away in the middle of its call
-            let _ = runtime.timeout(Duration::from_millis(1), call).await;
+            let _ = oxia_rt::timeout(Duration::from_millis(1), call).await;
             continue;
         }
         if let Err(status) = call.await {
             assert!(is_protocol(&status), "shard {shard}: {status}");
         }
-        pause(&runtime).await;
+        pause().await;
     }
 }
 
@@ -336,15 +334,15 @@ fn connections(target: &str, n: usize) -> Vec<Client> {
 }
 
 /// Leaves the other tasks some time, or none.
-async fn pause(runtime: &Runtime) {
-    let pause = Duration::from_millis(runtime.random_below(4));
-    runtime.sleep(pause).await;
+async fn pause() {
+    let pause = Duration::from_millis(compio_sim::rand::below(4));
+    oxia_rt::sleep(pause).await;
 }
 
 /// Lets the server do what it can: the time of a simulation moves once every
 /// task waits.
-async fn settle(runtime: &Runtime) {
-    runtime.sleep(Duration::from_secs(1)).await;
+async fn settle() {
+    oxia_rt::sleep(Duration::from_secs(1)).await;
 }
 
 /// The metadata of a call of the instance `id`.

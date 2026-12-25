@@ -20,6 +20,7 @@ use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
+use std::time::Instant;
 
 use buffa::Message;
 use fanwal::Append;
@@ -155,7 +156,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             return Err(ShardError::NotLeader { role: Role::Leader });
         }
         let env = &self.storage.env;
-        let proposed_at = env.runtime.now();
+        let proposed_at = Instant::now();
         let offset = self.storage.log.next_entry_offset();
         let entry = LogEntry {
             term: self.storage.term,

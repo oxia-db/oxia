@@ -17,7 +17,7 @@ use crate::shard::term::Role;
 use oxia_proto::replication::Feature;
 use std::cell::Cell;
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
@@ -58,22 +58,22 @@ fn test_session_manager_through_the_leader() {
         let expired = create_session(&lc, 2000).await.unwrap();
         assert_ne!(expired, id);
         assert!(session_metadata(&lc, expired).await.is_some());
-        env.runtime.sleep(Duration::from_secs(3)).await;
+        oxia_rt::sleep(Duration::from_secs(3)).await;
         assert_eq!(session_metadata(&lc, expired).await, None);
 
         let kept = create_session(&lc, 2000).await.unwrap();
         for _ in 0..6 {
-            env.runtime.sleep(Duration::from_secs(1)).await;
+            oxia_rt::sleep(Duration::from_secs(1)).await;
             lc.keep_alive(kept).await.unwrap();
         }
         assert!(session_metadata(&lc, kept).await.is_some());
-        env.runtime.sleep(Duration::from_secs(3)).await;
+        oxia_rt::sleep(Duration::from_secs(3)).await;
         assert_eq!(session_metadata(&lc, kept).await, None);
 
         let ephemeral = create_session(&lc, 2000).await.unwrap();
         put_ephemeral(&lc, b"a/b", ephemeral).await;
         assert_eq!(lc.value_of(b"a/b").await.as_deref(), Some(&b"a/b"[..]));
-        env.runtime.sleep(Duration::from_secs(3)).await;
+        oxia_rt::sleep(Duration::from_secs(3)).await;
         assert_eq!(session_metadata(&lc, ephemeral).await, None);
         assert_eq!(lc.value_of(b"a/b").await, None);
         lc.close().await.unwrap();
@@ -89,12 +89,12 @@ fn test_multiple_sessions_expiry() {
         put_ephemeral(&lc, b"/ephemeral-1", first).await;
         put_ephemeral(&lc, b"/ephemeral-2", second).await;
 
-        env.runtime.sleep(Duration::from_secs(3)).await;
+        oxia_rt::sleep(Duration::from_secs(3)).await;
         assert_eq!(session_metadata(&lc, second).await, None);
         assert!(lc.value_of(b"/ephemeral-1").await.is_some());
         assert_eq!(lc.value_of(b"/ephemeral-2").await, None);
 
-        env.runtime.sleep(Duration::from_secs(2)).await;
+        oxia_rt::sleep(Duration::from_secs(2)).await;
         assert_eq!(session_metadata(&lc, first).await, None);
         assert_eq!(lc.value_of(b"/ephemeral-1").await, None);
         lc.close().await.unwrap();
@@ -115,7 +115,7 @@ fn test_session_manager_records_the_sessions() {
         create_session(&lc, 2000).await.unwrap();
         create_session(&lc, 60_000).await.unwrap();
         close_session(&lc, closed).await.unwrap();
-        env.runtime.sleep(Duration::from_secs(3)).await;
+        oxia_rt::sleep(Duration::from_secs(3)).await;
 
         assert_eq!(value("oxia_server_sessions_created_count_total"), Some(3.0));
         assert_eq!(value("oxia_server_sessions_closed_count_total"), Some(1.0));
@@ -138,7 +138,7 @@ fn test_session_manager_mass_expiry() {
         // On a slow disk, the first ones expire before the last ones are there
         put_ephemeral(&lc, b"/mass-expiry-ephemeral", *ids.last().unwrap()).await;
 
-        env.runtime.sleep(Duration::from_secs(3)).await;
+        oxia_rt::sleep(Duration::from_secs(3)).await;
         for id in ids {
             assert_eq!(session_metadata(&lc, id).await, None);
         }
@@ -154,7 +154,7 @@ fn test_session_manager_close_during_expiry() {
         for _ in 0..100 {
             create_session(&lc, 2000).await.unwrap();
         }
-        env.runtime.sleep(Duration::from_millis(2010)).await;
+        oxia_rt::sleep(Duration::from_millis(2010)).await;
         lc.close().await.unwrap();
     });
 }
@@ -177,7 +177,7 @@ fn test_session_manager_stop_during_expiry_proposal() {
                 }
             }
             assert!(sessions.is_stopped(), "{stop}");
-            env.runtime.sleep(Duration::from_secs(1)).await;
+            oxia_rt::sleep(Duration::from_secs(1)).await;
             if stop == "new term" {
                 assert!(session_metadata(&lc, id).await.is_some());
             }
@@ -195,7 +195,7 @@ fn test_session_manager_stopped_manager_does_not_write() {
         expire_now(&stopped, id);
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
 
         assert!(session_metadata(&lc, id).await.is_some());
         lc.keep_alive(id).await.unwrap();
@@ -214,16 +214,16 @@ fn test_session_manager_session_calls_during_new_terms() {
         // The terms change for 2 seconds, and on until the client created a
         // session, each for longer than the one before: a slow disk (fanwal's
         // fsync on macOS) takes most of the time between two terms
-        let deadline = runtime.now() + Duration::from_secs(2);
-        let limit = runtime.now() + Duration::from_secs(60);
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let limit = Instant::now() + Duration::from_secs(60);
         let created = Rc::new(Cell::new(0));
         let churning = Rc::new(Cell::new(true));
         let client = runtime.spawn({
-            let (lc, runtime) = (Rc::clone(&lc), runtime.clone());
+            let lc = Rc::clone(&lc);
             let (created, churning) = (Rc::clone(&created), Rc::clone(&churning));
             async move {
                 while churning.get() {
-                    runtime.sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                     let id = match create_session(&lc, 2000).await {
                         Ok(id) => id,
                         Err(err) => {
@@ -232,11 +232,11 @@ fn test_session_manager_session_calls_during_new_terms() {
                         }
                     };
                     created.set(created.get() + 1);
-                    runtime.sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                     if let Err(err) = lc.keep_alive(id).await {
                         check_session_call_error(err);
                     }
-                    runtime.sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                     if let Err(err) = close_session(&lc, id).await {
                         check_session_call_error(err);
                     }
@@ -244,28 +244,28 @@ fn test_session_manager_session_calls_during_new_terms() {
             }
         });
         let keeper = runtime.spawn({
-            let (lc, runtime) = (Rc::clone(&lc), runtime.clone());
+            let lc = Rc::clone(&lc);
             let churning = Rc::clone(&churning);
             async move {
                 while churning.get() {
                     if let Err(err) = lc.keep_alive(kept_alive).await {
                         check_session_call_error(err);
                     }
-                    runtime.sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                 }
             }
         });
         let mut term = 2;
         let mut leads_for = Duration::from_millis(1);
-        while runtime.now() < deadline || created.get() == 0 {
+        while Instant::now() < deadline || created.get() == 0 {
             assert!(
-                runtime.now() < limit,
+                Instant::now() < limit,
                 "no session was created between terms"
             );
             new_term(&lc, term).await.unwrap();
             become_leader(&lc, term, 1, &[]).await.unwrap();
-            runtime.sleep(leads_for).await;
-            if runtime.now() >= deadline {
+            oxia_rt::sleep(leads_for).await;
+            if Instant::now() >= deadline {
                 leads_for *= 2;
             }
             term += 1;
@@ -368,7 +368,7 @@ fn test_session_manager_reopening_key_sorting() {
                 assert_eq!(manager.sessions[&id].timeout, Duration::from_secs(2));
             }
 
-            env.runtime.sleep(Duration::from_secs(3)).await;
+            oxia_rt::sleep(Duration::from_secs(3)).await;
             for (i, &id) in ids.iter().enumerate() {
                 assert_eq!(session_metadata(&lc, id).await, None);
                 let key = format!("/ephemeral-{i}");
@@ -584,7 +584,7 @@ fn test_session_manager_delete_orphaned_ephemeral_records() {
         .unwrap();
 
         let lc = reopen(&env, lc, Encoder::Natural).await;
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         for key in EPHEMERAL_KEYS_ABOVE_SLASH {
             if key == "a" || key == "A" {
                 continue;
@@ -616,7 +616,7 @@ fn test_session_manager_expire_sessions_skips_refreshed_batch() {
         let (due, _) = sessions
             .manager
             .borrow_mut()
-            .collect_due_sessions(env.runtime.now());
+            .collect_due_sessions(Instant::now());
         assert_eq!(due.len(), 1);
 
         lc.keep_alive(id).await.unwrap();
@@ -640,7 +640,7 @@ fn test_session_manager_expire_sessions_of_a_stopped_manager() {
         let (due, _) = sessions
             .manager
             .borrow_mut()
-            .collect_due_sessions(env.runtime.now());
+            .collect_due_sessions(Instant::now());
         new_term(&lc, 2).await.unwrap();
 
         sessions.expire_sessions(&quorum, &due).await;
@@ -666,7 +666,7 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
             let (due, _) = sessions
                 .manager
                 .borrow_mut()
-                .collect_due_sessions(env.runtime.now());
+                .collect_due_sessions(Instant::now());
 
             // The write of the deletion fails
             lc.close_log().await;

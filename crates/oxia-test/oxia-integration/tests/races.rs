@@ -22,7 +22,7 @@ use oxia_dsdp::wal::DEFAULT_SEGMENT_SIZE;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use compio_sim::fs::{DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
@@ -31,7 +31,6 @@ use oxia_integration::{
     counter, join, join_all, scenario, wait_caught_up,
 };
 use oxia_proto::replication::ServingStatus;
-use oxia_rt::Runtime;
 
 const CATCH_UP: Duration = Duration::from_secs(120);
 
@@ -41,7 +40,7 @@ const HOLD: Duration = Duration::from_secs(10);
 fn test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it() {
     scenario(
         "test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it",
-        |runtime| async move {
+        |_| async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -63,15 +62,15 @@ fn test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it() {
             let reads = OpFilter::any().under(DATABASE_DIR).kinds([DiskOp::Read]);
             let reads_before = disk.ops(&reads);
             disk.pause_at(1, HOLD, reads.clone());
-            let held = runtime.now();
+            let held = Instant::now();
             let put = async {
                 let written = client.write(leader, "k", b"v1").await;
-                (written, runtime.now())
+                (written, Instant::now())
             };
             let fence = async {
-                wait_for(&runtime, || disk.ops(&reads) > reads_before).await;
+                wait_for(|| disk.ops(&reads) > reads_before).await;
                 let elected = coordinator.elect().await;
-                (elected, runtime.now())
+                (elected, Instant::now())
             };
             let ((written, acked_at), (elected, elected_at)) = join(put, fence).await;
             history.record("k", b"v1", &written);
@@ -115,7 +114,7 @@ fn test_leader_fenced_while_it_applies_a_committed_put_acknowledges_it() {
 fn test_followers_learn_the_commit_offset_with_the_next_entry_or_alone() {
     scenario(
         "test_followers_learn_the_commit_offset_with_the_next_entry_or_alone",
-        |runtime| async move {
+        |_| async move {
             let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -152,11 +151,11 @@ fn test_followers_learn_the_commit_offset_with_the_next_entry_or_alone() {
                             {
                                 return;
                             }
-                            _ => runtime.sleep(Duration::from_millis(10)).await,
+                            _ => oxia_rt::sleep(Duration::from_millis(10)).await,
                         }
                     }
                 };
-                if runtime.timeout(CATCH_UP, committed).await.is_err() {
+                if oxia_rt::timeout(CATCH_UP, committed).await.is_err() {
                     failures.push(format!(
                         "follower {i} never learns the commit offset {head}"
                     ));
@@ -171,9 +170,9 @@ fn test_followers_learn_the_commit_offset_with_the_next_entry_or_alone() {
     );
 }
 
-async fn wait_for(runtime: &Runtime, done: impl Fn() -> bool) {
+async fn wait_for(done: impl Fn() -> bool) {
     while !done() {
-        runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
     }
 }
 
@@ -181,7 +180,7 @@ async fn wait_for(runtime: &Runtime, done: impl Fn() -> bool) {
 fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow() {
     costly_scenario(
         "test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow",
-        |runtime| async move {
+        |_| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
             let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
@@ -194,7 +193,6 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
             let follower = (leader + 1) % cluster.len();
             put_small(&client, leader, 5, &mut history).await;
             let head = lag_behind_trimmed_log(
-                &runtime,
                 &cluster,
                 &coordinator,
                 &client,
@@ -204,7 +202,7 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
             )
             .await;
             let (leader, ()) = join(coordinator.elect_with_retries(), async {
-                runtime.sleep(Duration::from_secs(5)).await;
+                oxia_rt::sleep(Duration::from_secs(5)).await;
                 net::heal_all();
             })
             .await;
@@ -214,11 +212,11 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
             let opens_before = disk.ops(&opens);
             disk.pause_at(1, HOLD, opens.clone());
             let (added, ()) = join(coordinator.add_follower_with_retries(follower), async {
-                wait_for(&runtime, || disk.ops(&opens) > opens_before).await;
+                wait_for(|| disk.ops(&opens) > opens_before).await;
                 cluster.crash(leader);
             })
             .await;
-            runtime.sleep(HOLD + Duration::from_secs(1)).await;
+            oxia_rt::sleep(HOLD + Duration::from_secs(1)).await;
 
             let mut failures = Vec::new();
             if let Err(status) = added {
@@ -254,7 +252,7 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
 fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
     costly_scenario(
         "test_follower_discards_the_entries_it_read_before_a_snapshot_installs",
-        |runtime| async move {
+        |_| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
             let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
@@ -279,9 +277,8 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
                 .await
                 .expect("the crashed follower starts");
             // fanwal reads a chunk of 256 KiB at a time, which holds the entries
-            wait_for(&runtime, || disk.ops(&reads) > reads_before).await;
+            wait_for(|| disk.ops(&reads) > reads_before).await;
             let head = lag_behind_trimmed_log(
-                &runtime,
                 &cluster,
                 &coordinator,
                 &client,
@@ -293,7 +290,7 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
             let snapshots = counter(SNAPSHOTS);
             let applying = disk.ops(&reads) - reads_before;
             net::heal_all();
-            wait_for(&runtime, || counter(SNAPSHOTS) > snapshots).await;
+            wait_for(|| counter(SNAPSHOTS) > snapshots).await;
             disk.stop_failing();
 
             let mut failures = Vec::new();
@@ -341,7 +338,6 @@ async fn put_small(client: &Client<'_>, leader: usize, count: usize, history: &m
 }
 
 async fn lag_behind_trimmed_log(
-    runtime: &Runtime,
     cluster: &Cluster,
     coordinator: &Coordinator<'_>,
     client: &Client<'_>,
@@ -361,7 +357,7 @@ async fn lag_behind_trimmed_log(
         let written = client.write(leader, &key, &value).await;
         history.record(&key, &value, &written);
     }
-    wait_for(runtime, || counter(TRIMS) > trims).await;
+    wait_for(|| counter(TRIMS) > trims).await;
     coordinator
         .check_status(leader)
         .await

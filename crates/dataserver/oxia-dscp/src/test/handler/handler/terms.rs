@@ -142,7 +142,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             })
         };
         fake.append("f1", 0).await;
-        env.runtime.sleep(Duration::from_millis(10)).await;
+        oxia_rt::sleep(Duration::from_millis(10)).await;
         assert_eq!(fake.open.get(), 1);
         assert!(!director.is_open(), "the election ended");
 

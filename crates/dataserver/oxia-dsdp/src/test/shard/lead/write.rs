@@ -251,7 +251,7 @@ fn test_leader_controller_applies_a_write_whose_caller_left() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         drop(lc.propose_write(puts(vec![put("a", "a")])).await.unwrap());
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(lc.applied_offset(), 0);
         assert_eq!(lc.value_of(b"a").await.as_deref(), Some(&b"a"[..]));
         lc.close().await.unwrap();
@@ -268,7 +268,7 @@ fn test_leader_controller_write_is_answered_during_a_later_sync() {
         let (first, second) = (propose("a").await.unwrap(), propose("b").await.unwrap());
         first.await.unwrap();
         let third = propose("c").await.unwrap();
-        let answered = env.runtime.timeout(Duration::from_secs(1), second).await;
+        let answered = oxia_rt::timeout(Duration::from_secs(1), second).await;
         assert!(matches!(answered, Ok(Ok(_))));
         third.await.unwrap();
         lc.close().await.unwrap();
@@ -353,13 +353,12 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
         let mut tasks = Vec::new();
         for writer in 0..8 {
             let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
-            let runtime = env.runtime.clone();
             tasks.push(env.runtime.spawn(async move {
                 for i in 0.. {
                     if done.get() {
                         break;
                     }
-                    runtime.sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                     let key = format!("{writer}-{i:07}");
                     match lc.write(puts(vec![put(&key, &key)])).await {
                         Ok(response) => {
@@ -372,10 +371,10 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
             }));
         }
         tasks.push(env.runtime.spawn({
-            let (lc, done, runtime) = (Rc::clone(&lc), Rc::clone(&done), env.runtime.clone());
+            let (lc, done) = (Rc::clone(&lc), Rc::clone(&done));
             async move {
                 while !done.get() {
-                    runtime.sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                     let timeout = MIN_SESSION_TIMEOUT.as_millis() as u32;
                     match create_session(&lc, timeout).await {
                         Ok(session) => {
@@ -395,13 +394,12 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
         }));
         for reader in 0..4 {
             let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
-            let runtime = env.runtime.clone();
             tasks.push(env.runtime.spawn(async move {
                 for i in reader.. {
                     if done.get() {
                         break;
                     }
-                    runtime.sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                     let key = {
                         let acked = acked.borrow();
                         if acked.is_empty() {
@@ -426,11 +424,11 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
             }));
         }
         tasks.push(env.runtime.spawn({
-            let (lc, done, runtime) = (Rc::clone(&lc), Rc::clone(&done), env.runtime.clone());
+            let (lc, done) = (Rc::clone(&lc), Rc::clone(&done));
             async move {
                 while !done.get() {
                     lc.get_status().await.unwrap();
-                    runtime.sleep(Duration::from_millis(1)).await;
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
                 }
             }
         }));
@@ -438,12 +436,10 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
         let mut heads = Vec::new();
         let mut term = 1;
         for round in 0..50 {
-            env.runtime
-                .sleep(Duration::from_millis(round % 7 * 3))
-                .await;
+            oxia_rt::sleep(Duration::from_millis(round % 7 * 3)).await;
             if round % 2 == 0 {
                 let frozen = freeze(&lc, term, true).await.unwrap();
-                env.runtime.sleep(Duration::from_millis(1)).await;
+                oxia_rt::sleep(Duration::from_millis(1)).await;
                 assert_eq!(lc.get_status().await.unwrap().head_offset, frozen);
                 freeze(&lc, term, false).await.unwrap();
             }

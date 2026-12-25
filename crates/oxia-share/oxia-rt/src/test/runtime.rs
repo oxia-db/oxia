@@ -14,19 +14,14 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
-use std::any::Any;
-use std::cell::Cell;
 use std::fs::File;
-use std::future::{self, poll_fn};
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::future;
 use std::process::Command;
-use std::rc::Rc;
-use std::task::Poll;
 
 use rustix::io::Errno;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
-use crate::runtime::{Runtime, panic_message};
+use super::*;
 
 #[test]
 fn test_runtime_block_on_compio_returns_the_output_of_main() {
@@ -222,10 +217,65 @@ fn test_runtime_block_on_compio_polls_where_io_uring_is_refused() {
 }
 
 #[test]
+fn test_runtime_spawn_returns_the_output() {
+    Runtime::block_on_compio(|rt| async move {
+        assert_eq!(rt.spawn(async { 7 }).await, 7);
+    })
+    .expect("compio starts");
+}
+
+#[test]
+fn test_join_handle_drop_cancels_and_detach_runs() {
+    Runtime::block_on_compio(|rt| async move {
+        let ran = Rc::new(Cell::new(0));
+        let task = |n| {
+            let ran = ran.clone();
+            rt.spawn(async move {
+                yield_now().await;
+                ran.set(ran.get() + n);
+            })
+        };
+        // Spawned first, so it would run before the detached one if its drop
+        // didn't cancel it
+        drop(task(1));
+        task(10).detach();
+        for _ in 0..1000 {
+            if ran.get() != 0 {
+                break;
+            }
+            yield_now().await;
+        }
+        for _ in 0..10 {
+            yield_now().await;
+        }
+        assert_eq!(ran.get(), 10);
+    })
+    .expect("compio starts");
+}
+
+#[test]
+#[should_panic(expected = "a task's panic")]
+fn test_join_handle_resumes_a_task_panic() {
+    Runtime::block_on_compio(|rt| async move {
+        rt.spawn(async { panic!("a task's panic") }).await;
+    })
+    .expect("compio starts");
+}
+
+#[test]
+fn test_join_handle_debug() {
+    Runtime::block_on_compio(|rt: Runtime| async move {
+        let task = rt.spawn(async {});
+        assert_eq!(format!("{task:?}"), "JoinHandle { .. }");
+    })
+    .expect("compio starts");
+}
+
+#[test]
 fn test_runtime_debug() {
     assert_eq!(
         format!("{:?}", Runtime::compio()),
-        "Runtime { panics: Panics { first: None, .. }, .. }"
+        "Runtime { panics: Panics { first: None, .. } }"
     );
 }
 
@@ -239,6 +289,20 @@ fn test_panic_message() {
     ];
     let messages = payloads.map(|payload| panic_message(&*payload));
     assert_eq!(messages, ["literal", "formatted", "Box<dyn Any>"]);
+}
+
+// Lets the other tasks of the thread run once.
+async fn yield_now() {
+    let mut yielded = false;
+    poll_fn(|cx| {
+        if yielded {
+            return Poll::Ready(());
+        }
+        yielded = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await;
 }
 
 /// Whether the test runs in the process of its own that it starts, which

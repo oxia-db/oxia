@@ -134,7 +134,7 @@ fn test_kv_reads_fail_with_the_filesystem() {
 /// caches of that factory, which it returns too.
 async fn cold_store(factory: &Factory<SimFs>, fs: &SimFs) -> (Kv<SimFs>, Factory<SimFs>) {
     let kv = new_kv(factory, Encoder::Natural).await;
-    let runtime = kv.runtime().clone();
+    let runtime = factory.runtime().clone();
     let value = vec![b'v'; 2 << 20];
     let mut batch = kv.write_batch();
     for key in KEYS {

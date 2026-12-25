@@ -80,7 +80,7 @@ fn test_wait_caught_up_reports_a_leader_that_does_not_answer() {
 fn test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader() {
     crate::test(
         "test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader",
-        |runtime| async move {
+        |_| async move {
             let cluster = started_cluster().await;
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
@@ -93,13 +93,13 @@ fn test_wait_caught_up_reports_a_follower_past_the_head_of_the_leader() {
             }
             for key in ["a", "b", "c"] {
                 let put = client.write(old, key, b"1");
-                assert!(runtime.timeout(CATCH_UP, put).await.is_err());
+                assert!(oxia_rt::timeout(CATCH_UP, put).await.is_err());
             }
 
             // The others elect a leader without it, which has none of them
             net::partition(Group::outside(), old_machine);
             let heal = async {
-                runtime.sleep(Duration::from_secs(1)).await;
+                oxia_rt::sleep(Duration::from_secs(1)).await;
                 net::heal(Group::outside(), old_machine);
             };
             let (leader, ()) = join(coordinator.elect(), heal).await;

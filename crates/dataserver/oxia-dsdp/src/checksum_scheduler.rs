@@ -17,9 +17,8 @@
 //! core runs one over the leaders of its shards.
 
 use std::rc::{Rc, Weak};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
-use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::rpc::rpc_provider::ReplicationRpc;
@@ -33,22 +32,15 @@ mod tests;
 /// core leads, whose leader enables the feature.
 #[derive(Debug)]
 pub struct ChecksumScheduler<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    runtime: Runtime,
     interval: Duration,
     shard_director: Weak<ShardDirector<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
-    /// The scheduler of the leaders of `shard_director`, on `runtime`, every
-    /// `interval`.
+    /// The scheduler of the leaders of `shard_director`, every `interval`.
     #[must_use]
-    pub fn new(
-        runtime: Runtime,
-        interval: Duration,
-        shard_director: &Rc<ShardDirector<F, R>>,
-    ) -> Self {
+    pub fn new(interval: Duration, shard_director: &Rc<ShardDirector<F, R>>) -> Self {
         ChecksumScheduler {
-            runtime,
             interval,
             shard_director: Rc::downgrade(shard_director),
         }
@@ -56,27 +48,30 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
 
     /// Records the checksums every interval, until the shards director is gone.
     pub async fn run(self) {
-        let mut tick = self.runtime.now() + self.interval;
+        let mut tick = Instant::now() + self.interval;
         loop {
-            self.runtime.sleep_until(tick).await;
+            oxia_rt::sleep_until(tick).await;
             let Some(shard_director) = self.shard_director.upgrade() else {
                 return;
             };
-            self.record_checksums(&shard_director);
+            record_checksums(&shard_director);
             // As Go's ticker, which drops the ticks that a slow receiver misses
-            let now = self.runtime.now();
-            tick = tick + self.interval;
+            let now = Instant::now();
+            tick += self.interval;
             if tick <= now {
                 tick = now + self.interval;
             }
         }
     }
+}
 
-    fn record_checksums(&self, shard_director: &ShardDirector<F, R>) {
-        for shard in shard_director.all_shards() {
-            self.runtime
-                .spawn(async move { shard.propose_record_checksum().await })
-                .detach();
-        }
+fn record_checksums<F, R>(shard_director: &ShardDirector<F, R>)
+where
+    F: Fs + 'static,
+    R: ReplicationRpc + 'static,
+{
+    for shard in shard_director.all_shards() {
+        let record = async move { shard.propose_record_checksum().await };
+        shard_director.runtime().spawn(record).detach();
     }
 }

@@ -18,7 +18,8 @@
 use std::time::Duration;
 
 use backon::{BackoffBuilder, ExponentialBackoff, ExponentialBuilder};
-use oxia_rt::Runtime;
+
+use crate::random::random_u64;
 
 /// The first interval of [`new_back_off`], as Go's `DefaultInitialInterval`.
 pub const DEFAULT_INITIAL_INTERVAL: Duration = Duration::from_millis(100);
@@ -33,29 +34,24 @@ const MAX_INTERVAL: Duration = Duration::from_secs(60);
 /// The waits before each retry, from [`DEFAULT_INITIAL_INTERVAL`], as Go's
 /// `NewBackOff`. See [`new_back_off_with_initial_interval`].
 #[must_use]
-pub fn new_back_off(runtime: &Runtime) -> ExponentialBackoff {
-    new_back_off_with_initial_interval(runtime, DEFAULT_INITIAL_INTERVAL)
+pub fn new_back_off() -> ExponentialBackoff {
+    new_back_off_with_initial_interval(DEFAULT_INITIAL_INTERVAL)
 }
 
 /// The waits before each retry, from `initial_interval`, as Go's
 /// `NewBackOffWithInitialInterval`: each interval is 1.5 times the one
 /// before, up to a minute, and the waits never end. Each wait adds a random
 /// part of up to its interval, where Go's randomizes it within half of it on
-/// either side, from a seed that the core's runtime draws: a simulation
-/// replays the same waits. A retry loop that starts over builds a new one, as
-/// Go's `Reset`.
+/// either side. A retry loop that starts over builds a new one, as Go's `Reset`.
 #[must_use]
-pub fn new_back_off_with_initial_interval(
-    runtime: &Runtime,
-    initial_interval: Duration,
-) -> ExponentialBackoff {
+pub fn new_back_off_with_initial_interval(initial_interval: Duration) -> ExponentialBackoff {
     ExponentialBuilder::new()
         .with_min_delay(initial_interval)
         .with_factor(MULTIPLIER)
         .with_max_delay(MAX_INTERVAL)
         .without_max_times()
         .with_jitter()
-        .with_jitter_seed(runtime.random_u64())
+        .with_jitter_seed(random_u64())
         .build()
 }
 

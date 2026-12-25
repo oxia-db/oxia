@@ -61,7 +61,7 @@ fn test_follower_cursor_advertising_sends_the_entry_that_woke_it() {
         let fc = env.follower(&votes, 0, true);
         env.eventually(|| env.provider.streams.borrow().len() == 1)
             .await;
-        env.runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
 
         env.append_entries(2).await;
         votes.lead(1);

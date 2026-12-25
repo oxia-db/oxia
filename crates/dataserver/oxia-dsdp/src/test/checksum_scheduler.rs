@@ -42,13 +42,13 @@ fn test_checksum_scheduler_record_checksums() {
         let with = lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         let without = lead(&director, 2, &[]).await;
         let (with_head, without_head) = (head(&with).await, head(&without).await);
-        let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
+        let scheduler = ChecksumScheduler::new(INTERVAL, &director);
         runtime.spawn(scheduler.run()).detach();
 
         let mut ticks = 0;
         while head(&with).await < with_head + 2 {
             assert!(ticks < 1000, "no record of the checksum");
-            runtime.sleep(INTERVAL).await;
+            oxia_rt::sleep(INTERVAL).await;
             ticks += 1;
         }
         assert_eq!(head(&without).await, without_head);
@@ -59,12 +59,11 @@ fn test_checksum_scheduler_record_checksums() {
 /// A shard that closed has nothing to record.
 #[test]
 fn test_checksum_scheduler_skips_closed_leaders() {
-    simulate(async |runtime, director| {
+    simulate(async |_, director| {
         lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         close(&director, &[1]).await;
-        let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
-        scheduler.record_checksums(&director);
-        runtime.sleep(INTERVAL).await;
+        record_checksums(&director);
+        oxia_rt::sleep(INTERVAL).await;
     });
 }
 
@@ -78,12 +77,12 @@ fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
         let leader = lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         let start = head(&leader).await;
         let interval = Duration::from_millis(200);
-        let scheduler = ChecksumScheduler::new(runtime.clone(), interval, &director);
+        let scheduler = ChecksumScheduler::new(interval, &director);
         runtime.spawn(scheduler.run()).detach();
-        runtime.sleep(interval / 4).await;
+        oxia_rt::sleep(interval / 4).await;
 
         std::thread::sleep(interval * 5 / 2);
-        runtime.sleep(interval / 4).await;
+        oxia_rt::sleep(interval / 4).await;
         assert_eq!(head(&leader).await, start + 1);
         close(&director, &[1]).await;
     })
@@ -94,12 +93,11 @@ fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
 #[test]
 fn test_checksum_scheduler_run_ends_with_the_director() {
     simulate(async |runtime, director| {
-        let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
+        let scheduler = ChecksumScheduler::new(INTERVAL, &director);
         let run = runtime.spawn(scheduler.run());
         drop(director);
         // At its next tick
-        runtime
-            .timeout(Duration::from_secs(10), run)
+        oxia_rt::timeout(Duration::from_secs(10), run)
             .await
             .expect("the scheduler didn't end");
     });

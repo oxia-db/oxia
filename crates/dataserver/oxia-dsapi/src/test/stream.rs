@@ -111,18 +111,18 @@ fn test_run_to_end_outlives_its_caller() {
     run(|runtime| async move {
         let done = Rc::new(Cell::new(false));
         let change = run_to_end_with(&runtime, {
-            let (runtime, done) = (runtime.clone(), Rc::clone(&done));
+            let done = Rc::clone(&done);
             |client_gone| async move {
                 client_gone.await;
-                runtime.sleep(Duration::from_millis(1)).await;
+                oxia_rt::sleep(Duration::from_millis(1)).await;
                 done.set(true);
                 Ok(())
             }
         });
-        let ended = runtime.timeout(Duration::from_millis(5), change).await;
+        let ended = oxia_rt::timeout(Duration::from_millis(5), change).await;
         assert!(ended.is_err() && !done.get());
         while !done.get() {
-            runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
 
         let answer = run_to_end(&runtime, async { Ok(5) }).await;
@@ -238,7 +238,7 @@ fn test_stream_apart() {
         assert!(call.message().await.unwrap().is_some());
         drop(call);
         while ends.borrow().is_empty() {
-            runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
         assert_eq!(ends.take(), ["cancelled"]);
 

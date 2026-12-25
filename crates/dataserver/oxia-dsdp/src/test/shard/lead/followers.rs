@@ -234,10 +234,7 @@ fn test_leader_controller_become_leader_with_follower_seeded_from_snapshot() {
             )
             .await
             .unwrap();
-            let _ = env
-                .runtime
-                .timeout(Duration::from_millis(100), write(&lc, "other-key"))
-                .await;
+            let _ = oxia_rt::timeout(Duration::from_millis(100), write(&lc, "other-key")).await;
 
             assert!(
                 env.rpc.truncates.borrow().is_empty(),
@@ -433,8 +430,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_with_an_entry_of_i
         assert_eq!((entry.term, entry.offset), (2, 1));
         assert_eq!(entry.value, NO_OP_VALUE);
         assert!(
-            env.runtime
-                .timeout(Duration::from_millis(100), &mut leading)
+            oxia_rt::timeout(Duration::from_millis(100), &mut leading)
                 .await
                 .is_err(),
             "BecomeLeader returned before the entry of its term is committed"

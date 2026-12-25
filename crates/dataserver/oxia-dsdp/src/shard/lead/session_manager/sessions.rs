@@ -15,6 +15,7 @@
 //! The manager of a term, with its writes, through the quorum.
 
 use std::cell::RefCell;
+use std::time::Instant;
 
 use buffa::Message;
 use oxia_metrics::KeyValue;
@@ -23,7 +24,6 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, PutRequest, WriteRequest,
 };
 use oxia_proto::proto::SessionMetadata;
-use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Notify;
 
@@ -35,32 +35,29 @@ use crate::sm::proposal::write_entry_value;
 use oxia_db::session_keys::session_key;
 
 /// The session manager of a term, as Go's `sessionManager` is to its leader:
-/// the [`SessionManager`], with the clock of its deadlines and the nudge of
-/// its expiry task, and its writes, through the quorum of the term. The leader
-/// owns it while it leads the term, and stops it when the term ends; its calls and its
-/// expiry task hold it until they end.
+/// the [`SessionManager`], with the nudge of its expiry task, and its writes, through
+/// the quorum of the term. The leader owns it while it leads the term, and stops it
+/// when the term ends; its calls and its expiry task hold it until they end.
 #[derive(Debug)]
 pub(crate) struct Sessions {
     pub(in crate::shard::lead) manager: RefCell<SessionManager>,
     /// Wakes the expiry task, when a session is queued ahead of every other,
     /// or the manager stops.
     pub(in crate::shard::lead) wake: Notify,
-    pub(in crate::shard::lead) runtime: Runtime,
 }
 
 impl Sessions {
-    pub(crate) fn new(runtime: Runtime, labels: &[KeyValue]) -> Self {
+    pub(crate) fn new(labels: &[KeyValue]) -> Self {
         Self {
             manager: RefCell::new(SessionManager::new(labels)),
             wake: Notify::new(),
-            runtime,
         }
     }
 
     /// Starts the sessions that a new leader read, as Go's `Initialize`, and
     /// returns the keys of the ephemeral records whose session is gone.
     pub(crate) fn initialize(&self, stored: StoredSessions) -> Vec<Vec<u8>> {
-        let now = self.runtime.now();
+        let now = Instant::now();
         self.manager.borrow_mut().initialize(stored, now)
     }
 
@@ -113,7 +110,7 @@ impl Sessions {
         });
         created.await?;
         let identity: &[u8] = request.client_identity;
-        let now = self.runtime.now();
+        let now = Instant::now();
         let mut manager = self.manager.borrow_mut();
         if manager.start_session(session_id, timeout_ms, identity, now) {
             self.wake.notify_one();
@@ -127,9 +124,7 @@ impl Sessions {
 
     /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
     pub(crate) fn keep_alive(&self, session_id: i64) -> Result<(), SessionError> {
-        self.manager
-            .borrow()
-            .keep_alive(session_id, self.runtime.now())
+        self.manager.borrow().keep_alive(session_id, Instant::now())
     }
 
     /// Closes a session, as Go's `CloseSession`: its key is deleted, which

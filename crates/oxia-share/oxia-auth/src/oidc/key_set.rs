@@ -17,10 +17,10 @@
 //! its JWK set, which is fetched when a token needs a key that isn't known.
 
 use std::sync::{Arc, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use jsonwebtoken::jwk::{Jwk, JwkSet};
-use oxia_rt::{Instant, Runtime};
+use oxia_rt::Runtime;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio::sync::{Mutex, oneshot};
@@ -53,16 +53,12 @@ impl ProviderMetadata {
     ///
     /// The reason, as text, when the document can't be fetched or decoded,
     /// or names another issuer.
-    pub async fn discover(
-        runtime: &Runtime,
-        client: &HttpClient,
-        issuer: &str,
-    ) -> Result<ProviderMetadata, String> {
+    pub async fn discover(client: &HttpClient, issuer: &str) -> Result<ProviderMetadata, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')
         );
-        let metadata: ProviderMetadata = client.get_json(runtime, &url).await?;
+        let metadata: ProviderMetadata = client.get_json(&url).await?;
         if metadata.issuer != issuer {
             return Err(format!(
                 "the discovery document is of the issuer {:?}",
@@ -83,6 +79,8 @@ impl ProviderMetadata {
 /// belongs to one core, which alone verifies with it.
 #[derive(Debug)]
 pub struct RemoteKeySet {
+    /// Runs the fetches.
+    runtime: Runtime,
     client: HttpClient,
     issuer: String,
     audiences: Vec<String>,
@@ -96,15 +94,21 @@ pub struct RemoteKeySet {
 
 impl RemoteKeySet {
     /// The verifier of the tokens of `metadata`'s issuer for one of
-    /// `audiences`, which fetches the keys with `client`.
+    /// `audiences`, which fetches the keys with `client`, in tasks of `runtime`.
     #[must_use]
-    pub fn new(client: HttpClient, metadata: ProviderMetadata, audiences: &[String]) -> Self {
+    pub fn new(
+        runtime: Runtime,
+        client: HttpClient,
+        metadata: ProviderMetadata,
+        audiences: &[String],
+    ) -> Self {
         let verifier = IdTokenVerifier::from_jwk_set(
             &metadata.issuer,
             audiences,
             &JwkSet { keys: Vec::new() },
         );
         RemoteKeySet {
+            runtime,
             client,
             issuer: metadata.issuer,
             audiences: audiences.to_vec(),
@@ -121,11 +125,11 @@ impl RemoteKeySet {
     ///
     /// Those of [`IdTokenVerifier::verify`], and [`AuthError::Verify`] when
     /// the keys can't be fetched.
-    pub async fn verify(&self, runtime: &Runtime, raw: &str) -> Result<IdToken, AuthError> {
+    pub async fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
         if let Ok(header) = jsonwebtoken::decode_header(raw) {
             let key_id = header.kid.as_deref();
             if !self.verifier().has_key(key_id) {
-                self.refresh(runtime, key_id).await?;
+                self.refresh(key_id).await?;
             }
         }
         self.verifier().verify(raw)
@@ -135,17 +139,17 @@ impl RemoteKeySet {
         self.verifier.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    async fn refresh(&self, runtime: &Runtime, key_id: Option<&str>) -> Result<(), AuthError> {
+    async fn refresh(&self, key_id: Option<&str>) -> Result<(), AuthError> {
         let mut last_fetch = Arc::clone(&self.last_fetch).lock_owned().await;
-        let now = runtime.now();
+        let now = Instant::now();
         let recent = last_fetch.is_some_and(|last| now < last + MIN_REFRESH_INTERVAL);
         if recent || self.verifier().has_key(key_id) {
             return Ok(());
         }
         *last_fetch = Some(now);
         let (done, fetched) = oneshot::channel();
-        let fetch = self.fetch(runtime);
-        runtime
+        let fetch = self.fetch();
+        self.runtime
             .spawn(async move {
                 let result = fetch.await;
                 drop(last_fetch);
@@ -156,13 +160,13 @@ impl RemoteKeySet {
     }
 
     /// Fetches the keys, and puts the verifier of them in place.
-    fn fetch(&self, runtime: &Runtime) -> impl Future<Output = Result<(), AuthError>> + use<> {
-        let (runtime, client) = (runtime.clone(), self.client.clone());
+    fn fetch(&self) -> impl Future<Output = Result<(), AuthError>> + use<> {
+        let client = self.client.clone();
         let (issuer, audiences) = (self.issuer.clone(), self.audiences.clone());
         let (jwks_uri, verifier) = (self.jwks_uri.clone(), Arc::clone(&self.verifier));
         async move {
             let jwk_set: RawJwkSet = client
-                .get_json(&runtime, &jwks_uri)
+                .get_json(&jwks_uri)
                 .await
                 .map_err(|error| AuthError::Verify(format!("oidc: fetching keys: {error}")))?;
             let keys = jwk_set.keys.into_iter();

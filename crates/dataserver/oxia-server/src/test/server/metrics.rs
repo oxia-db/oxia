@@ -61,7 +61,7 @@ fn test_server_serves_the_go_metrics() {
     let mut options = options(1, &leader_dir);
     // The client of the test calls the authority `a:1`
     options.feature_flags.authority_validation = Some(false);
-    run(async |runtime| {
+    run(async |_| {
         let server = Server::start(options).await.unwrap();
         let follower = Server::start(self::options(1, &follower_dir))
             .await
@@ -154,7 +154,7 @@ fn test_server_serves_the_go_metrics() {
             if acked.is_some_and(|acked| acked > HEAD as f64) && checksum.is_some() {
                 break;
             }
-            runtime.sleep(Duration::from_millis(10)).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         }
         check_metrics(&text, &follower_label, &SHARD, HEAD);
         server.close().await.unwrap();

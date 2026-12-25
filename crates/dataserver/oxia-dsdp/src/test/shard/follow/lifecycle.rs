@@ -272,7 +272,7 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
                     fc.with_database(generation, used).await.unwrap();
                 })
             };
-            env.runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
             let result = {
                 let fc = Rc::clone(&fc);
                 let (_caller, requests, replies) = LocalClient::open(AHEAD);
@@ -288,12 +288,12 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
                     }
                 })
             };
-            env.runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
             let close = {
                 let fc = Rc::clone(&fc);
                 env.runtime.spawn(async move { fc.close().await })
             };
-            env.runtime.sleep(Duration::from_millis(1)).await;
+            oxia_rt::sleep(Duration::from_millis(1)).await;
             release.send(()).unwrap();
             passing.await;
             assert!(matches!(result.await, Err(ShardError::Closed)));

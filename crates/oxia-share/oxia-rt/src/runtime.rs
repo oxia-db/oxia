@@ -13,43 +13,38 @@
 // limitations under the License.
 
 use std::any::Any;
-use std::cell::{Cell, OnceCell, RefCell};
+use std::cell::{Cell, OnceCell};
 use std::future::{Future, poll_fn};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, SystemTime};
 use std::{fmt, io};
 
 use compio::runtime::ResumeUnwind;
 
-use crate::error::Elapsed;
-use crate::rng::Rng;
-use crate::time::Instant;
-#[cfg(compio_sim)]
-use crate::time::start_date;
-
-/// A core's clock, random numbers and tasks.
+/// What starts the tasks of a thread, and hears of the first that panics.
 ///
-/// Cloning a runtime is cheap, and the clones share its random numbers, and the
-/// record of its tasks' panics. A runtime stays on its core's thread: it is neither
-/// `Send` nor `Sync`.
-#[derive(Clone)]
+/// Only what starts tasks needs it: whoever runs the thread, such as a slot of the
+/// data server, owns it, and hands it down to them. Cloning it is cheap, and the clones
+/// share the record of the panics. It stays on its thread: it is neither `Send` nor
+/// `Sync`.
+#[derive(Clone, Debug)]
 pub struct Runtime {
     panics: Rc<Panics>,
-    rng: Rc<RefCell<Rng>>,
 }
 
 impl Runtime {
     /// The runtime of a thread that compio runs.
     ///
-    /// Sleeping and spawning panic on a thread that compio doesn't run. Only the
-    /// handle of a task gets its panic: [`block_on_compio`](Self::block_on_compio)
-    /// gives a runtime that ends on it too.
+    /// Spawning panics on a thread that compio doesn't run. Only the handle of a
+    /// task gets its panic: [`block_on_compio`](Self::block_on_compio) gives a
+    /// runtime that ends on it too.
     #[must_use]
     pub fn compio() -> Self {
-        Self::compio_with(Rc::default())
+        Runtime {
+            panics: Rc::default(),
+        }
     }
 
     /// The runtime of a thread that compio runs, as [`compio`](Self::compio),
@@ -57,16 +52,12 @@ impl Runtime {
     /// panics.
     #[must_use]
     pub fn compio_reporting(report: impl FnOnce(String) + 'static) -> Self {
-        Self::compio_with(Rc::new(Panics {
+        let panics = Panics {
             report: Cell::new(Some(Box::new(report))),
             ..Panics::default()
-        }))
-    }
-
-    fn compio_with(panics: Rc<Panics>) -> Self {
+        };
         Runtime {
-            panics,
-            rng: Rc::new(RefCell::new(Rng::from_os())),
+            panics: Rc::new(panics),
         }
     }
 
@@ -84,8 +75,8 @@ impl Runtime {
     /// Only then do the tasks of `main` and `main` itself end, unfinished.
     pub fn block_on_compio<F: Future>(main: impl FnOnce(Runtime) -> F) -> io::Result<F::Output> {
         let compio = compio::runtime::Runtime::new()?;
-        let panics = Rc::<Panics>::default();
-        let runtime = Self::compio_with(Rc::clone(&panics));
+        let runtime = Self::compio();
+        let panics = Rc::clone(&runtime.panics);
         let output = compio.block_on(async {
             let mut main = pin!(main(runtime));
             poll_fn(|cx| match panics.poll_first(cx) {
@@ -102,68 +93,7 @@ impl Runtime {
         Ok(output.expect("checked: only a panic ends it before main"))
     }
 
-    /// The current time.
-    #[must_use]
-    pub fn now(&self) -> Instant {
-        #[cfg(compio_sim)]
-        if let Some(now) = Instant::simulated_now() {
-            return now;
-        }
-        Instant::from_std(std::time::Instant::now())
-    }
-
-    /// The wall-clock time, which may jump, unlike [`now`](Self::now): the system's in
-    /// production, and in a simulation a fixed date plus the simulated time.
-    #[must_use]
-    pub fn system_time(&self) -> SystemTime {
-        #[cfg(compio_sim)]
-        if let Some(now) = Instant::simulated_now() {
-            return start_date() + (now - Instant::default());
-        }
-        SystemTime::now()
-    }
-
-    /// Waits for `duration` from now.
-    pub fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + use<> {
-        self.sleep_until(self.now() + duration)
-    }
-
-    /// Waits until `deadline`. A deadline already past ends the wait at once.
-    pub fn sleep_until(&self, deadline: Instant) -> impl Future<Output = ()> + use<> {
-        async move {
-            // compio-sim's clock moves only while every task waits, so the time
-            // left, read when the wait starts, ends it on the deadline. compio-dst
-            // runs no task outside a simulation
-            #[cfg(compio_sim)]
-            {
-                let now = Instant::simulated_now().expect("compio-dst runs in a simulation");
-                compio::time::sleep(deadline - now).await;
-            }
-            #[cfg(not(compio_sim))]
-            compio::time::sleep_until(deadline.to_std()).await;
-        }
-    }
-
-    /// Runs `future` for at most `duration` from now. If it hasn't finished by then,
-    /// it is dropped, and the result is [`Elapsed`].
-    pub fn timeout<F: Future>(
-        &self,
-        duration: Duration,
-        future: F,
-    ) -> impl Future<Output = Result<F::Output, Elapsed>> + use<F> {
-        let sleep = self.sleep(duration);
-        async move {
-            let mut future = pin!(future);
-            let mut sleep = pin!(sleep);
-            poll_fn(|cx| match future.as_mut().poll(cx) {
-                Poll::Ready(output) => Poll::Ready(Ok(output)),
-                Poll::Pending => sleep.as_mut().poll(cx).map(|()| Err(Elapsed)),
-            })
-            .await
-        }
-    }
-
-    /// Starts `future` as a task of this core.
+    /// Starts `future` as a task of this thread.
     ///
     /// If the task panics, its handle resumes the panic, and the thread's run
     /// ends with it too: [`block_on_compio`](Self::block_on_compio)'s, or the
@@ -177,30 +107,6 @@ impl Runtime {
             Rc::clone(&self.panics),
             future,
         )))
-    }
-
-    /// A random number.
-    #[must_use]
-    pub fn random_u64(&self) -> u64 {
-        self.rng.borrow_mut().next_u64()
-    }
-
-    /// A random number below `bound`, each as likely as the others.
-    ///
-    /// # Panics
-    ///
-    /// If `bound` is zero.
-    #[must_use]
-    pub fn random_below(&self, bound: u64) -> u64 {
-        self.rng.borrow_mut().below(bound)
-    }
-}
-
-impl fmt::Debug for Runtime {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Runtime")
-            .field("panics", &self.panics)
-            .finish_non_exhaustive()
     }
 }
 
@@ -316,5 +222,5 @@ impl<T> fmt::Debug for JoinHandle<T> {
 }
 
 #[cfg(test)]
-#[path = "test/runtime/mod.rs"]
+#[path = "test/runtime.rs"]
 mod tests;

@@ -69,7 +69,7 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
             ..NotificationsRequest::default()
         };
         let (caller, served) = calls.stream(&led, "GetNotifications", Some(message(&request)));
-        led.runtime().sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         led.close().await.unwrap();
         let (_, status) = finish(&caller).await;
         assert_eq!(
@@ -136,7 +136,7 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
             ..GetSequenceUpdatesRequest::default()
         };
         let (caller, served) = calls.stream(&led, "GetSequenceUpdates", Some(message(&request)));
-        led.runtime().sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         drop(caller);
         served.await;
         led.close().await.unwrap();

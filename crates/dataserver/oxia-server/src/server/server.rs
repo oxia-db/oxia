@@ -89,9 +89,10 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     /// Starts a server, as [`start_on`](Server::start_on), whose leaders
     /// call their followers through the provider that `new_rpc` makes on each
     /// data slot, as Go's `NewWithGrpcProvider` takes its
-    /// `ReplicationRpcProvider`: from the slot's runtime, and a function that
-    /// gives the id of the instance that the server is bound to, empty until
-    /// the slot knows it. The server closes each provider last.
+    /// `ReplicationRpcProvider`: from the slot's runtime, for the tasks of the
+    /// provider, and a function that gives the id of the instance that the server
+    /// is bound to, empty until the slot knows it. The server closes each provider
+    /// last.
     ///
     /// # Errors
     ///

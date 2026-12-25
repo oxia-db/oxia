@@ -50,7 +50,7 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
             let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
                 .await
                 .unwrap();
-            let start = millis(stores.runtime.system_time());
+            let start = millis(SystemTime::now());
             if cached {
                 cache_notifications(&db);
             }
@@ -69,10 +69,7 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
                 if first_notification(&db).await == 50 {
                     break;
                 }
-                stores
-                    .runtime
-                    .sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5)
-                    .await;
+                oxia_rt::sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5).await;
             }
             assert_eq!(first_notification(&db).await, 50, "{name}");
             db.close().await.unwrap();
@@ -132,10 +129,7 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
                 if failures() >= 2 {
                     break;
                 }
-                stores
-                    .runtime
-                    .sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5)
-                    .await;
+                oxia_rt::sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5).await;
             }
             assert!(failures() >= 2);
             assert_untrimmed(&db, "").await;
@@ -144,10 +138,7 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
                 if db.trimmed_notifications_offset() == 1 {
                     break;
                 }
-                stores
-                    .runtime
-                    .sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5)
-                    .await;
+                oxia_rt::sleep(MIN_NOTIFICATION_TRIMMING_INTERVAL / 5).await;
             }
             assert_eq!(db.trimmed_notifications_offset(), 1);
             db.close().await.unwrap();
@@ -180,13 +171,13 @@ fn test_notifications_trimmer_stops_when_database_closes() {
         // the default retention
         let closes = Duration::from_secs(60);
         let db = stores.open(Encoder::Natural).await;
-        let closed = stores.runtime.timeout(closes, db.close()).await;
+        let closed = oxia_rt::timeout(closes, db.close()).await;
         closed.expect("the close waited for a pass").unwrap();
 
         let db = stores.open(Encoder::Natural).await;
         drop(db);
         let db = stores.open(Encoder::Natural).await;
-        let closed = stores.runtime.timeout(closes, db.close()).await;
+        let closed = oxia_rt::timeout(closes, db.close()).await;
         closed.expect("the close waited for a pass").unwrap();
     });
 }
@@ -213,8 +204,7 @@ fn test_notifications_trimmer_ends_once_the_store_is_gone() {
 
         // Its next pass, 500 ms on, ends it, with no close
         let task = trimmer.task.take().unwrap();
-        runtime
-            .timeout(Duration::from_secs(10), task)
+        oxia_rt::timeout(Duration::from_secs(10), task)
             .await
             .expect("the trimmer didn't end");
         drop(trimmer);

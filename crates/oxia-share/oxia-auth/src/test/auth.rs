@@ -99,7 +99,7 @@ fn test_new_authentication_provider_makes_the_oidc_provider() {
             .await
             .unwrap();
         let claims = json!({"iss": issuer, "aud": "oxia", "sub": "user", "exp": unix(HOUR)});
-        let user_name = provider.authenticate(&runtime, &key.sign(&claims)).await;
+        let user_name = provider.authenticate(&key.sign(&claims)).await;
         assert_eq!(user_name.unwrap(), "user");
 
         let error = new_authentication_provider(&runtime, &client, &options("{}".to_owned()))

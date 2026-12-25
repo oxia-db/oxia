@@ -59,12 +59,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for Replic
         &self,
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<ReplyStream>, Status> {
-        let director = Rc::clone(self.slot_ctx.local().director());
-        let runtime = director.runtime().clone();
+        let slot = self.slot_ctx.local();
+        let director = Rc::clone(slot.director());
         let headers = request.metadata().clone().into_headers();
         let entries = request.into_inner();
         Ok(Response::new(stream_apart(
-            &runtime,
+            slot.runtime(),
             entries,
             ENTRIES_AHEAD,
             |requests, replies| async move {
@@ -77,12 +77,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for Replic
         &self,
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<Bytes>, Status> {
-        let director = Rc::clone(self.slot_ctx.local().director());
-        let runtime = director.runtime().clone();
+        let slot = self.slot_ctx.local();
+        let director = Rc::clone(slot.director());
         let headers = request.metadata().clone().into_headers();
         let chunks = request.into_inner();
         // One chunk at a time: they are large
-        let installed = stream_apart(&runtime, chunks, 1, |requests, replies| async move {
+        let installed = stream_apart(slot.runtime(), chunks, 1, |requests, replies| async move {
             replication::send_snapshot(&director, &headers, requests, replies).await
         });
         installed.into_single().await.map(Response::new)

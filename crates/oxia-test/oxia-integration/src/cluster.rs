@@ -21,7 +21,6 @@ use std::rc::Rc;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
-use oxia_rt::Runtime;
 use oxia_server::error::StartError;
 use oxia_server::option::Options;
 use oxia_server::{DataServer, Server};
@@ -56,7 +55,6 @@ pub const WAL_DIR: &str = "/oxia/wal";
 /// network, which a test can partition, clog and slow down
 /// (`compio_sim::net`) between the [`machine`](Self::machine)s.
 pub struct Cluster {
-    runtime: Runtime,
     cores: NonZeroUsize,
     configure: fn(&mut Options),
     servers: Vec<Slot>,
@@ -119,17 +117,10 @@ impl Cluster {
             })
             .collect();
         Cluster {
-            runtime: Runtime::compio(),
             cores,
             configure,
             servers,
         }
-    }
-
-    /// The runtime of the test, which no crash of a server ends.
-    #[must_use]
-    pub fn runtime(&self) -> &Runtime {
-        &self.runtime
     }
 
     /// How many servers the cluster has.
