@@ -22,7 +22,7 @@ use crate::error::{Error, Result};
 use crate::fanwal::{self, Disk, Log};
 use crate::log::{LogEntry, ShardLog, Watches};
 use crate::quorum::{FollowerHead, Leadership};
-use crate::rpc::Rpc;
+use crate::rpc::{Append, ReplicateReceiver, Rpc};
 use crate::shard::{Shard, ShardEnv, ShardHandle, Status};
 use crate::statemachine::{ApplyResponse, Proposal, StateMachine};
 
@@ -39,18 +39,19 @@ impl Cluster {
         let (mut shards, mut disks) = (Vec::new(), Vec::new());
         for name in NAMES {
             let disk = Disk::default();
+            let ctx = CancellationToken::new();
             let watches = Watches::at(-1);
             let log = Log::open(0, disk.clone(), watches.commit_watch().clone());
             let env = Rc::new(ShardEnv {
                 member: name.into(),
                 rpc: Rc::clone(&rpc),
                 disk: disk.clone(),
-                ctx: CancellationToken::new(),
+                ctx: ctx.clone(),
             });
             let shard = Shard::open(env, log, StateMachine::open(None), watches)
                 .await
                 .unwrap();
-            let shard = Rc::new(ShardHandle::new(shard));
+            let shard = Rc::new(ShardHandle::new(ctx, shard));
             rpc.join(name, Rc::clone(&shard));
             shards.push(shard);
             disks.push(disk);
@@ -417,5 +418,104 @@ fn a_freeze_refuses_writes_and_waits_for_the_ones_it_took() {
         cluster.shards[leader].freeze(1, false).await.unwrap();
         cluster.put(leader, "k", "3").await.unwrap();
         cluster.check(&[0, 1, 2]).await;
+    });
+}
+
+/// Fails, rather than hang, when a close never ends.
+async fn ends<T>(close: impl Future<Output = T>) -> T {
+    let ended = tokio::time::timeout(Duration::from_secs(600), close).await;
+    ended.expect("the close waits for a task that doesn't end")
+}
+
+#[test]
+fn a_role_ends_between_two_entries_never_in_the_middle_of_one() {
+    run(async {
+        let cluster = Cluster::new().await;
+        let leader = cluster.elect(1, &[0, 1, 2]).await;
+        let state_machine = cluster.shards[leader].reader().await.unwrap();
+        state_machine.make_applies_take(Duration::from_secs(1));
+        let write = Proposal::put("k", "1");
+        let write = cluster.shards[leader].propose(write).await.unwrap();
+        while state_machine.applies().0 == 0 {
+            sleep(Duration::from_millis(1)).await;
+        }
+        ends(cluster.shards[leader].new_term(2)).await.unwrap();
+        assert_eq!(state_machine.applies(), (1, 1), "the apply went to its end");
+        assert_eq!(write.await, Ok(Ok(ApplyResponse::Applied { version: 0 })));
+    });
+}
+
+#[test]
+fn a_stream_whose_leader_reads_no_acks_ends_with_its_role() {
+    run(async {
+        let cluster = Cluster::new().await;
+        cluster.shards[0].new_term(1).await.unwrap();
+        let (requests, received) = tokio::sync::mpsc::channel(8);
+        let (replies, _acks) = tokio::sync::mpsc::channel(1);
+        let receiver = ReplicateReceiver {
+            requests: received,
+            replies,
+        };
+        let shard = Rc::clone(&cluster.shards[0]);
+        let stream = tokio::task::spawn_local(async move { shard.replicate(1, receiver).await });
+        for offset in 0..4 {
+            let entry = LogEntry {
+                term: 1,
+                offset,
+                value: Proposal::NoOp.encode(),
+            };
+            let append = Append {
+                term: 1,
+                entry: Some(entry),
+                commit_offset: -1,
+                previous_entry_crc: 0,
+            };
+            requests.send(append).await.unwrap();
+            sleep(Duration::from_millis(5)).await;
+        }
+        ends(cluster.shards[0].new_term(2)).await.unwrap();
+        assert_eq!(stream.await.unwrap(), Err(Error::Canceled));
+    });
+}
+
+#[test]
+fn closing_a_shard_ends_an_election_that_waits_for_its_followers() {
+    run(async {
+        let cluster = Cluster::new().await;
+        assert_eq!(cluster.elect(1, &[0, 1, 2]).await, 0);
+        cluster.put(0, "k", "1").await.unwrap();
+        sleep(Duration::from_secs(1)).await;
+        for follower in [1, 2] {
+            cluster.shards[follower].new_term(2).await.unwrap();
+            cluster.rpc.take_down(NAMES[follower]);
+        }
+        // One entry that no follower takes, so the next election has to wait for them
+        let _left = cluster.shards[0]
+            .propose(Proposal::put("k", "2"))
+            .await
+            .unwrap();
+        sleep(Duration::from_secs(1)).await;
+        cluster.shards[0].new_term(2).await.unwrap();
+        let head = crate::log::EntryId { term: 1, offset: 0 };
+        let followers = NAMES[1..].iter().map(|member| FollowerHead {
+            member: (*member).into(),
+            head,
+            commit_offset: 0,
+        });
+        let leadership = Leadership {
+            term: 2,
+            replication_factor: 3,
+            followers: followers.collect(),
+        };
+        let shard = Rc::clone(&cluster.shards[0]);
+        let election = tokio::task::spawn_local(async move {
+            shard
+                .become_leader(&leadership, &CancellationToken::new())
+                .await
+        });
+        sleep(Duration::from_secs(5)).await;
+        assert!(!election.is_finished(), "it waits for a majority");
+        ends(cluster.shards[0].close()).await;
+        assert_eq!(election.await.unwrap(), Err(Error::Canceled));
     });
 }

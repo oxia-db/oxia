@@ -17,8 +17,8 @@ use std::time::Duration;
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::error::{Error, Result};
-use crate::fanwal::{Cursor, Log};
+use crate::error::Result;
+use crate::fanwal::{self, Cursor, Log};
 use crate::log::{LogEntry, ShardLog, Watches};
 use crate::oxia_async::{Resolver, Tasks};
 use crate::statemachine::{ApplyResponse, StateMachine};
@@ -43,62 +43,78 @@ impl Local {
     ) -> Result<Local> {
         let cursor = log.cursor_after(state_machine.applied_offset())?;
         let tasks = Tasks::new(ctx);
-        let ctx = tasks.ctx().clone();
+        let applying = Applying {
+            ctx: tasks.ctx().clone(),
+            cursor,
+            watches,
+            state_machine,
+            resolvers,
+        };
         tasks.spawn(async move {
-            let applying = apply_committed(cursor, watches, state_machine, resolvers);
-            tokio::select! { biased;
-                () = ctx.cancelled() => {}
-                error = applying => eprintln!("the log failed under the Local: {error:?}"),
+            if let Err(error) = applying.run().await {
+                eprintln!("the log failed under the Local: {error:?}");
             }
         });
         Ok(Local { tasks })
     }
 
+    /// Ends after the entry that it applies, if it applies one.
     pub async fn close(self) {
         self.tasks.close().await;
     }
 }
 
-async fn apply_committed(
-    mut cursor: Cursor,
+struct Applying {
+    ctx: CancellationToken,
+    cursor: Cursor,
     watches: Watches,
     state_machine: StateMachine,
-    mut resolvers: Option<ResolverReceiver>,
-) -> Error {
-    let mut commit = watches.subscribe();
-    let mut waiting = None;
-    loop {
-        let offset = cursor.offset() as i64;
-        commit.wait(cursor.offset()).await;
-        let entry = match cursor.next().await {
-            Ok(Some(entry)) => LogEntry::decode(&entry.bytes),
-            Ok(None) => return crate::fanwal::Error::Closed.into(),
-            Err(error) => return error.into(),
-        };
-        // A strict append makes it so; a log written before it may not be
-        assert_eq!(entry.offset, offset, "an entry says its own position");
-        let response = apply_with_retries(&state_machine, &entry).await;
-        watches.set_applied(offset);
-        if waiting.is_none() {
-            waiting = resolvers
-                .as_mut()
-                .and_then(|resolvers| resolvers.try_recv().ok());
-        }
-        if let Some((_, resolver)) = waiting.take_if(|(proposed, _)| *proposed == offset) {
-            resolver.resolve(Ok(response));
-        }
-    }
+    resolvers: Option<ResolverReceiver>,
 }
 
-/// Moving on would apply the next entries without this one: it stays on it until
-/// the database takes it, or the role ends.
-async fn apply_with_retries(state_machine: &StateMachine, entry: &LogEntry) -> ApplyResponse {
-    let mut back_off = Duration::from_millis(100);
-    loop {
-        match state_machine.apply(entry).await {
-            Ok(response) => return response,
-            Err(_) => tokio::time::sleep(back_off).await,
+impl Applying {
+    async fn run(mut self) -> Result<()> {
+        let mut commit = self.watches.subscribe();
+        let mut waiting = None;
+        loop {
+            let offset = self.cursor.offset() as i64;
+            // Between two entries: here it can end
+            tokio::select! { biased;
+                () = self.ctx.cancelled() => return Ok(()),
+                () = commit.wait(self.cursor.offset()) => {}
+            }
+            // Committed, so durable here: the cursor doesn't wait for it
+            let entry = self.cursor.next().await?.ok_or(fanwal::Error::Closed)?;
+            let entry = LogEntry::decode(&entry.bytes);
+            // A strict append makes it so; a log written before it may not be
+            assert_eq!(entry.offset, offset, "an entry says its own position");
+            let Some(response) = self.apply_with_retries(&entry).await else {
+                return Ok(());
+            };
+            self.watches.set_applied(offset);
+            if waiting.is_none() {
+                waiting = self.resolvers.as_mut().and_then(|r| r.try_recv().ok());
+            }
+            if let Some((_, resolver)) = waiting.take_if(|(proposed, _)| *proposed == offset) {
+                resolver.resolve(Ok(response));
+            }
         }
-        back_off = (back_off * 2).min(Duration::from_secs(60));
+    }
+
+    /// Moving on would apply the next entries without this one: it stays on it
+    /// until the database takes it. None if the role ends first.
+    async fn apply_with_retries(&self, entry: &LogEntry) -> Option<ApplyResponse> {
+        let mut back_off = Duration::from_millis(100);
+        loop {
+            // Never in a select: the database must not be left in the middle of it
+            if let Ok(response) = self.state_machine.apply(entry).await {
+                return Some(response);
+            }
+            tokio::select! { biased;
+                () = self.ctx.cancelled() => return None,
+                () = tokio::time::sleep(back_off) => {}
+            }
+            back_off = (back_off * 2).min(Duration::from_secs(60));
+        }
     }
 }

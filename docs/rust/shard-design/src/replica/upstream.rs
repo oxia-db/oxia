@@ -96,10 +96,11 @@ impl Stream {
             };
             self.commit();
             if let Some(offset) = ack {
-                replies
-                    .send(Ok(Ack { offset }))
-                    .await
-                    .map_err(|_| Error::Canceled)?;
+                // The leader may read no more acks
+                tokio::select! { biased;
+                    () = ctx.cancelled() => return Err(Error::Canceled),
+                    sent = replies.send(Ok(Ack { offset })) => sent.map_err(|_| Error::Canceled)?,
+                }
             }
         }
     }

@@ -47,7 +47,12 @@ impl<T> Future for Promise<T> {
     }
 }
 
-/// The tasks of one component: they share a context, and end together.
+/// The tasks of one component. They share a context, and end together: this is how
+/// every component closes.
+///
+/// Cancelling asks a task to end, and never cuts it: the task waits for its context
+/// wherever it waits for something that may not come, and nowhere else, so it ends
+/// where nothing is left half done.
 pub struct Tasks {
     ctx: CancellationToken,
     tracker: TaskTracker,
@@ -67,7 +72,8 @@ impl Tasks {
         // On the server: runtime.spawn(..), as compio runs the tasks
         tokio::task::spawn_local(self.tracker.track_future(task));
     }
-    /// Cancels the tasks, and waits until every one has ended.
+    /// Cancels the context, and waits until every task has ended. The tracker has to
+    /// be closed too: it waits for more tasks otherwise.
     pub async fn close(&self) {
         self.ctx.cancel();
         self.tracker.close();
@@ -75,5 +81,11 @@ impl Tasks {
     }
     pub fn running(&self) -> usize {
         self.tracker.len()
+    }
+}
+impl Drop for Tasks {
+    /// A component dropped without a close: its tasks still end, but nobody waits.
+    fn drop(&mut self) {
+        self.ctx.cancel();
     }
 }

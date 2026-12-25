@@ -27,13 +27,16 @@ use crate::statemachine::{ApplyResponse, Proposal, Snapshot, StateMachine};
 /// change has it alone, so a call that comes during a change waits, and sees its
 /// result. First come, first served.
 pub struct ShardHandle {
+    /// The context of the shard, the parent of everything that runs in it.
+    ctx: CancellationToken,
     /// None once the shard is closed.
     shard: RwLock<Option<Shard>>,
 }
 
 impl ShardHandle {
-    pub fn new(shard: Shard) -> Self {
+    pub fn new(ctx: CancellationToken, shard: Shard) -> Self {
         ShardHandle {
+            ctx,
             shard: RwLock::new(Some(shard)),
         }
     }
@@ -113,7 +116,10 @@ impl ShardHandle {
             .await?;
         ended.await.unwrap_or(Err(Error::Canceled))
     }
+    /// Closes the shard. It cancels first, and waits after: a change in progress, such
+    /// as an election that waits for its followers, then ends and opens the gate.
     pub async fn close(&self) {
+        self.ctx.cancel();
         let shard = self.shard.write().await.take();
         if let Some(shard) = shard {
             shard.close().await;

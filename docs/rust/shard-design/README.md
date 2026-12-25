@@ -24,6 +24,20 @@ cargo test
 | `src/oxia_async.rs` | `Promise`, `Resolver`, and `Tasks`: a `CancellationToken` and a `TaskTracker` that end together. |
 | `src/tests.rs` | Three members: writes, a failed sync, a promise of an ended term, elections, a snapshot, a freeze. |
 
+## How a component closes
+
+Every component that runs tasks holds a `Tasks`, and closes in the same way:
+
+1. cancel its context, which cancels those below it;
+2. close its tracker, and wait until every task has ended.
+
+Cancelling asks a task to end, and never cuts it. A task waits for its context wherever it waits
+for something that may not come: a commit, a leader, a follower, a retry. It doesn't where
+stopping would leave something half done: an apply, or the entries in flight.
+
+A parent closes its children first: the Quorum its Downstreams, then a role its Quorum or its
+Upstream and its Local, and last the shard its log and its database.
+
 ## What is a model here
 
 - `src/fanwal.rs` is fanwal in memory, with the API below, which 0.8 doesn't have. A failed

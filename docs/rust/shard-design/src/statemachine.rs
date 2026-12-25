@@ -16,6 +16,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+use std::time::Duration;
 
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -84,6 +85,9 @@ struct Inner {
     /// Who reads: `close` waits for them.
     readers: TaskTracker,
     pub failing: Cell<usize>,
+    slow: Cell<Duration>,
+    started: Cell<usize>,
+    finished: Cell<usize>,
 }
 impl StateMachine {
     pub fn open(snapshot: Option<Snapshot>) -> Self {
@@ -97,6 +101,9 @@ impl StateMachine {
             streams: RefCell::default(),
             readers: TaskTracker::new(),
             failing: Cell::new(0),
+            slow: Cell::default(),
+            started: Cell::new(0),
+            finished: Cell::new(0),
         }))
     }
     pub fn term(&self) -> i64 {
@@ -141,7 +148,21 @@ impl StateMachine {
     pub fn fail_next_apply(&self) {
         self.0.failing.set(self.0.failing.get() + 1);
     }
+    pub fn make_applies_take(&self, time: Duration) {
+        self.0.slow.set(time);
+    }
+    /// How many applies started, and how many went to their end.
+    pub fn applies(&self) -> (usize, usize) {
+        (self.0.started.get(), self.0.finished.get())
+    }
     pub async fn apply(&self, entry: &LogEntry) -> Result<ApplyResponse> {
+        self.0.started.set(self.0.started.get() + 1);
+        tokio::time::sleep(self.0.slow.get()).await;
+        let response = self.apply_entry(entry).await;
+        self.0.finished.set(self.0.finished.get() + 1);
+        response
+    }
+    async fn apply_entry(&self, entry: &LogEntry) -> Result<ApplyResponse> {
         tokio::task::yield_now().await;
         let failing = self.0.failing.get();
         if failing > 0 {

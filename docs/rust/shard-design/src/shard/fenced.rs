@@ -151,8 +151,9 @@ async fn lead(
             applied.await.unwrap_or(Err(Error::NotApplied))
         };
         let applied = tokio::select! { biased;
-            applied = no_op => applied.map(drop),
             () = gone.cancelled() => Err(Error::Canceled),
+            () = env.ctx.cancelled() => Err(Error::Canceled),
+            applied = no_op => applied.map(drop),
         };
         if let Err(error) = applied {
             quorum.close().await;

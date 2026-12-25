@@ -64,18 +64,13 @@ impl Downstream {
     ) -> Result<Downstream> {
         let tasks = Tasks::new(ctx);
         let ctx = tasks.ctx().clone();
-        tasks.spawn(async move {
-            let mut sending = Sending {
-                source,
-                member,
-                target,
-                ack_offset,
-            };
-            tokio::select! { biased;
-                () = ctx.cancelled() => {}
-                () = sending.run() => {}
-            }
-        });
+        let mut sending = Sending {
+            source,
+            member,
+            target,
+            ack_offset,
+        };
+        tasks.spawn(async move { sending.run(&ctx).await });
         Ok(Downstream { tasks })
     }
 
@@ -94,11 +89,15 @@ struct Sending {
 
 impl Sending {
     /// One stream after another, each from the member's last ack.
-    async fn run(&mut self) {
+    async fn run(&mut self, ctx: &CancellationToken) {
         let mut back_off = Duration::from_millis(100);
         loop {
             let acked = self.ack_offset;
-            let ended = self.stream().await;
+            // Dropped, a stream is cancelled: nothing else is left of it
+            let ended = tokio::select! { biased;
+                () = ctx.cancelled() => return,
+                ended = self.stream() => ended,
+            };
             let snapshot = match ended {
                 Err(Error::Log(fanwal::Error::Trimmed { .. })) => true,
                 Err(Error::NotMember) => {
@@ -107,13 +106,16 @@ impl Sending {
                 }
                 _ => false,
             };
-            if snapshot && self.send_snapshot().await.is_ok() {
+            if snapshot && self.send_snapshot(ctx).await.is_ok() {
                 continue;
             }
             if self.ack_offset > acked {
                 back_off = Duration::from_millis(100);
             }
-            tokio::time::sleep(back_off).await;
+            tokio::select! { biased;
+                () = ctx.cancelled() => return,
+                () = tokio::time::sleep(back_off) => {}
+            }
             back_off = (back_off * 2).min(Duration::from_secs(10));
         }
     }
@@ -172,7 +174,7 @@ impl Sending {
         }
     }
 
-    async fn send_snapshot(&mut self) -> Result<()> {
+    async fn send_snapshot(&mut self, ctx: &CancellationToken) -> Result<()> {
         let Source {
             term,
             state_machine,
@@ -180,7 +182,12 @@ impl Sending {
             ..
         } = &*self.source;
         let snapshot = state_machine.snapshot().await;
-        self.ack_offset = rpc.send_snapshot(&self.member, *term, snapshot).await?;
+        // On the server a snapshot is files: whether it was sent or not, they go here,
+        // before the task ends
+        self.ack_offset = tokio::select! { biased;
+            () = ctx.cancelled() => return Err(Error::Canceled),
+            sent = rpc.send_snapshot(&self.member, *term, snapshot) => sent?,
+        };
         if let Target::Follower { votes, slot } = &self.target {
             let _ = votes.send((*slot, self.ack_offset));
         }
