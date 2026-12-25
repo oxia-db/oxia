@@ -25,7 +25,7 @@ use roble::Fs;
 
 use super::ShardHandle;
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::ShardRole;
 use crate::shard::lead::session_manager::Sessions;
 use crate::shard::quorum::Quorum;

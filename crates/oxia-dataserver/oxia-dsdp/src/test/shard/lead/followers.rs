@@ -19,7 +19,7 @@ use oxia_proto::io::oxia::proto::v1::Status;
 use oxia_proto::replication::TruncateResponse;
 use std::time::Duration;
 
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::rpc::tests::FakeReplicationRpc;
 use crate::shard::term::{NewFollower, Role};
 use crate::sm::tests::write_entry;
 use oxia_db::tests::{get_value, put, puts};

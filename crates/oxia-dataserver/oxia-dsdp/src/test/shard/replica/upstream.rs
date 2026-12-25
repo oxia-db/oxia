@@ -28,7 +28,7 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::rpc::tests::FakeReplicationRpc;
 use crate::shard::director::Shared;
 use crate::shard::replica::Replica;
 use crate::wal::INVALID_OFFSET;

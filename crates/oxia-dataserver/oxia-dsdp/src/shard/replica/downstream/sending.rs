@@ -33,7 +33,7 @@ use roble::Fs;
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::error::{DownstreamError, WalError};
-use crate::rpc::rpc_provider::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
+use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::shard::Storage;
 use crate::wal::{INVALID_OFFSET, ShardLog};
 

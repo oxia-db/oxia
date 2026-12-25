@@ -21,7 +21,7 @@ use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::wal::{INVALID_OFFSET, ShardLog};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {

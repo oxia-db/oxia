@@ -18,7 +18,7 @@ use buffa::types::put_len_delimited_header;
 use buffa::{Message, MessageView, SizeCache};
 use oxia_dsapi::error::decode_error;
 use oxia_dsapi::stream::ReplySink;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse,

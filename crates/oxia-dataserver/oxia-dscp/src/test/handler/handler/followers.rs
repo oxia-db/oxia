@@ -24,7 +24,7 @@ use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, NAMESPACE, NEW_TERM, REMOVE_OBSERVER, become_leader, new_term,
     simulate, simulate_with,
 };
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_dsdp::rpc::tests::FakeReplicationRpc;
 use oxia_dsdp::shard::term::{FollowerHead, NewFollower, Observer};
 
 #[test]

@@ -26,7 +26,7 @@ use roble::sim::SimFs;
 use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
-use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_dsdp::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::term::Leadership;

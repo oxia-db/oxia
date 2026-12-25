@@ -32,7 +32,7 @@ use grpc_compio::server::SlotContext;
 use http::HeaderMap;
 use oxia_dsapi::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use oxia_dscp::slots::Data;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
 use roble::Fs;
 

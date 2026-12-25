@@ -21,7 +21,7 @@ use super::replica::Stream;
 use super::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use super::{Change, Fenced, Follower, Leader, NotMember, ShardRole, Stopped, Storage};
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 
 /// A shard on this member, in the role that it has in its term.
 pub(super) enum Shard<F: Fs + 'static, R: ReplicationRpc + 'static> {

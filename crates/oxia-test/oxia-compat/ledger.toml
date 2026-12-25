@@ -311,7 +311,7 @@ TestLoggingClientRpcGetSequenceUpdates = { not_applicable = "As TestLoggingClien
 TestLoggingClientRpcForwardsEachCall = { not_applicable = "As TestLoggingClientRpcWrite: the pool's OxiaClient client has no caller in this repository." }
 TestWithOutgoingMetadataMergesValues = { ported = "oxia_rpc::client::tests::test_client_pool_adds_its_headers" }
 TestWithOutgoingMetadataKeepsContextWithoutValues = { ported = "oxia_rpc::client::tests::test_client_invoke" }
-TestMockServerReplicateStreamSendAfterCancel = { not_applicable = "Tests Go's test doubles of the gRPC streams (mock.go). The Rust tests have their own fakes, one per interface (FakeReplicationRpc, FakeReplicateClient and FakeSendSnapshotClient in oxia_dsdp::rpc::rpc_provider::tests::fixtures), which only tests compile." }
+TestMockServerReplicateStreamSendAfterCancel = { not_applicable = "Tests Go's test doubles of the gRPC streams (mock.go). The Rust tests have their own fakes, one per interface (FakeReplicationRpc, FakeReplicateClient and FakeSendSnapshotClient in oxia_dsdp::rpc::tests::fixtures), which only tests compile." }
 TestMockRpcClientCloseCancelsStreams = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
 TestMockReplicateStreamSendAfterCloseSend = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
 TestMockReplicateStreamRecvClosedChannel = { not_applicable = "As TestMockServerReplicateStreamSendAfterCancel: a test of Go's test doubles." }
@@ -1420,11 +1420,11 @@ TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_server::option::tes
 
 ["oxiad/dataserver/rpc"]
 TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
-TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
-TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_send_snapshot_invalid_target" }
-TestReplicationRpcProviderTruncate = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate" }
-TestReplicationRpcProviderTruncateError = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_error" }
-TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_dsdp::rpc::rpc_provider::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_invalid_target" }
+TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_dsdp::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
+TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_dsdp::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_send_snapshot_invalid_target" }
+TestReplicationRpcProviderTruncate = { ported = "oxia_dsdp::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_truncate" }
+TestReplicationRpcProviderTruncateError = { ported = "oxia_dsdp::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_error" }
+TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_dsdp::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_invalid_target" }
 
 ["oxiad/dataserver/wal"]
 TestReadWriteSegmentOpenTimestampIsCurrentTime = { not_applicable = "The oxia-wal crate was removed: the shard's log is fanwal 0.7 in the Go log's format (Format::V1), whose own tests cover this behaviour of the log. oxia_dsdp::wal::log::tests checks the Go format and the shard's use of the log." }

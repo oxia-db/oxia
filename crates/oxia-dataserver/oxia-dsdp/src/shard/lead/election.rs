@@ -29,7 +29,7 @@ use super::leader::Leader;
 use super::session_manager::{Sessions, StoredSessions, read_sessions};
 use super::split_filter;
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::quorum::Quorum;
 use crate::shard::replica::{Applying, Local, Replica};
 use crate::shard::term::Leadership;

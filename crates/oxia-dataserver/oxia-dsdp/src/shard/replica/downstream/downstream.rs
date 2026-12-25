@@ -24,7 +24,7 @@ use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use roble::Fs;
 
 use super::sending::Sending;
-use crate::rpc::rpc_provider::ReplicateStreamProvider;
+use crate::rpc::ReplicateStreamProvider;
 use crate::shard::Storage;
 use crate::shard::quorum::Voter;
 

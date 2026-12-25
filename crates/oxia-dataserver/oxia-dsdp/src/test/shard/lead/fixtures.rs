@@ -19,7 +19,7 @@ use oxia_proto::io::oxia::proto::v1::NotificationBatch;
 use roble::sim::SimFs;
 use std::time::Duration;
 
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::rpc::tests::FakeReplicationRpc;
 use crate::sm::tests::write_entry;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};

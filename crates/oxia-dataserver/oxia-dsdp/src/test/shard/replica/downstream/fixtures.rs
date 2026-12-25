@@ -38,7 +38,7 @@ use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::rpc::rpc_provider::tests::{FakeReplicationRpc, SnapshotEvent};
+use crate::rpc::tests::{FakeReplicationRpc, SnapshotEvent};
 use oxia_db::kvstore::tests::metric;
 use oxia_db::kvstore::{self, StoreEnv};
 

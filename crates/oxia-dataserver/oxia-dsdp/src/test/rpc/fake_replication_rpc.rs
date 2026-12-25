@@ -22,7 +22,7 @@ use oxia_error::{Code, Status};
 use oxia_proto::replication::{EntryId, SnapshotChunk, SnapshotResponse, TruncateRequest};
 
 use super::fixtures::*;
-use crate::rpc::rpc_provider::rpc_provider::*;
+use crate::rpc::*;
 
 #[test]
 fn test_fake_replication_rpc_get_replicate_stream_acks_each_entry() {

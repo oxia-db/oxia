@@ -25,7 +25,7 @@ use super::stopped::check_new_term;
 use super::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use super::{Change, Follower, Leader, ShardRole, Stopped, Storage};
 use crate::error::{ShardError, WalError};
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::wal::ShardLog;
 
 /// A shard in a term that has no leader yet, as far as this member knows: it takes no

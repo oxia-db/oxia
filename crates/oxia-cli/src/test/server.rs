@@ -14,7 +14,7 @@
 
 use clap::Parser;
 
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_dsdp::rpc::ReplicationRpcProvider;
 use roble::FileFs;
 
 use super::*;

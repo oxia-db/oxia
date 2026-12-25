@@ -26,7 +26,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::quorum::Quorum;
 use crate::sm::proposal::control_entry_value;
 

@@ -23,7 +23,7 @@ use roble::Fs;
 use super::term::{FencedHead, TermConfig};
 use super::{Change, Fenced, NotMember, Shard, Storage};
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 
 /// What is left of a shard once the parts of its role ended: nothing reads or writes its
 /// log and its database, until it takes another role.

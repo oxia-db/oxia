@@ -20,7 +20,7 @@ use oxia_error::ProtocolError;
 use oxia_proto::replication::{Append, EntryId, SnapshotChunk, TruncateRequest};
 
 use super::fixtures::*;
-use crate::rpc::rpc_provider::rpc_provider::*;
+use crate::rpc::*;
 
 #[test]
 fn test_replication_rpc_provider_get_replicate_stream_invalid_target() {

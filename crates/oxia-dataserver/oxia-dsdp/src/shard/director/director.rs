@@ -26,7 +26,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::term::Role;
 use crate::shard::{ShardEnv, ShardHandle, ShardMetrics};
 use crate::wal::WalOptions;

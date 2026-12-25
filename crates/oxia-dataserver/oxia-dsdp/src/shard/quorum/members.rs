@@ -21,7 +21,7 @@ use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::replica::{Downstream, Replica, Target, split_metadata};
 use crate::shard::term::{FollowerHead, Observer};
 

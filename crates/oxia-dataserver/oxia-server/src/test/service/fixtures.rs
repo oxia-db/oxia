@@ -31,7 +31,7 @@ use oxia_dsapi::assignment::Assignments;
 use oxia_dsapi::messages::{Found, ToCtl};
 use oxia_dscp::manifest::Manifest;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data};
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_dsdp::shard::director::tests::{Env, NAMESPACE};
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;

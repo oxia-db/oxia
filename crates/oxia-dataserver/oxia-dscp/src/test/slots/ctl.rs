@@ -26,7 +26,7 @@ use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Routes, Server, Slot, SlotBridge, SlotHandle, Slots};
 use oxia_db::tests::Logs;
 use oxia_dsapi::messages::SlotStatus;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_dsdp::shard::director::tests::Env;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rt::Runtime;

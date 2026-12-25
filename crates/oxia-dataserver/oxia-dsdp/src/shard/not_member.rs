@@ -23,7 +23,7 @@ use super::stopped::check_new_term;
 use super::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use super::{Change, ShardRole, Stopped, Storage};
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.

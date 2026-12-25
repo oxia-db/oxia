@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use oxia_dscp::slots::StandaloneShards;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_rt::Runtime;
 use roble::FileFs;
 

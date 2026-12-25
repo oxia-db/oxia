@@ -24,7 +24,7 @@ use oxia_error::Status;
 use oxia_rt::Runtime;
 
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::rpc::ReplicationRpcProvider;
 use crate::shard::ShardHandle;
 use crate::shard::director::ShardDirector;
 use crate::shard::director::tests::{NAMESPACE, new_director};

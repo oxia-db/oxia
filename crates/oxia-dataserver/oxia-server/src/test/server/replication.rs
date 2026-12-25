@@ -21,7 +21,7 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::Db;
 use oxia_db::kvstore::{self, GetBuf, StoreEnv};
 use oxia_db::tests::put;
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_dsdp::rpc::tests::FakeReplicationRpc;
 use oxia_dsdp::wal::INVALID_OFFSET;
 use oxia_key::compare::Encoder;
 use oxia_key::hash::xxh332;

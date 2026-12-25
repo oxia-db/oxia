@@ -26,7 +26,7 @@ use roble::Fs;
 
 use super::Follower;
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::replica::Stream;
 use crate::shard::storage::delete_log;
 use crate::shard::term::SplitRange;

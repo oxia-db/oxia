@@ -21,7 +21,7 @@ use std::time::Duration;
 use grpc_compio::server::{SlotHandle, SlotsHandle};
 use grpc_compio::transport;
 use oxia_dscp::slots::{CtlSlot, Data};
-use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_dsdp::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_logging::reconfigure_logger;
 use oxia_metrics::PrometheusMetrics;
 use oxia_rt::{JoinHandle, Runtime};

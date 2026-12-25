@@ -41,7 +41,7 @@ use oxia_async::Promise;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 
 pub(crate) use self::env::{ShardEnv, ShardMetrics};
 use self::fenced::Fenced;

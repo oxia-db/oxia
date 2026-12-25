@@ -33,7 +33,7 @@ use oxia_dsapi::assignment::{Assignments, ShardAssignmentsDispatcher};
 use oxia_dsapi::error::decode_error;
 use oxia_dsapi::stream::ReplySink;
 use oxia_dsdp::feature;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 use oxia_proto::replication::{

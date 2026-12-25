@@ -25,7 +25,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::ShardHandle;
 use crate::shard::director::ShardDirector;
 use crate::shard::term::{Leadership, TermConfig};

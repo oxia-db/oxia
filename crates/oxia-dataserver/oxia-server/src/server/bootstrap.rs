@@ -34,7 +34,7 @@ use oxia_dscp::error::StandaloneError;
 use oxia_dscp::manifest::Manifest;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneShards};
 use oxia_dsdp::ChecksumScheduler;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::slots::{DataSlot, InstanceId};
 use oxia_dsdp::wal::WalOptions;

@@ -25,7 +25,7 @@ use roble::Fs;
 use tokio::sync::RwLock;
 
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::director::Shared;
 use crate::shard::lead::Leader;
 use crate::shard::term::Role;

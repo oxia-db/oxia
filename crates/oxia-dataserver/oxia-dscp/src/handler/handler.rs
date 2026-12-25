@@ -19,7 +19,7 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_dsapi::error::decode_error;
 use oxia_dsdp::error::ShardError;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::director::ShardDirector;
 use oxia_error::Status;
 use oxia_proto::replication::{

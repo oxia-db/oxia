@@ -34,7 +34,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
+use crate::rpc::tests::FakeReplicationRpc;
 use crate::shard::director::Shared;
 use crate::shard::term::{FencedHead, ShardStatus, SplitRange, TermConfig};
 use crate::shard::{Shard, ShardHandle};

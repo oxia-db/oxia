@@ -30,7 +30,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::rpc::ReplicationRpcProvider;
 use crate::shard::ShardHandle;
 use crate::shard::director::director::ShardDirector;
 use crate::shard::term::{Leadership, TermConfig};

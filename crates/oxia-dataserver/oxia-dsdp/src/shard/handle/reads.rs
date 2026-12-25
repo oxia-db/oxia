@@ -26,7 +26,7 @@ use roble::Fs;
 
 use super::ShardHandle;
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::ShardRole;
 use crate::shard::lead::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,

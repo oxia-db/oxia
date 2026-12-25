@@ -26,7 +26,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_dsdp::rpc::tests::FakeReplicationRpc;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};

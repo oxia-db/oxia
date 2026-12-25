@@ -32,7 +32,7 @@ use oxia_dsapi::headers::{
 use oxia_dsapi::stream::{Replies, ReplyStream, Requests, stream_apart};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::error::ShardError;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::term::SplitRange;
 use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};

@@ -12,6 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The calls of a shard's leader to its followers, as Go's
+//! `oxiad/dataserver/rpc/rpc_provider.go`: the streams of `Replicate` and
+//! `SendSnapshot`, and `Truncate`, on the core's pool of connections.
+//!
+//! Go turns the errors of the calls into Oxia's with `FromGrpcError`. Here
+//! they stay statuses, which a caller reads with
+//! [`ProtocolError::from_status`](oxia_error::ProtocolError::from_status).
+
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
@@ -31,9 +39,9 @@ use oxia_tls::ClientTlsConfig;
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
-pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
-pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
+const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
+const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 /// Opens the streams of a leader to its followers, as Go's
 /// `ReplicateStreamProvider`.
@@ -301,3 +309,20 @@ impl ReplicateStreamProvider for ReplicationRpcProvider {
         self.open(SEND_SNAPSHOT, follower, headers, metadata).await
     }
 }
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "test/rpc/mod.rs"]
+pub mod tests;

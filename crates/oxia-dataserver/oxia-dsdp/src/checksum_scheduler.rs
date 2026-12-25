@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use roble::Fs;
 
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::director::ShardDirector;
 
 #[cfg(test)]

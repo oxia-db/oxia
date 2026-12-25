@@ -35,7 +35,7 @@ use oxia_db::kvstore::{self, StoreEnv};
 use oxia_db::tests::{OnDisk, output, put, puts};
 use oxia_db::{Db, NoOpCallback};
 use oxia_dscp::manifest::Manifest;
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_dsdp::rpc::tests::FakeReplicationRpc;
 use oxia_dsdp::sm::apply_log_entry;
 use oxia_dsdp::sm::tests::write_entry;
 use oxia_error::Status;

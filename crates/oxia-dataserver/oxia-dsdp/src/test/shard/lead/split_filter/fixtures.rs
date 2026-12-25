@@ -26,7 +26,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
 use roble::sim::SimFs;
 
-use crate::rpc::rpc_provider::tests::SnapshotEvent;
+use crate::rpc::tests::SnapshotEvent;
 use crate::shard::lead::tests::{Env, Lc, NAMESPACE, follower_head};
 use crate::shard::lead::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,

@@ -25,7 +25,7 @@ use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::handle::ShardHandle;
 use crate::shard::handle::handle::Place;
 use crate::shard::lead::session_manager::Sessions;

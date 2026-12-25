@@ -25,7 +25,7 @@ use oxia_dsapi::stream::{ReplyStream, TaskReplies, run_to_end, stream_apart, str
 use oxia_dscp::handler::get_shard_assignments;
 use oxia_dscp::slots::Data;
 use oxia_dsdp::error::ShardError;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::term::Role;

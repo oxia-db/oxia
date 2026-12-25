@@ -21,7 +21,7 @@ use std::marker::PhantomData;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_dsapi::assignment::Assignments;
 use oxia_dsapi::messages::{Found, ToCtl, ToData};
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
 use oxia_error::ProtocolError;
 use roble::Fs;

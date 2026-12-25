@@ -26,7 +26,7 @@ use roble::Fs;
 
 use super::session_manager::Sessions;
 use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::quorum::{Proposed, Quorum};
 use crate::shard::replica::{Replica, Stream};
 use crate::shard::stopped::check_new_term;

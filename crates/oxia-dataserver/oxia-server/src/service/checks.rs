@@ -27,7 +27,7 @@ use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::authority::from_header;
 use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_dscp::slots::Data;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
 use oxia_error::{Code, ProtocolError, Status};
 use roble::Fs;

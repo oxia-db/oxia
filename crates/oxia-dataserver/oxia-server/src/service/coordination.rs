@@ -23,7 +23,7 @@ use grpc_compio::{Request, Response, Status};
 use oxia_dsapi::stream::{run_to_end, run_to_end_with};
 use oxia_dscp::handler;
 use oxia_dscp::slots::Data;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use roble::Fs;

@@ -20,7 +20,7 @@ use std::future::pending;
 use std::path::Path;
 
 use super::*;
-use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::rpc::ReplicationRpcProvider;
 use crate::shard::ShardHandle;
 use crate::shard::term::{Leadership, TermConfig};
 use crate::wal::tests::TempDir;

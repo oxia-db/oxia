@@ -18,7 +18,7 @@ use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_dsapi::error::decode_error;
 use oxia_dsdp::error::{SessionError, ShardError};
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CreateSessionRequestView, KeepAliveResponse, SessionHeartbeatView,

@@ -23,9 +23,7 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oxia_dsdp::rpc::rpc_provider::{
-    ReplicateClient, ReplicateStreamProvider, ReplicationRpc, TypedStream,
-};
+use oxia_dsdp::rpc::{ReplicateClient, ReplicateStreamProvider, ReplicationRpc, TypedStream};
 use oxia_error::{Code, Status};
 use oxia_proto::replication as pb;
 use serde::Serialize;

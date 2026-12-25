@@ -25,7 +25,7 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::Logs;
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::stream::{LocalClient, Replies, Requests};
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_dsdp::shard::director::tests::{Env, Sd};
 use oxia_dsdp::shard::term::Leadership;
 use oxia_error::Status;

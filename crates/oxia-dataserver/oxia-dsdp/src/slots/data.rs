@@ -27,7 +27,7 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::standalone;
-use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::rpc::ReplicationRpc;
 use crate::shard::director::ShardDirector;
 use crate::shard::term::TermConfig;
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;

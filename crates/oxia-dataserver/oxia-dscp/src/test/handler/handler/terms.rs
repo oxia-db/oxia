@@ -24,7 +24,7 @@ use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
 use crate::handler;
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_dsdp::rpc::tests::FakeReplicationRpc;
 use oxia_dsdp::wal::INVALID_OFFSET;
 use oxia_dsdp::wal::tests::{append_all, open};
 use tokio::sync::oneshot;
