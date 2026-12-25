@@ -16,24 +16,20 @@
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
+use oxia_dsapi::error::decode_error;
+use oxia_dsdp::error::{SessionError, ShardError};
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CreateSessionRequestView, KeepAliveResponse, SessionHeartbeatView,
 };
 use roble::Fs;
 
-use super::public::Called;
-use crate::error::{SessionError, ShardError};
-use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::shard::director::ShardDirector;
-use oxia_dsapi::error::decode_error;
+use super::client::Called;
 
 /// Serves `CreateSession`: starts a session of a client.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
 ) -> Result<Bytes, Status> {
@@ -48,11 +44,7 @@ pub async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// Serves `KeepAlive`: the heartbeat of a session.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
 ) -> Result<Bytes, Status> {
@@ -72,11 +64,7 @@ pub async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// Serves `CloseSession`: ends a session, which deletes its ephemeral records.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
 ) -> Result<Bytes, Status> {

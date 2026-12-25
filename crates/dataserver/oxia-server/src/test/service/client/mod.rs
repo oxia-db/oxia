@@ -12,21 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the public port that are for a shard, from
-//! `public_rpc_server.go`. Those that change the shard must run to their end,
-//! even once the client is gone (see [`oxia_dsapi::stream`]).
+//! The tests of the handlers of the clients' calls to a shard, by method group,
+//! on the shards of a core, without a server.
 
+#[cfg(not(target_env = "msvc"))]
+mod allocations;
+mod calls;
+mod fixtures;
 mod notifications;
-mod public;
 mod reads;
 mod sessions;
-mod writes;
+mod write_calls;
 
-#[cfg(test)]
-#[path = "../../test/handler/public/mod.rs"]
-mod tests;
-
-pub use self::notifications::{get_notifications, get_sequence_updates};
-pub use self::reads::{list, range_scan, read};
-pub use self::sessions::{close_session, create_session, keep_alive};
-pub use self::writes::{write, write_stream, write_stream_shard};
+pub(super) use fixtures::capture_logs;

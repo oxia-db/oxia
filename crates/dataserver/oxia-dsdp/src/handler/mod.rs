@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The handlers of the calls to a shard: those of the clients, on the public
-//! port ([`public`]), and those of the leaders of other servers, on the
-//! internal one ([`replication`]). Those of the coordinator are in the control
-//! plane (`oxia-dscp`).
+//! The handlers of the calls of the leaders of other servers to a shard, on the
+//! internal port ([`replication`]). Those of the clients are in the data server
+//! (`oxia-server`), and those of the coordinator in the control plane
+//! (`oxia-dscp`).
 
-pub mod public;
 pub mod replication;

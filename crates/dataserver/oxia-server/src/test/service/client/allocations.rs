@@ -21,6 +21,8 @@ use std::task::Poll;
 
 use buffa::MessageView;
 use bytes::Bytes;
+use oxia_db::tests::{get_value, poll_now, put, puts};
+use oxia_dsdp::shard::director::tests::{Sd, simulate};
 use oxia_error::Code;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequest, ListRequestView, RangeScanRequest, RangeScanRequestView, ReadRequest,
@@ -29,11 +31,9 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_rt::allocation::allocated_bytes;
 
 use super::fixtures::{Calls, finish, lead, message, serve};
-use crate::handler::public::reads::{
+use crate::service::client::reads::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
-use crate::shard::director::tests::{Sd, simulate};
-use oxia_db::tests::{get_value, poll_now, put, puts};
 
 /// A Read allocates only the buffers of its messages, each of them once but
 /// the first, which grows as the gets come, and none for a next message that

@@ -21,28 +21,24 @@ use std::task::Poll;
 use buffa::Message;
 use bytes::Bytes;
 use http::HeaderMap;
+use oxia_dsapi::error::{Cancelled, decode_error};
+use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
+use oxia_dsapi::stream::{Replies, Requests};
+use oxia_dsdp::error::ShardError;
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
+use oxia_dsdp::shard::term::Role;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::public::{Called, complain};
-use crate::error::ShardError;
-use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::shard::director::ShardDirector;
-use crate::shard::term::Role;
-use oxia_dsapi::error::{Cancelled, decode_error};
-use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
-use oxia_dsapi::stream::{Replies, Requests};
+use super::client::{Called, complain};
 
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
 /// Serves `Write`: the changes that `message` holds.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
 ) -> Result<Bytes, Status> {
@@ -60,11 +56,7 @@ pub async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The shard of a `WriteStream` whose call carries `headers`: its `shard-id`
 /// header. As Go, which reads it for its logs, the call must also name its
 /// `namespace`.
-///
-/// # Errors
-///
-/// If either header is missing, repeated, or the shard isn't an integer.
-pub fn write_stream_shard(headers: &HeaderMap) -> Result<i64, Status> {
+pub(super) fn write_stream_shard(headers: &HeaderMap) -> Result<i64, Status> {
     let shard = read_header_int64(headers, METADATA_SHARD_ID)?;
     read_header(headers, METADATA_NAMESPACE)?;
     Ok(shard)
@@ -73,11 +65,7 @@ pub fn write_stream_shard(headers: &HeaderMap) -> Result<i64, Status> {
 /// Serves `WriteStream`: the changes of `shard` that `requests` hold, which are
 /// answered in their order. A client whose responses are not read stops
 /// sending, as Go's write stream takes a slot for a response before it writes.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     shard: i64,
     mut requests: Requests,
@@ -174,5 +162,5 @@ fn validate_keys(request: &WriteRequest) -> Result<(), Status> {
 }
 
 #[cfg(test)]
-#[path = "../../test/handler/public/writes.rs"]
+#[path = "../../test/service/client/writes.rs"]
 mod tests;

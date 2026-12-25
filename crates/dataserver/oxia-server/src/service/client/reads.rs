@@ -16,6 +16,10 @@
 
 use buffa::types::put_len_delimited_header;
 use buffa::{Message, MessageView, SizeCache};
+use oxia_dsapi::error::decode_error;
+use oxia_dsapi::stream::ReplySink;
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse,
@@ -24,22 +28,14 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::public::Called;
-use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::shard::director::ShardDirector;
-use oxia_dsapi::error::decode_error;
-use oxia_dsapi::stream::ReplySink;
+use super::client::Called;
 
 pub(super) const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
 pub(super) const MAX_TOTAL_LIST_KEY_SIZE: usize = 2 << (10 * 2);
 pub(super) const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 
 /// Serves `Read`: the records of the keys that `message` names, in batches.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
     replies: &impl ReplySink,
@@ -70,11 +66,7 @@ pub async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// Serves `List`: the keys of the range that `message` names, in batches.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
     replies: &impl ReplySink,
@@ -118,11 +110,7 @@ pub async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Serves `RangeScan`: the records of the range that `message` names, in
 /// batches.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
     replies: &impl ReplySink,

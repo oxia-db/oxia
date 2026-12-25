@@ -12,16 +12,21 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the calls of the public port to a shard, by method group,
-//! through [`serve`](super::serve).
+//! `OxiaClient`, the service of the clients, on the public port
+//! ([`ClientService`]), and the handlers of its calls to a shard, from
+//! `public_rpc_server.go`. A handler decodes the request, runs it on the leader
+//! of the shard, and encodes the answer: its error is the status that the call
+//! ends with. One that changes the shard must run to its end, even once the
+//! client is gone (see [`oxia_dsapi::stream`]).
 
-#[cfg(not(target_env = "msvc"))]
-mod allocations;
-mod calls;
-mod fixtures;
+mod client;
 mod notifications;
 mod reads;
 mod sessions;
-mod write_calls;
+mod writes;
 
-pub(super) use fixtures::capture_logs;
+#[cfg(test)]
+#[path = "../../test/service/client/mod.rs"]
+mod tests;
+
+pub(crate) use self::client::ClientService;

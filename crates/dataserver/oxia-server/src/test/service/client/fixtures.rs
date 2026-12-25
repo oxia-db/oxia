@@ -22,20 +22,19 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_db::tests::Logs;
+use oxia_dsapi::stream::{LocalClient, Replies, Requests};
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_dsdp::shard::director::ShardDirector;
+use oxia_dsdp::shard::director::tests::{Env, Sd};
+use oxia_dsdp::shard::term::Leadership;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
-
-use crate::handler::public;
-use crate::rpc::rpc_provider::ReplicationRpcProvider;
-use crate::shard::director::ShardDirector;
-use crate::shard::term::Leadership;
 use roble::sim::SimFs;
-
-use crate::shard::director::tests::{Env, Sd};
-use oxia_db::tests::Logs;
-use oxia_dsapi::stream::{LocalClient, Replies, Requests};
 use tokio::sync::oneshot;
+
+use crate::service::client::{notifications, reads, sessions, writes};
 
 pub(super) const SHARD: i64 = 1;
 
@@ -171,25 +170,25 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
         status,
     } = end;
     let served = if method == "WriteStream" {
-        public::write_stream(&director, led.shard(), requests, replies).await
+        writes::write_stream(&director, led.shard(), requests, replies).await
     } else {
         let request = request.unwrap();
         let handled = async {
             let (director, request) = (&*director, &request[..]);
             let answered = match method.as_str() {
-                "Read" => return public::read(director, request, &replies).await,
-                "List" => return public::list(director, request, &replies).await,
-                "RangeScan" => return public::range_scan(director, request, &replies).await,
+                "Read" => return reads::read(director, request, &replies).await,
+                "List" => return reads::list(director, request, &replies).await,
+                "RangeScan" => return reads::range_scan(director, request, &replies).await,
                 "GetNotifications" => {
-                    return public::get_notifications(director, request, &replies).await;
+                    return notifications::get_notifications(director, request, &replies).await;
                 }
                 "GetSequenceUpdates" => {
-                    return public::get_sequence_updates(director, request, &replies).await;
+                    return notifications::get_sequence_updates(director, request, &replies).await;
                 }
-                "Write" => public::write(director, request).await,
-                "CreateSession" => public::create_session(director, request).await,
-                "KeepAlive" => public::keep_alive(director, request).await,
-                "CloseSession" => public::close_session(director, request).await,
+                "Write" => writes::write(director, request).await,
+                "CreateSession" => sessions::create_session(director, request).await,
+                "KeepAlive" => sessions::keep_alive(director, request).await,
+                "CloseSession" => sessions::close_session(director, request).await,
                 name => unreachable!("{name} is not for a shard"),
             };
             let _ = replies.send(answered?).await;
@@ -299,7 +298,7 @@ pub(super) fn message(request: &impl Message) -> Bytes {
 }
 
 /// The lines that `run` logs from the module, from the debug level on.
-pub(in crate::handler::public) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+pub(in crate::service::client) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     // With a second subscriber, each log asks the subscriber of its thread
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
@@ -314,7 +313,7 @@ pub(in crate::handler::public) fn capture_logs(run: impl FnOnce()) -> Vec<String
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_dsdp::handler::public::"))
+        .filter(|line| line.contains(" oxia_server::service::client::"))
         .map(str::to_owned)
         .collect()
 }

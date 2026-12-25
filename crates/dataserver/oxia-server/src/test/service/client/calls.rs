@@ -18,8 +18,9 @@ use std::pin::pin;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_db::tests::{poll_now, put, puts};
+use oxia_dsdp::shard::director::tests::{simulate, simulate_once};
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
@@ -28,8 +29,6 @@ use oxia_proto::io::oxia::proto::v1::{
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve, write_on,
 };
-use crate::shard::director::tests::{simulate, simulate_once};
-use oxia_db::tests::{poll_now, put, puts};
 
 #[test]
 fn test_leader_hint_without_client() {

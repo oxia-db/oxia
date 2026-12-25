@@ -16,25 +16,21 @@
 //! cancels them.
 
 use buffa::{Message, MessageView};
+use oxia_dsapi::error::decode_error;
+use oxia_dsapi::stream::ReplySink;
+use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequestView, GetSequenceUpdatesResponse, NotificationsRequestView,
 };
 use roble::Fs;
 
-use super::public::Called;
-use crate::rpc::rpc_provider::ReplicationRpc;
-use crate::shard::director::ShardDirector;
-use oxia_dsapi::error::decode_error;
-use oxia_dsapi::stream::ReplySink;
+use super::client::Called;
 
 /// Serves `GetNotifications`: the changes of the shard from the offset that
 /// `message` names.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
     replies: &impl ReplySink,
@@ -54,11 +50,7 @@ pub async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Serves `GetSequenceUpdates`: the last key of the sequence that `message`
 /// names, each time that it changes.
-///
-/// # Errors
-///
-/// The status that the call ends with.
-pub async fn get_sequence_updates<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn get_sequence_updates<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     message: &[u8],
     replies: &impl ReplySink,

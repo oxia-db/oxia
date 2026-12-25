@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use oxia_dsdp::error::ShardError;
+use oxia_dsdp::shard::term::Role;
+
 use super::complain;
-use crate::error::ShardError;
-use crate::handler::public::tests::capture_logs;
-use crate::shard::term::Role;
+use crate::service::client::tests::capture_logs;
 
 #[test]
 fn test_log_failure() {

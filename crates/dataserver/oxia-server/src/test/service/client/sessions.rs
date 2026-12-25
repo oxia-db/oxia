@@ -12,16 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::shard::lead::session_manager::MAX_SESSION_TIMEOUT;
 use buffa::Message;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_dsdp::shard::director::tests::simulate;
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, SessionHeartbeat,
 };
 
 use super::fixtures::{Calls, SHARD, capture_logs, fence, lead};
-use crate::shard::director::tests::simulate;
 
 #[test]
 fn test_public_rpc_server_sessions_not_leader() {
@@ -77,7 +75,7 @@ fn test_public_rpc_server_sessions() {
                 shard: SHARD,
                 // The longest timeout: the session must not expire on the real
                 // clock of a loaded machine between the calls
-                session_timeout_ms: u32::try_from(MAX_SESSION_TIMEOUT.as_millis()).unwrap(),
+                session_timeout_ms: 5 * 60 * 1000,
                 ..CreateSessionRequest::default()
             };
             let (responses, status) = calls.call(&led, "CreateSession", &request).await;

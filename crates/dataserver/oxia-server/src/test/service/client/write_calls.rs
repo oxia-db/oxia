@@ -17,8 +17,9 @@ use std::rc::Rc;
 
 use buffa::Message;
 use http::HeaderMap;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_db::tests::{poll_now, put, puts};
+use oxia_dsdp::shard::director::tests::{simulate, simulate_once};
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, PutRequest, Status as PbStatus, WriteRequest, WriteResponse,
 };
@@ -27,10 +28,7 @@ use super::fixtures::{
     AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,
     write_on,
 };
-use crate::handler::public;
-use crate::handler::public::writes::MAX_WRITE_STREAM_PENDING_WRITES;
-use crate::shard::director::tests::{simulate, simulate_once};
-use oxia_db::tests::{poll_now, put, puts};
+use crate::service::client::writes::{self, MAX_WRITE_STREAM_PENDING_WRITES};
 
 #[test]
 fn test_public_rpc_server_write() {
@@ -135,7 +133,7 @@ fn test_write_stream_shard_reads_the_headers() {
         headers
     };
     let named = headers(&[("shard-id", "7"), ("namespace", "default")]);
-    assert_eq!(public::write_stream_shard(&named).unwrap(), 7);
+    assert_eq!(writes::write_stream_shard(&named).unwrap(), 7);
 
     let refused = [
         headers(&[("namespace", "default")]),
@@ -148,7 +146,7 @@ fn test_write_stream_shard_reads_the_headers() {
         ]),
     ];
     for headers in refused {
-        let status = public::write_stream_shard(&headers).unwrap_err();
+        let status = writes::write_stream_shard(&headers).unwrap_err();
         assert_eq!(status.code(), Code::Unknown, "{headers:?}: {status:?}");
     }
 }
