@@ -19,7 +19,7 @@ use super::*;
 
 #[test]
 fn a_shard_error_has_the_status_that_go_gives_it() {
-    let closed = || ShardError::Wal(WalError::Log(fanwal::Error::Closed));
+    let closed = || ShardError::Log(fanwal::Error::Closed);
     let undecoded = LogEntryView::decode_view(&[0xff]).unwrap_err();
     let protocol = [
         (ShardError::Closed, ProtocolError::ResourceUnavailable),
@@ -64,9 +64,10 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
             ProtocolError::ResourceUnavailable,
         ),
         (
-            ShardError::Session(SessionError::SessionNotFound),
-            ProtocolError::SessionNotFound,
+            ShardError::InvalidSessionTimeout { timeout_ms: 1 },
+            ProtocolError::InvalidSessionTimeout,
         ),
+        (ShardError::SessionNotFound, ProtocolError::SessionNotFound),
     ];
     for (error, expected) in protocol {
         let message = error.to_string();
@@ -89,10 +90,7 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
         (ShardError::InvalidMessage(undecoded), Code::Internal),
         (closed(), Code::Unknown),
         (ShardError::Db(DbError::Closed), Code::Unknown),
-        (
-            ShardError::Apply(StateMachineError::UnknownEntryType),
-            Code::Unknown,
-        ),
+        (ShardError::UnknownEntryType, Code::Unknown),
     ];
     for (error, code) in others {
         let message = error.to_string();

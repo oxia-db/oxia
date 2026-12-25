@@ -33,8 +33,7 @@ use super::requests::{
     become_leader, capture_logs, entries, freeze, head, new_term, new_term_with_features, read_all,
     read_value, write,
 };
-use crate::error::SessionError;
-use crate::error::{ShardError, WalError};
+use crate::error::ShardError;
 use buffa::EnumValue;
 use oxia_db::DbError;
 use oxia_proto::proto::LogEntryValue;
@@ -379,10 +378,7 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
                     match create_session(&lc, timeout).await {
                         Ok(session) => {
                             if let Err(err) = close_session(&lc, session).await
-                                && !matches!(
-                                    err,
-                                    ShardError::Session(SessionError::SessionNotFound)
-                                )
+                                && !matches!(err, ShardError::SessionNotFound)
                             {
                                 assert_proposal_error(&err);
                             }
@@ -493,7 +489,7 @@ fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
         let first = propose("a").await.unwrap();
         let err = first.await.unwrap_err();
         assert!(
-            matches!(err, ShardError::Wal(WalError::Log(fanwal::Error::Closed))),
+            matches!(err, ShardError::Log(fanwal::Error::Closed)),
             "{err}"
         );
         let _ = lc.close().await;

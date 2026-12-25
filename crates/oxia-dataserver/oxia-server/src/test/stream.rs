@@ -184,9 +184,9 @@ impl Service for Apart {
                         }
                         Ok(Some(request)) => replies.send(request).await?,
                         Ok(None) => break ends.borrow_mut().push("half-closed"),
-                        Err(Cancelled) => {
+                        Err(error) => {
                             ends.borrow_mut().push("cancelled");
-                            return Err(Cancelled.into());
+                            return Err(error.into());
                         }
                     }
                 }

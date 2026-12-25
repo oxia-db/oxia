@@ -12,22 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Why a shard fails a call.
+//! The error of the shards.
 
 use buffa::{DecodeError, EnumValue};
 use bytes::Bytes;
 use oxia_db::DbError;
 use oxia_error::{Code, ProtocolError, Status};
+use oxia_key::error::InvalidNamespace;
 use oxia_proto::replication::Feature;
 
-use super::{Cancelled, SessionError, StateMachineError, WalError};
 use crate::term::Role;
 
 #[cfg(test)]
-#[path = "../test/error/shard.rs"]
+#[path = "test/error.rs"]
 mod tests;
 
-/// Why a shard fails a call.
+/// Why a shard fails a call, or a task of its own.
 #[derive(Debug, thiserror::Error)]
 pub enum ShardError {
     /// The shard is closed, or its server shuts down, as Go's
@@ -140,6 +140,10 @@ pub enum ShardError {
         ProtocolError::ResourceUnavailable
     )]
     SplitFilterPending,
+    /// The snapshot that seeded a split child holds no entry of the parent: the database had
+    /// not applied the committed one yet. The leader sends another.
+    #[error("the snapshot sent to the split child holds no entry of the parent")]
+    SnapshotWithoutEntry,
     /// A call to a follower failed.
     #[error("{0}")]
     Rpc(#[from] Status),
@@ -208,9 +212,16 @@ pub enum ShardError {
     /// The term has no notifications, as Go's `ErrNotificationsNotEnabled`.
     #[error("{}", ProtocolError::NotificationsNotEnabled)]
     NotificationsNotEnabled,
-    /// A call to the sessions failed.
-    #[error("{0}")]
-    Session(#[from] SessionError),
+    /// The timeout of a new session is out of bounds, as Go's
+    /// `ErrInvalidSessionTimeout`.
+    #[error("timeoutMs={timeout_ms}: {}", ProtocolError::InvalidSessionTimeout)]
+    InvalidSessionTimeout {
+        /// The timeout that the client asked for, in milliseconds.
+        timeout_ms: u32,
+    },
+    /// No live session has the id, as Go's `ErrSessionNotFound`.
+    #[error("{}", ProtocolError::SessionNotFound)]
+    SessionNotFound,
     /// The client of the call is gone, as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
@@ -230,15 +241,44 @@ pub enum ShardError {
     /// The snapshots that a previous run left of the shard couldn't be removed.
     #[error("failed to delete the database snapshots: {0}")]
     Snapshots(roble::Error),
-    /// The log failed.
+    /// The log failed: [`fanwal::Error::WriteFailed`] and [`fanwal::Error::DiskFull`] fail
+    /// the appends until the disk recovers, and [`fanwal::Error::Failed`] every call, until
+    /// the server restarts.
     #[error("{0}")]
-    Wal(#[from] WalError),
+    Log(#[from] fanwal::Error),
+    /// The namespace can't name the directory of a log.
+    #[error("{0}")]
+    InvalidNamespace(#[from] InvalidNamespace),
+    /// An entry of the log, or its value, doesn't decode.
+    #[error("the entry at offset {offset} of the log doesn't decode: {source}")]
+    InvalidEntry {
+        /// The offset of the entry.
+        offset: i64,
+        /// Why.
+        #[source]
+        source: DecodeError,
+    },
+    /// The log holds an entry at another offset than the entry's own. An append checks it,
+    /// so only a version of the server that didn't can have written it.
+    #[error("the entry of offset {expected} was appended at offset {actual}")]
+    MisplacedEntry {
+        /// The offset that the entry holds.
+        expected: i64,
+        /// The offset that the log has it at.
+        actual: i64,
+    },
+    /// The value of an entry holds no request that this version knows.
+    // Go's message
+    #[error("unknown proposal type")]
+    UnknownEntryType,
+    /// The entry of a leader holds other than one write request, as a leader appends one
+    /// per entry.
+    // Go's message
+    #[error("expected a single write request in the log entry, found {0}")]
+    WriteRequestCount(usize),
     /// The database failed.
     #[error("{0}")]
     Db(#[from] DbError),
-    /// An entry of the log doesn't apply.
-    #[error("{0}")]
-    Apply(#[from] StateMachineError),
 }
 
 impl ShardError {
@@ -248,6 +288,13 @@ impl ShardError {
             context: context.into(),
             source: Box::new(self),
         }
+    }
+
+    /// Whether a member said, to a call of its leader, that it isn't one: it lost its files,
+    /// or never had any.
+    pub(crate) fn is_not_member(&self) -> bool {
+        matches!(self, ShardError::Rpc(status)
+            if ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember))
     }
 
     /// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
@@ -273,7 +320,8 @@ impl ShardError {
             | ShardError::TruncateBelowCommitOffset { .. }
             | ShardError::Replicating => ProtocolError::ResourceConflict,
             ShardError::NotificationsNotEnabled => ProtocolError::NotificationsNotEnabled,
-            ShardError::Session(error) => return (*error).into(),
+            ShardError::InvalidSessionTimeout { .. } => ProtocolError::InvalidSessionTimeout,
+            ShardError::SessionNotFound => ProtocolError::SessionNotFound,
             // Without the metadata of the follower's trailers, as grpc-go
             ShardError::Rpc(status) => {
                 let details = Bytes::copy_from_slice(status.details());
@@ -284,14 +332,19 @@ impl ShardError {
             ShardError::AllFollowersAttached
             | ShardError::TooManyFollowers { .. }
             | ShardError::AckOffsetPastHead { .. }
+            | ShardError::SnapshotWithoutEntry
             | ShardError::InvalidNextOffset { .. }
             | ShardError::StreamEnded
             | ShardError::EntryTooLarge { .. }
             | ShardError::DatabaseReplaced
             | ShardError::Snapshots(_)
-            | ShardError::Wal(_)
-            | ShardError::Db(_)
-            | ShardError::Apply(_) => return Status::new(Code::Unknown, self.to_string()),
+            | ShardError::Log(_)
+            | ShardError::InvalidNamespace(_)
+            | ShardError::InvalidEntry { .. }
+            | ShardError::MisplacedEntry { .. }
+            | ShardError::UnknownEntryType
+            | ShardError::WriteRequestCount(_)
+            | ShardError::Db(_) => return Status::new(Code::Unknown, self.to_string()),
         };
         protocol.status(self.to_string(), None)
     }
@@ -300,11 +353,5 @@ impl ShardError {
 impl From<ShardError> for Status {
     fn from(error: ShardError) -> Self {
         error.status()
-    }
-}
-
-impl From<Cancelled> for ShardError {
-    fn from(_: Cancelled) -> Self {
-        ShardError::Cancelled
     }
 }

@@ -93,10 +93,7 @@ fn test_new_proposal_from_log_entry() {
             ..Default::default()
         };
         let err = Proposal::from_log_entry(&view(&entry)).unwrap_err();
-        assert!(
-            matches!(err, StateMachineError::WriteRequestCount(2)),
-            "{err}"
-        );
+        assert!(matches!(err, ShardError::WriteRequestCount(2)), "{err}");
         db.close().await.unwrap();
     });
 }
@@ -108,7 +105,7 @@ fn test_new_proposal_from_log_entry_invalid_bytes() {
         ..Default::default()
     };
     let err = Proposal::from_log_entry(&view(&entry)).unwrap_err();
-    assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
+    assert!(matches!(err, ShardError::InvalidEntry { .. }), "{err}");
 }
 
 #[test]

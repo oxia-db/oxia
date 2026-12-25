@@ -471,7 +471,7 @@ fn test_follower_controller_new_fails_when_the_log_cant_open() {
         std::fs::write(shards.join(format!("shard-{SHARD}")), b"").unwrap();
         let opened = env.shard().open(NAMESPACE, None).await;
         let err = opened.unwrap_err();
-        assert!(matches!(err, ShardError::Wal(_)), "{err}");
+        assert!(matches!(err, ShardError::Log(_)), "{err}");
         // The database is closed: it opens again
         env.open_db().await.close().await.unwrap();
     });

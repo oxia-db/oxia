@@ -185,7 +185,7 @@ fn test_upstream_fails_when_an_append_fails() {
             env.add_request(append(offset)).await;
         }
         let err = upstream.ended().await.unwrap_err();
-        let closed = ShardError::Wal(WalError::Log(fanwal::Error::Closed));
+        let closed = ShardError::Log(fanwal::Error::Closed);
         assert_eq!(err.to_string(), closed.to_string());
         upstream.close().await;
         assert!(env.responses().await.is_empty());

@@ -21,7 +21,7 @@ use std::rc::Rc;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
-use oxia_server::error::StartError;
+use oxia_server::error::DataServerError;
 use oxia_server::option::Options;
 use oxia_server::{DataServer, Server, ServerConfig};
 use tokio::sync::oneshot;
@@ -184,7 +184,7 @@ impl Cluster {
     /// # Panics
     ///
     /// If it runs already.
-    pub async fn start(&self, i: usize) -> Result<(), StartError> {
+    pub async fn start(&self, i: usize) -> Result<(), DataServerError> {
         assert!(!self.is_running(i), "server {i} runs already");
         let slot = &self.servers[i];
         let (started, starting) = oneshot::channel();
@@ -241,7 +241,7 @@ impl Cluster {
     /// # Errors
     ///
     /// As [`start`](Self::start), for the first server that fails to start.
-    pub async fn restart_all(&self) -> Result<(), StartError> {
+    pub async fn restart_all(&self) -> Result<(), DataServerError> {
         for i in 0..self.len() {
             self.close(i).await;
         }

@@ -25,11 +25,10 @@ use oxia_db::kvstore::tests::kv_metric;
 #[test]
 fn test_validate_session_timeout() {
     for timeout_ms in [2_000, 300_000] {
-        assert_eq!(validate_session_timeout(timeout_ms), Ok(()), "{timeout_ms}");
+        validate_session_timeout(timeout_ms).unwrap();
     }
     for timeout_ms in [0, 1_999, 300_001, 3_600_000] {
         let err = validate_session_timeout(timeout_ms).unwrap_err();
-        assert_eq!(err, SessionError::InvalidSessionTimeout { timeout_ms });
         assert_eq!(
             err.to_string(),
             format!("timeoutMs={timeout_ms}: oxia: invalid session timeout")
@@ -45,15 +44,13 @@ fn test_session_manager_close_session() {
     manager.start_session(2, 10_000, b"client", at(0));
 
     manager.close_session(1).unwrap();
-    assert_eq!(
-        manager.keep_alive(1, at(1)),
-        Err(SessionError::SessionNotFound)
-    );
-    assert_eq!(manager.close_session(1), Err(SessionError::SessionNotFound));
-    assert_eq!(
-        SessionError::SessionNotFound.to_string(),
-        "oxia: session not found"
-    );
+    for err in [
+        manager.keep_alive(1, at(1)).unwrap_err(),
+        manager.close_session(1).unwrap_err(),
+    ] {
+        assert!(matches!(err, ShardError::SessionNotFound), "{err}");
+        assert_eq!(err.to_string(), "oxia: session not found");
+    }
     assert_eq!(manager.sessions.keys().collect::<Vec<_>>(), [&2]);
     assert_eq!(manager.queue.iter().collect::<Vec<_>>(), [&(at(10), 2)]);
 }
@@ -65,13 +62,13 @@ fn test_session_manager_keep_alive_allocations() {
     let mut manager = SessionManager::new(&[]);
     manager.start_session(1, 10_000, b"client", at(0));
     let (n, result) = allocated_bytes(|| manager.keep_alive(1, at(1)));
-    assert_eq!(result, Ok(()));
+    result.unwrap();
     assert_eq!(n, 0);
 }
 
 /// A stopped manager, of a term that ended, drops its sessions, and fails the
-/// calls with NodeIsNotLeader, which the clients retry on the leader of the
-/// shard: it restores the sessions from the database.
+/// calls with NotLeader, which the clients retry on the leader of the shard: it
+/// restores the sessions from the database.
 #[test]
 fn test_session_manager_stop() {
     let mut manager = SessionManager::new(&[]);
@@ -79,15 +76,13 @@ fn test_session_manager_stop() {
     manager.stop();
     assert!(manager.sessions.is_empty());
     assert!(manager.queue.is_empty());
-    assert_eq!(
-        manager.keep_alive(1, at(1)),
-        Err(SessionError::NodeIsNotLeader)
-    );
-    assert_eq!(manager.close_session(1), Err(SessionError::NodeIsNotLeader));
-    assert_eq!(
-        SessionError::NodeIsNotLeader.to_string(),
-        "oxia: node is not leader"
-    );
+    for err in [
+        manager.keep_alive(1, at(1)).unwrap_err(),
+        manager.close_session(1).unwrap_err(),
+    ] {
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        assert_eq!(err.to_string(), "oxia: node is not leader");
+    }
 }
 
 /// The manager logs the starts and the closes of the sessions at the debug

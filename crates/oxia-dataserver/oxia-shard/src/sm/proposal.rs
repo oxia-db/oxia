@@ -15,17 +15,16 @@
 //! The proposals of a leader, as `proposal.go` is in Go: the requests that it
 //! appends to its log, and applies to its database once they are committed.
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
-use oxia_proto::proto::{
-    ControlRequest, ControlRequestView, LogEntryValue, LogEntryValueView, WriteRequests,
-};
+use oxia_proto::proto::{ControlRequest, ControlRequestView, LogEntryValue, WriteRequests};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
-use crate::error::StateMachineError;
+use super::apply::decode_value;
+use crate::error::ShardError;
 use oxia_db::{Db, DbError, UpdateCallback};
 
 /// A request of a leader at an offset of its log, as Go's `Proposal`.
@@ -70,9 +69,8 @@ impl<'a> Proposal<'a> {
     /// `NewProposalFromLogEntry`. Fails when the value of the entry doesn't
     /// decode, or holds no request, or other than one write request: a leader
     /// appends one per entry.
-    pub fn from_log_entry(entry: &LogEntryView<'a>) -> Result<Self, StateMachineError> {
-        let value =
-            LogEntryValueView::decode_view(entry.value).map_err(StateMachineError::InvalidEntry)?;
+    pub fn from_log_entry(entry: &LogEntryView<'a>) -> Result<Self, ShardError> {
+        let value = decode_value(entry)?;
         let (offset, timestamp) = (entry.offset, entry.timestamp);
         match value.value {
             Some(log_entry_value::Value::Requests(requests)) => {
@@ -83,7 +81,7 @@ impl<'a> Proposal<'a> {
                         timestamp,
                         request,
                     })),
-                    _ => Err(StateMachineError::WriteRequestCount(count)),
+                    _ => Err(ShardError::WriteRequestCount(count)),
                 }
             }
             Some(log_entry_value::Value::ControlRequest(request)) => {
@@ -93,7 +91,7 @@ impl<'a> Proposal<'a> {
                     request: *request,
                 }))
             }
-            None => Err(StateMachineError::UnknownEntryType),
+            None => Err(ShardError::UnknownEntryType),
         }
     }
 

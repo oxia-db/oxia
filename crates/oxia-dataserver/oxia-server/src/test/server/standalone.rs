@@ -19,6 +19,7 @@ use std::path::Path;
 use buffa::{EnumValue, Message, MessageView};
 use oxia_auth::METADATA_AUTHORIZATION_KEY;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_ctl::error::CtlError;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, NoOpCallback, TermOptions};
@@ -40,7 +41,7 @@ use super::close::fail_ctl_slot;
 use super::fixtures::{
     DataDir, READ, WRITE, are_free, assert_ready, authenticate, call, connect, options, ports, run,
 };
-use crate::error::{SlotError, StartError};
+use crate::error::DataServerError;
 use crate::option::Options;
 use crate::{DataServer, Server, ServerConfig, StandaloneShards};
 
@@ -117,11 +118,11 @@ fn test_standalone_start_fails_when_a_shard_does_not_lead() {
         let mut options = options(2, &dir);
         let started = Server::bootstrap(ServerConfig::standalone(options.clone(), SHARDS)).await;
         let error = started.unwrap_err();
-        let StartError::Lead(error) = error else {
+        let DataServerError::Ctl(CtlError::Lead { shard, source }) = error else {
             panic!("{error}")
         };
-        assert_eq!(error.shard, 1);
-        let refused = ProtocolError::from_status(&error.source);
+        assert_eq!(shard, 1);
+        let refused = ProtocolError::from_status(&source);
         assert_eq!(refused, Some(ProtocolError::InvalidTerm));
 
         let shards = StandaloneShards { count: 1, ..SHARDS };
@@ -135,10 +136,7 @@ fn test_standalone_start_fails_when_a_shard_does_not_lead() {
         let failing = invalid_authentication(options.clone());
         let started = Server::bootstrap(ServerConfig::standalone(failing, shards)).await;
         let error = started.unwrap_err();
-        assert!(
-            matches!(error, StartError::Slot(SlotError::Failed(_))),
-            "{error}"
-        );
+        assert!(matches!(error, DataServerError::Slot(_)), "{error}");
         assert!(are_free([port, port]));
         let server = Server::bootstrap(ServerConfig::standalone(options, shards)).await;
         server.unwrap().close().await.unwrap();
@@ -445,11 +443,11 @@ async fn write(client: &Client, shard: i64, written: Vec<PutRequest>) -> WriteRe
 /// The status of the shard that fails the start of a server with `options`.
 async fn lead_error(options: Options) -> oxia_error::Status {
     let error = Server::bootstrap(ServerConfig::standalone(options, ONE_SHARD)).await;
-    let StartError::Lead(error) = error.unwrap_err() else {
+    let DataServerError::Ctl(CtlError::Lead { shard, source }) = error.unwrap_err() else {
         panic!("not a shard");
     };
-    assert_eq!(error.shard, 0);
-    error.source
+    assert_eq!(shard, 0);
+    source
 }
 
 fn invalid_authentication(mut options: Options) -> Options {

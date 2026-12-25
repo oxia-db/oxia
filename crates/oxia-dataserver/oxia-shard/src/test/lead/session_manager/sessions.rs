@@ -22,7 +22,6 @@ use std::time::{Duration, Instant};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, Status, WriteRequest};
 
-use crate::error::SessionError;
 use crate::lead::session_manager::tests::*;
 use crate::lead::tests::{
     NAMESPACE, become_leader, capture_logs as leader_capture_logs, new_term,
@@ -39,10 +38,7 @@ fn test_session_manager_through_the_leader() {
         for timeout_ms in [60 * 60 * 1000, 1000] {
             let err = create_session(&lc, timeout_ms).await.unwrap_err();
             assert!(
-                matches!(
-                    err,
-                    ShardError::Session(SessionError::InvalidSessionTimeout { .. })
-                ),
+                matches!(err, ShardError::InvalidSessionTimeout { .. }),
                 "{err}"
             );
         }
@@ -197,7 +193,7 @@ fn test_session_manager_stopped_manager_does_not_write() {
         assert!(session_metadata(&lc, id).await.is_some());
         lc.keep_alive(id).await.unwrap();
         let err = stopped.keep_alive(id).unwrap_err();
-        assert_eq!(err, SessionError::NodeIsNotLeader);
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -279,9 +275,7 @@ fn check_session_call_error(err: ShardError) {
     assert!(
         matches!(
             err,
-            ShardError::NotLeader { .. }
-                | ShardError::Session(SessionError::NodeIsNotLeader)
-                | ShardError::NotApplied { .. }
+            ShardError::NotLeader { .. } | ShardError::NotApplied { .. }
         ),
         "{err}"
     );
@@ -296,16 +290,11 @@ fn test_session_manager_session_calls_on_node_not_leading() {
 
         new_term(&lc, 2).await.unwrap();
         assert_not_leader(&lc, id).await;
-        assert_eq!(
-            term_one.keep_alive(id).unwrap_err(),
-            SessionError::NodeIsNotLeader
-        );
+        let err = term_one.keep_alive(id).unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = term_one.close_session(&quorum, id).await.unwrap_err();
         drop(quorum);
-        assert!(
-            matches!(err, ShardError::Session(SessionError::NodeIsNotLeader)),
-            "{err}"
-        );
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
 
         lc.close().await.unwrap();
         drop(lc);
@@ -394,10 +383,7 @@ fn test_session_manager_initialize_skips_malformed_sessions() {
         let lc = reopen(&env, lc, Encoder::Natural).await;
         lc.keep_alive(id).await.unwrap();
         let err = lc.keep_alive(malformed_metadata).await.unwrap_err();
-        assert!(
-            matches!(err, ShardError::Session(SessionError::SessionNotFound)),
-            "{err}"
-        );
+        assert!(matches!(err, ShardError::SessionNotFound), "{err}");
         assert_eq!(lc.leading_sessions().manager.borrow().sessions.len(), 1);
         for key in malformed_keys.drain(..) {
             assert!(lc.value_of(&key).await.is_some(), "{}", key.escape_ascii());

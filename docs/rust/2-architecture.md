@@ -39,6 +39,9 @@ cores and threads there are, and starts the slots.
   coordinator's message in the crate, or in those of its storage.
 - `oxia-ctl` knows no shard. The ctl slot gives it the messages of the data slots, and it
   gives back those for them ([routing](3-routing.md) §5).
+- Each has one error, which wraps those of the crates below it: `DataServerError`, why the
+  server doesn't start or stops by itself, `CtlError` and `ShardError`. A call fails with a
+  gRPC status: the last two give theirs, as Go's `IntoGrpcStatusError` does.
 
 ## 2. Threads
 

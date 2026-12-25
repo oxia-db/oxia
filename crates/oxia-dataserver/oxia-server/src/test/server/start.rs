@@ -41,7 +41,7 @@ use super::fixtures::{
     coordinate, get_metrics, health, new_term_request, options, ports, run, run_alone, start,
     value,
 };
-use crate::error::StartError;
+use crate::error::DataServerError;
 use crate::option::Options;
 use crate::{DataServer, Server, ServerConfig, StandaloneShards};
 
@@ -217,7 +217,7 @@ fn test_server_start_fails_on_the_port_of_another_server() {
                 let error = Server::bootstrap(ServerConfig::new(options))
                     .await
                     .unwrap_err();
-                assert!(matches!(error, StartError::Bind(_)), "{error}");
+                assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
             }
         }
         first.close().await.unwrap();
@@ -263,7 +263,7 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
         let standalone = Server::bootstrap(ServerConfig::standalone(options, shards)).await;
         for error in [started.err(), standalone.err()] {
             let error = error.unwrap();
-            assert!(matches!(error, StartError::Options(_)), "{error}");
+            assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
             assert!(error.to_string().contains("are the same directory"));
         }
         assert!(!dir.0.exists());
@@ -389,7 +389,7 @@ fn test_server_start_fails_without_its_manifest() {
         let error = Server::bootstrap(ServerConfig::new(options))
             .await
             .unwrap_err();
-        assert!(matches!(error, StartError::Manifest(_)), "{error}");
+        assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
     });
 }
 
@@ -415,7 +415,7 @@ fn test_server_start_fails_without_files_to_open() {
         let server = loop {
             match Server::bootstrap(ServerConfig::new(options(1, &dir))).await {
                 Ok(server) => break server,
-                Err(StartError::Slot(_)) => failed_slots += 1,
+                Err(DataServerError::Slot(_)) => failed_slots += 1,
                 Err(_) => {}
             }
             held.pop().expect("the server starts with 256 files");

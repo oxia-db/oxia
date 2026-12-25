@@ -21,9 +21,9 @@ use oxia_proto::replication::{EntryId, LogEntryView};
 
 use super::ShardLog;
 use super::log::INVALID_OFFSET;
-use crate::error::WalError;
+use crate::error::ShardError;
 
-pub(super) async fn last_entry_id(log: &Log) -> Result<EntryId, WalError> {
+pub(super) async fn last_entry_id(log: &Log) -> Result<EntryId, ShardError> {
     let last = log.last_offset();
     if last == INVALID_OFFSET {
         return Ok(entry_id(INVALID_TERM, INVALID_OFFSET));
@@ -31,7 +31,7 @@ pub(super) async fn last_entry_id(log: &Log) -> Result<EntryId, WalError> {
     Ok(entry_id(term_at(log, last).await?, last))
 }
 
-pub(super) async fn highest_entry_of_term(log: &Log, term: i64) -> Result<EntryId, WalError> {
+pub(super) async fn highest_entry_of_term(log: &Log, term: i64) -> Result<EntryId, ShardError> {
     if ShardLog::is_empty(log) {
         return Ok(entry_id(INVALID_TERM, INVALID_OFFSET));
     }
@@ -55,12 +55,12 @@ pub(super) async fn highest_entry_of_term(log: &Log, term: i64) -> Result<EntryI
 }
 
 /// The term of the entry at `offset`, which the log holds.
-async fn term_at(log: &Log, offset: i64) -> Result<i64, WalError> {
+async fn term_at(log: &Log, offset: i64) -> Result<i64, ShardError> {
     let mut cursor = log.cursor(u64::try_from(offset).unwrap_or(0))?;
     let entry = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
-    let view =
-        LogEntryView::decode_view(&entry).map_err(|source| WalError::Decode { offset, source })?;
-    Ok(view.term)
+    let entry = LogEntryView::decode_view(&entry);
+    let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
+    Ok(entry.term)
 }
 
 fn entry_id(term: i64, offset: i64) -> EntryId {

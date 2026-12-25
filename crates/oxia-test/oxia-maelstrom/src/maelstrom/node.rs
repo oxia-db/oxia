@@ -124,14 +124,14 @@ pub fn run<W: Write + Send + 'static>(
             let mut failing = pin!(server.wait_failed());
             poll_fn(|cx| {
                 if let Poll::Ready(error) = failing.as_mut().poll(cx) {
-                    return Poll::Ready(Err(NodeError::from(error)));
+                    return Poll::Ready(Err(NodeError::Close(error)));
                 }
                 dispatching.as_mut().poll(cx)
             })
             .await
         };
         let closed = server.close().await;
-        served.and(closed.map_err(NodeError::from))
+        served.and(closed.map_err(NodeError::Close))
     })?
 }
 
@@ -156,7 +156,7 @@ async fn start_data_server<W: Write + Send + 'static>(
     let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, move |_, _| {
         replication.for_core()
     }));
-    Ok(started.await?)
+    started.await.map_err(NodeError::Start)
 }
 
 /// Runs `coordinator`, Go's node, on `init` and the rest of the input, and

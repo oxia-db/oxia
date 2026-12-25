@@ -33,9 +33,9 @@ use roble::Fs;
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::Storage;
-use crate::error::{DownstreamError, WalError};
+use crate::error::ShardError;
 use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
-use crate::wal::{INVALID_OFFSET, ShardLog};
+use crate::wal::{INVALID_OFFSET, ShardLog, to_offset};
 
 /// The state of a [`Downstream`](super::Downstream).
 pub(super) struct Sending<F: Fs, R> {
@@ -94,10 +94,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             let Err(error) = result else { continue };
             // The log trimmed the entries that the member needs: it gets a snapshot at
             // once
-            needs_snapshot = matches!(
-                error,
-                DownstreamError::Wal(WalError::Log(fanwal::Error::Trimmed { .. }))
-            );
+            needs_snapshot = matches!(error, ShardError::Log(fanwal::Error::Trimmed { .. }));
             if needs_snapshot {
                 tracing::info!(
                     namespace = env.namespace,
@@ -171,7 +168,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     /// Sends a snapshot, if the member needs one, then the entries after its last
     /// ack.
-    async fn send_from_last_ack(&self, needs_snapshot: bool) -> Result<(), DownstreamError> {
+    async fn send_from_last_ack(&self, needs_snapshot: bool) -> Result<(), ShardError> {
         let log = &self.storage.log;
         // A member of a split child starts from a snapshot of the parent that
         // holds an entry: installing it records the split filter, and the
@@ -181,7 +178,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         if seeding {
             let mut commit = self.storage.watches.subscribe();
             let committed = self.ctx.run_until_cancelled(commit.wait(0));
-            committed.await.ok_or(DownstreamError::Closed)?;
+            committed.await.ok_or(ShardError::StreamEnded)?;
         }
         // A member that holds nothing, of a log that doesn't start at the first entry,
         // needs one too
@@ -194,18 +191,18 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             }
             timer.stop();
             if seeding && self.ack_offset.get() == INVALID_OFFSET {
-                return Err(DownstreamError::SnapshotWithoutEntry);
+                return Err(ShardError::SnapshotWithoutEntry);
             }
         }
         // A cursor for each stream: a snapshot can take the member back
         let next = u64::try_from(self.ack_offset.get() + 1).unwrap_or(0);
-        let mut cursor = log.cursor(next).map_err(WalError::from)?;
+        let mut cursor = log.cursor(next)?;
         // Dropped, a stream is cancelled, and nothing else is left of it
         let streamed = self.ctx.run_until_cancelled(self.send_entries(&mut cursor));
-        streamed.await.unwrap_or(Err(DownstreamError::Closed))
+        streamed.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
-    async fn send_snapshot(&self) -> Result<(), DownstreamError> {
+    async fn send_snapshot(&self) -> Result<(), ShardError> {
         self.metrics.started.inc();
         let env = &self.storage.env;
         let opened = env.rpc.send_snapshot(
@@ -216,21 +213,21 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             self.split_metadata(),
         );
         let opened = self.ctx.run_until_cancelled(opened).await;
-        let stream = opened.ok_or(DownstreamError::Closed)??;
+        let stream = opened.ok_or(ShardError::StreamEnded)??;
         let mut snapshot = self.storage.sm.snapshot().await?;
         let sent = self.send_snapshot_chunks(stream, &mut snapshot);
         let sent = self.ctx.run_until_cancelled(sent).await;
         // Its files go, whether it was sent or not
         let closed = snapshot.close().await;
-        sent.unwrap_or(Err(DownstreamError::Closed))
-            .and(closed.map_err(DownstreamError::from))
+        sent.unwrap_or(Err(ShardError::StreamEnded))
+            .and(closed.map_err(ShardError::from))
     }
 
     async fn send_snapshot_chunks(
         &self,
         stream: R::Snapshot,
         snapshot: &mut Snapshot<F>,
-    ) -> Result<(), DownstreamError> {
+    ) -> Result<(), ShardError> {
         let (env, term) = (&self.storage.env, self.storage.term);
         let mut chunks_count = 0u64;
         let mut total_size = 0u64;
@@ -293,7 +290,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         }
     }
 
-    async fn send_entries(&self, cursor: &mut Cursor) -> Result<(), DownstreamError> {
+    async fn send_entries(&self, cursor: &mut Cursor) -> Result<(), ShardError> {
         let env = &self.storage.env;
         let stream = env.rpc.get_replicate_stream(
             &self.member,
@@ -333,7 +330,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         &self,
         stream: &R::Replicate,
         cursor: &mut Cursor,
-    ) -> Result<(), DownstreamError> {
+    ) -> Result<(), ShardError> {
         let watches = &self.storage.watches;
         let mut commit = watches.subscribe();
         let mut sent_commit_offset = INVALID_OFFSET;
@@ -341,10 +338,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             let advanced = u64::try_from(sent_commit_offset + 1).unwrap_or(0);
             let read = tokio::select! {
                 biased;
-                read = cursor.next() => {
-                    let read = read.map_err(WalError::from)?;
-                    Some(read.ok_or(WalError::Log(fanwal::Error::Closed))?)
-                }
+                read = cursor.next() => Some(read?.ok_or(fanwal::Error::Closed)?),
                 () = commit.wait(advanced), if self.target.advertises_commit() => None,
             };
             let commit_offset = watches.commit_offset();
@@ -355,11 +349,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     /// The message that sends the entry `read`, if any, and the commit offset.
-    fn append_of(
-        &self,
-        read: Option<Entry>,
-        commit_offset: i64,
-    ) -> Result<Append, DownstreamError> {
+    fn append_of(&self, read: Option<Entry>, commit_offset: i64) -> Result<Append, ShardError> {
         let mut append = Append {
             term: self.storage.term,
             commit_offset,
@@ -367,7 +357,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             ..Append::default()
         };
         if let Some(read) = read {
-            let entry = LogEntry::decode_from_slice(&read)?;
+            let entry = LogEntry::decode_from_slice(&read);
+            let entry = entry.map_err(|source| ShardError::InvalidEntry {
+                offset: to_offset(read.offset()),
+                source,
+            })?;
             tracing::debug!(
                 namespace = self.storage.env.namespace,
                 shard = self.shard,
@@ -381,7 +375,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         Ok(append)
     }
 
-    async fn receive_acks(&self, stream: &R::Replicate) -> Result<(), DownstreamError> {
+    async fn receive_acks(&self, stream: &R::Replicate) -> Result<(), ShardError> {
         let (env, term) = (&self.storage.env, self.storage.term);
         loop {
             let ack = match stream.recv().await {

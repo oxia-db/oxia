@@ -142,7 +142,7 @@ fn on_data_slot(check: impl AsyncFn(&SlotContext<Slot>, &Script) + Send + Sync +
 }
 
 /// Has the slot lead `shards`, as the ctl slot of a standalone server asks.
-async fn lead(slot_ctx: &SlotContext<Slot>, shards: Vec<i64>) -> Result<(), LeadError> {
+async fn lead(slot_ctx: &SlotContext<Slot>, shards: Vec<i64>) -> Result<(), CtlError> {
     let (reply, led) = oneshot::channel();
     let message = ToData::Lead {
         shards,
@@ -320,8 +320,11 @@ fn test_data_slot_leads_the_shards_of_a_standalone_server() {
         let fenced = director.new_term(NAMESPACE, 2, i64::MAX, None);
         fenced.await.unwrap();
         let error = lead(slot_ctx, vec![1, 2, 3]).await.unwrap_err();
-        assert_eq!(error.shard, 2);
-        let protocol = ProtocolError::from_status(&error.source);
+        let CtlError::Lead { shard, source } = &error else {
+            panic!("{error}")
+        };
+        assert_eq!(*shard, 2);
+        let protocol = ProtocolError::from_status(source);
         assert_eq!(protocol, Some(ProtocolError::InvalidTerm));
         let message = error.to_string();
         assert!(message.starts_with("failed to lead shard 2: "), "{message}");
@@ -347,7 +350,10 @@ fn test_data_slot_shuts_down() {
         // The answer of the ctl slot doesn't have it serve again
         assert_eq!(state.status(), SlotStatus::Closing);
         let error = lead(slot_ctx, vec![1]).await.unwrap_err();
-        assert_eq!(error.source.code(), Code::Unavailable);
+        assert!(
+            matches!(&error, CtlError::Lead { source, .. } if source.code() == Code::Unavailable),
+            "{error}"
+        );
 
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let follower = listener.local_addr().unwrap().to_string();

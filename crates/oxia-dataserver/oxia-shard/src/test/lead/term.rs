@@ -34,7 +34,6 @@ use super::requests::{
     write,
 };
 use crate::error::ShardError;
-use crate::error::StateMachineError;
 use crate::lead::election::NO_OP_VALUE;
 use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
@@ -391,10 +390,7 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
         new_term(&lc, 2).await.unwrap();
 
         let err = become_leader(&lc, 2, 1, &[]).await.unwrap_err();
-        assert!(
-            matches!(err, ShardError::Apply(StateMachineError::InvalidEntry(_))),
-            "{err}"
-        );
+        assert!(matches!(err, ShardError::InvalidEntry { .. }), "{err}");
         assert_eq!(lc.role(), Role::Fenced);
         lc.close().await.unwrap();
     });
@@ -527,7 +523,7 @@ fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled(
         lc.close_log().await;
         let features = [Feature::FEATURE_DB_CHECKSUM];
         let err = become_leader(&lc, 1, 1, &features).await.unwrap_err();
-        assert!(matches!(err, ShardError::Wal(_)), "{err}");
+        assert!(matches!(err, ShardError::Log(_)), "{err}");
         assert_eq!((lc.role(), lc.term()), (Role::Fenced, 1));
         let _ = lc.close().await;
     });

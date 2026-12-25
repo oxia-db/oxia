@@ -23,7 +23,7 @@ use oxia_proto::replication::EntryId;
 use roble::Fs;
 
 use crate::ShardEnv;
-use crate::error::{ShardError, WalError};
+use crate::error::ShardError;
 use crate::sm::StateMachine;
 use crate::term::{Role, ShardStatus, TermConfig};
 use crate::wal::{self, INVALID_OFFSET, ShardHooks, ShardLog, Watches};
@@ -99,7 +99,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
             }),
             Err(error) => {
                 let _ = sm.close().await;
-                Err(error.into())
+                Err(error)
             }
         }
     }
@@ -190,20 +190,20 @@ impl<F: Fs + 'static, R> Storage<F, R> {
     pub(crate) async fn close(self) -> Result<(), ShardError> {
         let log = self.log.close().await;
         self.sm.close().await?;
-        Ok(log.map_err(WalError::from)?)
+        Ok(log?)
     }
 
     /// Closes the log and the database, and removes their files.
     pub(crate) async fn delete(self) -> Result<(), ShardError> {
         let log = delete_log(&self.env, self.log).await;
         self.sm.delete().await?;
-        Ok(log?)
+        log
     }
 }
 
 /// Removes `log` and its files. A log that failed may not delete itself: its directory
 /// goes all the same.
-pub(crate) async fn delete_log<F: Fs, R>(env: &ShardEnv<F, R>, log: Log) -> Result<(), WalError> {
+pub(crate) async fn delete_log<F: Fs, R>(env: &ShardEnv<F, R>, log: Log) -> Result<(), ShardError> {
     if log.delete().await.is_ok() {
         return Ok(());
     }

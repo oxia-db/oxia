@@ -24,7 +24,7 @@ mod server;
 pub use oxia_ctl::StandaloneShards;
 
 pub use self::server::{Server, ServerConfig};
-use crate::error::{SlotError, StartError};
+use crate::error::DataServerError;
 
 #[cfg(test)]
 #[path = "../test/server/mod.rs"]
@@ -45,7 +45,7 @@ pub trait DataServer: Sized {
     /// authentication of a port can't be configured, if a port can't be bound, that of the
     /// metrics too, or if a slot fails as it starts. What the server started has then ended,
     /// and its ports are free.
-    fn bootstrap(config: Self::Config) -> impl Future<Output = Result<Self, StartError>>;
+    fn bootstrap(config: Self::Config) -> impl Future<Output = Result<Self, DataServerError>>;
 
     /// The port that the clients call, as Go's `PublicPort`.
     #[must_use]
@@ -64,8 +64,8 @@ pub trait DataServer: Sized {
     ///
     /// Dropped while it waits, it loses nothing: the next call, or the
     /// [close](Self::close), returns the error. Once it has returned it, or if
-    /// every slot has stopped without a failure, it returns [`SlotError::Stopped`].
-    fn wait_failed(&mut self) -> impl Future<Output = SlotError>;
+    /// every slot has stopped without a failure, it returns [`DataServerError::Stopped`].
+    fn wait_failed(&mut self) -> impl Future<Output = DataServerError>;
 
     /// Closes the server, as Go's `Close`, and waits until every slot has
     /// stopped. Each data slot closes its assignments and its shards, then the
@@ -75,5 +75,5 @@ pub trait DataServer: Sized {
     /// # Errors
     ///
     /// Why a slot stopped before the close, or in the middle of it.
-    fn close(self) -> impl Future<Output = Result<(), SlotError>>;
+    fn close(self) -> impl Future<Output = Result<(), DataServerError>>;
 }

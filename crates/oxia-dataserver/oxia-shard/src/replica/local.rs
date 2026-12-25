@@ -28,7 +28,7 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use crate::error::{ShardError, StateMachineError, WalError};
+use crate::error::ShardError;
 use crate::lead::WrapperUpdateCallback;
 use crate::sm::proposal::Proposal;
 use crate::sm::{apply_log_entry, apply_log_entry_with_split_filter};
@@ -209,18 +209,17 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         );
         let cursor = match &mut self.cursor {
             Some(cursor) if cursor.offset() == position => cursor,
-            cursor => cursor.insert(self.storage.log.cursor(position).map_err(WalError::from)?),
+            cursor => cursor.insert(self.storage.log.cursor(position)?),
         };
-        let read = cursor.next().await.map_err(WalError::from)?;
-        let read = read.ok_or(WalError::Log(fanwal::Error::Closed))?;
-        let entry = LogEntryView::decode_view(&read).map_err(StateMachineError::InvalidEntry)?;
+        let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
+        let entry = LogEntryView::decode_view(&read);
+        let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
         if entry.offset != offset {
             // The log refuses such an append; one written before it did may be there
-            return Err(WalError::Misplaced {
+            return Err(ShardError::MisplacedEntry {
                 expected: entry.offset,
                 actual: offset,
-            }
-            .into());
+            });
         }
         let (response, checksum) = if self.answer.as_ref().is_some_and(|a| a.offset == offset) {
             // The caller gets the response, or the reason of the rejection
@@ -247,7 +246,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     async fn apply_unanswered(
         &mut self,
         entry: &LogEntryView<'_>,
-    ) -> Result<Option<Checksum>, StateMachineError> {
+    ) -> Result<Option<Checksum>, ShardError> {
         let (db, callback) = (&*self.storage.sm, &mut self.callback);
         let response = &mut self.response;
         // A split child that holds the records of its parent applies its entries whole

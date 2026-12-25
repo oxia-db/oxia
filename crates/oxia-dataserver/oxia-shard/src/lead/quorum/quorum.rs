@@ -32,7 +32,7 @@ use tokio::sync::mpsc;
 
 use super::Votes;
 use super::members::Member;
-use crate::error::{ShardError, WalError};
+use crate::error::ShardError;
 use crate::replica::{Answer, Answers, Replica};
 use crate::term::Role;
 use crate::wal::{ShardLog, max_entry_size};
@@ -292,7 +292,7 @@ async fn settle<F: Fs, R>(
             %error,
             "Failed to append an entry: dropping the entries after it"
         );
-        answer.give(&env, Err(WalError::from(error).into()));
+        answer.give(&env, Err(error.into()));
     }
 }
 

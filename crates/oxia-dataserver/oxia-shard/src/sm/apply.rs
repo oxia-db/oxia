@@ -22,7 +22,7 @@ use roble::Fs;
 
 use oxia_db::{self as db, Db, UpdateCallback, filter_write_request_for_split};
 
-use crate::error::StateMachineError;
+use crate::error::ShardError;
 
 /// Applies the requests of `entry` to `db`, with `callback`, as Go's
 /// `ApplyLogEntry`. A control request returns the checksum that the database
@@ -35,7 +35,7 @@ pub async fn apply_log_entry<F: Fs>(
     entry: &LogEntryView<'_>,
     callback: &mut impl UpdateCallback,
     response: &mut WriteResponse,
-) -> Result<Option<Checksum>, StateMachineError> {
+) -> Result<Option<Checksum>, ShardError> {
     // An entry that a split child inherited from its parent is filtered however
     // the child applies it
     if let Some(filter) = db.split_filter()
@@ -44,9 +44,7 @@ pub async fn apply_log_entry<F: Fs>(
         let hash_range = filter.hash_range();
         return apply_log_entry_with_split_filter(db, entry, callback, &hash_range, response).await;
     }
-    let value =
-        LogEntryValueView::decode_view(entry.value).map_err(StateMachineError::InvalidEntry)?;
-    match value.value {
+    match decode_value(entry)?.value {
         Some(log_entry_value::Value::ControlRequest(request)) => {
             let checksum = db
                 .process_control_request(*request, entry.offset, entry.timestamp, callback)
@@ -75,7 +73,7 @@ pub async fn apply_log_entry<F: Fs>(
             }
             Ok(None)
         }
-        None => Err(StateMachineError::UnknownEntryType),
+        None => Err(ShardError::UnknownEntryType),
     }
 }
 
@@ -90,10 +88,8 @@ pub async fn apply_log_entry_with_split_filter<F: Fs>(
     callback: &mut impl UpdateCallback,
     hash_range: &HashRange,
     response: &mut WriteResponse,
-) -> Result<Option<Checksum>, StateMachineError> {
-    let value =
-        LogEntryValueView::decode_view(entry.value).map_err(StateMachineError::InvalidEntry)?;
-    match value.value {
+) -> Result<Option<Checksum>, ShardError> {
+    match decode_value(entry)?.value {
         Some(log_entry_value::Value::ControlRequest(request)) => {
             let checksum = db
                 .process_control_request(*request, entry.offset, entry.timestamp, callback)
@@ -118,8 +114,19 @@ pub async fn apply_log_entry_with_split_filter<F: Fs>(
             }
             Ok(None)
         }
-        None => Err(StateMachineError::UnknownEntryType),
+        None => Err(ShardError::UnknownEntryType),
     }
+}
+
+/// The value of `entry`: the requests that it holds.
+pub(super) fn decode_value<'a>(
+    entry: &LogEntryView<'a>,
+) -> Result<LogEntryValueView<'a>, ShardError> {
+    let value = LogEntryValueView::decode_view(entry.value);
+    value.map_err(|source| ShardError::InvalidEntry {
+        offset: entry.offset,
+        source,
+    })
 }
 
 #[cfg(any(test, feature = "test-util"))]

@@ -18,14 +18,13 @@ use std::cell::{Cell, RefCell};
 use std::fmt;
 
 use grpc_compio::routing::SlotId;
-use oxia_error::ProtocolError;
 use roble::Fs;
 use tokio::sync::oneshot;
 
 use crate::Assignments;
-use crate::error::StandaloneError;
+use crate::error::CtlError;
 use crate::manifest::Manifest;
-use crate::messages::{Bound, Found, StandaloneShards, ToCtl, ToData};
+use crate::messages::{Found, StandaloneShards, ToCtl, ToData};
 use crate::route_table::RouteTable;
 
 #[cfg(test)]
@@ -122,7 +121,7 @@ impl<F: Fs> Ctl<F> {
         &self,
         assignments: &Assignments,
         mail: &impl AsyncFn(SlotId, ToData),
-    ) -> Result<(), ProtocolError> {
+    ) -> Result<(), CtlError> {
         self.check_open()?;
         if tracing::enabled!(tracing::Level::DEBUG) {
             tracing::debug!(?assignments, "Update shard assignments.");
@@ -148,16 +147,16 @@ impl<F: Fs> Ctl<F> {
 
     /// Binds the server. The data slots hear of the instance with the answer
     /// to their first question.
-    async fn bind(&self, instance_id: &str) -> Result<Bound, ProtocolError> {
+    async fn bind(&self, instance_id: &str) -> Result<bool, CtlError> {
         self.check_open()?;
         let manifest = self.manifest.as_ref();
         let manifest = manifest.expect("a standalone server has no internal port");
-        Ok(manifest.set_instance_id(instance_id).await)
+        manifest.set_instance_id(instance_id).await
     }
 
-    fn check_open(&self) -> Result<(), ProtocolError> {
+    fn check_open(&self) -> Result<(), CtlError> {
         if self.closing.get() {
-            return Err(ProtocolError::ResourceUnavailable);
+            return Err(CtlError::Closing);
         }
         Ok(())
     }
@@ -174,7 +173,7 @@ impl<F: Fs> Ctl<F> {
         &self,
         shards: StandaloneShards,
         mail: &impl AsyncFn(SlotId, ToData),
-    ) -> Result<(), StandaloneError> {
+    ) -> Result<(), CtlError> {
         let count = shards.count.max(1);
         let data_slots = self.routes.borrow().slots();
         let mut assigned: Vec<_> = data_slots.map(|slot| (slot, Vec::new())).collect();
@@ -195,7 +194,7 @@ impl<F: Fs> Ctl<F> {
             answers.push(answer);
         }
         for answer in answers {
-            answer.await.map_err(|_| StandaloneError::Stopped)??;
+            answer.await.map_err(|_| CtlError::SlotStopped)??;
         }
         let assignments = Assignments::standalone(count, shards.key_sorting);
         self.publish(&assignments, mail).await;

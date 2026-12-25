@@ -28,7 +28,7 @@ use std::{fmt, io};
 use roble::{Access, Disk, Fs, ReadBuf, WriteBuf};
 use serde::de::{self, Deserialize, Deserializer, IgnoredAny, MapAccess, Visitor};
 
-use crate::error::ManifestError;
+use crate::error::CtlError;
 
 /// The name of the file, in the database's directory.
 const FILE_NAME: &str = "MANIFEST";
@@ -58,7 +58,7 @@ pub struct Manifest<F: Fs> {
 impl<F: Fs> Manifest<F> {
     /// Opens the `MANIFEST` in `dir`, the database's directory. Without one, it
     /// creates the directory and an unbound `MANIFEST`, as Go's `NewManifest`.
-    pub async fn open(fs: F, dir: &Path) -> Result<Self, ManifestError> {
+    pub async fn open(fs: F, dir: &Path) -> Result<Self, CtlError> {
         let instance_id = match read(&fs, &dir.join(FILE_NAME)).await? {
             Some(instance_id) => instance_id,
             None => {
@@ -81,16 +81,16 @@ impl<F: Fs> Manifest<F> {
 
     /// Binds the server to the instance `id`, and returns whether this call
     /// bound it: binding it to its own id again does nothing, and to another id
-    /// fails with [`ManifestError::OtherInstanceId`].
+    /// fails with [`CtlError::OtherInstanceId`].
     ///
     /// The server stays unbound if the write fails, even when only the sync of
     /// the directory failed, and the new `MANIFEST` is in place, as in Go.
     ///
     /// The caller waits for a call to end before the next one: two at once could
     /// leave another id in the `MANIFEST` than the one that the server has.
-    pub async fn set_instance_id(&self, id: &str) -> Result<bool, ManifestError> {
+    pub async fn set_instance_id(&self, id: &str) -> Result<bool, CtlError> {
         if id.is_empty() {
-            return Err(ManifestError::EmptyInstanceId);
+            return Err(CtlError::EmptyInstanceId);
         }
         match self.instance_id.get() {
             None => {
@@ -99,7 +99,7 @@ impl<F: Fs> Manifest<F> {
                 Ok(true)
             }
             Some(bound) if bound == id => Ok(false),
-            Some(bound) => Err(ManifestError::OtherInstanceId {
+            Some(bound) => Err(CtlError::OtherInstanceId {
                 id: id.to_owned(),
                 bound: bound.clone(),
             }),
@@ -110,13 +110,13 @@ impl<F: Fs> Manifest<F> {
 /// The id of the instance in the `MANIFEST` in `dir`, as Go's `ReadInstanceID`
 /// reads it: `None` without a `MANIFEST`, which it doesn't create, or before a
 /// cluster binds the server.
-pub async fn read_instance_id<F: Fs>(fs: &F, dir: &Path) -> Result<Option<String>, ManifestError> {
+pub async fn read_instance_id<F: Fs>(fs: &F, dir: &Path) -> Result<Option<String>, CtlError> {
     Ok(read(fs, &dir.join(FILE_NAME)).await?.flatten())
 }
 
 /// The instance id in the `MANIFEST` at `path`, or `None` if there is no file.
-async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, ManifestError> {
-    let read_error = |source| ManifestError::Read {
+async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, CtlError> {
+    let read_error = |source| CtlError::ReadManifest {
         path: path.to_path_buf(),
         source,
     };
@@ -129,7 +129,7 @@ async fn read<F: Fs>(fs: &F, path: &Path) -> Result<Option<Option<String>>, Mani
     // Go's os.ReadFile doesn't look at the close of a file it read either
     let _ = disk.close().await;
     let instance_id =
-        decode(&json.map_err(read_error)?).map_err(|source| ManifestError::Decode {
+        decode(&json.map_err(read_error)?).map_err(|source| CtlError::DecodeManifest {
             path: path.to_path_buf(),
             source,
         })?;
@@ -263,11 +263,11 @@ fn escape(s: &str, json: &mut Vec<u8>) {
 }
 
 /// Replaces the `MANIFEST` in `dir` with the one of `instance_id`.
-async fn write<F: Fs>(fs: &F, dir: &Path, instance_id: Option<&str>) -> Result<(), ManifestError> {
+async fn write<F: Fs>(fs: &F, dir: &Path, instance_id: Option<&str>) -> Result<(), CtlError> {
     let path = dir.join(FILE_NAME);
     replace(fs, dir, &path, encode(instance_id))
         .await
-        .map_err(|source| ManifestError::Write { path, source })
+        .map_err(|source| CtlError::WriteManifest { path, source })
 }
 
 /// Replaces the file at `path`, in `dir`, with `bytes`, as Go's

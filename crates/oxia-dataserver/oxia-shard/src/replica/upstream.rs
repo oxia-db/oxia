@@ -28,7 +28,7 @@ use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 
 use crate::Storage;
-use crate::error::{ShardError, WalError};
+use crate::error::ShardError;
 use crate::wal::ShardLog;
 
 /// A stream of the leader: what it sends, and the replies to it.
@@ -276,7 +276,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
 /// Takes out the oldest entry in flight once it is durable, and returns its offset:
 /// the appends resolve in the order of their offsets. An append that fails drops the
 /// entries after it too: the leader sends them again, on its next stream.
-async fn next_settled(in_flight: &mut VecDeque<InFlight>) -> Result<i64, WalError> {
+async fn next_settled(in_flight: &mut VecDeque<InFlight>) -> Result<i64, ShardError> {
     let Some(oldest) = in_flight.front_mut() else {
         return std::future::pending().await;
     };

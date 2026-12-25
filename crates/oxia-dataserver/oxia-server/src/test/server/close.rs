@@ -34,7 +34,7 @@ use super::fixtures::{
     assert_ready, bind, connect, coordinate, health, new_term_request, options, ports, run, start,
     start_panicking,
 };
-use crate::error::SlotError;
+use crate::error::DataServerError;
 use crate::{DataServer, Server, ServerConfig};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
@@ -166,11 +166,11 @@ fn test_server_wait_failed_returns_once_the_server_has_stopped() {
         call_follower(server.internal_port()).await;
         assert!(matches!(
             server.wait_failed().await,
-            SlotError::Panicked { .. }
+            DataServerError::Panicked { .. }
         ));
         let again = poll_now(pin!(server.wait_failed()));
         assert!(
-            matches!(again, Poll::Ready(SlotError::Stopped)),
+            matches!(again, Poll::Ready(DataServerError::Stopped)),
             "{again:?}"
         );
         server.close().await.unwrap();

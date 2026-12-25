@@ -22,15 +22,16 @@ use crate::lead::session_manager::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 use oxia_metrics::{Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter};
 
 use super::read::StoredSessions;
-use crate::error::SessionError;
+use crate::error::ShardError;
 use crate::lead::session::Session;
+use crate::term::Role;
 
 /// Checks the timeout of a new session, `timeout_ms`, against the bounds of
 /// the timeouts, as Go's `createSession` does.
-pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), SessionError> {
+pub fn validate_session_timeout(timeout_ms: u32) -> Result<(), ShardError> {
     let timeout = Duration::from_millis(u64::from(timeout_ms));
     if timeout > MAX_SESSION_TIMEOUT || timeout < MIN_SESSION_TIMEOUT {
-        return Err(SessionError::InvalidSessionTimeout { timeout_ms });
+        return Err(ShardError::InvalidSessionTimeout { timeout_ms });
     }
     Ok(())
 }
@@ -108,14 +109,14 @@ impl SessionManager {
 
     /// Keeps the session `id` alive, at `now`: its deadline moves to `now`
     /// plus its timeout. Allocates nothing.
-    pub fn keep_alive(&self, id: i64, now: Instant) -> Result<(), SessionError> {
+    pub fn keep_alive(&self, id: i64, now: Instant) -> Result<(), ShardError> {
         self.get_session(id)?.heartbeat(now);
         Ok(())
     }
 
     /// Ends the session `id`, which its client closes. The leader then
     /// deletes its key, which deletes its ephemeral records.
-    pub fn close_session(&mut self, id: i64) -> Result<(), SessionError> {
+    pub fn close_session(&mut self, id: i64) -> Result<(), ShardError> {
         let session = Rc::clone(self.get_session(id)?);
         self.remove_session(id);
         tracing::debug!(
@@ -139,7 +140,8 @@ impl SessionManager {
     /// Stops the manager, when the term ends or the shard closes: it drops
     /// the sessions, which the leader of the next term restores from the
     /// database, and fails the calls that come after with
-    /// [`SessionError::NodeIsNotLeader`].
+    /// [`ShardError::NotLeader`], as Go's `ErrNodeIsNotLeader`: the clients try again on the
+    /// leader of the shard.
     pub fn stop(&mut self) {
         self.stopped = true;
         self.metrics.active.sub(self.sessions.len() as i64);
@@ -160,13 +162,13 @@ impl SessionManager {
     }
 
     /// The live session `id`.
-    fn get_session(&self, id: i64) -> Result<&Rc<Session>, SessionError> {
+    fn get_session(&self, id: i64) -> Result<&Rc<Session>, ShardError> {
         if self.stopped {
-            return Err(SessionError::NodeIsNotLeader);
+            return Err(ShardError::NotLeader { role: Role::Leader });
         }
         self.sessions.get(&id).ok_or_else(|| {
             tracing::warn!(session_id = id, "Session not found");
-            SessionError::SessionNotFound
+            ShardError::SessionNotFound
         })
     }
 }

@@ -29,7 +29,7 @@ use oxia_config::{Duration, ObservabilityOptions};
 use oxia_tls::TlsOptions;
 use oxia_yaml::{self as codec, null_as_default};
 
-use crate::error::OptionsError;
+use crate::error::DataServerError;
 use serde::Deserialize;
 
 #[cfg(test)]
@@ -243,7 +243,7 @@ impl Options {
     ///
     /// If the file can't be read, isn't YAML of the options, or if the options
     /// are refused.
-    pub fn read(path: &Path) -> Result<Options, OptionsError> {
+    pub fn read(path: &Path) -> Result<Options, DataServerError> {
         let mut options: Options = codec::read_yaml(path)?;
         options.fill_defaults();
         options.validate()?;
@@ -309,10 +309,10 @@ impl Options {
     /// If the WAL cache has a negative size, if the WAL and the database have
     /// the same directory, or if a relative
     /// directory can't be resolved.
-    pub fn validate(&self) -> Result<(), OptionsError> {
+    pub fn validate(&self) -> Result<(), DataServerError> {
         let StorageOptions { wal, database, .. } = &self.storage;
         if wal.cache_size_mb < 0 {
-            return Err(OptionsError::InvalidWalCacheSize {
+            return Err(DataServerError::InvalidWalCacheSize {
                 cache_size_mb: wal.cache_size_mb,
             });
         }
@@ -322,7 +322,7 @@ impl Options {
         // a symlink in a parent directory, or on a file system that ignores
         // the case
         if wal_dir == data_dir || is_same_file(&wal_dir, &data_dir) {
-            return Err(OptionsError::SameDir {
+            return Err(DataServerError::SameDir {
                 wal_dir: wal.dir.clone(),
                 data_dir: database.dir.clone(),
             });
@@ -340,11 +340,11 @@ fn default_cores() -> NonZeroUsize {
 /// The absolute path of `dir`, or, when `dir` is a symlink, of its target, as
 /// Go's `resolveDir`. The target might not exist yet, and still be the other
 /// directory once the data server makes it.
-fn resolve_dir(dir: &Path) -> Result<PathBuf, OptionsError> {
+fn resolve_dir(dir: &Path) -> Result<PathBuf, DataServerError> {
     let absolute = if dir.is_absolute() {
         clean(dir)
     } else {
-        let cwd = current_dir().map_err(|source| OptionsError::ResolveDir {
+        let cwd = current_dir().map_err(|source| DataServerError::ResolveDir {
             dir: dir.to_owned(),
             source,
         })?;

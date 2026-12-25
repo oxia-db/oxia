@@ -124,7 +124,7 @@ fn test_read_sessions_skips_malformed_sessions() {
             let stored = read_sessions(&db).await.unwrap();
             let mut manager = SessionManager::new(&[]);
             assert!(manager.initialize(stored, at(0)).is_empty());
-            assert_eq!(manager.keep_alive(SESSION_ID, at(0)), Ok(()));
+            manager.keep_alive(SESSION_ID, at(0)).unwrap();
             assert_eq!(manager.sessions.len(), 1);
             db.close().await.unwrap();
         });

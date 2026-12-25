@@ -117,7 +117,7 @@ async fn replace<F: Fs + 'static, R>(
     let deleted = delete_log(&env, log).await;
     // Closed in any case: what is on disk opens again
     let closed = sm.close().await;
-    deleted.map_err(|error| ShardError::from(error).unavailable("failed to delete WAL"))?;
+    deleted.map_err(|error| error.unavailable("failed to delete WAL"))?;
     closed.map_err(failed("failed to close Database"))?;
     let loader = env
         .kv_factory

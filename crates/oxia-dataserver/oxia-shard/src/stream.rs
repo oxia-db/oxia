@@ -24,7 +24,7 @@ use std::future::poll_fn;
 use bytes::Bytes;
 use tokio::sync::mpsc;
 
-use crate::error::Cancelled;
+use crate::error::ShardError;
 
 /// The messages that a client streams to a task.
 #[derive(Debug)]
@@ -43,9 +43,9 @@ impl Requests {
     ///
     /// # Errors
     ///
-    /// [`Cancelled`] once the client is gone.
-    pub async fn next(&mut self) -> Result<Option<Bytes>, Cancelled> {
-        self.0.recv().await.ok_or(Cancelled)
+    /// [`ShardError::Cancelled`] once the client is gone.
+    pub async fn next(&mut self) -> Result<Option<Bytes>, ShardError> {
+        self.0.recv().await.ok_or(ShardError::Cancelled)
     }
 }
 
@@ -64,9 +64,10 @@ impl Replies {
     ///
     /// # Errors
     ///
-    /// [`Cancelled`] once the client is gone.
-    pub async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
-        self.0.send(message.into()).await.map_err(|_| Cancelled)
+    /// [`ShardError::Cancelled`] once the client is gone.
+    pub async fn send(&self, message: impl Into<Bytes>) -> Result<(), ShardError> {
+        let sent = self.0.send(message.into()).await;
+        sent.map_err(|_| ShardError::Cancelled)
     }
 
     /// Waits until the client is gone.

@@ -33,10 +33,11 @@ mod watches;
 use fanwal::Append;
 use oxia_proto::replication::{EntryId, LogEntry};
 
-use crate::error::WalError;
+use crate::error::ShardError;
 
 pub(crate) use self::hooks::{FlushDatabase, ShardHooks};
 pub use self::log::INVALID_OFFSET;
+pub(crate) use self::log::to_offset;
 pub use self::open::{DEFAULT_SEGMENT_SIZE, WalOptions};
 pub(crate) use self::open::{max_entry_size, open, remove};
 pub(crate) use self::watches::Watches;
@@ -81,7 +82,7 @@ pub(crate) trait ShardLog {
     /// [`fanwal::Error::BelowCommit`] when that drops an entry that a quorum
     /// committed: a bug of the caller. [`fanwal::Error::OutOfRange`] past the
     /// head, and the failures of the log.
-    async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), WalError>;
+    async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), ShardError>;
 
     /// Empties the log, whose next entry is at `offset`, chained after the CRC
     /// `previous_crc`: a member that has neither the entry before nor its CRC, as after
@@ -91,15 +92,15 @@ pub(crate) trait ShardLog {
     ///
     /// [`fanwal::Error::BelowCommit`] when `offset` is committed, and the failures of
     /// the log.
-    async fn start_at(&self, offset: i64, previous_crc: u32) -> Result<(), WalError>;
+    async fn start_at(&self, offset: i64, previous_crc: u32) -> Result<(), ShardError>;
 
     /// The id of the last durable entry, or the invalid one if the log holds
     /// none, as Go's `getLastEntryIdInWal`.
     ///
     /// # Errors
     ///
-    /// The failures of the log, and [`WalError::Decode`].
-    async fn last_entry_id(&self) -> Result<EntryId, WalError>;
+    /// The failures of the log, and [`ShardError::InvalidEntry`].
+    async fn last_entry_id(&self) -> Result<EntryId, ShardError>;
 
     /// The id of the last entry of `term` or of an earlier one, or the invalid
     /// one if the log has none, as Go's `getHighestEntryOfTerm`. The terms of
@@ -108,6 +109,6 @@ pub(crate) trait ShardLog {
     ///
     /// # Errors
     ///
-    /// The failures of the log, and [`WalError::Decode`].
-    async fn highest_entry_of_term(&self, term: i64) -> Result<EntryId, WalError>;
+    /// The failures of the log, and [`ShardError::InvalidEntry`].
+    async fn highest_entry_of_term(&self, term: i64) -> Result<EntryId, ShardError>;
 }

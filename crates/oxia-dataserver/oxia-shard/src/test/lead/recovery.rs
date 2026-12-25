@@ -23,7 +23,7 @@ use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{become_leader, become_leader_request, head, new_term, read_value, write};
-use crate::error::{ShardError, WalError};
+use crate::error::ShardError;
 use crate::sm::tests::write_entry;
 use crate::wal::INVALID_OFFSET;
 use buffa::Message;
@@ -137,10 +137,7 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             panic!("the open succeeded");
         };
         assert!(
-            matches!(
-                err,
-                ShardError::Wal(WalError::Log(fanwal::Error::Corrupt { .. }))
-            ),
+            matches!(err, ShardError::Log(fanwal::Error::Corrupt { .. })),
             "{err}"
         );
         env.open_db().await.close().await.unwrap();
@@ -221,10 +218,10 @@ fn test_leader_controller_become_leader_fails_on_a_misplaced_entry() {
         assert!(
             matches!(
                 err,
-                ShardError::Wal(WalError::Misplaced {
+                ShardError::MisplacedEntry {
                     expected: 7,
                     actual: 0
-                })
+                }
             ),
             "{err}"
         );

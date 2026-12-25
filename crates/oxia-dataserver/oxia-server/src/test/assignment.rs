@@ -17,7 +17,7 @@ use std::sync::Arc;
 use std::task::Context;
 
 use buffa::Message;
-use oxia_error::{Code, Status};
+use oxia_error::Code;
 use oxia_metrics::gather;
 use oxia_proto::io::oxia::proto::v1::{
     Int32HashRange, KeySorting, NamespaceShardsAssignment, ShardAssignment, ShardKeyRouter,
@@ -28,7 +28,6 @@ use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use oxia_db::tests::{WakeCounter, poll_now};
-use oxia_rpc::error::{AuthorityError, Problem};
 
 #[test]
 fn test_uninitialized_assignment_dispatcher() {
@@ -37,8 +36,11 @@ fn test_uninitialized_assignment_dispatcher() {
     let err = dispatcher
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), None)
         .unwrap_err();
-    assert_eq!(err, AssignmentError::NotInitialized);
-    assert_eq!(err.to_string(), "oxia: server not initialized yet");
+    assert_eq!(
+        ProtocolError::from_status(&err),
+        Some(ProtocolError::NotInitialized)
+    );
+    assert_eq!(err.message(), "oxia: server not initialized yet");
 }
 
 #[test]
@@ -48,12 +50,9 @@ fn test_shard_assignment_dispatcher_standalone_register_without_authority() {
     // The standalone dispatcher sends the client's own authority as the leader,
     // so it rejects a client stream that carries no authority
     let err = dispatcher.register_for_updates(b"", None).unwrap_err();
-    assert_eq!(
-        err,
-        AssignmentError::Authority(AuthorityError::NotIdentified)
-    );
-    assert_eq!(err.to_string(), "oxia: authority not identified");
-    assert_eq!(Status::from(err).code(), Code::Internal);
+    assert_eq!(err.code(), Code::Internal);
+    assert_eq!(err.message(), "oxia: authority not identified");
+    assert_eq!(ProtocolError::from_status(&err), None);
 
     // The rejected client must not stay registered
     assert!(dispatcher.shared.clients.borrow().is_empty());
@@ -160,11 +159,12 @@ fn test_shard_assignment_dispatcher_multiple_namespaces() {
     let err = dispatcher
         .register_for_updates(b"non-valid-namespace", None)
         .unwrap_err();
-    assert_eq!(err, AssignmentError::NamespaceNotFound);
-    assert_eq!(err.to_string(), "oxia: namespace not found");
+    let not_found = Some(ProtocolError::NamespaceNotFound);
+    assert_eq!(ProtocolError::from_status(&err), not_found);
+    assert_eq!(err.message(), "oxia: namespace not found");
     // As for one that is not UTF-8, which Go doesn't find either
     let err = dispatcher.register_for_updates(b"\xff", None).unwrap_err();
-    assert_eq!(err, AssignmentError::NamespaceNotFound);
+    assert_eq!(ProtocolError::from_status(&err), not_found);
 }
 
 #[test]
@@ -298,17 +298,12 @@ fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
     let err = dispatcher
         .register_for_updates(b"", Some("http://server1:6648"))
         .unwrap_err();
-    let address = "http://server1:6648".to_owned();
-    let problem = Problem::Scheme;
+    assert_eq!(err.code(), Code::InvalidArgument);
     assert_eq!(
-        err,
-        AssignmentError::Authority(AuthorityError::Invalid { address, problem })
-    );
-    assert_eq!(
-        err.to_string(),
+        err.message(),
         r#"oxia: invalid authority address: authority address "http://server1:6648" must not contain a scheme"#
     );
-    assert_eq!(Status::from(err).code(), Code::InvalidArgument);
+    assert_eq!(ProtocolError::from_status(&err), None);
     assert!(dispatcher.shared.clients.borrow().is_empty());
 }
 
@@ -318,7 +313,10 @@ fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
 fn test_shard_assignment_dispatcher_register_for_updates_checks_the_namespace_first() {
     let dispatcher = standalone(1, KeySortingType::UNKNOWN);
     let err = dispatcher.register_for_updates(b"other", None).unwrap_err();
-    assert_eq!(err, AssignmentError::NamespaceNotFound);
+    assert_eq!(
+        ProtocolError::from_status(&err),
+        Some(ProtocolError::NamespaceNotFound)
+    );
 }
 
 #[test]

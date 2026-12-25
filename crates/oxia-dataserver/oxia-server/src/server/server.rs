@@ -26,8 +26,7 @@ use crate::slot::{CtlSlot, Data};
 use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::transport;
 use oxia_config::MetricOptions;
-use oxia_ctl::error::LeadError;
-use oxia_ctl::error::StandaloneError;
+use oxia_ctl::error::CtlError;
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{StandaloneShards, ToCtl};
 use oxia_logging::reconfigure_logger;
@@ -40,7 +39,7 @@ use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::{oneshot, watch};
 
 use super::DataServer;
-use crate::error::{SlotError, StartError};
+use crate::error::DataServerError;
 use crate::grpc::{Port, resolve};
 use crate::option::Options;
 use crate::route::{internal_router, public_router};
@@ -72,7 +71,7 @@ impl ServerConfig {
     /// leads them.
     ///
     /// They lead before it serves: once a client connects, the server is ready. A shard that
-    /// can't be opened or refuses to lead fails the start with [`StartError::Lead`], such as
+    /// can't be opened or refuses to lead fails the start with [`CtlError::Lead`], such as
     /// one whose log is corrupted, one that has enabled a feature that this binary doesn't
     /// support, or one at the last term.
     ///
@@ -152,9 +151,9 @@ pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = Replic
     /// The ctl slot, until it ends.
     pub(super) ctl: Option<SlotHandle<CtlSlot<F, R>>>,
     /// The first panic of a task of each data slot.
-    panics: UnboundedReceiver<SlotError>,
+    panics: UnboundedReceiver<DataServerError>,
     /// Why the server stopped by itself, until someone hears it.
-    pub(super) stopped: Option<SlotError>,
+    pub(super) stopped: Option<DataServerError>,
     public_port: u16,
     internal_port: u16,
     metrics: Option<PrometheusMetrics>,
@@ -169,7 +168,7 @@ where
 {
     type Config = ServerConfig<F, R>;
 
-    async fn bootstrap(config: ServerConfig<F, R>) -> Result<Self, StartError> {
+    async fn bootstrap(config: ServerConfig<F, R>) -> Result<Self, DataServerError> {
         let ServerConfig {
             mut options,
             fs,
@@ -203,7 +202,7 @@ where
             .mailbox(move |slot_ctx: SlotContext| {
                 let (slot, panicked) = (format!("data-{}", slot_ctx.id()), panicked.clone());
                 slots.build(Runtime::compio_reporting(move |message| {
-                    let _ = panicked.send(SlotError::Panicked { slot, message });
+                    let _ = panicked.send(DataServerError::Panicked { slot, message });
                 }))
             })
             .bridge(&bridge)
@@ -260,7 +259,7 @@ where
         self.metrics.as_ref().map(PrometheusMetrics::port)
     }
 
-    async fn wait_failed(&mut self) -> SlotError {
+    async fn wait_failed(&mut self) -> DataServerError {
         if self.stopped.is_none() {
             let error = poll_fn(|cx| self.poll_failed(cx)).await;
             tracing::error!(%error, "The data server stopped");
@@ -270,11 +269,11 @@ where
         self.stopped.take().expect("set above")
     }
 
-    async fn close(mut self) -> Result<(), SlotError> {
+    async fn close(mut self) -> Result<(), DataServerError> {
         // First, as Go
         drop(self.options.take());
         self.shut_down(None);
-        let ended = self.wait_ended().await.map_err(SlotError::from);
+        let ended = self.wait_ended().await.map_err(DataServerError::from);
         if let Some(metrics) = self.metrics.take() {
             metrics.close().await;
         }
@@ -299,14 +298,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Server<F, R> {
         self.options = Some(Runtime::compio().spawn(apply_changes(options)));
     }
 
-    fn poll_failed(&mut self, cx: &mut Context<'_>) -> Poll<SlotError> {
+    fn poll_failed(&mut self, cx: &mut Context<'_>) -> Poll<DataServerError> {
         // First: it says more than the slot that stops for it
         if let Poll::Ready(Some(panicked)) = self.panics.poll_recv(cx) {
             return Poll::Ready(panicked);
         }
         match self.poll_ended(cx) {
             Ok(false) => Poll::Pending,
-            Ok(true) => Poll::Ready(SlotError::Stopped),
+            Ok(true) => Poll::Ready(DataServerError::Stopped),
             Err(error) => Poll::Ready(error.into()),
         }
     }
@@ -373,19 +372,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Server<F, R> {
 async fn wait_started<F: Fs + 'static, R: ReplicationRpc + 'static>(
     data: &SlotsHandle<Data<F, R>>,
     ctl: &SlotHandle<CtlSlot<F, R>>,
-    panics: &mut UnboundedReceiver<SlotError>,
+    panics: &mut UnboundedReceiver<DataServerError>,
     standalone: Option<StandaloneShards>,
-) -> Result<(), StartError> {
+) -> Result<(), DataServerError> {
     let mut started = pin!(async {
         if let Some(shards) = standalone {
             lead_standalone(ctl, shards).await?;
         }
-        let ready = wait_ready(data, ctl).await;
-        Ok(ready.map_err(SlotError::from)?)
+        Ok(wait_ready(data, ctl).await?)
     });
     poll_fn(|cx| {
         if let Poll::Ready(Some(panicked)) = panics.poll_recv(cx) {
-            return Poll::Ready(Err(panicked.into()));
+            return Poll::Ready(Err(panicked));
         }
         started.as_mut().poll(cx)
     })
@@ -397,14 +395,14 @@ async fn wait_started<F: Fs + 'static, R: ReplicationRpc + 'static>(
 async fn lead_standalone<F: Fs + 'static, R: ReplicationRpc + 'static>(
     ctl: &SlotHandle<CtlSlot<F, R>>,
     shards: StandaloneShards,
-) -> Result<(), LeadError> {
+) -> Result<(), CtlError> {
     let (reply, led) = oneshot::channel();
     // Fails, as the answer then does, if the ctl slot has stopped
     let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
     match led.await {
-        Ok(Err(StandaloneError::Lead(error))) => Err(error),
         // Of a slot that stopped, the wait for the slots says why
-        Ok(Ok(()) | Err(StandaloneError::Stopped)) | Err(_) => Ok(()),
+        Ok(Err(CtlError::SlotStopped)) | Err(_) => Ok(()),
+        Ok(led) => led,
     }
 }
 
@@ -434,7 +432,9 @@ async fn wait_ready<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// The server of the metrics of `options`, unless they are disabled.
-async fn start_metrics(options: &MetricOptions) -> Result<Option<PrometheusMetrics>, StartError> {
+async fn start_metrics(
+    options: &MetricOptions,
+) -> Result<Option<PrometheusMetrics>, DataServerError> {
     if !options.is_enabled() {
         return Ok(None);
     }

@@ -45,7 +45,7 @@ use oxia_rpc::grpc::{
 use oxia_rt::Runtime;
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::error::{BindError, StartError};
+use crate::error::DataServerError;
 use crate::option::PortOptions;
 
 #[cfg(test)]
@@ -75,7 +75,7 @@ pub(crate) struct Port {
 
 impl Port {
     /// The port `name` of `options`, which no other server has.
-    pub(crate) async fn new(name: &str, options: &PortOptions) -> Result<Self, StartError> {
+    pub(crate) async fn new(name: &str, options: &PortOptions) -> Result<Self, DataServerError> {
         Ok(Port {
             tls: options.tls.try_into_server_tls_conf()?,
             authentication: options.auth.clone(),
@@ -152,7 +152,7 @@ pub fn build_server(
 ///
 /// If it isn't an address, or if the port is taken: the sockets of the slots
 /// share the port, and would let another server share it too.
-pub(crate) async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, BindError> {
+pub(crate) async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, DataServerError> {
     let resolved = async {
         let address = lookup(bind_address).await?;
         if address.port() != 0 {
@@ -162,7 +162,7 @@ pub(crate) async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr
         }
         Ok(address)
     };
-    resolved.await.map_err(|source| BindError {
+    resolved.await.map_err(|source| DataServerError::Bind {
         name: name.to_owned(),
         bind_address: bind_address.to_owned(),
         source,

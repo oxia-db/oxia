@@ -25,7 +25,7 @@ use std::sync::Arc;
 use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
-use oxia_ctl::error::LeadError;
+use oxia_ctl::error::CtlError;
 use oxia_ctl::{Found, ToCtl, ToData};
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_metrics as metric;
@@ -440,10 +440,10 @@ async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
     director: &ShardDirector<F, R>,
     shards: Vec<i64>,
     config: &TermConfig,
-) -> Result<(), LeadError> {
+) -> Result<(), CtlError> {
     for shard in shards {
         let led = lead_shard(director, shard, config).await;
-        led.map_err(|error| LeadError {
+        led.map_err(|error| CtlError::Lead {
             shard,
             source: error.into(),
         })?;

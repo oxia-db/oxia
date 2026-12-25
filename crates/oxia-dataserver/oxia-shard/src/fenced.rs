@@ -19,7 +19,7 @@ use oxia_async::Promise;
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
-use crate::error::{ShardError, WalError};
+use crate::error::ShardError;
 use crate::follow::snapshot;
 use crate::replica::{Applying, Local, Replica, Stream};
 use crate::rpc::ReplicationRpc;
@@ -187,7 +187,7 @@ pub(crate) async fn truncate_log<F: Fs + 'static, R>(
     }
     let last_offset = log.last_offset();
     let truncated = log.truncate_after(head_offset).await;
-    if let Err(WalError::Log(fanwal::Error::BelowCommit { commit })) = &truncated {
+    if let Err(ShardError::Log(fanwal::Error::BelowCommit { commit })) = &truncated {
         tracing::error!(
             namespace = env.namespace,
             shard = env.shard,
@@ -197,7 +197,7 @@ pub(crate) async fn truncate_log<F: Fs + 'static, R>(
         );
     }
     truncated.map_err(|error| {
-        ShardError::from(error).unavailable(format!(
+        error.unavailable(format!(
             "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
         ))
     })?;

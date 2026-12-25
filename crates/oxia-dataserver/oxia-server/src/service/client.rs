@@ -39,7 +39,7 @@ use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_rt::Runtime;
 use oxia_shard::ShardDirector;
-use oxia_shard::error::{Cancelled, SessionError, ShardError};
+use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::stream::{Replies, Requests};
 use oxia_shard::term::Role;
@@ -249,7 +249,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
             tokio::select! {
                 biased;
                 // The others may wait for a write that no follower takes
-                () = replies.client_gone() => Err(Cancelled.into()),
+                () = replies.client_gone() => Err(ShardError::Cancelled.into()),
                 Err(status) = receiving => Err(status),
                 sent = sending => sent,
             }
@@ -265,7 +265,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
     async fn read(&self, message: &[u8], replies: &impl ReplySink) -> Result<(), Status> {
         let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
-        let read: Result<(), ShardError> = async {
+        let read = async {
             let reader = self.director.reader(shard).await?;
             let rest = ReadResponse::default();
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
@@ -274,7 +274,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
                 let value = response.value.as_deref().unwrap_or_default();
                 batches.push(response, bytes_encoded_len(value)).await?;
             }
-            Ok(batches.finish().await?)
+            batches.finish().await
         }
         .await;
         read.map_err(|error| self.complain("Failed to perform read operation", shard, error))
@@ -283,7 +283,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
     async fn list(&self, message: &[u8], replies: &impl ReplySink) -> Result<(), Status> {
         let mut request = ListRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
-        let listed: Result<(), ShardError> = async {
+        let listed = async {
             let reader = self.director.reader(shard).await?;
             // The responses say whether they include the end: only a shard with the feature does
             request.end_inclusive &= reader.has_feature(Feature::FEATURE_RANGE_END_INCLUSIVE);
@@ -296,7 +296,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
             while let Some(key) = keys.next().await? {
                 batches.push_bytes(key, bytes_encoded_len(key)).await?;
             }
-            Ok(batches.finish().await?)
+            batches.finish().await
         }
         .await;
         listed.map_err(|error| self.complain("Failed to perform list operation", shard, error))
@@ -305,7 +305,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
     async fn range_scan(&self, message: &[u8], replies: &impl ReplySink) -> Result<(), Status> {
         let mut request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
-        let scanned: Result<(), ShardError> = async {
+        let scanned = async {
             let reader = self.director.reader(shard).await?;
             request.end_inclusive &= reader.has_feature(Feature::FEATURE_RANGE_END_INCLUSIVE);
             let rest = RangeScanResponse {
@@ -319,7 +319,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
                 let bytes = record.value.as_ref().map_or(0, Vec::len);
                 batches.push(record, bytes).await?;
             }
-            Ok(batches.finish().await?)
+            batches.finish().await
         }
         .await;
         scanned
@@ -408,7 +408,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
         let shard = request.shard;
         let closed = self.director.close_session(shard, request.session_id).await;
         closed.map_err(|error| match error {
-            ShardError::Session(SessionError::SessionNotFound) => Status::from(error),
+            ShardError::SessionNotFound => Status::from(error),
             error => self.complain("Failed to close session", shard, error),
         })?;
         Ok(CloseSessionResponse::default().encode_to_bytes())

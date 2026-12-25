@@ -20,7 +20,7 @@ use oxia_proto::replication::{EntryId, LogEntry};
 
 use super::ShardLog;
 use super::read;
-use crate::error::WalError;
+use crate::error::ShardError;
 
 /// The offset of no entry, as Go's `InvalidOffset`.
 pub const INVALID_OFFSET: i64 = -1;
@@ -61,27 +61,27 @@ impl ShardLog for Log {
         self.append(u64::try_from(entry.offset).unwrap_or(u64::MAX), buf)
     }
 
-    async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), WalError> {
+    async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), ShardError> {
         let head = u64::try_from(last_safe_offset + 1).unwrap_or(0);
         Ok(self.truncate(head).await?)
     }
 
-    async fn start_at(&self, offset: i64, previous_crc: u32) -> Result<(), WalError> {
+    async fn start_at(&self, offset: i64, previous_crc: u32) -> Result<(), ShardError> {
         let offset = u64::try_from(offset).unwrap_or(0);
         Ok(self.reset(offset, previous_crc).await?)
     }
 
-    async fn last_entry_id(&self) -> Result<EntryId, WalError> {
+    async fn last_entry_id(&self) -> Result<EntryId, ShardError> {
         read::last_entry_id(self).await
     }
 
-    async fn highest_entry_of_term(&self, term: i64) -> Result<EntryId, WalError> {
+    async fn highest_entry_of_term(&self, term: i64) -> Result<EntryId, ShardError> {
         read::highest_entry_of_term(self, term).await
     }
 }
 
 /// An offset of fanwal as an offset of the shard.
-pub(super) fn to_offset(offset: u64) -> i64 {
+pub(crate) fn to_offset(offset: u64) -> i64 {
     i64::try_from(offset).unwrap_or(i64::MAX)
 }
 

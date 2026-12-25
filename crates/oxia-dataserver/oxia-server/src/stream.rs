@@ -40,7 +40,7 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::{Request, Response};
 use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
-use oxia_shard::error::Cancelled;
+use oxia_shard::error::ShardError;
 use oxia_shard::stream::{Replies, Requests};
 use tokio::sync::{mpsc, oneshot};
 
@@ -59,12 +59,12 @@ pub(crate) trait ReplySink {
     ///
     /// # Errors
     ///
-    /// [`Cancelled`] once the client is gone.
-    fn send(&self, message: impl Into<Bytes>) -> impl Future<Output = Result<(), Cancelled>>;
+    /// [`ShardError::Cancelled`] once the client is gone.
+    fn send(&self, message: impl Into<Bytes>) -> impl Future<Output = Result<(), ShardError>>;
 }
 
 impl ReplySink for Replies {
-    async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
+    async fn send(&self, message: impl Into<Bytes>) -> Result<(), ShardError> {
         Replies::send(self, message).await
     }
 }
@@ -117,12 +117,12 @@ impl<'a, S: ReplySink, M: Message> Batches<'a, S, M> {
     ///
     /// # Errors
     ///
-    /// [`Cancelled`] once the client is gone.
+    /// [`ShardError::Cancelled`] once the client is gone.
     pub(crate) async fn push(
         &mut self,
         result: &impl Message,
         bytes: usize,
-    ) -> Result<(), Cancelled> {
+    ) -> Result<(), ShardError> {
         let mut sizes = SizeCache::new();
         let len = result.compute_size(&mut sizes);
         self.push_header(len as usize);
@@ -135,7 +135,7 @@ impl<'a, S: ReplySink, M: Message> Batches<'a, S, M> {
         &mut self,
         result: &[u8],
         bytes: usize,
-    ) -> Result<(), Cancelled> {
+    ) -> Result<(), ShardError> {
         self.push_header(result.len());
         self.message.extend_from_slice(result);
         self.count(bytes).await
@@ -146,8 +146,8 @@ impl<'a, S: ReplySink, M: Message> Batches<'a, S, M> {
     ///
     /// # Errors
     ///
-    /// [`Cancelled`] once the client is gone.
-    pub(crate) async fn finish(mut self) -> Result<(), Cancelled> {
+    /// [`ShardError::Cancelled`] once the client is gone.
+    pub(crate) async fn finish(mut self) -> Result<(), ShardError> {
         let said = self.last_len.is_some() || self.rest.encoded_len() == 0;
         if self.message.is_empty() && said {
             return Ok(());
@@ -170,7 +170,7 @@ impl<'a, S: ReplySink, M: Message> Batches<'a, S, M> {
         put_len_delimited_header(1, len as u64, &mut self.message);
     }
 
-    async fn count(&mut self, bytes: usize) -> Result<(), Cancelled> {
+    async fn count(&mut self, bytes: usize) -> Result<(), ShardError> {
         self.results += 1;
         self.bytes += bytes;
         if self.results < self.max_results && self.bytes < self.max_bytes {
@@ -179,7 +179,7 @@ impl<'a, S: ReplySink, M: Message> Batches<'a, S, M> {
         self.send().await
     }
 
-    async fn send(&mut self) -> Result<(), Cancelled> {
+    async fn send(&mut self) -> Result<(), ShardError> {
         self.rest.encode(&mut self.message);
         self.last_len = Some(self.message.len());
         (self.results, self.bytes) = (0, 0);
@@ -290,7 +290,7 @@ where
 pub(crate) struct TaskReplies(Rc<RefCell<Option<Bytes>>>);
 
 impl ReplySink for TaskReplies {
-    async fn send(&self, message: impl Into<Bytes>) -> Result<(), Cancelled> {
+    async fn send(&self, message: impl Into<Bytes>) -> Result<(), ShardError> {
         // Nothing wakes a handler that waits here: its call polls it again for
         // the next reply, once it has taken the one before
         let has_room = |_: &mut Context<'_>| match *self.0.borrow() {

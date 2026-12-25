@@ -30,7 +30,7 @@ mod route_table;
 
 pub use self::assignments::Assignments;
 pub use self::ctl::Ctl;
-pub use self::messages::{Bound, Found, StandaloneShards, ToCtl, ToData};
+pub use self::messages::{Found, StandaloneShards, ToCtl, ToData};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

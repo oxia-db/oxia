@@ -31,9 +31,8 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_ctl::error::ManifestError;
+use oxia_ctl::error::CtlError;
 use oxia_ctl::{Assignments, ToCtl};
-use oxia_error::{Code, ProtocolError};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::{Int32HashRange, ShardAssignments};
@@ -90,14 +89,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
     /// Asks the ctl slot for a change of the server.
     async fn ask_ctl<T>(
         &self,
-        change: impl FnOnce(oneshot::Sender<Result<T, ProtocolError>>) -> ToCtl,
-    ) -> Result<T, ProtocolError> {
+        change: impl FnOnce(oneshot::Sender<Result<T, CtlError>>) -> ToCtl,
+    ) -> Result<T, CtlError> {
         let (reply, answer) = oneshot::channel();
         let ctl = self.slot_ctx.bridge().mailbox(SlotId::new(0));
         // Fails, as the answer then does, if the ctl slot has stopped
         let _ = ctl.mail(change(reply)).await;
         let answered = answer.await;
-        answered.unwrap_or(Err(ProtocolError::ResourceUnavailable))
+        answered.unwrap_or(Err(CtlError::Closing))
     }
 }
 
@@ -115,19 +114,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
         let instance_id = String::from_utf8(instance_id)
             .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
         let bound = self.ask_ctl(|reply| ToCtl::Bind { instance_id, reply });
-        let status = match bound.await? {
+        let status = match bound.await {
             Ok(true) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
             Ok(false) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
-            Err(ManifestError::OtherInstanceId { .. }) => {
-                HandshakeStatus::HANDSHAKE_STATUS_MISMATCH
-            }
-            Err(error @ ManifestError::EmptyInstanceId) => {
-                return Err(Status::invalid_argument(error.to_string()));
-            }
+            Err(CtlError::OtherInstanceId { .. }) => HandshakeStatus::HANDSHAKE_STATUS_MISMATCH,
+            Err(error @ CtlError::EmptyInstanceId) => return Err(error.into()),
             Err(error) => {
                 tracing::warn!(%error, "Failed to bind instance id");
-                // As grpc-go answers an error that is no status
-                return Err(Status::new(Code::Unknown, error.to_string()));
+                return Err(error.into());
             }
         };
         let response = HandshakeResponse {

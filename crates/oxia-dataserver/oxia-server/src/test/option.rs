@@ -174,7 +174,7 @@ fn test_options_read_empty_file() {
 fn test_options_read_file_not_found() {
     let error = Options::read(Path::new("/nonexistent/config.yaml")).unwrap_err();
 
-    let OptionsError::Read(CodecError::Read { source, .. }) = &error else {
+    let DataServerError::ReadOptions(CodecError::Read { source, .. }) = &error else {
         panic!("{error:?}");
     };
     assert_eq!(source.kind(), ErrorKind::NotFound);
@@ -195,7 +195,10 @@ server:
     let error = Options::read(&path).unwrap_err();
 
     assert!(
-        matches!(error, OptionsError::Read(CodecError::Parse { .. })),
+        matches!(
+            error,
+            DataServerError::ReadOptions(CodecError::Parse { .. })
+        ),
         "{error:?}"
     );
     assert!(error.to_string().contains("YAML"), "{error}");
@@ -218,7 +221,10 @@ storage:
 
     let error = Options::read(&path).unwrap_err();
 
-    assert!(matches!(error, OptionsError::SameDir { .. }), "{error:?}");
+    assert!(
+        matches!(error, DataServerError::SameDir { .. }),
+        "{error:?}"
+    );
     // Go's message
     assert_eq!(
         error.to_string(),
@@ -243,7 +249,10 @@ fn test_options_read_cores() {
         let path = dir.write(&format!("server:\n  cores: {cores}\n"));
         let error = Options::read(&path).unwrap_err();
         assert!(
-            matches!(error, OptionsError::Read(CodecError::Parse { .. })),
+            matches!(
+                error,
+                DataServerError::ReadOptions(CodecError::Parse { .. })
+            ),
             "{cores}: {error:?}"
         );
     }
@@ -266,7 +275,10 @@ fn test_options_read_durations() {
     assert_eq!(options.storage.wal.retention, Duration::from_secs(60 * 60));
     let error = read("90").unwrap_err();
     assert!(
-        matches!(error, OptionsError::Read(CodecError::Parse { .. })),
+        matches!(
+            error,
+            DataServerError::ReadOptions(CodecError::Parse { .. })
+        ),
         "{error:?}"
     );
     assert!(
@@ -371,7 +383,10 @@ fn test_options_validate_rejects_a_negative_wal_cache_size() {
     options.storage.wal.cache_size_mb = -1;
     let err = options.validate().unwrap_err();
     assert!(
-        matches!(err, OptionsError::InvalidWalCacheSize { cache_size_mb: -1 }),
+        matches!(
+            err,
+            DataServerError::InvalidWalCacheSize { cache_size_mb: -1 }
+        ),
         "{err}"
     );
     assert_eq!(err.to_string(), "wal cacheSizeMB must be positive, got -1");
@@ -440,7 +455,7 @@ fn test_options_validate_rejects_same_wal_and_data_dir() {
     for (name, wal_dir, data_dir, same) in cases {
         let result = storage(&wal_dir, &data_dir).validate();
         if same {
-            let Err(OptionsError::SameDir {
+            let Err(DataServerError::SameDir {
                 wal_dir: wal,
                 data_dir: data,
             }) = &result
@@ -473,7 +488,7 @@ fn test_options_validate_unresolvable_dir() {
         ];
         for (name, wal_dir, data_dir) in cases {
             let error = storage(wal_dir, data_dir).validate().unwrap_err();
-            let OptionsError::ResolveDir { source, .. } = &error else {
+            let DataServerError::ResolveDir { source, .. } = &error else {
                 panic!("{name}: {error:?}");
             };
             assert_eq!(source.kind(), ErrorKind::PermissionDenied, "{name}");
@@ -512,7 +527,7 @@ fn test_options_validate_resolves_relative_dirs_from_pwd() {
         // Neither exists, for the paths alone to tell
         let result = storage(Path::new("wal"), &cwd.join("wal")).validate();
         assert!(
-            matches!(result, Err(OptionsError::SameDir { .. })),
+            matches!(result, Err(DataServerError::SameDir { .. })),
             "{result:?}"
         );
         return;

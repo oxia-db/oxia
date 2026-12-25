@@ -26,7 +26,7 @@ use tokio::sync::Notify;
 
 use super::manager::{SessionManager, validate_session_timeout};
 use super::read::StoredSessions;
-use crate::error::{SessionError, ShardError};
+use crate::error::ShardError;
 use crate::lead::quorum::Quorum;
 use crate::sm::proposal::write_entry_value;
 use oxia_db::session_keys::session_key;
@@ -75,8 +75,7 @@ impl Sessions {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::Session`] with [`SessionError::InvalidSessionTimeout`]:
-    ///   the timeout is out of bounds.
+    /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
     /// - Those of [`Quorum::propose`], and of the apply of the write.
     pub(crate) async fn create_session<F: Fs + 'static, R: 'static>(
         &self,
@@ -116,7 +115,7 @@ impl Sessions {
     }
 
     /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
-    pub(crate) fn keep_alive(&self, session_id: i64) -> Result<(), SessionError> {
+    pub(crate) fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
         self.manager.borrow().keep_alive(session_id, Instant::now())
     }
 
@@ -125,7 +124,7 @@ impl Sessions {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::Session`]: the session isn't live.
+    /// - [`ShardError::SessionNotFound`]: the session isn't live.
     /// - Those of [`Quorum::propose`], and of the apply of the write.
     pub(crate) async fn close_session<F: Fs + 'static, R: 'static>(
         &self,

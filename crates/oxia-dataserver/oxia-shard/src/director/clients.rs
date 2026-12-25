@@ -87,11 +87,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// # Errors
     ///
-    /// - [`ShardError::Session`] with [`SessionError::InvalidSessionTimeout`]: the timeout
-    ///   is out of bounds.
+    /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
     /// - Those of [`propose_write`](Self::propose_write).
-    ///
-    /// [`SessionError::InvalidSessionTimeout`]: crate::error::SessionError::InvalidSessionTimeout
     pub async fn create_session(
         &self,
         shard: i64,
@@ -106,11 +103,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`reader`](Self::reader), and [`ShardError::Session`]: the session isn't
-    /// live, or the term ended.
+    /// Those of [`reader`](Self::reader), and [`ShardError::SessionNotFound`]: the session
+    /// isn't live.
     pub async fn keep_alive(&self, shard: i64, session_id: i64) -> Result<(), ShardError> {
         let (sessions, _) = self.sessions(shard).await?;
-        Ok(sessions.keep_alive(session_id)?)
+        sessions.keep_alive(session_id)
     }
 
     /// Closes the session `session_id` of `shard`, as Go's `CloseSession`: its key is

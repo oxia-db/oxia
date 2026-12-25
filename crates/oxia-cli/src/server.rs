@@ -23,7 +23,7 @@ use std::{fs, thread};
 use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
 use oxia_rt::Runtime;
-use oxia_server::error::OptionsError;
+use oxia_server::error::DataServerError;
 use oxia_server::option::Options;
 use oxia_server::{DataServer, Server, ServerConfig};
 use oxia_tls::TlsOptions;
@@ -175,7 +175,7 @@ impl Cmd {
 
     /// The options of the flags and of the configuration file, which Go reads
     /// over those of the flags: a flag counts where the file has no value.
-    fn options(&self) -> Result<Options, OptionsError> {
+    fn options(&self) -> Result<Options, DataServerError> {
         let mut options = self.flags();
         if let Some(path) = &self.sconfig {
             let flags = std::mem::replace(&mut options, codec::read_yaml(path)?);

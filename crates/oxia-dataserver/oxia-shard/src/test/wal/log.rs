@@ -33,7 +33,7 @@ use oxia_proto::replication::{EntryId, LogEntry};
 use oxia_rt::Runtime;
 
 use super::*;
-use crate::error::WalError;
+use crate::error::ShardError;
 use crate::wal::{
     FlushDatabase, ShardHooks, ShardLog, WalOptions, Watches, max_entry_size, remove,
 };
@@ -165,7 +165,7 @@ pub(crate) async fn open_watched(
     namespace: &str,
     shard: i64,
     applied_offset: i64,
-) -> Result<(Log, Watches), WalError> {
+) -> Result<(Log, Watches), ShardError> {
     let watches = Watches::at(applied_offset);
     let hooks = ShardHooks::new(namespace, shard, count_flush().0);
     let log = crate::wal::open(options, &wal_buffer(), hooks, &watches).await?;
@@ -174,7 +174,7 @@ pub(crate) async fn open_watched(
 
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
 /// to `applied_offset`.
-pub async fn open(dir: &Path, shard: i64, applied_offset: i64) -> Result<Log, WalError> {
+pub async fn open(dir: &Path, shard: i64, applied_offset: i64) -> Result<Log, ShardError> {
     let options = wal_options_with(dir, SEGMENT_SIZE);
     let (log, _) = open_watched(&options, NAMESPACE, shard, applied_offset).await?;
     Ok(log)
@@ -421,7 +421,7 @@ fn test_shard_log_truncate_after_keeps_the_committed_entries() {
         let below = wal.truncate_after(3).await.unwrap_err();
         assert!(matches!(
             below,
-            WalError::Log(fanwal::Error::BelowCommit { commit: 5 })
+            ShardError::Log(fanwal::Error::BelowCommit { commit: 5 })
         ));
         assert_eq!(wal.last_offset(), 9);
         wal.truncate_after(6).await.unwrap();
@@ -429,7 +429,7 @@ fn test_shard_log_truncate_after_keeps_the_committed_entries() {
         let past = wal.truncate_after(9).await.unwrap_err();
         assert!(matches!(
             past,
-            WalError::Log(fanwal::Error::OutOfRange { .. })
+            ShardError::Log(fanwal::Error::OutOfRange { .. })
         ));
         wal.close().await.unwrap();
     });
@@ -512,7 +512,7 @@ fn test_shard_log_starts_over_at_an_offset_after_a_crc() {
         assert!(
             matches!(
                 committed,
-                WalError::Log(fanwal::Error::BelowCommit { commit: 2 })
+                ShardError::Log(fanwal::Error::BelowCommit { commit: 2 })
             ),
             "{committed}"
         );
@@ -544,7 +544,7 @@ fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
 
         let corrupt = open(&dir, 0, 9).await.unwrap_err();
         assert!(
-            matches!(corrupt, WalError::Log(fanwal::Error::Corrupt { .. })),
+            matches!(corrupt, ShardError::Log(fanwal::Error::Corrupt { .. })),
             "{corrupt}"
         );
 
@@ -559,10 +559,7 @@ fn test_shard_dir_rejects_an_invalid_namespace() {
     let dir = TempDir::new("namespace");
     let options = wal_options(&dir.0);
     let error = crate::wal::open::shard_dir(&options, "../escape", 0).unwrap_err();
-    assert!(
-        matches!(error, WalError::InvalidNamespace { .. }),
-        "{error}"
-    );
+    assert!(matches!(error, ShardError::InvalidNamespace(_)), "{error}");
     assert_eq!(
         crate::wal::open::shard_dir(&options, NAMESPACE, 3).unwrap(),
         dir.0.join("default/shard-3")
@@ -638,7 +635,7 @@ fn test_shard_log_highest_entry_of_term_fails_on_an_undecodable_entry() {
         wal.append(0, &[0xff]).await.unwrap();
         let error = wal.highest_entry_of_term(1).await.unwrap_err();
         assert!(
-            matches!(error, WalError::Decode { offset: 0, .. }),
+            matches!(error, ShardError::InvalidEntry { offset: 0, .. }),
             "{error}"
         );
         wal.close().await.unwrap();

@@ -123,8 +123,9 @@ fn test_apply_log_entry_invalid_bytes() {
             ..Default::default()
         };
         let err = apply(&db, &entry, &mut NoOpCallback).await.unwrap_err();
-        assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
-        assert!(err.to_string().starts_with("invalid log entry: "), "{err}");
+        assert!(matches!(err, ShardError::InvalidEntry { .. }), "{err}");
+        let message = "the entry at offset 0 of the log doesn't decode: ";
+        assert!(err.to_string().starts_with(message), "{err}");
         assert!(std::error::Error::source(&err).is_some());
         db.close().await.unwrap();
     });
@@ -289,7 +290,7 @@ fn test_apply_log_entry_control_request_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, StateMachineError::Db(db::DbError::UnsupportedFeatures(features))
+            matches!(&err, ShardError::Db(db::DbError::UnsupportedFeatures(features))
                 if *features == [unsupported]),
             "{err}"
         );
@@ -308,7 +309,7 @@ fn test_apply_log_entry_write_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, StateMachineError::Db(db::DbError::CorruptedRecord { key, .. })
+            matches!(&err, ShardError::Db(db::DbError::CorruptedRecord { key, .. })
                 if key == FAILURE_KEY.as_bytes()),
             "{err}"
         );
@@ -330,7 +331,7 @@ fn test_apply_log_entry_unknown_type() {
             ..Default::default()
         };
         let err = apply(&db, &entry, &mut NoOpCallback).await.unwrap_err();
-        assert!(matches!(err, StateMachineError::UnknownEntryType));
+        assert!(matches!(err, ShardError::UnknownEntryType));
         assert!(err.to_string().contains("unknown proposal type"), "{err}");
         assert!(std::error::Error::source(&err).is_none());
         db.close().await.unwrap();
@@ -369,10 +370,7 @@ fn test_apply_log_entry_with_split_filter_control_request_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(
-                err,
-                StateMachineError::Db(db::DbError::UnsupportedFeatures(_))
-            ),
+            matches!(err, ShardError::Db(db::DbError::UnsupportedFeatures(_))),
             "{err}"
         );
         db.close().await.unwrap();
@@ -391,7 +389,7 @@ fn test_apply_log_entry_with_split_filter_invalid_bytes() {
         let err = apply_filtered(&db, &entry, &mut NoOpCallback, &whole())
             .await
             .unwrap_err();
-        assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
+        assert!(matches!(err, ShardError::InvalidEntry { .. }), "{err}");
         db.close().await.unwrap();
     });
 }
@@ -405,7 +403,7 @@ fn test_apply_log_entry_with_split_filter_write_error() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&err, StateMachineError::Db(db::DbError::CorruptedRecord { key, .. })
+            matches!(&err, ShardError::Db(db::DbError::CorruptedRecord { key, .. })
                 if key == FAILURE_KEY.as_bytes()),
             "{err}"
         );
@@ -438,7 +436,7 @@ fn test_apply_log_entry_with_split_filter_unknown_type() {
         let err = apply_filtered(&db, &entry, &mut NoOpCallback, &whole())
             .await
             .unwrap_err();
-        assert!(matches!(err, StateMachineError::UnknownEntryType), "{err}");
+        assert!(matches!(err, ShardError::UnknownEntryType), "{err}");
         db.close().await.unwrap();
     });
 }
@@ -661,7 +659,7 @@ async fn apply(
     db: &Db<SimFs>,
     entry: &LogEntry,
     callback: &mut impl UpdateCallback,
-) -> Result<Option<Checksum>, StateMachineError> {
+) -> Result<Option<Checksum>, ShardError> {
     let bytes = entry.encode_to_vec();
     let view = LogEntryView::decode_view(&bytes).unwrap();
     apply_log_entry(db, &view, callback, &mut WriteResponse::default()).await
@@ -672,7 +670,7 @@ async fn apply_filtered(
     entry: &LogEntry,
     callback: &mut impl UpdateCallback,
     hash_range: &HashRange,
-) -> Result<Option<Checksum>, StateMachineError> {
+) -> Result<Option<Checksum>, ShardError> {
     let bytes = entry.encode_to_vec();
     let view = LogEntryView::decode_view(&bytes).unwrap();
     apply_log_entry_with_split_filter(

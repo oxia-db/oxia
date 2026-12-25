@@ -15,12 +15,11 @@
 //! What the ctl slot and the data slots tell each other.
 
 use grpc_compio::routing::SlotId;
-use oxia_error::ProtocolError;
 use oxia_proto::replication::KeySortingType;
 use tokio::sync::oneshot;
 
 use crate::Assignments;
-use crate::error::{LeadError, ManifestError, StandaloneError};
+use crate::error::CtlError;
 
 /// What the ctl slot is told, by a data slot or for a call that the slot serves. The mailbox of
 /// the ctl slot gives the changes of the server one order: two coordinators may call at once, as
@@ -51,7 +50,7 @@ pub enum ToCtl {
         /// A new version, whole.
         assignments: Box<Assignments>,
         /// Told once every data slot has them in its mailbox.
-        reply: oneshot::Sender<Result<(), ProtocolError>>,
+        reply: oneshot::Sender<Result<(), CtlError>>,
     },
     /// Have the data slots lead `shards`. Only in a standalone server, until
     /// its coordinator is embedded in it.
@@ -59,22 +58,18 @@ pub enum ToCtl {
         /// All the shards of the server.
         shards: StandaloneShards,
         /// Told once they lead, and every data slot has their assignments.
-        reply: oneshot::Sender<Result<(), StandaloneError>>,
+        reply: oneshot::Sender<Result<(), CtlError>>,
     },
     /// Bind the server to `instance_id`, from `Handshake`. Never in a
     /// standalone server, which has no `MANIFEST`.
     Bind {
         /// The instance.
         instance_id: String,
-        /// Gets what the `MANIFEST` says.
-        reply: oneshot::Sender<Result<Bound, ProtocolError>>,
+        /// Gets whether the handshake bound the server, as
+        /// [`Manifest::set_instance_id`](crate::manifest::Manifest::set_instance_id) says.
+        reply: oneshot::Sender<Result<bool, CtlError>>,
     },
 }
-
-/// Whether a handshake bound the server, as
-/// [`Manifest::set_instance_id`](crate::manifest::Manifest::set_instance_id)
-/// says.
-pub type Bound = Result<bool, ManifestError>;
 
 /// Where a shard is, and the instance that the server is bound to, which the
 /// data slot keeps.
@@ -117,7 +112,7 @@ pub enum ToData {
         /// Whether they keep the notifications of their changes.
         notifications_enabled: bool,
         /// Gets the first failure, or that all of them lead.
-        reply: oneshot::Sender<Result<(), LeadError>>,
+        reply: oneshot::Sender<Result<(), CtlError>>,
     },
 }
 

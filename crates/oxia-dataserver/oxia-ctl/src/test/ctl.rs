@@ -25,7 +25,7 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::error::{LeadError, ManifestError};
+use crate::error::CtlError;
 
 const INSTANCE: &str = "cluster-a";
 
@@ -77,7 +77,7 @@ impl Env {
         .await
     }
 
-    async fn assign(&self) -> Result<(), ProtocolError> {
+    async fn assign(&self) -> Result<(), CtlError> {
         let message = ShardAssignments {
             allowed_authorities: vec![b"oxia:6648".to_vec()],
             ..ShardAssignments::default()
@@ -86,7 +86,7 @@ impl Env {
         self.ask(|reply| ToCtl::Assign { assignments, reply }).await
     }
 
-    async fn bind(&self, instance_id: &str) -> Result<Bound, ProtocolError> {
+    async fn bind(&self, instance_id: &str) -> Result<bool, CtlError> {
         let instance_id = instance_id.to_owned();
         self.ask(|reply| ToCtl::Bind { instance_id, reply }).await
     }
@@ -141,10 +141,10 @@ fn test_ctl_bind() {
     run(async || {
         let env = Env::bound(None).await;
         assert_eq!(env.open(1, Some(INSTANCE)).await, Found::NotInitialized);
-        assert!(env.bind(INSTANCE).await.unwrap().unwrap());
-        assert!(!env.bind(INSTANCE).await.unwrap().unwrap());
-        let refused = env.bind("cluster-b").await.unwrap().unwrap_err();
-        assert!(matches!(refused, ManifestError::OtherInstanceId { .. }));
+        assert!(env.bind(INSTANCE).await.unwrap());
+        assert!(!env.bind(INSTANCE).await.unwrap());
+        let refused = env.bind("cluster-b").await.unwrap_err();
+        assert!(matches!(refused, CtlError::OtherInstanceId { .. }));
         assert_eq!(env.open(1, Some(INSTANCE)).await, on_slot(0));
     });
 }
@@ -158,7 +158,7 @@ fn test_ctl_lead_standalone() {
             let env = Env::new(None);
             let mail = async |slot: SlotId, message| match message {
                 ToData::Lead { shards, reply, .. } => {
-                    let error = |shard| LeadError {
+                    let error = |shard| CtlError::Lead {
                         shard,
                         source: Status::aborted("x"),
                     };
@@ -211,11 +211,11 @@ fn test_ctl_close() {
             instance_id: Some(INSTANCE.to_owned()),
         };
         assert_eq!(env.open(2, Some(INSTANCE)).await, none);
-        let refused = env.assign().await;
-        assert_eq!(refused, Err(ProtocolError::ResourceUnavailable));
+        let refused = env.assign().await.unwrap_err();
+        assert!(matches!(refused, CtlError::Closing), "{refused}");
         assert!(env.told.borrow().is_empty());
         let refused = env.bind(INSTANCE).await.unwrap_err();
-        assert_eq!(refused, ProtocolError::ResourceUnavailable);
+        assert!(matches!(refused, CtlError::Closing), "{refused}");
         let debug = format!("{:?}", env.ctl);
         assert!(
             debug.starts_with("Ctl { closing: true, routes: "),

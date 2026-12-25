@@ -24,12 +24,12 @@ use std::task::{Poll, Waker};
 
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::Assignments;
+use oxia_error::{ProtocolError, Status};
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::authority;
+use oxia_rpc::error::AuthorityError;
 use tokio::sync::Notify;
-
-use crate::error::AssignmentError;
 
 /// A core's copy of the shard assignments, as Go's `shardAssignmentDispatcher`.
 ///
@@ -143,26 +143,39 @@ impl ShardAssignmentsDispatcher {
     /// `namespace`, the default one if empty, as Go's `RegisterForUpdates`.
     /// In a standalone server, `authority` is the `:authority` of the request,
     /// which the client gets as the leader of every shard.
+    ///
+    /// # Errors
+    ///
+    /// - [`ProtocolError::NotInitialized`]: the assignments haven't arrived yet.
+    /// - [`ProtocolError::NamespaceNotFound`]: they have no such namespace.
+    /// - In a standalone server, as in Go, `Internal` for a request without an authority, and
+    ///   `InvalidArgument` for one that isn't a `host:port` pair.
     pub(crate) fn register_for_updates(
         &self,
         namespace: &[u8],
         authority: Option<&str>,
-    ) -> Result<ClientUpdates, AssignmentError> {
+    ) -> Result<ClientUpdates, Status> {
         let shared = &self.shared;
         let current = shared.current.borrow();
         if current.version == 0 {
-            return Err(AssignmentError::NotInitialized);
+            return Err(ProtocolError::NotInitialized.into());
         }
         let namespace = match namespace {
             b"" => DEFAULT_NAMESPACE,
             // No namespace of the assignments is anything but UTF-8
-            _ => str::from_utf8(namespace).map_err(|_| AssignmentError::NamespaceNotFound)?,
+            _ => str::from_utf8(namespace).map_err(|_| ProtocolError::NamespaceNotFound)?,
         };
         if current.assignments.namespace(namespace).is_none() {
-            return Err(AssignmentError::NamespaceNotFound);
+            return Err(ProtocolError::NamespaceNotFound.into());
         }
         let leader = if current.assignments.is_standalone() {
-            Some(authority::from_header(authority).map_err(AssignmentError::Authority)?)
+            let leader = authority::from_header(authority);
+            Some(leader.map_err(|error| match error {
+                AuthorityError::NotIdentified => Status::internal("oxia: authority not identified"),
+                error => {
+                    Status::invalid_argument(format!("oxia: invalid authority address: {error}"))
+                }
+            })?)
         } else {
             None
         };

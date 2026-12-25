@@ -24,7 +24,7 @@ use std::time::Duration;
 use grpc_compio::BoxError;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Routes, Server, Slot, SlotBridge, SlotHandle, Slots};
-use oxia_ctl::error::{ManifestError, StandaloneError};
+use oxia_ctl::error::CtlError;
 use oxia_ctl::{Assignments, Found, StandaloneShards};
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
@@ -251,13 +251,13 @@ fn test_ctl_slot_bind() {
             assert_eq!(state.status(), SlotStatus::Pending);
             steps.wait().await;
             if slot_ctx.id() == SlotId::new(0) {
-                let refused = bind("").await.unwrap().unwrap_err();
-                assert!(matches!(refused, ManifestError::EmptyInstanceId));
+                let refused = bind("").await.unwrap_err();
+                assert!(matches!(refused, CtlError::EmptyInstanceId));
                 assert_eq!(open(slot_ctx, 1).await, None);
-                assert!(bind(INSTANCE).await.unwrap().unwrap());
-                assert!(!bind(INSTANCE).await.unwrap().unwrap());
-                let refused = bind("cluster-b").await.unwrap().unwrap_err();
-                assert!(matches!(refused, ManifestError::OtherInstanceId { .. }));
+                assert!(bind(INSTANCE).await.unwrap());
+                assert!(!bind(INSTANCE).await.unwrap());
+                let refused = bind("cluster-b").await.unwrap_err();
+                assert!(matches!(refused, CtlError::OtherInstanceId { .. }));
             }
             steps.wait().await;
             assert_eq!(open(slot_ctx, 1).await, Some(0));
@@ -313,7 +313,7 @@ fn test_ctl_slot_without_its_data_slots() {
             let assignments = assignments();
             let assign = ToCtl::Assign { assignments, reply };
             ctl.mail(assign).await.unwrap();
-            assert_eq!(assigned.await.unwrap(), Ok(()));
+            assigned.await.unwrap().unwrap();
             let (reply, found) = oneshot::channel();
             ctl.mail(find(reply)).await.unwrap();
             let expected = Found::Slot {
@@ -333,7 +333,7 @@ fn shards(count: u32) -> StandaloneShards {
     }
 }
 
-async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), StandaloneError> {
+async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), CtlError> {
     let shards = shards(count);
     ask(slot_ctx, |reply| ToCtl::Lead { shards, reply }).await
 }

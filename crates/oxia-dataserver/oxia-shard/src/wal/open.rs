@@ -22,7 +22,7 @@ use oxia_metrics::{labels_for_shard, meter_provider};
 
 use super::Watches;
 use super::hooks::ShardHooks;
-use crate::error::WalError;
+use crate::error::ShardError;
 
 /// The size of a segment of a log, as Go's default.
 pub const DEFAULT_SEGMENT_SIZE: u64 = 64 * 1024 * 1024;
@@ -60,13 +60,13 @@ impl Default for WalOptions {
 ///
 /// # Errors
 ///
-/// [`WalError::InvalidNamespace`]: `namespace` can't name a directory.
+/// [`ShardError::InvalidNamespace`]: `namespace` can't name a directory.
 pub(super) fn shard_dir(
     options: &WalOptions,
     namespace: &str,
     shard: i64,
-) -> Result<PathBuf, WalError> {
-    validate_namespace(namespace).map_err(|source| WalError::InvalidNamespace { source })?;
+) -> Result<PathBuf, ShardError> {
+    validate_namespace(namespace)?;
     Ok(options
         .base_dir
         .join(namespace)
@@ -78,12 +78,12 @@ pub(super) fn shard_dir(
 ///
 /// # Errors
 ///
-/// [`WalError::InvalidNamespace`], or the file system failed.
+/// [`ShardError::InvalidNamespace`], or the file system failed.
 pub(crate) async fn remove(
     options: &WalOptions,
     namespace: &str,
     shard: i64,
-) -> Result<(), WalError> {
+) -> Result<(), ShardError> {
     Ok(fanwal::remove(shard_dir(options, namespace, shard)?).await?)
 }
 
@@ -96,13 +96,13 @@ pub(crate) async fn remove(
 ///
 /// # Errors
 ///
-/// [`WalError::InvalidNamespace`], and the failures of the log.
+/// [`ShardError::InvalidNamespace`], and the failures of the log.
 pub(crate) async fn open(
     options: &WalOptions,
     buffer: &Buffer,
     hooks: ShardHooks,
     watches: &Watches,
-) -> Result<Log, WalError> {
+) -> Result<Log, ShardError> {
     let (namespace, shard) = (hooks.namespace().to_owned(), hooks.shard());
     let next_offset = u64::try_from(watches.applied_offset() + 1).unwrap_or(0);
     let log = Log::builder(shard_dir(options, &namespace, shard)?)
