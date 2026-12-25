@@ -13,8 +13,7 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 
 use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};

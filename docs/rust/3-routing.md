@@ -13,10 +13,8 @@ ports, with their services, the routing (§2, §3, §7) and the checks of their 
 start of the slots are in `oxia-server`, the state of a data slot in `oxia-dsdp`, and the
 ctl slot, with the table of shards (§6), in `oxia-dscp`. What they share is in
 `oxia-dsapi`: the headers of the calls, the messages between the slots (§5), how a handler
-runs (§8), and the assignments. The handlers of the calls of the clients and of the leaders
-are with their services, in `oxia-server`, and run them on the shards of `oxia-dsdp`, the
-data plane. Those of the coordinator are in `oxia-dscp`, the control plane, which also
-serves the requests with no shard (§9).
+runs (§8), and the assignments. The services have the handlers of their calls, which run
+them on the shards of `oxia-dsdp`, the data plane, and serve the requests with no shard (§9).
 
 ## 1. The problem
 

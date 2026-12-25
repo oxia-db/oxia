@@ -23,4 +23,4 @@ mod standalone;
 
 pub use self::ctl::{CtlSlot, Data};
 pub use self::messages::{Bound, CtlMessage};
-pub use self::standalone::StandaloneShards;
+pub use self::standalone::{StandaloneShards, key_sorting};

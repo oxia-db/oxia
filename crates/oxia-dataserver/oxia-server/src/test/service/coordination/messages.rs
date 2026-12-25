@@ -15,11 +15,13 @@
 use std::collections::BTreeMap;
 
 use buffa::{Message, MessageView};
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, Feature, FollowerFeatures, NewTermOptions,
+    AddFollowerRequest, BecomeLeaderRequest, Feature, FollowerFeatures, KeySortingType,
+    NewTermOptions,
 };
 
-use super::*;
+use crate::service::coordination::*;
 
 fn entry(term: i64, offset: i64) -> EntryId {
     EntryId {
@@ -34,25 +36,6 @@ fn range(min: u32, max: u32) -> Int32HashRange {
         min_hash_inclusive: min,
         max_hash_inclusive: max,
         ..Int32HashRange::default()
-    }
-}
-
-#[test]
-fn test_key_sorting() {
-    let cases = [
-        (
-            EnumValue::from(KeySortingType::NATURAL),
-            Some(Encoder::Natural),
-        ),
-        (
-            EnumValue::from(KeySortingType::HIERARCHICAL),
-            Some(Encoder::Hierarchical),
-        ),
-        (EnumValue::from(KeySortingType::UNKNOWN), None),
-        (EnumValue::from(7), None),
-    ];
-    for (key_sorting, expected) in cases {
-        assert_eq!(super::key_sorting(key_sorting), expected, "{key_sorting:?}");
     }
 }
 

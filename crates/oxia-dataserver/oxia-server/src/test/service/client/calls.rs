@@ -25,34 +25,20 @@ use oxia_dsdp::shard::director::tests::{simulate, simulate_once};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, ListRequest, NamespaceShardsAssignment, RangeScanRequest, ReadRequest,
-    ShardAssignment, ShardAssignments,
+    CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve, write_on,
 };
+use crate::service::tests::fixtures::assignments;
 
 #[test]
 fn test_leader_hint_without_client() {
     simulate(async |env| {
-        let leader = ShardAssignment {
-            shard: 2,
-            leader: b"leader:6648".to_vec(),
-            ..ShardAssignment::default()
-        };
-        let namespace = NamespaceShardsAssignment {
-            assignments: vec![leader],
-            ..NamespaceShardsAssignment::default()
-        };
-        let message = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
-                .collect(),
-            ..ShardAssignments::default()
-        };
+        let version = assignments(&[(DEFAULT_NAMESPACE, &[(2, "leader:6648")])]);
         let assignments = ShardAssignmentsDispatcher::new();
-        assignments.update(Rc::new(message.into()));
+        assignments.update(Rc::new(version.into()));
         let followed = env.shard(2);
         followed.open(DEFAULT_NAMESPACE, None).await.unwrap();
 

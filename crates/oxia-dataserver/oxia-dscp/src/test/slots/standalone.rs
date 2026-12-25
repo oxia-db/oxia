@@ -106,3 +106,22 @@ fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
         },
     );
 }
+
+#[test]
+fn test_key_sorting() {
+    let cases = [
+        (
+            EnumValue::from(KeySortingType::NATURAL),
+            Some(Encoder::Natural),
+        ),
+        (
+            EnumValue::from(KeySortingType::HIERARCHICAL),
+            Some(Encoder::Hierarchical),
+        ),
+        (EnumValue::from(KeySortingType::UNKNOWN), None),
+        (EnumValue::from(7), None),
+    ];
+    for (key_sorting, expected) in cases {
+        assert_eq!(super::key_sorting(key_sorting), expected, "{key_sorting:?}");
+    }
+}

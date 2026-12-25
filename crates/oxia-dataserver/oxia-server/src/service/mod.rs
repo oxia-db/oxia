@@ -12,19 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services of the two ports, one per file: [`ClientService`] on the public one,
-//! [`CoordinationService`] and [`ReplicationService`] on the internal one. A call comes
-//! to its service on the slot of its shard, once it is checked ([`route`](crate::route)).
-//!
-//! The handlers of the clients' calls and of the leaders' are with their services, and
-//! those of the coordinator's in the control plane (`oxia_dscp::handler`).
+//! The services of the two ports, one per file, with their logic: [`ClientService`] on the
+//! public one, [`CoordinationService`] and [`ReplicationService`] on the internal one, and
+//! [`HealthService`] on both. A call comes to its service on the slot of its shard, once it
+//! is checked ([`route`](crate::route)).
 
 mod client;
 mod coordination;
+mod health;
 mod replication;
 
 pub(crate) use self::client::ClientService;
 pub(crate) use self::coordination::CoordinationService;
+pub(crate) use self::health::HealthService;
 pub(crate) use self::replication::ReplicationService;
 
 #[cfg(test)]

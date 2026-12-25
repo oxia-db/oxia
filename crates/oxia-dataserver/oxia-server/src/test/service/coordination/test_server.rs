@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data slot and a ctl slot, with a client of the coordinator's service, which
-//! the tests implement with the handlers alone.
+//! A data slot and a ctl slot, with a client of the coordinator's service.
 
+use std::future::pending;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::rc::Rc;
@@ -23,29 +23,24 @@ use buffa::Message;
 use bytes::Bytes;
 use futures_util::stream::poll_fn;
 use grpc_compio::client::{Channel, Endpoint, Grpc};
-use grpc_compio::codec::Streaming;
 use grpc_compio::server::{Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
-use grpc_compio::{BoxError, Request, Response};
+use grpc_compio::{BoxError, Request};
 use oxia_db::tests::Logs;
+use oxia_dscp::manifest::Manifest;
+use oxia_dscp::slots::{CtlSlot, Data};
 use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_dsdp::shard::director::tests::Env;
 use oxia_error::Status;
-use oxia_proto::io::oxia::proto::v1::{
-    NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
-};
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
-use oxia_proto::services::replication::oxia_coordination_server::{
-    OxiaCoordination, OxiaCoordinationServer,
-};
+use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rt::{JoinHandle, Runtime};
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
-use crate::handler::{get_info, handshake, push_shard_assignments};
-use crate::manifest::Manifest;
-use crate::slots::{CtlSlot, Data};
+use crate::service::CoordinationService;
+use crate::service::tests::fixtures::leading;
 
 type TestCtl = CtlSlot<SimFs, ReplicationRpcProvider>;
 type TestData = Data<SimFs, ReplicationRpcProvider>;
@@ -87,10 +82,13 @@ impl TestServer {
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let watch = watch_leaders(slot_ctx.clone(), seen.clone());
                 slot_ctx.local().runtime().spawn(watch).detach();
-                let service = Coordination {
-                    slot_ctx,
-                    _logged: capture_logs(&slot_logs),
+                let logs = slot_logs.clone();
+                let logged = async move {
+                    let _logged = capture_logs(&logs);
+                    pending::<()>().await;
                 };
+                slot_ctx.local().runtime().spawn(logged).detach();
+                let service = CoordinationService::new(slot_ctx);
                 let mut server = Server::builder().listen((Ipv4Addr::LOCALHOST, 0).into());
                 async move { Ok(server.add_service(OxiaCoordinationServer::new(service))) }
             })
@@ -248,68 +246,4 @@ fn capture_logs(logs: &Logs) -> (tracing::Dispatch, DefaultGuard) {
         .with_writer(move || writer.clone())
         .finish();
     (other, tracing::subscriber::set_default(subscriber))
-}
-
-/// The service of the coordinator, for the calls for the whole server.
-struct Coordination {
-    slot_ctx: SlotContext<TestData>,
-    _logged: (tracing::Dispatch, DefaultGuard),
-}
-
-/// The calls to a shard, which these tests don't make.
-macro_rules! refuse {
-    ($($method:ident)*) => {
-        $(async fn $method(&self, _: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-            Err(Status::unimplemented("a call to a shard"))
-        })*
-    };
-}
-
-impl OxiaCoordination for Coordination {
-    async fn push_shard_assignments(
-        &self,
-        request: Request<Streaming<Bytes>>,
-    ) -> Result<Response<Bytes>, Status> {
-        let pushed = push_shard_assignments(&self.slot_ctx, request.into_inner());
-        pushed.await.map(Response::new)
-    }
-
-    async fn handshake(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let bound = handshake(&self.slot_ctx, request.get_ref());
-        bound.await.map(Response::new)
-    }
-
-    async fn get_info(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        get_info(request.get_ref()).map(Response::new)
-    }
-
-    refuse! {
-        new_term become_leader add_follower get_status delete_shard remove_observer freeze_shard
-    }
-}
-
-/// The assignments of the namespace `default`, whose only shard, 1, `leader`
-/// leads.
-pub(super) fn leading(leader: &str) -> ShardAssignments {
-    assignments(&[("default", &[(1, leader)])])
-}
-
-/// The assignments of `namespaces`, each with the leaders of its shards.
-pub(super) fn assignments(namespaces: &[(&str, &[(i64, &str)])]) -> ShardAssignments {
-    let namespaces = namespaces.iter().map(|&(name, shards)| {
-        let assignments = shards.iter().map(|&(shard, leader)| ShardAssignment {
-            shard,
-            leader: leader.as_bytes().to_vec(),
-            ..Default::default()
-        });
-        let namespace = NamespaceShardsAssignment {
-            assignments: assignments.collect(),
-            ..Default::default()
-        };
-        (name.to_owned(), namespace)
-    });
-    ShardAssignments {
-        namespaces: namespaces.collect(),
-        ..Default::default()
-    }
 }

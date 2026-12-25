@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-dscp"
-description = "The control plane of the Oxia data server: what the coordinator asks of the server and of its shards"
+description = "The control plane of the Oxia data server: what the coordinator changes in the whole server"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -24,7 +24,6 @@ publish.workspace = true
 
 [dependencies]
 buffa.workspace = true
-bytes.workspace = true
 # The mailbox of the ctl slot
 grpc-compio.workspace = true
 oxia-dsapi.workspace = true
@@ -41,7 +40,6 @@ tokio = { workspace = true, features = ["sync"] }
 tracing.workspace = true
 
 [dev-dependencies]
-futures-util.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-dsapi = { workspace = true, features = ["test-util"] }
 oxia-dsdp = { workspace = true, features = ["test-util"] }

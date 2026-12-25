@@ -17,21 +17,33 @@
 //! standalone server embeds it, and this module goes, with
 //! [`ToData::Lead`](oxia_dsapi::messages::ToData::Lead).
 
+use buffa::EnumValue;
 use grpc_compio::server::SlotContext;
 use oxia_dsapi::assignment::Assignments;
 use oxia_dsapi::messages::ToData;
 use oxia_dsdp::rpc::ReplicationRpc;
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::KeySortingType;
 use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::ctl::CtlSlot;
 use crate::error::StandaloneError;
-use crate::handler::key_sorting;
 
 #[cfg(test)]
 #[path = "../test/slots/standalone.rs"]
 mod tests;
+
+/// The encoder of the keys of `key_sorting`, or none for one that the data
+/// server doesn't know, which leaves a database in its own.
+#[must_use]
+pub fn key_sorting(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
+    match key_sorting.as_known() {
+        Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
+        Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
+        _ => None,
+    }
+}
 
 /// The shards of a standalone server, which leads them from the start.
 #[derive(Debug, Clone, Copy)]

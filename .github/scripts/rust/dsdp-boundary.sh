@@ -14,9 +14,9 @@
 # limitations under the License.
 
 # Checks that the data plane, oxia-dsdp and the crates of its storage, sees no
-# message of the coordinator (docs/rust/2-architecture.md §1): the control
-# plane, oxia-dscp, decodes the calls of the OxiaCoordination service and
-# passes the shard plain arguments. The messages share the protobuf package
+# message of the coordinator (docs/rust/2-architecture.md §1): the service of
+# OxiaCoordination, in oxia-server, decodes its calls and passes the shard
+# plain arguments. The messages share the protobuf package
 # `replication` with those of the replication, which the data plane uses, so
 # the check is on their names, in the code, the tests and the comments alike.
 #
@@ -65,7 +65,7 @@ rc=0
 grep -nwE "$pattern" -- "${files[@]}" || rc=$?
 case "$rc" in
   0)
-    echo "the data plane uses the coordinator's messages above: oxia-dscp decodes them," \
+    echo "the data plane uses the coordinator's messages above: oxia-server decodes them," \
       "and calls the shard with the data plane's own types" >&2
     exit 1
     ;;

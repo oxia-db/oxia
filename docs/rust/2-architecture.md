@@ -15,7 +15,7 @@ it is in `main` at `a804a440`.
 | Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-server`, `oxia-auth` and `oxia-tls` |
 | Services | Find the shard of a call and its core, check the call, and run its handler, which decodes the request, runs it on the shard and encodes the answer ([routing](3-routing.md)). | `oxia-server`, with the headers and the messages of `oxia-dsapi` |
 | Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dscp` |
-| Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the handlers of the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
+| Control plane | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, and the assignments that every slot gets. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions and its streams (§3). | `oxia-dsdp`, the data plane |
 | Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-dsdp` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
@@ -29,8 +29,8 @@ slot's, with the table of shards and their slots, in `oxia-dscp` ([routing](3-ro
 §1). What the three share, the assignments of the shards, the headers of a call, and how
 its handler runs, is in `oxia-dsapi`, which uses none of them. The four are in
 `crates/oxia-dataserver/`, with the crates of the data plane's storage.
-The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
-`OxiaCoordination` and moves a shard between terms and roles with plain arguments and the data
+The data plane never sees a message of the coordinator: the service of `OxiaCoordination`
+decodes its calls and moves a shard between terms and roles with plain arguments and the data
 plane's types (`oxia_dsdp::shard::term`), whose results it encodes in the responses. The
 shard keeps the checks of Go's controllers, such as the fencing of the terms, in their order.
 `just rust-dsdp-boundary` (in `just rust-lint` and CI) fails on the name of a coordinator's

@@ -32,7 +32,6 @@ use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, Slo
 use grpc_compio::server::{Router, Routes, SlotContext};
 use http::HeaderMap;
 use oxia_dsapi::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
-use oxia_dscp::health::HealthService;
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
@@ -49,7 +48,7 @@ use roble::Fs;
 
 use super::checks::{AuthorityCheck, InstanceCheck};
 use crate::grpc::Port;
-use crate::service::{ClientService, CoordinationService, ReplicationService};
+use crate::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 
 /// The server of the public port on a data slot. In a standalone server, it
 /// waits for the assignments, which come once the shards lead.

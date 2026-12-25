@@ -16,18 +16,17 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_dsdp::rpc::tests::FakeReplicationRpc;
+use oxia_dsdp::wal::INVALID_OFFSET;
+use oxia_dsdp::wal::tests::{append_all, open};
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
+use tokio::sync::oneshot;
 
 use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
-use crate::handler;
-use oxia_dsdp::rpc::tests::FakeReplicationRpc;
-use oxia_dsdp::wal::INVALID_OFFSET;
-use oxia_dsdp::wal::tests::{append_all, open};
-use tokio::sync::oneshot;
+use crate::service::coordination;
 
 #[test]
 fn test_internal_new_term_follower_error() {
@@ -137,7 +136,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let served = {
             let director = Rc::clone(&env.director);
             env.runtime.spawn(async move {
-                let served = handler::become_leader(&director, &request, gone);
+                let served = coordination::become_leader(&director, &request, gone);
                 served.await
             })
         };

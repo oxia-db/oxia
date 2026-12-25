@@ -17,11 +17,11 @@
 
 use buffa::Message;
 use bytes::Bytes;
+use oxia_dsapi::error::decode_error;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::HandshakeRequest;
 
-use super::fixtures::run;
-use crate::handler::cluster::decode_error;
+use super::test_server::run;
 
 /// The features that the server announces, as their encoding lists them.
 const FEATURES: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];

@@ -18,12 +18,6 @@ use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_error::Status;
-use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
-use oxia_rt::Runtime;
-use roble::sim::SimFs;
-
-use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dsdp::rpc::{ReplicationRpc, ReplicationRpcProvider};
@@ -31,6 +25,12 @@ use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::term::Leadership;
 use oxia_dsdp::wal::tests::{TempDir, wal_buffer, wal_options};
+use oxia_error::Status;
+use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
+use oxia_rt::Runtime;
+use roble::sim::SimFs;
+
+use crate::service::coordination;
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
@@ -76,7 +76,7 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_dscp::handler::"))
+        .filter(|line| line.contains(" oxia_server::service::coordination"))
         .map(str::to_owned)
         .collect()
 }
@@ -133,16 +133,16 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     pub(super) async fn answer(&self, path: &str, message: &[u8]) -> Result<Bytes, Status> {
         let director = &*self.director;
         match path {
-            NEW_TERM => handler::new_term(director, message).await,
-            BECOME_LEADER => handler::become_leader(director, message, pending()).await,
+            NEW_TERM => coordination::new_term(director, message).await,
+            BECOME_LEADER => coordination::become_leader(director, message, pending()).await,
             DELETE_SHARD => {
                 let leave = async |shard| director.remove(shard);
-                handler::delete_shard(director, message, leave).await
+                coordination::delete_shard(director, message, leave).await
             }
-            ADD_FOLLOWER => handler::add_follower(director, message).await,
-            REMOVE_OBSERVER => handler::remove_observer(director, message).await,
-            FREEZE_SHARD => handler::freeze_shard(director, message).await,
-            GET_STATUS => handler::get_status(director, message).await,
+            ADD_FOLLOWER => coordination::add_follower(director, message).await,
+            REMOVE_OBSERVER => coordination::remove_observer(director, message).await,
+            FREEZE_SHARD => coordination::freeze_shard(director, message).await,
+            GET_STATUS => coordination::get_status(director, message).await,
             path => unreachable!("{path} is a stream"),
         }
     }

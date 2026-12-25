@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the calls for the whole server: those of the coordinator, on real
-//! slots of grpc-compio, and `GetShardAssignments`, over a slot's copy of the
-//! assignments.
+//! The tests of the coordinator's calls, by behavior: those to a shard, on the shards of a
+//! core, and those for the whole server, on a data slot and a ctl slot.
 
-mod coordinator;
+mod calls;
 mod fixtures;
-mod get_shard_assignments;
+mod followers;
+mod messages;
+mod server_calls;
+mod shards;
+mod status;
+mod terms;
+mod test_server;

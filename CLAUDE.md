@@ -112,8 +112,8 @@ each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-dsdp` opens;
 - the server: `oxia-dsapi` (what the planes share: the assignments, the headers of a call, and how its handler
   runs), the data plane `oxia-dsdp`, the control plane `oxia-dscp` (which uses `oxia-dsdp`), and `oxia-server`,
-  their assembly, which alone knows the ports, with their gRPC servers, the checks of their calls and the handlers of
-  those of the clients and of the leaders, the cores and the threads; the binaries: `oxia-cli`, `oxia-maelstrom`;
+  their assembly, which alone knows the ports, with their gRPC servers and services and the checks of their calls, the
+  cores and the threads; the binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:

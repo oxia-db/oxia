@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The health service of gRPC, on both ports, as Go's `ClosableHealthServer`
+//! `Health`, the health service of gRPC, on both ports, as Go's `ClosableHealthServer`
 //! ([routing](../../../../../docs/rust/3-routing.md) §9): the coordinator
 //! watches it, and the probes of Kubernetes check it.
 //!
@@ -38,22 +38,22 @@ use oxia_proto::services::health::health_server::Health;
 
 /// The service whose status says whether the server is ready for the clients,
 /// as Go's `ReadinessProbeService`.
-pub const READINESS: &str = "oxia-readiness";
+const READINESS: &str = "oxia-readiness";
 
 #[cfg(test)]
-#[path = "test/health.rs"]
+#[path = "../test/service/health.rs"]
 mod tests;
 
 /// The health service of a data slot, told from its copy of the assignments.
 #[derive(Debug)]
-pub struct HealthService {
+pub(crate) struct HealthService {
     assignments: Rc<ShardAssignmentsDispatcher>,
 }
 
 impl HealthService {
     /// The health of the server whose slot has `assignments`.
     #[must_use]
-    pub fn new(assignments: Rc<ShardAssignmentsDispatcher>) -> Self {
+    pub(crate) fn new(assignments: Rc<ShardAssignmentsDispatcher>) -> Self {
         HealthService { assignments }
     }
 }

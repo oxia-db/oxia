@@ -14,5 +14,6 @@
 
 //! The services of the two ports, on a server with real slots.
 
+pub(super) mod fixtures;
 mod internal;
 mod public;

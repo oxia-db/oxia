@@ -16,13 +16,16 @@
 
 use std::rc::Rc;
 
+use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::stream::{ReplyStream, TaskReplies, run_to_end, stream_apart, stream_replies};
-use oxia_dscp::handler::get_shard_assignments;
+use oxia_dsapi::error::decode_error;
+use oxia_dsapi::stream::{
+    ReplySink, ReplyStream, TaskReplies, run_to_end, stream_apart, stream_replies,
+};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::rpc::ReplicationRpc;
@@ -30,6 +33,7 @@ use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::term::Role;
 use oxia_error::{Code, LeaderHint, ProtocolError};
+use oxia_proto::io::oxia::proto::v1::ShardAssignmentsRequest;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use roble::Fs;
 
@@ -197,6 +201,33 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
     async fn close_session(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
         self.change(request, sessions::close_session).await
     }
+}
+
+/// Serves `GetShardAssignments`: sends the client that asks with `message`, on
+/// `authority`, the `assignments` of its namespace, then each new version of
+/// them, until the server closes.
+pub(super) async fn get_shard_assignments(
+    assignments: &ShardAssignmentsDispatcher,
+    authority: Option<&str>,
+    message: &[u8],
+    replies: &impl ReplySink,
+) -> Result<(), Status> {
+    let request = ShardAssignmentsRequest::decode_from_slice(message).map_err(decode_error)?;
+    tracing::debug!(
+        namespace = %request.namespace.escape_ascii(),
+        "Shard assignments requests"
+    );
+    let updates = assignments.register_for_updates(&request.namespace, authority);
+    let mut updates = updates.inspect_err(|error| {
+        tracing::warn!(
+            %error,
+            "Failed to add client for shards assignments notifications"
+        );
+    })?;
+    while let Some(assignments) = updates.next().await {
+        replies.send(assignments.encode_to_vec()).await?;
+    }
+    Ok(())
 }
 
 /// Where the calls of the clients find the leaders of their shards, as Go's

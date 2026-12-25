@@ -2430,10 +2430,8 @@ name = "oxia-dscp"
 version = "0.0.0-dev"
 dependencies = [
  "buffa",
- "bytes",
  "compio",
  "compio-dst",
- "futures-util",
  "grpc-compio",
  "oxia-db",
  "oxia-dsapi",
@@ -2650,6 +2648,7 @@ dependencies = [
  "compio-dst-tls",
  "compio-tls",
  "fanwal",
+ "futures-util",
  "grpc-compio",
  "http",
  "jsonwebtoken",

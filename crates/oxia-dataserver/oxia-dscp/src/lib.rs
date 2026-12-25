@@ -12,25 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The control plane of the Oxia data server: what the coordinator asks of
-//! the server, and of its shards, as `oxiad/dataserver` serves it in Go.
+//! The control plane of the Oxia data server: what the coordinator changes in
+//! the whole server. The ctl slot makes the changes, one at a time, and has the
+//! table of the shards ([`slots`]): the `MANIFEST` that a `Handshake` binds to an
+//! instance ([`manifest`]), and the assignments of the shards that
+//! `PushShardAssignments` gives every data slot ([`oxia_dsapi::assignment`]).
 //!
-//! - The whole server: the `MANIFEST` that a `Handshake` binds to an
-//!   instance ([`manifest`]), and the assignments of the shards that
-//!   `PushShardAssignments` gives it ([`oxia_dsapi::assignment`]), which the
-//!   clients get with `GetShardAssignments`, and the health service tells
-//!   from ([`handler`], [`health`]). The ctl slot makes the changes, one at a
-//!   time, and has the table of the shards ([`slots`]).
-//! - A shard: `NewTerm`, `BecomeLeader`, `AddFollower`, `RemoveObserver`,
-//!   `FreezeShard`, `DeleteShard` and `GetStatus`, which move a shard of the
-//!   data plane (`oxia-dsdp`) between terms and roles
-//!   ([`handler`]).
-//!
-//! The data server (`oxia-server`) passes it the calls.
+//! The services of the data server (`oxia-server`) ask it for them.
 
 pub mod error;
-pub mod handler;
-pub mod health;
 pub mod manifest;
 pub mod slots;
 
