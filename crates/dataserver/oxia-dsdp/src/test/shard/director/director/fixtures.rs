@@ -14,8 +14,6 @@
 
 //! The director of a core that the tests run on, and what fills its shards.
 
-use std::cell::RefCell;
-use std::collections::HashMap;
 use std::future::pending;
 use std::path::Path;
 use std::rc::Rc;
@@ -34,7 +32,6 @@ use roble::sim::SimFs;
 
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::shard::ShardHandle;
-use crate::shard::director::LeaderLookup;
 use crate::shard::director::director::ShardDirector;
 use crate::shard::term::{Leadership, TermConfig};
 use crate::sm::tests::write_entry;
@@ -97,7 +94,6 @@ pub struct Env {
     /// The directory of the logs, on the disk.
     pub wal_dir: crate::wal::tests::TempDir,
     pub director: Rc<ShardDirector<SimFs, ReplicationRpcProvider>>,
-    pub assignments: Rc<Leaders>,
 }
 
 impl Env {
@@ -129,20 +125,12 @@ impl Env {
     /// The director of a core, on a new simulated filesystem.
     pub fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();
-        let assignments = Rc::new(Leaders::default());
         let wal_dir = crate::wal::tests::TempDir::new("director");
-        let director = new_director(
-            fs.clone(),
-            runtime,
-            Path::new(""),
-            &wal_dir.0,
-            assignments.clone(),
-        );
+        let director = new_director(fs.clone(), runtime, Path::new(""), &wal_dir.0);
         Env {
             fs,
             wal_dir,
             director,
-            assignments,
         }
     }
 }
@@ -154,7 +142,6 @@ pub fn new_director<F: Fs + Clone + 'static>(
     runtime: Runtime,
     dir: &Path,
     wal_dir: &Path,
-    assignments: Rc<Leaders>,
 ) -> Rc<ShardDirector<F, ReplicationRpcProvider>> {
     let kv = Rc::new(kvstore::Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
@@ -167,29 +154,5 @@ pub fn new_director<F: Fs + Clone + 'static>(
     ));
     let wal = crate::wal::tests::wal_options(wal_dir);
     let rpc = ReplicationRpcProvider::new(None, String::new);
-    ShardDirector::new(
-        runtime,
-        kv,
-        wal,
-        crate::wal::tests::wal_buffer(),
-        rpc,
-        assignments,
-    )
-}
-
-/// The leaders that the clients are told of, which a test sets.
-#[derive(Debug, Default)]
-pub struct Leaders(RefCell<HashMap<i64, Vec<u8>>>);
-
-impl Leaders {
-    /// Names `leader` the leader of `shard`.
-    pub fn set(&self, shard: i64, leader: &[u8]) {
-        self.0.borrow_mut().insert(shard, leader.to_vec());
-    }
-}
-
-impl LeaderLookup for Leaders {
-    fn leader(&self, shard: i64) -> Option<Vec<u8>> {
-        self.0.borrow().get(&shard).cloned()
-    }
+    ShardDirector::new(runtime, kv, wal, crate::wal::tests::wal_buffer(), rpc)
 }

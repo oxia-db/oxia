@@ -22,7 +22,6 @@ use std::path::Path;
 use super::*;
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
 use crate::shard::ShardHandle;
-use crate::shard::director::tests::Leaders;
 use crate::shard::term::{Leadership, TermConfig};
 use crate::wal::tests::TempDir;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
@@ -132,7 +131,6 @@ fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Director> {
         wal,
         crate::wal::tests::wal_buffer(),
         rpc,
-        Rc::new(Leaders::default()),
     )
 }
 

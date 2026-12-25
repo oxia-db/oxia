@@ -26,7 +26,6 @@ use roble::sim::SimFs;
 use crate::handler;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::rpc::rpc_provider::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::shard::director::ShardDirector;
@@ -203,8 +202,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         ));
         let wal_dir = TempDir::new("handler");
         let wal = wal_options(&wal_dir.0);
-        let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-        let director = ShardDirector::new(runtime.clone(), kv, wal, wal_buffer(), rpc, assignments);
+        let director = ShardDirector::new(runtime.clone(), kv, wal, wal_buffer(), rpc);
         Env {
             runtime,
             fs,

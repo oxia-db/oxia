@@ -19,7 +19,6 @@ use buffa::{Message, MessageView, SizeCache};
 use oxia_dsapi::error::decode_error;
 use oxia_dsapi::stream::ReplySink;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::shard::director::ShardDirector;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequestView, ListResponse, RangeScanRequestView, RangeScanResponse,
@@ -28,7 +27,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::client::Called;
+use super::client::{Called, Leaders};
 
 pub(super) const MAX_TOTAL_SCAN_BATCH_COUNT: usize = 1000;
 pub(super) const MAX_TOTAL_LIST_KEY_SIZE: usize = 2 << (10 * 2);
@@ -36,12 +35,12 @@ pub(super) const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 
 /// Serves `Read`: the records of the keys that `message` names, in batches.
 pub(super) async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
     replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
-    let called = Called::find(director, request.shard)?;
+    let called = leaders.find(request.shard)?;
     let mut batch = Vec::new();
     let mut last_len = 0;
     let mut bytes = 0;
@@ -67,12 +66,12 @@ pub(super) async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Serves `List`: the keys of the range that `message` names, in batches.
 pub(super) async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
     replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let mut request = ListRequestView::decode_view(message).map_err(decode_error)?;
-    let called = Called::find(director, request.shard)?;
+    let called = leaders.find(request.shard)?;
     request.end_inclusive = includes_range_end(&called, request.end_inclusive).await?;
     let end_inclusive = request.end_inclusive;
     // What the encoding of each response has after its keys
@@ -111,12 +110,12 @@ pub(super) async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// Serves `RangeScan`: the records of the range that `message` names, in
 /// batches.
 pub(super) async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
     replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let mut request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
-    let called = Called::find(director, request.shard)?;
+    let called = leaders.find(request.shard)?;
     request.end_inclusive = includes_range_end(&called, request.end_inclusive).await?;
     let end_inclusive = request.end_inclusive;
     // What the encoding of each response has after its records

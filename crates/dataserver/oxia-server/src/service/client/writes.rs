@@ -26,24 +26,23 @@ use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, re
 use oxia_dsapi::stream::{Replies, Requests};
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::term::Role;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::client::{Called, complain};
+use super::client::{Leaders, complain};
 
 pub(super) const MAX_WRITE_STREAM_PENDING_WRITES: usize = 1024;
 
 /// Serves `Write`: the changes that `message` holds.
 pub(super) async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = decode_write(message)?;
-    let called = Called::find(director, request.shard)?;
+    let called = leaders.find(request.shard)?;
     validate_keys(&request)?;
     let response = called
         .shard
@@ -66,12 +65,12 @@ pub(super) fn write_stream_shard(headers: &HeaderMap) -> Result<i64, Status> {
 /// answered in their order. A client whose responses are not read stops
 /// sending, as Go's write stream takes a slot for a response before it writes.
 pub(super) async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     shard: i64,
     mut requests: Requests,
     replies: Replies,
 ) -> Result<(), Status> {
-    let called = &Called::find(director, Some(shard))?;
+    let called = &leaders.find(Some(shard))?;
     let (pending, mut written) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
     let receiving = async move {
         loop {

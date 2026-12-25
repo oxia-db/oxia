@@ -19,22 +19,21 @@ use bytes::Bytes;
 use oxia_dsapi::error::decode_error;
 use oxia_dsdp::error::{SessionError, ShardError};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::shard::director::ShardDirector;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CreateSessionRequestView, KeepAliveResponse, SessionHeartbeatView,
 };
 use roble::Fs;
 
-use super::client::Called;
+use super::client::Leaders;
 
 /// Serves `CreateSession`: starts a session of a client.
 pub(super) async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = CreateSessionRequestView::decode_view(message).map_err(decode_error)?;
-    let called = Called::find(director, Some(request.shard))?;
+    let called = leaders.find(Some(request.shard))?;
     let response = called
         .shard
         .create_session(&request)
@@ -45,11 +44,11 @@ pub(super) async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>
 
 /// Serves `KeepAlive`: the heartbeat of a session.
 pub(super) async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = SessionHeartbeatView::decode_view(message).map_err(decode_error)?;
-    let called = Called::find(director, Some(request.shard))?;
+    let called = leaders.find(Some(request.shard))?;
     tracing::debug!(
         shard = request.shard,
         session = request.session_id,
@@ -65,11 +64,11 @@ pub(super) async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Serves `CloseSession`: ends a session, which deletes its ephemeral records.
 pub(super) async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = CloseSessionRequestView::decode_view(message).map_err(decode_error)?;
-    let called = Called::find(director, Some(request.shard))?;
+    let called = leaders.find(Some(request.shard))?;
     let response = called
         .shard
         .close_session(&request)

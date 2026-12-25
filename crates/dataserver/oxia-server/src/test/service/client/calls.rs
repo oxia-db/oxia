@@ -14,16 +14,19 @@
 
 use std::collections::HashMap;
 use std::pin::pin;
+use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{poll_now, put, puts};
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::shard::director::tests::{simulate, simulate_once};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
+    CreateSessionRequest, ListRequest, NamespaceShardsAssignment, RangeScanRequest, ReadRequest,
+    ShardAssignment, ShardAssignments,
 };
 
 use super::fixtures::{
@@ -33,12 +36,29 @@ use super::fixtures::{
 #[test]
 fn test_leader_hint_without_client() {
     simulate(async |env| {
-        env.assignments.set(2, b"leader:6648");
+        let leader = ShardAssignment {
+            shard: 2,
+            leader: b"leader:6648".to_vec(),
+            ..ShardAssignment::default()
+        };
+        let namespace = NamespaceShardsAssignment {
+            assignments: vec![leader],
+            ..NamespaceShardsAssignment::default()
+        };
+        let message = ShardAssignments {
+            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
+                .into_iter()
+                .collect(),
+            ..ShardAssignments::default()
+        };
+        let assignments = ShardAssignmentsDispatcher::new();
+        assignments.update(Rc::new(message.into()));
         let followed = env.shard(2);
         followed.open(DEFAULT_NAMESPACE, None).await.unwrap();
 
         let request = Some(Bytes::from_static(b"\x08\x02"));
-        let (caller, end) = Calls::new(&env).open(&followed, "Read", request);
+        let calls = Calls::with_assignments(&env, assignments);
+        let (caller, end) = calls.open(&followed, "Read", request);
         serve(&followed, end).await;
 
         let ToCaller::Close(status) = caller.next().await else {

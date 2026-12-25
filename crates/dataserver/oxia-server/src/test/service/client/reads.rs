@@ -16,6 +16,7 @@ use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use oxia_db::tests::{get_value, put, puts};
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::stream::LocalClient;
 use oxia_dsdp::shard::director::tests::simulate;
 use oxia_error::{Code, ProtocolError};
@@ -27,7 +28,9 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::Feature;
 
-use super::fixtures::{Calls, SHARD, ToCaller, expected_keys, fence, lead, many_keys, message};
+use super::fixtures::{
+    Calls, SHARD, ToCaller, expected_keys, fence, lead, leaders, many_keys, message,
+};
 use crate::service::client::notifications;
 use crate::service::client::reads::{
     self, MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
@@ -546,8 +549,9 @@ fn test_public_rpc_server_read_client_gone() {
         };
         let (client, _requests, replies) = LocalClient::open(1);
         drop(client);
+        let leaders = leaders(&env, ShardAssignmentsDispatcher::new());
         let request = message(&request);
-        let read = reads::read(&env.director, &request, &replies).await;
+        let read = reads::read(&leaders, &request, &replies).await;
         assert_eq!(read.unwrap_err().code(), Code::Cancelled);
         // From the first entry on
         let request = message(&NotificationsRequest {
@@ -555,7 +559,7 @@ fn test_public_rpc_server_read_client_gone() {
             start_offset_exclusive: Some(-1),
             ..NotificationsRequest::default()
         });
-        let sent = notifications::get_notifications(&env.director, &request, &replies).await;
+        let sent = notifications::get_notifications(&leaders, &request, &replies).await;
         assert_eq!(sent.unwrap_err().code(), Code::Cancelled);
         led.close().await.unwrap();
     });

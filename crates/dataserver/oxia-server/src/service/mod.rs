@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! How a call of either port reaches the slot of its shard
-//! ([routing](../../../../../docs/rust/3-routing.md) §3), and what the port
-//! checks of it there.
+//! ([routing](../../../../../docs/rust/3-routing.md) §3), what the port checks
+//! of it there, and how its service answers it.
 //!
 //! grpc-compio takes a call to the slot of its shard first ([`Placed`], with
 //! [`route_call`]), where the layer of the port ([`AuthorityCheck`] or

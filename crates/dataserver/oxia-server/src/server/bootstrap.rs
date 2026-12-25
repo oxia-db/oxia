@@ -225,15 +225,7 @@ fn build_data_slot<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     );
     let assignments = Rc::new(ShardAssignmentsDispatcher::new());
     let slots = options.server.cores().get();
-    let director = new_director(
-        &runtime,
-        fs,
-        &options.storage,
-        slots,
-        permits,
-        &rpc,
-        &assignments,
-    );
+    let director = new_director(&runtime, fs, &options.storage, slots, permits, &rpc);
     let interval = options.scheduler.checksum.interval.to_duration();
     if !interval.is_zero() {
         let scheduler = ChecksumScheduler::new(interval, &director);
@@ -252,7 +244,6 @@ fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     slots: usize,
     permits: &Permits,
     rpc: &Rc<R>,
-    assignments: &Rc<ShardAssignmentsDispatcher>,
 ) -> Rc<ShardDirector<F, R>> {
     let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
     let kv_factory = kvstore::Factory::new(
@@ -277,7 +268,6 @@ fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
         wal_options,
         slot_buffer(permits),
         Rc::clone(rpc),
-        Rc::<ShardAssignmentsDispatcher>::clone(assignments),
     )
 }
 

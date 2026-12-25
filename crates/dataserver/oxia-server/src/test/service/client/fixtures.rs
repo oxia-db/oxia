@@ -23,9 +23,9 @@ use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::Logs;
+use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsapi::stream::{LocalClient, Replies, Requests};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
-use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::director::tests::{Env, Sd};
 use oxia_dsdp::shard::term::Leadership;
 use oxia_error::Status;
@@ -34,6 +34,7 @@ use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
+use crate::service::client::client::Leaders;
 use crate::service::client::{notifications, reads, sessions, writes};
 
 pub(super) const SHARD: i64 = 1;
@@ -148,7 +149,7 @@ impl CallerEnd {
 
 /// The shard's end of a call to `method`.
 pub(super) struct CallEnd {
-    director: Rc<Director>,
+    leaders: Rc<TestLeaders>,
     method: String,
     /// The request, which the transport read before the handler runs.
     request: Option<Bytes>,
@@ -157,12 +158,12 @@ pub(super) struct CallEnd {
     status: oneshot::Sender<Status>,
 }
 
-type Director = ShardDirector<SimFs, ReplicationRpcProvider>;
+type TestLeaders = Leaders<SimFs, ReplicationRpcProvider>;
 
 /// Serves `end`, as the service of the data server does.
 pub(super) async fn serve(led: &Sd, end: CallEnd) {
     let CallEnd {
-        director,
+        leaders,
         method,
         request,
         requests,
@@ -170,25 +171,25 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
         status,
     } = end;
     let served = if method == "WriteStream" {
-        writes::write_stream(&director, led.shard(), requests, replies).await
+        writes::write_stream(&leaders, led.shard(), requests, replies).await
     } else {
         let request = request.unwrap();
         let handled = async {
-            let (director, request) = (&*director, &request[..]);
+            let (leaders, request) = (&*leaders, &request[..]);
             let answered = match method.as_str() {
-                "Read" => return reads::read(director, request, &replies).await,
-                "List" => return reads::list(director, request, &replies).await,
-                "RangeScan" => return reads::range_scan(director, request, &replies).await,
+                "Read" => return reads::read(leaders, request, &replies).await,
+                "List" => return reads::list(leaders, request, &replies).await,
+                "RangeScan" => return reads::range_scan(leaders, request, &replies).await,
                 "GetNotifications" => {
-                    return notifications::get_notifications(director, request, &replies).await;
+                    return notifications::get_notifications(leaders, request, &replies).await;
                 }
                 "GetSequenceUpdates" => {
-                    return notifications::get_sequence_updates(director, request, &replies).await;
+                    return notifications::get_sequence_updates(leaders, request, &replies).await;
                 }
-                "Write" => writes::write(director, request).await,
-                "CreateSession" => sessions::create_session(director, request).await,
-                "KeepAlive" => sessions::keep_alive(director, request).await,
-                "CloseSession" => sessions::close_session(director, request).await,
+                "Write" => writes::write(leaders, request).await,
+                "CreateSession" => sessions::create_session(leaders, request).await,
+                "KeepAlive" => sessions::keep_alive(leaders, request).await,
+                "CloseSession" => sessions::close_session(leaders, request).await,
                 name => unreachable!("{name} is not for a shard"),
             };
             let _ = replies.send(answered?).await;
@@ -209,12 +210,22 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
     let _ = status.send(served.err().unwrap_or_else(|| Status::ok("")));
 }
 
-/// The calls of the public port to the shards of a core.
-pub(super) struct Calls(Rc<Director>);
+/// The leaders on the core of `env`, whose clients find the others with `assignments`.
+pub(super) fn leaders(env: &Env, assignments: ShardAssignmentsDispatcher) -> Rc<TestLeaders> {
+    Rc::new(Leaders::new(Rc::clone(&env.director), Rc::new(assignments)))
+}
+
+/// The calls of the clients to the shards of a core.
+pub(super) struct Calls(Rc<TestLeaders>);
 
 impl Calls {
     pub(super) fn new(env: &Env) -> Self {
-        Calls(Rc::clone(&env.director))
+        Self::with_assignments(env, ShardAssignmentsDispatcher::new())
+    }
+
+    /// As [`new`](Self::new), with the `assignments` that name the leaders on other servers.
+    pub(super) fn with_assignments(env: &Env, assignments: ShardAssignmentsDispatcher) -> Self {
+        Calls(leaders(env, assignments))
     }
 
     /// Opens a call of `method` of `OxiaClient`.
@@ -243,7 +254,7 @@ impl Calls {
             status: RefCell::new(ended),
         };
         let end = CallEnd {
-            director: Rc::clone(&self.0),
+            leaders: Rc::clone(&self.0),
             method: method.to_owned(),
             request,
             requests,

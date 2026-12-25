@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services that each port serves on a data slot, and how they run a call
-//! that changes a shard.
+//! The services that each port serves on a data slot, and how those of the
+//! internal one run a call that changes a shard.
 
 use std::rc::Rc;
 

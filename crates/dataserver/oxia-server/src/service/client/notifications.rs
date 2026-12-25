@@ -19,24 +19,23 @@ use buffa::{Message, MessageView};
 use oxia_dsapi::error::decode_error;
 use oxia_dsapi::stream::ReplySink;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_dsdp::shard::director::ShardDirector;
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequestView, GetSequenceUpdatesResponse, NotificationsRequestView,
 };
 use roble::Fs;
 
-use super::client::Called;
+use super::client::Leaders;
 
 /// Serves `GetNotifications`: the changes of the shard from the offset that
 /// `message` names.
 pub(super) async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
     replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let request = NotificationsRequestView::decode_view(message).map_err(decode_error)?;
-    let called = Called::find(director, Some(request.shard))?;
+    let called = leaders.find(Some(request.shard))?;
     tracing::debug!(shard = request.shard, "Get notifications");
     // The codec sends the encoded batch as it is
     called
@@ -51,12 +50,12 @@ pub(super) async fn get_notifications<F: Fs + 'static, R: ReplicationRpc + 'stat
 /// Serves `GetSequenceUpdates`: the last key of the sequence that `message`
 /// names, each time that it changes.
 pub(super) async fn get_sequence_updates<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+    leaders: &Leaders<F, R>,
     message: &[u8],
     replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let request = GetSequenceUpdatesRequestView::decode_view(message).map_err(decode_error)?;
-    let called = Called::find(director, Some(request.shard))?;
+    let called = leaders.find(Some(request.shard))?;
     tracing::debug!(shard = request.shard, "Get sequence update request");
     let updates = called
         .shard

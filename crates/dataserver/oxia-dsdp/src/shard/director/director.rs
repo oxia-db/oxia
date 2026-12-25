@@ -21,12 +21,10 @@ use std::rc::Rc;
 use fanwal::Buffer;
 use oxia_async::CancellationToken;
 use oxia_db::kvstore;
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use super::LeaderLookup;
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::term::Role;
@@ -47,7 +45,6 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// The context of the shards.
     ctx: CancellationToken,
     shared: Rc<Shared<F, R>>,
-    assignments: Rc<dyn LeaderLookup>,
 }
 
 /// What the shards of a core share: the factories of their databases and of
@@ -119,15 +116,13 @@ impl<F: Fs, R> Shared<F, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// The director of the shards of a core, whose databases and logs the
     /// factories open, whose tasks `runtime` runs, and whose leaders call their
-    /// followers through `rpc`. The public calls that reach a shard it doesn't lead
-    /// get the leader that `assignments` name, as Go's `resolveLeader`.
+    /// followers through `rpc`.
     pub fn new(
         runtime: Runtime,
         kv_factory: Rc<kvstore::Factory<F>>,
         wal_options: WalOptions,
         wal_buffer: Buffer,
         rpc: Rc<R>,
-        assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {
         let shared = Shared::new(runtime, kv_factory, wal_options, wal_buffer, rpc);
         Rc::new(ShardDirector {
@@ -136,7 +131,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
             closed: Cell::new(false),
             ctx: CancellationToken::new(),
             shared: Rc::new(shared),
-            assignments,
         })
     }
 
@@ -148,11 +142,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// What the leaders call their followers through.
     pub fn rpc(&self) -> &R {
         &self.shared.rpc
-    }
-
-    /// Where the clients find the leader of a shard that the core doesn't lead.
-    pub fn assignments(&self) -> &dyn LeaderLookup {
-        &*self.assignments
     }
 
     /// The shard `shard`, if the director keeps it.
@@ -227,12 +216,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// The shards of the core, in the order of their ids.
     pub fn all_shards(&self) -> Vec<Rc<ShardHandle<F, R>>> {
         self.shards.borrow().values().cloned().collect()
-    }
-}
-
-impl LeaderLookup for ShardAssignmentsDispatcher {
-    fn leader(&self, shard: i64) -> Option<Vec<u8>> {
-        ShardAssignmentsDispatcher::leader(self, shard)
     }
 }
 

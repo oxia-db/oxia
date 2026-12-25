@@ -20,7 +20,7 @@ mod director;
 mod fixtures;
 
 pub use self::fixtures::{
-    Env, INVALID_NAMESPACE, Leaders, NAMESPACE, Sd, new_director, simulate, simulate_once,
+    Env, INVALID_NAMESPACE, NAMESPACE, Sd, new_director, simulate, simulate_once,
 };
 #[cfg(test)]
 pub(crate) use self::fixtures::{follow_with_entry, lead};
