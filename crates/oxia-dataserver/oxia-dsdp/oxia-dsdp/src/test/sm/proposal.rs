@@ -21,7 +21,7 @@ use oxia_proto::proto::{
 use oxia_proto::replication::LogEntry;
 
 use super::*;
-use crate::sm::tests::{control_entry, write_entry};
+use crate::sm::tests::{control_entry, view, write_entry};
 use oxia_db::tests::{get, get_value, put, puts, simulate};
 use oxia_db::{DbError, NoOpCallback};
 
@@ -39,7 +39,7 @@ fn test_control_proposal_apply_returns_db_error() {
             ..Default::default()
         };
         let entry = control_entry(0, request);
-        let proposal = Proposal::from_log_entry(&entry).unwrap();
+        let proposal = Proposal::from_log_entry(&view(&entry)).unwrap();
         let err = proposal.apply(&db, &mut NoOpCallback).await.unwrap_err();
         assert!(
             matches!(&err, DbError::UnsupportedFeatures(features)
@@ -56,7 +56,7 @@ fn test_new_proposal_from_log_entry() {
         let db = stores.open(Encoder::Natural).await;
         let mut write = write_entry(3, puts(vec![put("a", "v")]));
         write.timestamp = 7;
-        let proposal = Proposal::from_log_entry(&write).unwrap();
+        let proposal = Proposal::from_log_entry(&view(&write)).unwrap();
         assert!(matches!(proposal, Proposal::Write(_)));
         assert_eq!((proposal.offset(), proposal.timestamp()), (3, 7));
         let response = proposal.apply(&db, &mut NoOpCallback).await.unwrap();
@@ -74,7 +74,7 @@ fn test_new_proposal_from_log_entry() {
             },
         );
         control.timestamp = 8;
-        let proposal = Proposal::from_log_entry(&control).unwrap();
+        let proposal = Proposal::from_log_entry(&view(&control)).unwrap();
         assert!(matches!(proposal, Proposal::Control(_)));
         assert_eq!((proposal.offset(), proposal.timestamp()), (4, 8));
         let response = proposal.apply(&db, &mut NoOpCallback).await.unwrap();
@@ -92,7 +92,7 @@ fn test_new_proposal_from_log_entry() {
             value: value.encode_to_vec(),
             ..Default::default()
         };
-        let err = Proposal::from_log_entry(&entry).unwrap_err();
+        let err = Proposal::from_log_entry(&view(&entry)).unwrap_err();
         assert!(
             matches!(err, StateMachineError::WriteRequestCount(2)),
             "{err}"
@@ -107,12 +107,12 @@ fn test_new_proposal_from_log_entry_invalid_bytes() {
         value: b"invalid-protobuf-bytes".to_vec(),
         ..Default::default()
     };
-    let err = Proposal::from_log_entry(&entry).unwrap_err();
+    let err = Proposal::from_log_entry(&view(&entry)).unwrap_err();
     assert!(matches!(err, StateMachineError::InvalidEntry(_)), "{err}");
 }
 
 #[test]
 fn test_new_proposal_from_log_entry_unknown_type() {
-    let err = Proposal::from_log_entry(&LogEntry::default()).unwrap_err();
+    let err = Proposal::from_log_entry(&LogEntryView::default()).unwrap_err();
     assert!(err.to_string().contains("unknown proposal type"), "{err}");
 }

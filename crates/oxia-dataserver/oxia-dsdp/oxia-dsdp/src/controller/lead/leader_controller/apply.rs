@@ -26,7 +26,7 @@ use buffa::Message;
 use fanwal::Append;
 use oxia_backoff::backoff::new_back_off;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
-use oxia_proto::replication::LogEntry;
+use oxia_proto::replication::{LogEntry, LogEntryView};
 use oxia_rt::{Instant, Runtime};
 use roble::Fs;
 use tokio::sync::{Notify, oneshot};
@@ -360,6 +360,13 @@ pub(super) async fn apply<F: Fs>(
     entry: &LogEntry,
     callback: &mut WrapperUpdateCallback,
 ) -> Result<ApplyResponse, LeaderError> {
-    let proposal = LogProposal::from_log_entry(entry)?;
+    let entry = LogEntryView {
+        term: entry.term,
+        offset: entry.offset,
+        value: &entry.value,
+        timestamp: entry.timestamp,
+        ..LogEntryView::default()
+    };
+    let proposal = LogProposal::from_log_entry(&entry)?;
     Ok(proposal.apply(db, callback).await?)
 }

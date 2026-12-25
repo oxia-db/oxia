@@ -33,6 +33,7 @@ pub mod error;
 pub mod handler;
 pub mod quorum;
 pub mod rpc;
+mod shard;
 pub mod slots;
 pub mod sm;
 pub mod wal;

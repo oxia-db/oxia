@@ -640,8 +640,19 @@ fn test_apply_log_entry_allocations() {
     });
 }
 
+/// `entry`, as a cursor of the log reads it.
+pub fn view(entry: &LogEntry) -> LogEntryView<'_> {
+    LogEntryView {
+        term: entry.term,
+        offset: entry.offset,
+        value: &entry.value,
+        timestamp: entry.timestamp,
+        ..LogEntryView::default()
+    }
+}
+
 async fn apply_proposal(db: &Db<SimFs>, entry: &LogEntry) -> proposal::ApplyResponse {
-    let proposal = proposal::Proposal::from_log_entry(entry).unwrap();
+    let proposal = proposal::Proposal::from_log_entry(&view(entry)).unwrap();
     proposal.apply(db, &mut NoOpCallback).await.unwrap()
 }
 

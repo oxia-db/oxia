@@ -30,6 +30,7 @@ fanwal.workspace = true
 # The mailbox of a data slot
 grpc-compio.workspace = true
 http.workspace = true
+oxia-async.workspace = true
 oxia-backoff.workspace = true
 oxia-checksum.workspace = true
 oxia-db.workspace = true
@@ -43,7 +44,8 @@ oxia-rt.workspace = true
 oxia-tls.workspace = true
 roble.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["macros", "sync"] }
+tokio-util.workspace = true
 tracing.workspace = true
 oxia-config = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }

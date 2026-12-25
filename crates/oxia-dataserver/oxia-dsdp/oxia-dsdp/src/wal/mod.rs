@@ -29,6 +29,7 @@ mod hooks;
 mod log;
 mod open;
 mod read;
+mod watches;
 
 use fanwal::{Append, Entry};
 use oxia_proto::replication::{EntryId, LogEntry};
@@ -40,6 +41,7 @@ pub use self::log::INVALID_OFFSET;
 pub(crate) use self::log::{appended_crc, commit_watch, set_applied, set_committed};
 pub use self::open::{DEFAULT_SEGMENT_SIZE, WalOptions, max_entry_size, remove, shard_dir};
 pub(crate) use self::open::{LogStart, open};
+pub(crate) use self::watches::Watches;
 
 // The fixtures of the logs, which the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
@@ -59,6 +61,11 @@ pub(crate) trait ShardLog {
     /// The offset that the next durable entry gets.
     fn head_offset(&self) -> i64;
 
+    /// The offset that the next entry appended gets: past those appended, durable or
+    /// not. Back at [`head_offset`](Self::head_offset) once an append fails, which
+    /// drops those after it.
+    fn next_entry_offset(&self) -> i64;
+
     /// Whether the log holds no entry.
     fn is_empty(&self) -> bool;
 
@@ -77,6 +84,16 @@ pub(crate) trait ShardLog {
     /// committed: a bug of the caller. [`fanwal::Error::OutOfRange`] past the
     /// head, and the failures of the log.
     async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), WalError>;
+
+    /// Empties the log, whose next entry is at `offset`, chained after the CRC
+    /// `previous_crc`: a member that has neither the entry before nor its CRC, as after
+    /// a snapshot, gets both from the leader.
+    ///
+    /// # Errors
+    ///
+    /// [`fanwal::Error::BelowCommit`] when `offset` is committed, and the failures of
+    /// the log.
+    async fn start_at(&self, offset: i64, previous_crc: u32) -> Result<(), WalError>;
 
     /// The durable entry at `offset`.
     ///

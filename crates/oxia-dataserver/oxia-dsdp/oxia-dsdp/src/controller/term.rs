@@ -22,7 +22,7 @@
 //! [`FollowerController`]: crate::controller::follow::follower_controller::FollowerController
 
 use buffa::EnumValue;
-use oxia_proto::io::oxia::proto::v1::Int32HashRange;
+use oxia_proto::io::oxia::proto::v1::{HashRange, Int32HashRange};
 use oxia_proto::replication::{EntryId, Feature};
 
 /// What the coordinator sets for a new term, beyond its number.
@@ -110,6 +110,18 @@ pub struct Observer {
     /// The hash range of the shard that splits, which tells the observer the
     /// notifications that it delivers.
     pub split_parent_hash_range: Option<Int32HashRange>,
+}
+
+/// The hash range of a split child, whose member observes the parent for it, as the
+/// streams of the parent say: the member keeps only its records of the parent's
+/// snapshot and entries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitRange {
+    /// The hash range of the child.
+    pub hash_range: HashRange,
+    /// The hash range of the parent, if the stream says it, which tells the child the
+    /// notifications that it delivers.
+    pub parent_hash_range: Option<HashRange>,
 }
 
 /// The status of a shard.

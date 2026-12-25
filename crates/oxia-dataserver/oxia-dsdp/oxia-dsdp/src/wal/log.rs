@@ -46,6 +46,10 @@ impl ShardLog for Log {
         to_offset(self.head())
     }
 
+    fn next_entry_offset(&self) -> i64 {
+        to_offset(self.next_offset())
+    }
+
     fn is_empty(&self) -> bool {
         self.first_offset() >= self.head()
     }
@@ -60,6 +64,11 @@ impl ShardLog for Log {
     async fn truncate_after(&self, last_safe_offset: i64) -> Result<(), WalError> {
         let head = u64::try_from(last_safe_offset + 1).unwrap_or(0);
         Ok(self.truncate(head).await?)
+    }
+
+    async fn start_at(&self, offset: i64, previous_crc: u32) -> Result<(), WalError> {
+        let offset = u64::try_from(offset).unwrap_or(0);
+        Ok(self.reset(offset, previous_crc).await?)
     }
 
     async fn read(&self, offset: i64) -> Result<fanwal::Entry, WalError> {

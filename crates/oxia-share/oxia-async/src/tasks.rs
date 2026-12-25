@@ -62,6 +62,12 @@ impl Tasks {
         self.runtime.spawn(self.tracker.track_future(task)).detach();
     }
 
+    /// Whether every task has ended.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.tracker.is_empty()
+    }
+
     /// Cancels the context, and waits until every task has ended.
     pub async fn close(&self) {
         self.ctx.cancel();

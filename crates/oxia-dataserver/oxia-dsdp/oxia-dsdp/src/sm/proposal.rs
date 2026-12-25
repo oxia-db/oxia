@@ -15,12 +15,14 @@
 //! The proposals of a leader, as `proposal.go` is in Go: the requests that it
 //! appends to its log, and applies to its database once they are committed.
 
-use buffa::MessageView;
+use buffa::{Message, MessageView};
 use oxia_checksum::Checksum;
-use oxia_proto::io::oxia::proto::v1::{WriteRequestView, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
-use oxia_proto::proto::{ControlRequestView, LogEntryValueView};
-use oxia_proto::replication::LogEntry;
+use oxia_proto::proto::{
+    ControlRequest, ControlRequestView, LogEntryValue, LogEntryValueView, WriteRequests,
+};
+use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
 use crate::error::StateMachineError;
@@ -68,9 +70,9 @@ impl<'a> Proposal<'a> {
     /// `NewProposalFromLogEntry`. Fails when the value of the entry doesn't
     /// decode, or holds no request, or other than one write request: a leader
     /// appends one per entry.
-    pub fn from_log_entry(entry: &'a LogEntry) -> Result<Self, StateMachineError> {
-        let value = LogEntryValueView::decode_view(&entry.value)
-            .map_err(StateMachineError::InvalidEntry)?;
+    pub fn from_log_entry(entry: &LogEntryView<'a>) -> Result<Self, StateMachineError> {
+        let value =
+            LogEntryValueView::decode_view(entry.value).map_err(StateMachineError::InvalidEntry)?;
         let (offset, timestamp) = (entry.offset, entry.timestamp);
         match value.value {
             Some(log_entry_value::Value::Requests(requests)) => {
@@ -147,6 +149,28 @@ impl<'a> Proposal<'a> {
         }
         Ok(response)
     }
+}
+
+/// The value of the entry of `request`, a write.
+pub(crate) fn write_entry_value(request: WriteRequest) -> Vec<u8> {
+    let writes = WriteRequests {
+        writes: vec![request],
+        ..WriteRequests::default()
+    };
+    LogEntryValue {
+        value: writes.into(),
+        ..LogEntryValue::default()
+    }
+    .encode_to_vec()
+}
+
+/// The value of the entry of `request`, of the leader itself.
+pub(crate) fn control_entry_value(request: ControlRequest) -> Vec<u8> {
+    LogEntryValue {
+        value: request.into(),
+        ..LogEntryValue::default()
+    }
+    .encode_to_vec()
 }
 
 #[cfg(test)]
