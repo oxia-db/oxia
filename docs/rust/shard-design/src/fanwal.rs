@@ -78,12 +78,6 @@ impl CommitSubscription {
             moved.await;
         }
     }
-}|now| now >= offset) {
-                return;
-            }
-            moved.await;
-        }
-    }
 }
 
 /// The disk under a log, which a test holds or fails.
