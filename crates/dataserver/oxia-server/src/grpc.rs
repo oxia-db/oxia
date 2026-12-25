@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! grpc-compio's server with the settings of Oxia's ports.
+//! The gRPC server of a port: grpc-compio's, with the settings of Oxia's ports.
 //!
 //! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
 //! grpc-go does where a client can tell: it checks the head of a request in
@@ -43,7 +43,7 @@ use socket2::{Domain, Protocol, Socket, Type};
 use crate::error::BindError;
 
 #[cfg(test)]
-#[path = "test/server.rs"]
+#[path = "test/grpc.rs"]
 mod tests;
 
 /// How long a client has to start HTTP/2 on a new connection, before the
@@ -113,7 +113,7 @@ pub fn build_server(
 ///
 /// If it isn't an address, or if the port is taken: the sockets of the slots
 /// share the port, and would let another server share it too.
-pub async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, BindError> {
+pub(crate) async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, BindError> {
     let resolved = async {
         let address = lookup(bind_address).await?;
         if address.port() != 0 {

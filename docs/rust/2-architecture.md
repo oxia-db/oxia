@@ -12,8 +12,8 @@ it is in `main` at `a804a440`.
 
 | Component | What it does | Crate, module |
 |---|---|---|
-| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-dsapi`, `oxia-auth` and `oxia-tls` |
-| Services | Find the shard of a call and its core, check the call, and pass it to its handler ([routing](3-routing.md)). | `oxia-server`, with the methods, the headers and the messages of `oxia-dsapi` |
+| Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-server`, `oxia-auth` and `oxia-tls` |
+| Services | Find the shard of a call and its core, check the call, and pass it to its handler ([routing](3-routing.md)). | `oxia-server`, with the headers and the messages of `oxia-dsapi` |
 | Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dscp` |
 | Control plane | What the coordinator asks: the `MANIFEST` and `Handshake`, the assignments and health, and the calls that move a shard between terms and roles. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
 | Shard | A leader or a follower of one shard: its log, its database, its sessions, its streams (§3), and the calls of the clients and of the leaders to it. | `oxia-dsdp`, the data plane |
@@ -26,9 +26,9 @@ assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither. On
 `oxia-server` knows the ports and how many cores and threads there are, and starts the
 slots. The state of each slot is its plane's: the data slot's in `oxia-dsdp`, and the ctl
 slot's, with the table of shards and their slots, in `oxia-dscp` ([routing](3-routing.md)
-§1). What the three share, the assignments of the shards, the headers and the checks of
-a call, and how its handler runs, is in `oxia-dsapi`, which uses none of them. The four
-are in `crates/dataserver/`, with the crates of the data plane's storage.
+§1). What the three share, the assignments of the shards, the headers of a call, and how
+its handler runs, is in `oxia-dsapi`, which uses none of them. The four are in
+`crates/dataserver/`, with the crates of the data plane's storage.
 The data plane never sees a message of the coordinator: `oxia-dscp` decodes the calls of
 `OxiaCoordination` and moves a shard between terms and roles with plain arguments and the data
 plane's types (`oxia_dsdp::shard::term`), whose results it encodes in the responses. The

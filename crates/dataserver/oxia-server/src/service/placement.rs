@@ -24,11 +24,12 @@ use std::pin::Pin;
 use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, SlotId};
 use grpc_compio::server::SlotContext;
 use oxia_dsapi::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID};
-use oxia_dsapi::method::{ShardIn, find_method};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
 use roble::Fs;
+
+use super::method::{ShardIn, find_method};
 
 /// Routes a call to its shard, from its headers or from its message.
 #[must_use]

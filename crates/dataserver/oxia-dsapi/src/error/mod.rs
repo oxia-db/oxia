@@ -18,12 +18,10 @@ mod assignment;
 mod authority;
 mod headers;
 mod messages;
-mod server;
 mod stream;
 
 pub use self::assignment::AssignmentError;
 pub use self::authority::{AuthorityError, Problem};
 pub use self::headers::MetadataError;
 pub use self::messages::LeadError;
-pub use self::server::BindError;
 pub use self::stream::Cancelled;

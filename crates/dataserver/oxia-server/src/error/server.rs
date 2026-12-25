@@ -13,12 +13,11 @@
 // limitations under the License.
 
 use grpc_compio::transport;
-use oxia_dsapi::error::BindError;
 use oxia_dsapi::error::LeadError;
 use oxia_dscp::error::ManifestError;
 use oxia_tls::TlsError;
 
-use crate::error::OptionsError;
+use crate::error::{BindError, OptionsError};
 
 /// Why a server couldn't start.
 #[derive(Debug, thiserror::Error)]

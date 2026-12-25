@@ -19,10 +19,8 @@
 //! or leaders.
 
 use http::HeaderMap;
-
-use crate::headers::METADATA_INSTANCE_ID;
-use oxia_error::ProtocolError;
-use oxia_error::{Code, Status};
+use oxia_dsapi::headers::METADATA_INSTANCE_ID;
+use oxia_error::{Code, ProtocolError, Status};
 
 /// The methods, by service and name, that a call names without an instance
 /// id, as Go's `insIDValidationMethodsWhiteList`: the handshake, which binds
@@ -42,7 +40,7 @@ const UNCHECKED: [(&str, &str); 3] = [
 /// `ErrNotInitialized`, with its details, which the coordinator retries.
 /// The id is quoted with `{:?}` where Go uses `%q`: the two quote a printable
 /// id alike, and escape the others each their own way.
-pub fn check(
+pub(super) fn check(
     service: &str,
     method: &str,
     bound: Option<&str>,
@@ -89,5 +87,5 @@ pub fn check(
 }
 
 #[cfg(test)]
-#[path = "test/instance_id.rs"]
+#[path = "../test/service/instance_id.rs"]
 mod tests;

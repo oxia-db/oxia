@@ -14,20 +14,16 @@
 
 //! What the control plane, the data plane and the server that joins them
 //! share: the assignments of the shards ([`assignment`]), the ranges of the
-//! hashes that the shards hold ([`sharding`]), the headers that a call
-//! carries ([`headers`]), where it says which shard it is for ([`method`]),
-//! its checks ([`authority`], [`instance_id`]), how its handler runs
-//! ([`stream`]), what the ctl slot and the data slots tell each other
-//! ([`messages`]), and the settings of the gRPC servers ([`server`]).
+//! hashes that the shards hold ([`sharding`]), the address that a client sent
+//! its call to ([`authority`]), the headers that a call carries ([`headers`]),
+//! how its handler runs ([`stream`]), and what the ctl slot and the data slots
+//! tell each other ([`messages`]).
 
 pub mod assignment;
 pub mod authority;
 pub mod error;
 pub mod headers;
-pub mod instance_id;
 pub mod messages;
-pub mod method;
-pub mod server;
 pub mod sharding;
 pub mod stream;
 

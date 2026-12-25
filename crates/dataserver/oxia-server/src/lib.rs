@@ -18,6 +18,7 @@
 //! slots of a server, in a cluster or standalone ([`server::Server`]).
 
 pub mod error;
+pub mod grpc;
 pub mod option;
 pub mod server;
 mod service;

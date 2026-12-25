@@ -29,8 +29,6 @@ use grpc_compio::server::{
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_dsapi::assignment::Assignments;
 use oxia_dsapi::messages::{Found, ToCtl};
-use oxia_dsapi::method::find_method;
-use oxia_dsapi::server::build_server;
 use oxia_dscp::manifest::Manifest;
 use oxia_dscp::slots::{CtlMessage, CtlSlot, Data};
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpcProvider;
@@ -42,7 +40,9 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
+use crate::grpc::build_server;
 use crate::service::checks::CalledAuthority;
+use crate::service::method::find_method;
 use crate::service::{
     AuthorityCheck, InstanceCheck, Placed, internal_routes, public_routes, route_call,
 };

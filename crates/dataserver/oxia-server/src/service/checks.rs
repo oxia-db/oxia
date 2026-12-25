@@ -20,13 +20,14 @@ use std::rc::Rc;
 use grpc_compio::server::{Call, SlotContext};
 use grpc_compio::service::{Layer, Next};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::method::{ShardIn, ShardMethod, find_method};
-use oxia_dsapi::{authority, instance_id};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
 use oxia_error::Status;
 use roble::Fs;
+
+use super::method::{ShardIn, ShardMethod, find_method};
+use super::{authority, instance_id};
 
 /// The authority that a call was sent to, if it names one, which the request of
 /// a `GetShardAssignments` carries: no other service needs it.

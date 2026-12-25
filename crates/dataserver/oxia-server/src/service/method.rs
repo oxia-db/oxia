@@ -13,19 +13,18 @@
 // limitations under the License.
 
 //! The methods that are for one shard, and where a call says which one
-//! ([routing](../../../../docs/rust/3-routing.md) §3): the core that accepts a
+//! ([routing](../../../../../docs/rust/3-routing.md) §3): the core that accepts a
 //! call can find its shard here, before anything decodes the call.
 
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
 use buffa::types::decode_int64;
 use http::HeaderMap;
-
-use crate::headers::{METADATA_SHARD_ID, read_header_int64};
+use oxia_dsapi::headers::{METADATA_SHARD_ID, read_header_int64};
 
 /// Where the shard of a call to a method is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ShardIn {
+pub(super) enum ShardIn {
     /// In an `int64` field of the request message.
     Field {
         /// The number of the field.
@@ -40,23 +39,22 @@ pub enum ShardIn {
 
 /// A method that is for one shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ShardMethod {
+pub(super) struct ShardMethod {
     /// The full name of its service, as `io.oxia.proto.v1.OxiaClient`.
-    pub service: &'static str,
+    pub(super) service: &'static str,
     /// Its name, as `Write`.
-    pub name: &'static str,
+    pub(super) name: &'static str,
     /// Where the shard of a call to it is.
-    pub shard: ShardIn,
+    pub(super) shard: ShardIn,
     /// Whether a call to it opens the shard, if no core runs it.
-    pub opens: bool,
+    pub(super) opens: bool,
 }
 
 impl ShardMethod {
     /// The shard of a call to the method, or None if the call doesn't say, and
     /// its handler refuses it: from the call's `headers`, or from the
     /// `message` of its request.
-    #[must_use]
-    pub fn find_shard(&self, headers: &HeaderMap, message: &[u8]) -> Option<i64> {
+    pub(super) fn find_shard(&self, headers: &HeaderMap, message: &[u8]) -> Option<i64> {
         match self.shard {
             ShardIn::Header => read_header_int64(headers, METADATA_SHARD_ID).ok(),
             ShardIn::Field { number, optional } => match read_int64_field(message, number) {
@@ -69,8 +67,7 @@ impl ShardMethod {
 }
 
 /// The method of a shard that a call names with `path`, if it is one.
-#[must_use]
-pub fn find_method(path: &str) -> Option<ShardMethod> {
+pub(super) fn find_method(path: &str) -> Option<ShardMethod> {
     let (service, name) = path.strip_prefix('/')?.rsplit_once('/')?;
     // The clients that know `OxiaClient` by its former name
     let service = match service {
@@ -150,5 +147,5 @@ static METHODS: [(&str, &str, ShardIn, bool); 20] = [
 ];
 
 #[cfg(test)]
-#[path = "test/method.rs"]
+#[path = "../test/service/method.rs"]
 mod tests;

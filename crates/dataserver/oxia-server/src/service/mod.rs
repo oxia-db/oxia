@@ -23,10 +23,13 @@
 //! [`ReplicationService`] on the internal one) pass it to its handler.
 //! [`public_routes`] and [`internal_routes`] are the services of each port.
 
+mod authority;
 mod change;
 mod checks;
 mod client;
 mod coordination;
+mod instance_id;
+mod method;
 mod placement;
 mod ports;
 mod replication;

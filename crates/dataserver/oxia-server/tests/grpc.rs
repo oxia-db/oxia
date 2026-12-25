@@ -12,25 +12,35 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::net::TcpListener;
+//! The gRPC server of a port, on a connection of its own. The metrics that it counts are
+//! those of the process, so these tests have one without the other tests of the crate.
+
+#![allow(clippy::unwrap_used, reason = "tests and developer tools may panic")]
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::rc::Rc;
+use std::sync::Arc;
+use std::time::Duration;
 
 use bytes::Bytes;
-use grpc_compio::server::{Call, Service};
+use grpc_compio::server::{Call, Listener, ListenerOptions, Service};
 use grpc_compio::service::CallType;
 use grpc_compio::{Code, Status};
 use http::{HeaderMap, HeaderValue};
-use oxia_auth::{AuthError, Authenticated, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX};
+use oxia_auth::{
+    AuthError, Authenticated, AuthenticationProvider, METADATA_AUTHORIZATION_KEY, TOKEN_PREFIX,
+};
 use oxia_metrics::gather;
 use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_rt::JoinHandle;
+use oxia_rt::{JoinHandle, Runtime};
+use oxia_server::grpc::build_server;
+use oxia_tls::rustls::ServerConfig;
 use oxia_tls::tests::TempDir;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use socket2::{Domain, Socket, Type};
 use tokio::sync::oneshot;
-
-use super::*;
 
 const ECHO: &str = "/io.oxia.proto.v1.OxiaClient/KeepAlive";
 
@@ -91,7 +101,7 @@ fn test_build_server_checks_the_token() {
 #[test]
 fn test_build_server_serves_calls_over_tls() {
     run(|runtime| async move {
-        let files = TempDir::new("dsapi-server");
+        let files = TempDir::new("grpc-server");
         let tls = files.key_pair("localhost").try_into_server_tls_conf();
         let server = TestServer::start(&runtime, tls.unwrap(), None).await;
         let options = TlsOptions {
@@ -170,53 +180,6 @@ fn test_calls_are_counted() {
         }
     }
     assert!(!gather().contains("grpc_method=\"Other\""));
-}
-
-/// The address of a bind, as Go's `net.Listen` takes it.
-#[test]
-fn test_resolve() {
-    let any = if maps_ipv4() { "[::]:0" } else { "0.0.0.0:0" };
-    run(|_| async {
-        for (bind_address, expected) in [
-            ("127.0.0.1:0", "127.0.0.1:0"),
-            ("localhost:0", "127.0.0.1:0"),
-            ("[::1]:", "[::1]:0"),
-            (":0", any),
-            ("0.0.0.0:0", any),
-            ("[::]:0", any),
-            ("", any),
-        ] {
-            let address = resolve("public gRPC", bind_address).await.unwrap();
-            assert_eq!(address.to_string(), expected, "{bind_address:?}");
-        }
-        for (bind_address, why) in [
-            ("127.0.0.1", "missing port in address"),
-            ("::1:0", "too many colons in address"),
-            ("127.0.0.1:x", "invalid port"),
-        ] {
-            let error = resolve("public gRPC", bind_address).await.unwrap_err();
-            assert!(error.to_string().ends_with(why), "{error}");
-        }
-    });
-}
-
-/// A port that is taken fails, as in Go: the sockets of the slots would share
-/// it.
-#[test]
-fn test_resolve_returns_listen_error() {
-    run(|_| async {
-        let taken = TcpListener::bind("127.0.0.1:0").unwrap();
-        let address = taken.local_addr().unwrap().to_string();
-        let error = resolve("public gRPC", &address).await.unwrap_err();
-        let expected = format!("failed to start the public gRPC server on {address}: ");
-        assert!(error.to_string().starts_with(&expected), "{error}");
-
-        // It leaves the port free
-        drop(taken);
-        for _ in 0..2 {
-            resolve("public gRPC", &address).await.unwrap();
-        }
-    });
 }
 
 fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
