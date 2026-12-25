@@ -146,7 +146,7 @@ impl Env {
         assert_eq!(db.checksum(), follower.checksum());
     }
 
-    pub(in crate::shard::leader) async fn leader(&self, term: i64) -> Rc<Lc> {
+    pub(crate) async fn leader(&self, term: i64) -> Rc<Lc> {
         let lc = self.open().await;
         new_term(&lc, term).await.unwrap();
         become_leader(&lc, term, 1, &[]).await.unwrap();

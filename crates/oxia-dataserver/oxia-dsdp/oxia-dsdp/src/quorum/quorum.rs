@@ -295,3 +295,7 @@ async fn settle<F: Fs, R>(
         answer.give(&env, Err(WalError::from(error).into()));
     }
 }
+
+#[cfg(test)]
+#[path = "../test/quorum/quorum.rs"]
+mod tests;

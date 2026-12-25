@@ -17,8 +17,9 @@
 
 use std::path::Path;
 
-use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
+use oxia_db::{INVALID_TERM, read_checkpoint};
+use oxia_dsapi::stream::LocalClient;
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
@@ -118,6 +119,61 @@ fn test_shards_director_get_or_create_follower() {
         led.await.unwrap();
         assert_eq!(sd.role(), Role::Leader);
         sd.write(puts(vec![put("b", "v")])).await.unwrap();
+        assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
+        sd.close().await.unwrap();
+    });
+}
+
+/// A leader steps down for a stream, or a snapshot, of another leader of its term, or of one
+/// that doesn't say its term.
+#[test]
+fn test_shards_director_get_or_create_follower_for_a_stream() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 2, None).await;
+        sd.write(puts(vec![put("a", "v")])).await.unwrap();
+        let lead_again = async || {
+            let leadership = Leadership {
+                term: 2,
+                replication_factor: 1,
+                ..Leadership::default()
+            };
+            let led = sd.become_leader(NAMESPACE, &leadership, std::future::pending());
+            led.await
+        };
+        // Both of a leader that sends nothing
+        let replicate = async |term| {
+            let (client, requests, replies) = LocalClient::open(1);
+            client.finish().await;
+            let ended = sd.append_entries(NAMESPACE, term, None, requests, replies);
+            ended.await
+        };
+        let install = async |term| {
+            let (client, requests, replies) = LocalClient::open(1);
+            client.finish().await;
+            let ended = sd.install_snapshot(NAMESPACE, term, None, requests, replies);
+            ended.await
+        };
+
+        for err in [replicate(1).await, install(1).await] {
+            let err = err.unwrap_err();
+            assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        }
+        let err = lead_again().await.unwrap_err();
+        let role = Role::Leader;
+        assert!(
+            matches!(err, ShardError::InvalidStatus { role: r } if r == role),
+            "{err}"
+        );
+        assert_eq!(sd.role(), Role::Leader);
+
+        for term in [2, INVALID_TERM] {
+            replicate(term).await.unwrap();
+            assert_eq!((sd.role(), sd.term()), (Role::Fenced, 2));
+            lead_again().await.unwrap();
+            install(term).await.unwrap();
+            assert_eq!((sd.role(), sd.term()), (Role::Fenced, 2));
+            lead_again().await.unwrap();
+        }
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await.unwrap();
     });

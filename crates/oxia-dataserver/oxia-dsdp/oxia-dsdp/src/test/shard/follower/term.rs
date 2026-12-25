@@ -23,6 +23,7 @@ use oxia_proto::replication::Feature;
 use super::fixtures::*;
 use crate::controller::term::Role;
 use crate::error::ShardError;
+use crate::shard::leader::tests::become_leader;
 use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::Op;
@@ -482,6 +483,48 @@ fn test_follower_new_term_waits_for_pending_syncs() {
         let res = new_term(&fc, 2).await.unwrap();
         assert_eq!(head(&res), (1, 1));
         assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
+        fc.close().await.unwrap();
+    });
+}
+
+/// A follower refuses the calls of another term, and goes on with the leader that it follows.
+/// Not in the Go tests.
+#[test]
+fn test_follower_refuses_the_calls_of_another_term() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 2).await.unwrap();
+        truncate(&fc, 2, INVALID_OFFSET).await.unwrap();
+
+        let mut refused = vec![new_term(&fc, 1).await.unwrap_err()];
+        for term in [1, 3] {
+            refused.push(become_leader(&fc, term, 1, &[]).await.unwrap_err());
+        }
+        for err in refused {
+            assert!(
+                matches!(err, ShardError::InvalidTerm { current: 2, .. }),
+                "{err}"
+            );
+        }
+        assert_eq!((fc.role(), fc.term()), (Role::Follower, 2));
+        fc.close().await.unwrap();
+    });
+}
+
+/// A stream alone makes no follower: the leader still truncates the log of a member whose
+/// stream ended before its first entry. Not in the Go tests.
+#[test]
+fn test_follower_truncate_after_a_stream_without_entries() {
+    simulate(async |env| {
+        env.write_log(1, 0..3).await;
+        let fc = env.open().await;
+        new_term(&fc, 2).await.unwrap();
+        env.append_entries(&fc, 2).end().await.unwrap();
+        assert_eq!(fc.role(), Role::Fenced);
+
+        assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);
+        assert_eq!(fc.role(), Role::Follower);
+        assert_eq!(fc.wal().last_offset(), 1);
         fc.close().await.unwrap();
     });
 }
