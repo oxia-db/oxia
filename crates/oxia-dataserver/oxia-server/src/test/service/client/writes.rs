@@ -18,11 +18,11 @@ use std::rc::Rc;
 use buffa::Message;
 use http::HeaderMap;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_dsdp::shard::director::tests::{simulate, simulate_once};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, DeleteRequest, PutRequest, Status as PbStatus, WriteRequest, WriteResponse,
 };
+use oxia_shard::tests::{simulate, simulate_once};
 
 use super::fixtures::{
     AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,

@@ -26,11 +26,11 @@ use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Routes, Server, Slot, SlotBridge, SlotHandle, Slots};
 use oxia_ctl::error::{ManifestError, StandaloneError};
 use oxia_ctl::{Assignments, Found, StandaloneShards};
-use oxia_dsdp::rpc::ReplicationRpcProvider;
-use oxia_dsdp::shard::director::tests::Env;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
+use oxia_shard::rpc::ReplicationRpcProvider;
+use oxia_shard::tests::Env;
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 

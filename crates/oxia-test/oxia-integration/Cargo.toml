@@ -56,7 +56,7 @@ grpc-compio.workspace = true
 # The errors that the tests make the disk fail with
 libc.workspace = true
 # The sizes of the log, which the scenarios that need a trim fill
-oxia-dsdp.workspace = true
+oxia-shard.workspace = true
 
 [lints]
 workspace = true

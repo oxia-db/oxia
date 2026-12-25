@@ -2338,7 +2338,6 @@ dependencies = [
  "http",
  "oxia-config",
  "oxia-ctl",
- "oxia-dsdp",
  "oxia-error",
  "oxia-logging",
  "oxia-metrics",
@@ -2346,6 +2345,7 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-server",
+ "oxia-shard",
  "oxia-tls",
  "oxia-yaml",
  "rcgen",
@@ -2425,35 +2425,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-dsdp"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "bytes",
- "fanwal",
- "grpc-compio",
- "http",
- "oxia-async",
- "oxia-backoff",
- "oxia-checksum",
- "oxia-config",
- "oxia-db",
- "oxia-error",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "oxia-tls",
- "roble",
- "thiserror",
- "tokio",
- "tokio-util",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "oxia-error"
 version = "0.0.0-dev"
 dependencies = [
@@ -2478,13 +2449,13 @@ dependencies = [
  "libc",
  "oxia-backoff",
  "oxia-config",
- "oxia-dsdp",
  "oxia-error",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
  "oxia-server",
+ "oxia-shard",
  "quanta",
  "roble",
  "tokio",
@@ -2522,12 +2493,12 @@ dependencies = [
  "http",
  "oxia-config",
  "oxia-ctl",
- "oxia-dsdp",
  "oxia-error",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
  "oxia-server",
+ "oxia-shard",
  "protox",
  "roble",
  "serde",
@@ -2632,7 +2603,6 @@ dependencies = [
  "oxia-config",
  "oxia-ctl",
  "oxia-db",
- "oxia-dsdp",
  "oxia-error",
  "oxia-key",
  "oxia-logging",
@@ -2640,6 +2610,7 @@ dependencies = [
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
+ "oxia-shard",
  "oxia-tls",
  "oxia-yaml",
  "protox",
@@ -2651,6 +2622,35 @@ dependencies = [
  "socket2",
  "thiserror",
  "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-shard"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "fanwal",
+ "grpc-compio",
+ "http",
+ "oxia-async",
+ "oxia-backoff",
+ "oxia-checksum",
+ "oxia-config",
+ "oxia-db",
+ "oxia-error",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "roble",
+ "thiserror",
+ "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]

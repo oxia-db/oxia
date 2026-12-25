@@ -24,13 +24,13 @@ use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::Logs;
-use oxia_dsdp::rpc::ReplicationRpcProvider;
-use oxia_dsdp::shard::director::tests::{Env, Sd};
-use oxia_dsdp::shard::term::Leadership;
-use oxia_dsdp::stream::{LocalClient, Replies, Requests};
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
+use oxia_shard::rpc::ReplicationRpcProvider;
+use oxia_shard::stream::{LocalClient, Replies, Requests};
+use oxia_shard::term::Leadership;
+use oxia_shard::tests::{Env, Sd};
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 

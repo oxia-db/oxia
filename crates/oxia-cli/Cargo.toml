@@ -65,7 +65,7 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 [dev-dependencies]
 grpc-compio.workspace = true
 # The provider of the server that the tests of `server` make panic
-oxia-dsdp.workspace = true
+oxia-shard.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 # The certificates of the TLS tests of `health`

@@ -25,11 +25,6 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use http::HeaderMap;
-use oxia_dsdp::error::ShardError;
-use oxia_dsdp::rpc::ReplicationRpc;
-use oxia_dsdp::shard::director::ShardDirector;
-use oxia_dsdp::shard::term::SplitRange;
-use oxia_dsdp::stream::{Replies, Requests};
 use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
 use oxia_rpc::headers::{
@@ -37,6 +32,11 @@ use oxia_rpc::headers::{
     read_split_parent_hash_range, read_term,
 };
 use oxia_rt::Runtime;
+use oxia_shard::ShardDirector;
+use oxia_shard::error::ShardError;
+use oxia_shard::rpc::ReplicationRpc;
+use oxia_shard::stream::{Replies, Requests};
+use oxia_shard::term::SplitRange;
 use roble::Fs;
 
 use crate::error::decode_error;

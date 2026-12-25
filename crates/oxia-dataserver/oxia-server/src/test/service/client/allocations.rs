@@ -22,13 +22,13 @@ use std::task::Poll;
 use buffa::MessageView;
 use bytes::Bytes;
 use oxia_db::tests::{get_value, poll_now, put, puts};
-use oxia_dsdp::shard::director::tests::{Sd, simulate};
 use oxia_error::Code;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequest, ListRequestView, RangeScanRequest, RangeScanRequestView, ReadRequest,
     ReadRequestView,
 };
 use oxia_rt::allocation::allocated_bytes;
+use oxia_shard::tests::{Sd, simulate};
 
 use super::fixtures::{Calls, finish, lead, message, serve};
 use crate::service::client::{

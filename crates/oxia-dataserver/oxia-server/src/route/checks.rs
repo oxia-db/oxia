@@ -27,10 +27,10 @@ use grpc_compio::Request;
 use grpc_compio::server::{Call, SlotContext};
 use grpc_compio::service::{Layer, Next};
 use http::HeaderMap;
-use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::authority::from_header;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
+use oxia_shard::rpc::ReplicationRpc;
 use roble::Fs;
 
 use super::route::{ShardIn, ShardMethod, find_method};

@@ -1,0 +1,66 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "oxia-shard"
+description = "The shards of an Oxia data server, as leaders and followers, with their logs and their databases"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+buffa.workspace = true
+bytes.workspace = true
+fanwal.workspace = true
+http.workspace = true
+oxia-async.workspace = true
+oxia-backoff.workspace = true
+oxia-checksum.workspace = true
+oxia-db.workspace = true
+oxia-error.workspace = true
+oxia-key.workspace = true
+oxia-metrics.workspace = true
+oxia-proto.workspace = true
+oxia-rpc.workspace = true
+oxia-rt.workspace = true
+oxia-tls.workspace = true
+roble.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = ["macros", "sync"] }
+tokio-util.workspace = true
+tracing.workspace = true
+grpc-compio = { workspace = true, optional = true }
+oxia-config = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
+
+[dev-dependencies]
+grpc-compio.workspace = true
+oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-config.workspace = true
+oxia-db = { workspace = true, features = ["test-util"] }
+# The counter of the bytes that the tests of the data path allocate (D39)
+oxia-rt = { workspace = true, features = ["test-util"] }
+roble = { workspace = true, features = ["sim"] }
+tracing-subscriber.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# The fixtures of the tests, for the tests of the crates that build on this one.
+# Only dev-dependencies turn it on.
+test-util = ["dep:grpc-compio", "dep:oxia-config", "oxia-rpc/test-util", "dep:tracing-subscriber", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]

@@ -10,7 +10,7 @@ What a hop costs was measured on two cores of a virtual machine, by a spike of p
 
 The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2): the routing
 and the checks of the calls (`route`: §2, §3, §7), the services, which run each call on the
-shards of `oxia-dsdp` and serve the requests with no shard (`service`: §9), and the slots
+shards of `oxia-shard` and serve the requests with no shard (`service`: §9), and the slots
 (`slot`). The table of the shards (§6) and the messages between the slots (§5) are in
 `oxia-ctl`.
 

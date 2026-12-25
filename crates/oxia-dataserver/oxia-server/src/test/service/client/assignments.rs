@@ -23,9 +23,9 @@ use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_db::tests::poll_now;
-use oxia_dsdp::stream::LocalClient;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
+use oxia_shard::stream::LocalClient;
 
 use crate::error::decode_error;
 use crate::service::client::get_shard_assignments;

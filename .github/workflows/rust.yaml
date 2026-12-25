@@ -102,7 +102,7 @@ jobs:
       # The shards name no message of the coordinator
       # (docs/rust/2-architecture.md §1); rust-lint runs it too, this step names
       # the failure
-      - run: just rust-dsdp-boundary
+      - run: just rust-shard-boundary
       # The tests' ledger has the Go tests of the baseline
       # (docs/rust/5-testing.md §2), a commit that the checkout doesn't have
       - run: git fetch --depth=1 origin "$(sed -n 's/^baseline = "\(.*\)"$/\1/p' Cargo.toml)"

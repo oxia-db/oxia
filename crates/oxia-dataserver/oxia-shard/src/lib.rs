@@ -1,0 +1,69 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. Their
+//! [`ShardDirector`] keeps them, and every call to a shard goes through it: the arguments and
+//! the results of the calls that move a shard from one role to the next are in [`term`], and
+//! a client reads from a leader with a [`Reader`].
+//!
+//! A `Shard` is in the role that it has in its term, as Go's leader and follower
+//! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
+//! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`), which has the
+//! `Quorum`. Every role has the same log ([`wal`]) and database, the state machine that the
+//! log is applied to (`sm`), which stay open from one role to the next, and its own ends of
+//! the replication (`replica`), with the calls to the followers ([`rpc`]).
+//!
+//! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data
+//! server (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders
+//! of other servers on the shards.
+
+mod checksum_scheduler;
+mod director;
+mod env;
+pub mod error;
+mod fenced;
+mod follow;
+mod lead;
+mod not_member;
+mod replica;
+pub mod rpc;
+mod shard;
+mod sm;
+mod stopped;
+mod storage;
+pub mod stream;
+pub mod term;
+pub mod wal;
+
+pub use self::director::ShardDirector;
+pub use self::lead::{Gets, Keys, Reader, Records, Subscription};
+/// The features that the shards support, which the server announces to
+/// the coordinator.
+pub use oxia_db::feature;
+
+use self::env::{ShardEnv, ShardMetrics};
+use self::fenced::Fenced;
+use self::follow::Follower;
+use self::lead::Leader;
+use self::not_member::NotMember;
+use self::shard::{Change, Shard, ShardRole};
+use self::stopped::Stopped;
+use self::storage::Storage;
+
+// The tests of the director, whose core the tests of the server run on too
+#[cfg(any(test, feature = "test-util"))]
+pub use self::director::tests;
+
+// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
+oxia_rt::test_global_allocator!();

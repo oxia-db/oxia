@@ -20,7 +20,7 @@ use std::marker::PhantomData;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Ctl, ToCtl};
-use oxia_dsdp::rpc::ReplicationRpc;
+use oxia_shard::rpc::ReplicationRpc;
 use roble::Fs;
 
 use super::Data;

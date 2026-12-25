@@ -38,10 +38,10 @@ use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::codec::Streaming;
 use grpc_compio::{Request, Response};
-use oxia_dsdp::error::Cancelled;
-use oxia_dsdp::stream::{Replies, Requests};
 use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
+use oxia_shard::error::Cancelled;
+use oxia_shard::stream::{Replies, Requests};
 use tokio::sync::{mpsc, oneshot};
 
 #[cfg(test)]

@@ -17,8 +17,6 @@ use std::rc::Rc;
 use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::{Message, MessageView};
 use oxia_db::tests::{get_value, put, puts};
-use oxia_dsdp::shard::director::tests::simulate;
-use oxia_dsdp::stream::LocalClient;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListRequestView,
@@ -27,6 +25,8 @@ use oxia_proto::io::oxia::proto::v1::{
     ReadResponse,
 };
 use oxia_proto::replication::Feature;
+use oxia_shard::stream::LocalClient;
+use oxia_shard::tests::simulate;
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, expected_keys, fence, handlers, lead, many_keys, message,

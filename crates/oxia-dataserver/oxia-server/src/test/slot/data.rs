@@ -31,8 +31,8 @@ use roble::sim::SimFs;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 
 use super::*;
-use oxia_dsdp::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
-use oxia_dsdp::shard::director::tests::{Env, NAMESPACE, simulate};
+use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
+use oxia_shard::tests::{Env, NAMESPACE, simulate};
 
 /// A shard on the data slot 1.
 const FAR: i64 = 8;

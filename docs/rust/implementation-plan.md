@@ -47,7 +47,7 @@ the [README](README.md) §2.
 
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
 crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
-`crates/oxia-dataserver/`, with the data server (`oxia-server`), its shards (`oxia-dsdp`)
+`crates/oxia-dataserver/`, with the data server (`oxia-server`), its shards (`oxia-shard`)
 with their storage (`oxia-db`, `oxia-key`, `oxia-checksum`), and what changes the whole
 server (`oxia-ctl`); `crates/oxia-share/` for the libraries that the others share; and
 `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. It is where
@@ -60,9 +60,9 @@ the workspace ends up once the Go code is gone:
 | `oxia-async` | What the tasks of a component are made of: the promise of a value that another task gives, and the tasks that share a context and end together. A context is a `CancellationToken` of tokio-util, as Go's `context.Context`. | Yes |
 | `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the log's records and the database's batches; the backoff of the retries; the reading of the configuration files. `oxia-key` and `oxia-checksum`, which only the data server uses, are in `crates/oxia-dataserver/`. | Yes |
 | `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc` | TLS; the options of the servers; their logger; the metrics and `/metrics`; the authentication of the calls; the gRPC clients, with their pool and keep-alive, and the headers and the authority of a call. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
-| fanwal | A shard's log, a dependency since `oxia-wal` was removed ([architecture](2-architecture.md) §4): `oxia-dsdp` opens it. | Yes |
+| fanwal | A shard's log, a dependency since `oxia-wal` was removed ([architecture](2-architecture.md) §4): `oxia-shard` opens it. | Yes |
 | `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5), with the features that the shards negotiate. | Yes |
-| `oxia-dsdp` | The shards of a slot, which their director keeps, with their leader and follower roles, sessions, secondary indexes, the quorum and the followers' cursors, and replication. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-dsdp-boundary` checks. | Yes |
+| `oxia-shard` | The shards of a slot, which their director keeps, with their leader and follower roles, sessions, secondary indexes, the quorum and the followers' cursors, and replication. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-shard-boundary` checks. | Yes |
 | `oxia-ctl` | What changes the whole server, one change at a time: the `MANIFEST`, the assignments of the shards, and the table of the shards ([routing](3-routing.md) §6), with the messages between the ctl slot and the data slots. It knows nothing of the shards. | Yes |
 | `oxia-server` | The data server: its life, from the options to the close of the slots, the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and the standalone server. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
@@ -360,7 +360,7 @@ elsewhere, and what else it owes, is in [architecture](2-architecture.md) §5.
 **The bytes of a write: the same.** The `db` module applies the writes and the control
 requests as the Go database does, with the callback that keeps the shadow keys of the
 sessions and the entries of the secondary indexes in step with the records, and
-`oxia_dsdp::sm` applies the entries of the log to it. On the entries of Go's
+`oxia_shard::sm` applies the entries of the log to it. On the entries of Go's
 golden lists, with either key encoding and the features of each release, each batch
 that roble commits is the one that the Go database commits, byte for byte, but for the
 sequence number that the commit gives it: its records, its notifications, and the

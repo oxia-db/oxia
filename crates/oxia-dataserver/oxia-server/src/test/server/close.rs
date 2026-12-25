@@ -23,9 +23,9 @@ use buffa::Message;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::ToCtl;
 use oxia_db::tests::poll_now;
-use oxia_dsdp::rpc::tests::FakeReplicationRpc;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
+use oxia_shard::rpc::tests::FakeReplicationRpc;
 use roble::FileFs;
 use tokio::sync::oneshot;
 

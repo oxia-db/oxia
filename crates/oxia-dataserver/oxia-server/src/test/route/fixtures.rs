@@ -31,12 +31,12 @@ use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_ctl::Assignments;
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Found, ToCtl};
-use oxia_dsdp::rpc::ReplicationRpcProvider;
-use oxia_dsdp::shard::director::tests::{Env, NAMESPACE};
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
+use oxia_shard::rpc::ReplicationRpcProvider;
+use oxia_shard::tests::{Env, NAMESPACE};
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 

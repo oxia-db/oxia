@@ -28,13 +28,13 @@ use grpc_compio::server::{Server, Slot, SlotBridge, SlotContext, SlotHandle, Slo
 use grpc_compio::{BoxError, Request};
 use oxia_ctl::manifest::Manifest;
 use oxia_db::tests::Logs;
-use oxia_dsdp::rpc::ReplicationRpcProvider;
-use oxia_dsdp::shard::director::tests::Env;
 use oxia_error::Status;
 use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rt::{JoinHandle, Runtime};
+use oxia_shard::rpc::ReplicationRpcProvider;
+use oxia_shard::tests::Env;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};

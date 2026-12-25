@@ -17,9 +17,6 @@ use std::rc::Rc;
 
 use buffa::Message;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_dsdp::shard::director::tests::{Env, NAMESPACE, Sd, simulate};
-use oxia_dsdp::shard::term::Leadership;
-use oxia_dsdp::stream::LocalClient;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
 use oxia_rpc::headers::{
@@ -27,6 +24,9 @@ use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MIN, METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
     METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
 };
+use oxia_shard::stream::LocalClient;
+use oxia_shard::term::Leadership;
+use oxia_shard::tests::{Env, NAMESPACE, Sd, simulate};
 
 use super::{Head, replicate, send_snapshot, truncate};
 

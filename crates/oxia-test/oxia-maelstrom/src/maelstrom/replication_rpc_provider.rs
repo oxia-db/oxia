@@ -23,9 +23,9 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oxia_dsdp::rpc::{ReplicateClient, ReplicateStreamProvider, ReplicationRpc, TypedStream};
 use oxia_error::{Code, Status};
 use oxia_proto::replication as pb;
+use oxia_shard::rpc::{ReplicateClient, ReplicateStreamProvider, ReplicationRpc, TypedStream};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 

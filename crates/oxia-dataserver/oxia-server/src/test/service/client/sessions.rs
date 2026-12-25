@@ -13,11 +13,11 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_dsdp::shard::director::tests::simulate;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, SessionHeartbeat,
 };
+use oxia_shard::tests::simulate;
 
 use super::fixtures::{Calls, SHARD, capture_logs, fence, lead};
 

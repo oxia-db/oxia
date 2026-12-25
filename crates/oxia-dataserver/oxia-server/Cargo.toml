@@ -33,7 +33,7 @@ oxia-auth.workspace = true
 oxia-config.workspace = true
 oxia-db.workspace = true
 oxia-ctl.workspace = true
-oxia-dsdp.workspace = true
+oxia-shard.workspace = true
 oxia-error.workspace = true
 oxia-key.workspace = true
 oxia-logging.workspace = true
@@ -53,7 +53,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
-oxia-dsdp = { workspace = true, features = ["test-util"] }
+oxia-shard = { workspace = true, features = ["test-util"] }
 serde_json.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 jsonwebtoken.workspace = true

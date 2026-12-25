@@ -15,10 +15,10 @@
 use std::future::Future;
 use std::time::Duration;
 
-use oxia_dsdp::rpc::{ReplicateClient, ReplicateStreamProvider};
 use oxia_error::Code;
 use oxia_proto::replication as pb;
 use oxia_rpc::tests::TestServer;
+use oxia_shard::rpc::{ReplicateClient, ReplicateStreamProvider};
 use serde_json::{Value, json};
 
 use super::*;

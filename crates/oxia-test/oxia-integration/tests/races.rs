@@ -18,7 +18,7 @@
 
 #![cfg(compio_sim)]
 
-use oxia_dsdp::wal::DEFAULT_SEGMENT_SIZE;
+use oxia_shard::wal::DEFAULT_SEGMENT_SIZE;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;

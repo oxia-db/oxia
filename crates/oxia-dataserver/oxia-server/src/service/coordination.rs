@@ -33,13 +33,6 @@ use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_ctl::error::ManifestError;
 use oxia_ctl::{Assignments, ToCtl};
-use oxia_dsdp::feature;
-use oxia_dsdp::rpc::ReplicationRpc;
-use oxia_dsdp::shard::director::ShardDirector;
-use oxia_dsdp::shard::term::{
-    FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardStatus, Stats,
-    TermConfig,
-};
 use oxia_error::{Code, ProtocolError};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
@@ -54,6 +47,13 @@ use oxia_proto::replication::{
     RemoveObserverRequestView, RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
 };
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_shard::ShardDirector;
+use oxia_shard::feature;
+use oxia_shard::rpc::ReplicationRpc;
+use oxia_shard::term::{
+    FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardStatus, Stats,
+    TermConfig,
+};
 use roble::Fs;
 use tokio::sync::oneshot;
 

@@ -27,11 +27,6 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use http::HeaderMap;
-use oxia_dsdp::error::{Cancelled, SessionError, ShardError};
-use oxia_dsdp::rpc::ReplicationRpc;
-use oxia_dsdp::shard::director::ShardDirector;
-use oxia_dsdp::shard::term::Role;
-use oxia_dsdp::stream::{Replies, Requests};
 use oxia_error::{Code, LeaderHint, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
@@ -43,6 +38,11 @@ use oxia_proto::replication::Feature;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_rt::Runtime;
+use oxia_shard::ShardDirector;
+use oxia_shard::error::{Cancelled, SessionError, ShardError};
+use oxia_shard::rpc::ReplicationRpc;
+use oxia_shard::stream::{Replies, Requests};
+use oxia_shard::term::Role;
 use roble::Fs;
 use tokio::sync::mpsc;
 

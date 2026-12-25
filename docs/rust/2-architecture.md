@@ -17,8 +17,8 @@ it is in `main` at `a804a440`.
 | Services | Decode a request, run it on the shard, and encode the answer: a file per service of the protocol. | `oxia-server`, `service` |
 | Slots | The data slots, each with its shards and its copy of the assignments, and the ctl slot, which owns what belongs to the server and not to a shard (§2). | `oxia-server`, `slot` |
 | Ctl | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, the assignments that every slot gets, and which slot has each shard. | `oxia-ctl` |
-| Shard | A leader or a follower of one shard: its log, its database, its sessions and its streams (§3). | `oxia-dsdp` |
-| Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-dsdp` |
+| Shard | A leader or a follower of one shard: its log, its database, its sessions and its streams (§3). | `oxia-shard` |
+| Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-shard` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | The tasks of a core, whose panics stop it. The clock, the timers and the random numbers are std's and compio's. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
@@ -26,16 +26,16 @@ The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-s
 the other two, which know neither each other nor it. It alone knows the ports and how many
 cores and threads there are, and starts the slots.
 
-- `oxia-dsdp` knows shards: what each is on this server, and the director that keeps those of
+- `oxia-shard` knows shards: what each is on this server, and the director that keeps those of
   a slot. The director is all that the server has of them: a service calls it with the id of
   the shard, and the gate of each shard (§3.2) stays inside. For a read, it gives the service
   a `Reader` of the leader's database, which the service reads from as the client takes the
   results.
-- `oxia-dsdp` never sees a message of the coordinator: the service of `OxiaCoordination`
+- `oxia-shard` never sees a message of the coordinator: the service of `OxiaCoordination`
   decodes its calls and moves a shard between terms and roles with plain arguments and the
-  crate's own types (`oxia_dsdp::shard::term`), whose results it encodes in the responses. The
+  crate's own types (`oxia_shard::term`), whose results it encodes in the responses. The
   shard keeps the checks of Go's controllers, such as the fencing of the terms, in their
-  order. `just rust-dsdp-boundary` (in `just rust-lint` and CI) fails on the name of a
+  order. `just rust-shard-boundary` (in `just rust-lint` and CI) fails on the name of a
   coordinator's message in the crate, or in those of its storage.
 - `oxia-ctl` knows no shard. The ctl slot gives it the messages of the data slots, and it
   gives back those for them ([routing](3-routing.md) §5).
@@ -190,8 +190,7 @@ guarded ([testing](5-testing.md) §5).
 
 ### 3.3 The roles and their parts
 
-A shard is in one of four roles, the values of one enum, `Shard`, in
-`oxia_dsdp::shard`:
+A shard is in one of four roles, the values of one enum, `Shard`, in `oxia-shard`:
 
 | Role | When |
 |---|---|
@@ -247,7 +246,7 @@ the shard concerned waits.
 
 The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2.
 The log is [fanwal](https://crates.io/crates/fanwal) 0.9, in the Go log's format
-(`Format::V1`): `oxia_dsdp::wal` opens it for each shard, with no layer of Oxia's own
+(`Format::V1`): `oxia_shard::wal` opens it for each shard, with no layer of Oxia's own
 on top of it.
 
 - **Appending.** A proposal or a replicated entry is appended without waiting: fanwal

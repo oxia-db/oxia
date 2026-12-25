@@ -16,11 +16,11 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_dsdp::rpc::tests::FakeReplicationRpc;
-use oxia_dsdp::wal::INVALID_OFFSET;
-use oxia_dsdp::wal::tests::{append_all, open};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
+use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_shard::wal::INVALID_OFFSET;
+use oxia_shard::wal::tests::{append_all, open};
 use tokio::sync::oneshot;
 
 use super::fixtures::{
@@ -149,7 +149,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let status = served.await.unwrap_err();
         assert_eq!(status.code(), Code::Cancelled, "{status}");
 
-        assert_eq!(director.role(), oxia_dsdp::shard::term::Role::Fenced);
+        assert_eq!(director.role(), oxia_shard::term::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
         director.close().await.unwrap();
     });

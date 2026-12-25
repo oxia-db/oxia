@@ -14,12 +14,12 @@
 
 use std::rc::Rc;
 
-use oxia_dsdp::rpc::tests::FakeReplicationRpc;
-use oxia_dsdp::shard::term::{FollowerHead, NewFollower, Observer};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, EntryId, RemoveObserverRequest,
 };
+use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_shard::term::{FollowerHead, NewFollower, Observer};
 
 use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, NAMESPACE, NEW_TERM, REMOVE_OBSERVER, become_leader, new_term,

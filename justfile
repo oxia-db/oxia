@@ -248,13 +248,13 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
-# The shards, oxia-dsdp and the crates of its storage, see no message of the
+# The shards, oxia-shard and the crates of its storage, see no message of the
 # coordinator (docs/rust/2-architecture.md §1): oxia-server decodes them. No build
 # needed.
 
 # Check that the shards name no message of the coordinator
-rust-dsdp-boundary:
-    .github/scripts/rust/dsdp-boundary.sh
+rust-shard-boundary:
+    .github/scripts/rust/shard-boundary.sh
 
 # Each Go test of a package that has a table in the tests' ledger,
 # crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
@@ -270,7 +270,7 @@ rust-ledger:
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint: rust-module-files rust-source-files rust-dsdp-boundary
+rust-lint: rust-module-files rust-source-files rust-shard-boundary
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Build the docs of the Rust workspace, failing on any rustdoc warning, such

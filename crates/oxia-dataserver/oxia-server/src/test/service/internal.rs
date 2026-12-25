@@ -20,8 +20,6 @@ use std::time::Duration;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_dsdp::shard::director::tests::NAMESPACE;
-use oxia_dsdp::sm::tests::write_entry;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::{
@@ -32,6 +30,8 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client::{Client, ClientStream};
 use oxia_rt::Runtime;
+use oxia_shard::tests::NAMESPACE;
+use oxia_shard::tests::write_entry;
 
 use crate::route::tests::fixtures::{
     ADD_FOLLOWER, AUTHORITY, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_INFO, GET_STATUS,
