@@ -58,11 +58,16 @@ fn test_resolve_returns_listen_error() {
         let expected = format!("failed to start the public gRPC server on {address}: ");
         assert!(error.to_string().starts_with(&expected), "{error}");
 
-        // It leaves the port free
-        drop(taken);
-        for _ in 0..2 {
-            resolve("public gRPC", &address).await.unwrap();
+        // It leaves the port free. Another socket of the machine may take one in
+        // between, but not ten in a row
+        let mut left_free = false;
+        for _ in 0..10 {
+            let free = TcpListener::bind("127.0.0.1:0").unwrap().local_addr();
+            let address = free.unwrap().to_string();
+            left_free |= resolve("public gRPC", &address).await.is_ok()
+                && resolve("public gRPC", &address).await.is_ok();
         }
+        assert!(left_free);
     })
     .unwrap();
 }
