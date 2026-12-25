@@ -75,7 +75,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         let features = &self.storage.options.features;
         let advertise_commit = Feature::FEATURE_COMMIT_ADVERTISEMENT;
         let target = Target::Follower {
-            voter: self.tally.join(ack_offset)?,
+            voter: self.votes.join(ack_offset)?,
             advertise_commit: features
                 .iter()
                 .any(|f| f.as_known() == Some(advertise_commit)),
@@ -102,13 +102,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
 
     /// Whether the replication factor has no room for another follower.
     pub(crate) fn is_full(&self) -> bool {
-        let downstreams = self.downstreams.borrow();
-        let followers = downstreams
-            .keys()
-            .filter(|member| matches!(member, Member::Follower(_)))
-            .count();
-        // As Go's unsigned subtraction, a replication factor of 0 has room for any number
-        followers >= self.tally.replication_factor().wrapping_sub(1) as usize
+        self.votes.is_full()
     }
 
     pub(crate) fn has_follower(&self, name: &str) -> bool {

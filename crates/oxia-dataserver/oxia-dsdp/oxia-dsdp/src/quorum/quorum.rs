@@ -29,7 +29,7 @@ use oxia_proto::replication::{EntryId, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::Tally;
+use super::Votes;
 use super::members::Member;
 use crate::error::{ShardError, WalError};
 use crate::replica::{Answer, Answers, Replica};
@@ -49,7 +49,7 @@ pub(crate) struct Quorum<F: Fs, R> {
     /// followers compares theirs with.
     pub(super) election_head: EntryId,
     max_entry_size: usize,
-    pub(super) tally: Rc<Tally>,
+    pub(super) votes: Rc<Votes>,
     /// The members that get the entries, each a [`Replica::Downstream`].
     pub(super) downstreams: RefCell<BTreeMap<Member, Replica>>,
     /// What the task that settles the appends waits for.
@@ -98,7 +98,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     ) -> (Self, Answers) {
         let env = &storage.env;
         let tasks = Tasks::new(env.runtime.clone(), ctx);
-        let tally = Tally::new(
+        let votes = Votes::new(
             &env.namespace,
             env.shard,
             replication_factor,
@@ -111,14 +111,14 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             tasks.ctx().clone(),
             Rc::clone(env),
             to_settle,
-            Rc::clone(&tally),
+            Rc::clone(&votes),
             to_apply,
         ));
         let quorum = Quorum {
             max_entry_size: max_entry_size(&env.wal_options),
             storage,
             election_head,
-            tally,
+            votes,
             downstreams: RefCell::default(),
             appended,
             encoded: RefCell::default(),
@@ -224,13 +224,12 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
 
     /// The last entry that this member made durable.
     pub(crate) fn head_offset(&self) -> i64 {
-        self.tally.durable_offset()
+        self.votes.durable_offset()
     }
 
     /// Whether a majority of the members holds the entry at `offset`.
     pub(crate) fn majority_holds(&self, offset: i64) -> bool {
-        let members = self.tally.replication_factor() as usize;
-        self.tally.holders(offset) > members / 2
+        self.votes.majority_holds(offset)
     }
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for
@@ -252,7 +251,7 @@ async fn settle<F: Fs, R>(
     ctx: CancellationToken,
     env: Rc<ShardEnv<F, R>>,
     mut appended: mpsc::UnboundedReceiver<Appended>,
-    tally: Rc<Tally>,
+    votes: Rc<Votes>,
     to_apply: mpsc::UnboundedSender<Answer>,
 ) {
     let mut failed_offset = None;
@@ -275,7 +274,7 @@ async fn settle<F: Fs, R>(
             failed_offset = None;
             // The leader has ended if nothing takes it: the answer is dropped with it
             let _ = to_apply.send(answer);
-            tally.durable(offset);
+            votes.durable(offset);
             continue;
         };
         // The log drops the entries appended after it too, and takes the next one at the

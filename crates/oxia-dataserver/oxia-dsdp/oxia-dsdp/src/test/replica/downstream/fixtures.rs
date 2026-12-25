@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::quorum::Tally;
+use crate::quorum::Votes;
 use crate::replica::{Downstream, Replica, Target, split_metadata};
 use crate::shard::Storage;
 use crate::shard::director::Shared;
@@ -85,15 +85,15 @@ impl Member {
 impl Env {
     /// The votes of the leader's term, whose log is durable up to `durable_offset`, once
     /// those up to `commit_offset` are committed.
-    pub(super) fn tally(
+    pub(super) fn votes(
         &self,
         replication_factor: u32,
         durable_offset: i64,
         commit_offset: i64,
-    ) -> Rc<Tally> {
+    ) -> Rc<Votes> {
         let watches = &self.storage.watches;
         watches.set_commit(commit_offset);
-        crate::quorum::tests::tally(replication_factor, durable_offset, watches)
+        crate::quorum::tests::votes(replication_factor, durable_offset, watches)
     }
 
     pub(super) fn commit_offset(&self) -> i64 {
@@ -101,18 +101,18 @@ impl Env {
     }
 
     /// Sends the entries to the follower `f1`, which holds those up to `ack_offset`.
-    pub(super) fn follower(&self, tally: &Rc<Tally>, ack_offset: i64, advertise: bool) -> Member {
-        self.follower_named("f1", tally, ack_offset, advertise)
+    pub(super) fn follower(&self, votes: &Rc<Votes>, ack_offset: i64, advertise: bool) -> Member {
+        self.follower_named("f1", votes, ack_offset, advertise)
     }
 
     pub(super) fn follower_named(
         &self,
         name: &str,
-        tally: &Rc<Tally>,
+        votes: &Rc<Votes>,
         ack_offset: i64,
         advertise_commit: bool,
     ) -> Member {
-        let voter = tally.voter(ack_offset);
+        let voter = votes.voter(ack_offset);
         let target = Target::Follower {
             voter,
             advertise_commit,

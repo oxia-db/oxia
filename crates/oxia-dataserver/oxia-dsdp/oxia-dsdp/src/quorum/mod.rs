@@ -20,14 +20,12 @@ mod agree;
 mod majority;
 mod members;
 mod quorum;
-mod tally;
 mod votes;
 
 use self::majority::majority;
 pub(crate) use self::quorum::{Proposed, Quorum};
-pub(crate) use self::tally::{Tally, Voter};
-use self::votes::Votes;
+pub(crate) use self::votes::{Voter, Votes};
 
-// The tests of the tally, which gives votes to the tests of the replicas
+// The tests of the votes, whose helpers the tests of the replicas use
 #[cfg(test)]
-pub(crate) use self::tally::tests;
+pub(crate) use self::votes::tests;

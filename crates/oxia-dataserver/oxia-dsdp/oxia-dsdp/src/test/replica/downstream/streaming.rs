@@ -31,10 +31,10 @@ use oxia_db::tests::Logs;
 #[test]
 fn test_follower_cursor() {
     simulate(async |mut env| {
-        let tally = env.tally(3, INVALID_OFFSET, INVALID_OFFSET);
+        let votes = env.votes(3, INVALID_OFFSET, INVALID_OFFSET);
         env.append_entries(1).await;
 
-        let fc = env.follower(&tally, INVALID_OFFSET, false);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
 
         let req = env.next_append().await;
@@ -43,7 +43,7 @@ fn test_follower_cursor() {
         assert_eq!(req.commit_offset, INVALID_OFFSET);
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
 
-        tally.lead(0);
+        votes.lead(0);
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
 
         env.ack(0);
@@ -53,7 +53,7 @@ fn test_follower_cursor() {
         env.append_entries(2).await;
         assert_eq!(fc.ack_offset(), 0);
 
-        tally.lead(1);
+        votes.lead(1);
         let req = env.next_append().await;
         assert_eq!(fc.ack_offset(), 0);
         assert_eq!(req.term, 1);
@@ -77,9 +77,9 @@ fn test_follower_cursor_stream_to_follower_right_before_wal_start() {
             ..LogEntry::default()
         };
         env.append_first(&entry, 1).await;
-        let tally = env.tally(3, n, n - 1);
+        let votes = env.votes(3, n, n - 1);
 
-        let fc = env.follower(&tally, n - 1, false);
+        let fc = env.follower(&votes, n - 1, false);
         let first = env.next_append().await;
         assert_eq!(first.entry.offset, n);
         assert_eq!(first.previous_entry_crc, Some(1));
@@ -97,9 +97,9 @@ fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
     simulate(async |mut env| {
         let n = 10;
         env.append_entries(n).await;
-        let tally = env.tally(3, n - 1, n - 1);
+        let votes = env.votes(3, n - 1, n - 1);
 
-        let fc = env.follower(&tally, INVALID_OFFSET, false);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         for offset in 0..n {
             let req = env.next_append().await;
             assert_eq!(req.term, 1);
@@ -114,16 +114,16 @@ fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
 fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it() {
     for advertise in [true, false] {
         simulate(async |mut env| {
-            let tally = env.tally(3, 0, 0);
+            let votes = env.votes(3, 0, 0);
             env.append_entries(2).await;
-            let regular = tally.voter(0);
+            let regular = votes.voter(0);
 
-            let fc = env.follower(&tally, 0, advertise);
+            let fc = env.follower(&votes, 0, advertise);
             let req = env.next_append().await;
             assert_eq!(req.entry.offset, 1);
             assert_eq!(req.commit_offset, 0);
 
-            tally.lead(1);
+            votes.lead(1);
             regular.ack(1);
             assert_eq!(env.commit_offset(), 1);
 
@@ -142,9 +142,9 @@ fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it()
 #[test]
 fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
     simulate(async |mut env| {
-        let tally = env.tally(3, 0, 0);
+        let votes = env.votes(3, 0, 0);
         env.append_entries(2).await;
-        let regular = tally.voter(0);
+        let regular = votes.voter(0);
 
         let fc = env.observer(0);
         let req = env.next_append().await;
@@ -168,7 +168,7 @@ fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
             ("f1", NAMESPACE, SHARD, 1)
         );
 
-        tally.lead(1);
+        votes.lead(1);
         regular.ack(1);
         assert_eq!(env.commit_offset(), 1);
 
@@ -185,9 +185,9 @@ fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
 #[test]
 fn test_observer_follower_cursor_seeds_child_with_an_entry() {
     simulate(async |mut env| {
-        let tally = env.tally(3, INVALID_OFFSET, INVALID_OFFSET);
+        let votes = env.votes(3, INVALID_OFFSET, INVALID_OFFSET);
         env.append_entries(1).await;
-        let regular = tally.voter(INVALID_OFFSET);
+        let regular = votes.voter(INVALID_OFFSET);
 
         let fc = env.observer(INVALID_OFFSET);
         env.runtime.sleep(Duration::from_millis(100)).await;
@@ -201,7 +201,7 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
             "entries sent before the first commit"
         );
 
-        tally.lead(0);
+        votes.lead(0);
         regular.ack(0);
 
         // The first snapshot is taken before the database applies entry 0
@@ -232,7 +232,7 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
         );
 
         env.append_entries(2).await;
-        tally.lead(1);
+        votes.lead(1);
         let mut req = env.next_append().await;
         while req.entry.as_option().is_none() {
             req = env.next_append().await;
@@ -254,9 +254,9 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
             }
             Ok(())
         });
-        let tally = env.tally(3, 1, 0);
+        let votes = env.votes(3, 1, 0);
 
-        let fc = env.follower(&tally, 0, false);
+        let fc = env.follower(&votes, 0, false);
         // The follower lost its files: it takes nothing but a snapshot
         env.next_snapshot().await;
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
@@ -280,9 +280,9 @@ fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
             let fail_send = Cell::new(Some(error.clone()));
             *env.provider.send.borrow_mut() =
                 Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
-            let tally = env.tally(3, 0, 0);
+            let votes = env.votes(3, 0, 0);
 
-            let fc = env.follower(&tally, INVALID_OFFSET, false);
+            let fc = env.follower(&votes, INVALID_OFFSET, false);
             assert_eq!(env.next_append().await.entry.offset, 0);
             assert_eq!(env.provider.streams.borrow().len(), 2);
             fc.close().await;
@@ -294,16 +294,16 @@ fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
 fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
     simulate(async |mut env| {
         env.append_entries(1).await;
-        let tally = env.tally(3, 0, 0);
+        let votes = env.votes(3, 0, 0);
         env.provider.reply("f1", Ok(None));
 
-        let fc = env.follower(&tally, 0, false);
+        let fc = env.follower(&votes, 0, false);
         env.eventually(|| env.provider.streams.borrow().len() == 1)
             .await;
         env.runtime.sleep(Duration::from_millis(100)).await;
 
         env.append_entries(2).await;
-        tally.lead(1);
+        votes.lead(1);
         assert_eq!(env.next_append().await.entry.offset, 1);
         assert_eq!(env.provider.streams.borrow().len(), 1);
         fc.close().await;
@@ -315,8 +315,8 @@ fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
     for code in [Code::Internal, Code::Unavailable] {
         simulate(async |env| {
             env.append_entries(1).await;
-            let tally = env.tally(3, 0, 0);
-            let fc = env.follower(&tally, 0, false);
+            let votes = env.votes(3, 0, 0);
+            let fc = env.follower(&votes, 0, false);
             env.eventually(|| env.provider.streams.borrow().len() == 1)
                 .await;
 
@@ -343,9 +343,9 @@ fn test_follower_cursor_logs_the_entries_at_debug_level() {
     tracing::subscriber::with_default(subscriber, || {
         simulate(async |mut env| {
             env.append_entries(1).await;
-            let tally = env.tally(3, 0, 0);
+            let votes = env.votes(3, 0, 0);
 
-            let fc = env.follower(&tally, INVALID_OFFSET, false);
+            let fc = env.follower(&votes, INVALID_OFFSET, false);
             env.next_append().await;
             env.ack(0);
             env.eventually(|| fc.ack_offset() == 0).await;
@@ -361,9 +361,9 @@ fn test_follower_cursor_logs_the_entries_at_debug_level() {
 fn test_follower_cursor_close_cancels_the_stream() {
     simulate(async |mut env| {
         env.append_entries(1).await;
-        let tally = env.tally(3, 0, 0);
+        let votes = env.votes(3, 0, 0);
 
-        let fc = env.follower(&tally, 0, false);
+        let fc = env.follower(&votes, 0, false);
         env.eventually(|| env.provider.streams.borrow().len() == 1)
             .await;
         fc.close().await;
@@ -377,10 +377,10 @@ fn test_follower_cursor_close_cancels_the_stream() {
 #[test]
 fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
     simulate(async |mut env| {
-        let tally = env.tally(2, INVALID_OFFSET, INVALID_OFFSET);
+        let votes = env.votes(2, INVALID_OFFSET, INVALID_OFFSET);
         env.append_entries(1).await;
-        tally.lead(0);
-        let fc = env.follower(&tally, INVALID_OFFSET, false);
+        votes.lead(0);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         assert_eq!(env.next_append().await.entry.offset, 0);
 
         env.ack(100);
@@ -399,10 +399,10 @@ fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
 #[test]
 fn test_observer_follower_cursor_does_not_affect_quorum() {
     simulate(async |mut env| {
-        let tally = env.tally(3, 0, 0);
+        let votes = env.votes(3, 0, 0);
         env.append_entries(2).await;
-        tally.lead(1);
-        let regular = tally.voter(0);
+        votes.lead(1);
+        let regular = votes.voter(0);
         let fc = env.observer(0);
         assert_eq!(env.next_append().await.entry.offset, 1);
 

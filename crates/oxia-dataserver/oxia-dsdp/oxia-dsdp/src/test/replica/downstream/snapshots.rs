@@ -48,9 +48,9 @@ fn test_follower_cursor_send_snapshot() {
             ..LogEntry::default()
         };
         env.append_first(&entry, 7).await;
-        let tally = env.tally(3, n, n - 1);
+        let votes = env.votes(3, n, n - 1);
 
-        let fc = env.follower(&tally, INVALID_OFFSET, false);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         let chunks = env.next_snapshot().await;
         assert!(chunks.iter().all(|chunk| chunk.term == 1));
         assert!(
@@ -80,9 +80,9 @@ fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
             .unwrap();
         env.start_after(0).await;
         env.provider.block_snapshot.set(true);
-        let tally = env.tally(3, 0, 0);
+        let votes = env.votes(3, 0, 0);
 
-        let fc = env.follower(&tally, INVALID_OFFSET, false);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         env.eventually(|| env.provider.snapshot_sends.get() == 1)
             .await;
         assert!(!env.snapshot_files().await.is_empty());
@@ -103,9 +103,9 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
             ..LogEntry::default()
         };
         env.append_first(&entry, 1).await;
-        let tally = env.tally(3, n, n - 1);
+        let votes = env.votes(3, n, n - 1);
 
-        let fc = env.follower(&tally, n - 5, false);
+        let fc = env.follower(&votes, n - 5, false);
         let chunks = env.next_snapshot().await;
         assert_eq!(chunks[0].term, 1);
         env.provider.respond_snapshot(Ok(SnapshotResponse {
@@ -142,9 +142,9 @@ fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
                         .unwrap();
                 }
             }
-            let tally = env.tally(3, 0, 0);
+            let votes = env.votes(3, 0, 0);
 
-            let fc = env.follower(&tally, INVALID_OFFSET, false);
+            let fc = env.follower(&votes, INVALID_OFFSET, false);
             env.eventually(|| env.provider.snapshots.borrow().len() >= 2)
                 .await;
             assert_eq!(fc.ack_offset(), INVALID_OFFSET);
@@ -170,12 +170,12 @@ fn test_follower_cursor_records_its_snapshots() {
                 ..LogEntry::default()
             };
             env.append_first(&entry, 0).await;
-            let tally = env.tally(3, 1, 0);
+            let votes = env.votes(3, 1, 0);
             let follower = format!("snapshot-metrics-{observer}");
             let fc = if observer {
                 env.observer_named(&follower, INVALID_OFFSET, None)
             } else {
-                env.follower_named(&follower, &tally, INVALID_OFFSET, false)
+                env.follower_named(&follower, &votes, INVALID_OFFSET, false)
             };
             env.next_snapshot().await;
             let failure = Status::new(Code::Unavailable, "unavailable");
@@ -212,13 +212,13 @@ fn test_follower_cursor_records_its_snapshots() {
 fn test_follower_cursor_sends_the_entries_after_a_snapshot_older_than_an_ack() {
     simulate(async |mut env| {
         env.append_entries(4).await;
-        let tally = env.tally(5, 3, 0);
-        let fc = env.follower(&tally, 0, false);
+        let votes = env.votes(5, 3, 0);
+        let fc = env.follower(&votes, 0, false);
         for offset in 1..4 {
             assert_eq!(env.next_append().await.entry.offset, offset);
         }
         env.ack(3);
-        env.eventually(|| tally.votes_for(3) == 2).await;
+        env.eventually(|| votes.members_with(3) == 2).await;
 
         let lost = Cell::new(true);
         *env.provider.get_replicate_stream.borrow_mut() = Box::new(move |_| {
@@ -230,14 +230,14 @@ fn test_follower_cursor_sends_the_entries_after_a_snapshot_older_than_an_ack() {
         let restarted = Status::new(Code::Unavailable, "restarted");
         env.provider.reply("f1", Err(restarted));
         env.next_snapshot().await;
-        assert_eq!(tally.votes_for(0), 1);
+        assert_eq!(votes.members_with(0), 1);
         env.provider.respond_snapshot(Ok(SnapshotResponse {
             ack_offset: 1,
             ..SnapshotResponse::default()
         }));
 
         assert_eq!(env.next_append().await.entry.offset, 2);
-        assert_eq!((tally.votes_for(1), tally.votes_for(2)), (2, 1));
+        assert_eq!((votes.members_with(1), votes.members_with(2)), (2, 1));
         fc.close().await;
     });
 }
