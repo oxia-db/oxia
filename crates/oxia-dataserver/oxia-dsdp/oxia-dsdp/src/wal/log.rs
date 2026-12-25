@@ -15,11 +15,11 @@
 //! The offsets and the writes of a shard's log.
 
 use buffa::Message;
-use fanwal::{Append, CommitWatch, EntryMeta, Log};
-use oxia_proto::replication::LogEntry;
+use fanwal::{Append, Log};
+use oxia_proto::replication::{EntryId, LogEntry};
 
 use super::ShardLog;
-use super::read::term_at;
+use super::read;
 use crate::error::WalError;
 
 /// The offset of no entry, as Go's `InvalidOffset`.
@@ -71,69 +71,13 @@ impl ShardLog for Log {
         Ok(self.reset(offset, previous_crc).await?)
     }
 
-    async fn read(&self, offset: i64) -> Result<fanwal::Entry, WalError> {
-        super::read::read(self, offset).await
+    async fn last_entry_id(&self) -> Result<EntryId, WalError> {
+        read::last_entry_id(self).await
     }
 
-    async fn last_entry_id(&self) -> Result<oxia_proto::replication::EntryId, WalError> {
-        let last = self.last_offset();
-        if last == INVALID_OFFSET {
-            return Ok(super::read::entry_id(oxia_db::INVALID_TERM, INVALID_OFFSET));
-        }
-        Ok(super::read::entry_id(term_at(self, last).await?, last))
+    async fn highest_entry_of_term(&self, term: i64) -> Result<EntryId, WalError> {
+        read::highest_entry_of_term(self, term).await
     }
-
-    async fn highest_entry_of_term(
-        &self,
-        term: i64,
-    ) -> Result<oxia_proto::replication::EntryId, WalError> {
-        super::read::highest_entry_of_term(self, term).await
-    }
-}
-
-/// A watch of the log, at `offset` of the shard: none at [`INVALID_OFFSET`].
-pub(crate) fn commit_watch(offset: i64) -> CommitWatch {
-    CommitWatch::new(u64::try_from(offset).ok())
-}
-
-/// Sets the offset that the database applied, `applied`, which the log trims
-/// up to: an applied entry is committed, so `quorum`, the offset that a
-/// quorum committed, moves with it. Neither ever goes back.
-pub(crate) fn set_applied(applied: &CommitWatch, quorum: &CommitWatch, offset: i64) {
-    if let Ok(offset) = u64::try_from(offset) {
-        quorum.set(offset);
-        applied.set(offset);
-    }
-}
-
-/// Sets the offset that a quorum committed, `quorum`, which the log holds: a
-/// truncation or a recovery never drops an entry up to it.
-pub(crate) fn set_committed(quorum: &CommitWatch, offset: i64) {
-    if let Ok(offset) = u64::try_from(offset) {
-        quorum.set(offset);
-    }
-}
-
-/// The CRC of the record of the entry of `offset`, once its append resolved to
-/// `appended`.
-///
-/// # Errors
-///
-/// The error of the append, and [`WalError::Misplaced`] when the log put the
-/// entry at another offset: an append before it failed.
-pub(crate) fn appended_crc(
-    appended: Result<EntryMeta, fanwal::Error>,
-    offset: i64,
-) -> Result<u32, WalError> {
-    let meta = appended?;
-    let actual = to_offset(meta.offset);
-    if actual != offset {
-        return Err(WalError::Misplaced {
-            expected: offset,
-            actual,
-        });
-    }
-    Ok(meta.checksum.unwrap_or_default())
 }
 
 /// An offset of fanwal as an offset of the shard.

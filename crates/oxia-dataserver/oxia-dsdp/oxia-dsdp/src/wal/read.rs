@@ -12,10 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The reads of single entries: the head of the log, and where a term ends.
+//! The last entry of the log, and that of a term.
 
 use buffa::MessageView;
-use fanwal::{Entry, Log};
+use fanwal::Log;
 use oxia_db::INVALID_TERM;
 use oxia_proto::replication::{EntryId, LogEntryView};
 
@@ -23,16 +23,12 @@ use super::ShardLog;
 use super::log::INVALID_OFFSET;
 use crate::error::WalError;
 
-pub(super) async fn read(log: &Log, offset: i64) -> Result<Entry, WalError> {
-    let head = log.head();
-    let offset = u64::try_from(offset).map_err(|_| fanwal::Error::Trimmed {
-        first: log.first_offset(),
-    })?;
-    if offset >= head {
-        return Err(fanwal::Error::OutOfRange { head }.into());
+pub(super) async fn last_entry_id(log: &Log) -> Result<EntryId, WalError> {
+    let last = log.last_offset();
+    if last == INVALID_OFFSET {
+        return Ok(entry_id(INVALID_TERM, INVALID_OFFSET));
     }
-    let read = log.cursor(offset)?.next().await?;
-    read.ok_or_else(|| fanwal::Error::Closed.into())
+    Ok(entry_id(term_at(log, last).await?, last))
 }
 
 pub(super) async fn highest_entry_of_term(log: &Log, term: i64) -> Result<EntryId, WalError> {
@@ -58,14 +54,16 @@ pub(super) async fn highest_entry_of_term(log: &Log, term: i64) -> Result<EntryI
     Ok(entry_id(term_at(log, offset).await?, offset))
 }
 
-pub(super) async fn term_at(log: &Log, offset: i64) -> Result<i64, WalError> {
-    let entry = read(log, offset).await?;
+/// The term of the entry at `offset`, which the log holds.
+async fn term_at(log: &Log, offset: i64) -> Result<i64, WalError> {
+    let mut cursor = log.cursor(u64::try_from(offset).unwrap_or(0))?;
+    let entry = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
     let view =
         LogEntryView::decode_view(&entry).map_err(|source| WalError::Decode { offset, source })?;
     Ok(view.term)
 }
 
-pub(super) fn entry_id(term: i64, offset: i64) -> EntryId {
+fn entry_id(term: i64, offset: i64) -> EntryId {
     EntryId {
         term,
         offset,

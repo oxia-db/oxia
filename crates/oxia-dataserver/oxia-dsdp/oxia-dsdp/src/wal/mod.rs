@@ -18,10 +18,9 @@
 //!
 //! `open` opens the log of a shard in the directory of the [`WalOptions`],
 //! where it caches its entries in the data slot's [`fanwal::Buffer`]. The
-//! shard holds the log, and the two watches that it
-//! sets: the offset that its database applied, which the log trims up to by
-//! itself, and the offset that a quorum committed, below which the log never
-//! drops an entry. `ShardLog` reads and writes the log in the shard's terms:
+//! shard holds the log, and its `Watches`: the offset that its database applied, which
+//! the log trims up to by itself, and the offset that a quorum committed, below which
+//! the log never drops an entry. `ShardLog` reads and writes the log in the shard's terms:
 //! [`LogEntry`]s, and offsets that are `i64`, with [`INVALID_OFFSET`] for none,
 //! as in Go; fanwal's are `u64`.
 
@@ -31,16 +30,15 @@ mod open;
 mod read;
 mod watches;
 
-use fanwal::{Append, Entry};
+use fanwal::Append;
 use oxia_proto::replication::{EntryId, LogEntry};
 
 use crate::error::WalError;
 
 pub(crate) use self::hooks::{FlushDatabase, ShardHooks};
 pub use self::log::INVALID_OFFSET;
-pub(crate) use self::log::{appended_crc, commit_watch, set_applied, set_committed};
+pub(crate) use self::open::open;
 pub use self::open::{DEFAULT_SEGMENT_SIZE, WalOptions, max_entry_size, remove, shard_dir};
-pub(crate) use self::open::{LogStart, open};
 pub(crate) use self::watches::Watches;
 
 // The fixtures of the logs, which the tests of other modules use
@@ -95,21 +93,12 @@ pub(crate) trait ShardLog {
     /// the log.
     async fn start_at(&self, offset: i64, previous_crc: u32) -> Result<(), WalError>;
 
-    /// The durable entry at `offset`.
-    ///
-    /// # Errors
-    ///
-    /// [`fanwal::Error::Trimmed`] below the first entry,
-    /// [`fanwal::Error::OutOfRange`] at or past the head, and the failures of
-    /// the log.
-    async fn read(&self, offset: i64) -> Result<Entry, WalError>;
-
     /// The id of the last durable entry, or the invalid one if the log holds
     /// none, as Go's `getLastEntryIdInWal`.
     ///
     /// # Errors
     ///
-    /// Those of [`read`](Self::read), and [`WalError::Decode`].
+    /// The failures of the log, and [`WalError::Decode`].
     async fn last_entry_id(&self) -> Result<EntryId, WalError>;
 
     /// The id of the last entry of `term` or of an earlier one, or the invalid
@@ -119,6 +108,6 @@ pub(crate) trait ShardLog {
     ///
     /// # Errors
     ///
-    /// Those of [`read`](Self::read), and [`WalError::Decode`].
+    /// The failures of the log, and [`WalError::Decode`].
     async fn highest_entry_of_term(&self, term: i64) -> Result<EntryId, WalError>;
 }

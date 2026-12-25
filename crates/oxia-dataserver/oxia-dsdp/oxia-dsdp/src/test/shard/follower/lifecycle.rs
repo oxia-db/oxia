@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use crate::wal::ShardLog;
+use crate::wal::tests::entry_at;
 use std::path::Path;
 use std::time::Duration;
 
@@ -328,7 +329,7 @@ fn test_follower_reports_its_checksums() {
         stream.add_request(advertisement(1)).await;
         env.eventually(|| fc.applied_offset() == 1).await;
 
-        let read = fc.wal().read(1).await.unwrap();
+        let read = entry_at(&fc.wal(), 1).await;
         let entry_crc = read.meta().checksum.unwrap();
         assert_eq!(
             kv_metric("oxia_dataserver_db_checksum_count", namespace),

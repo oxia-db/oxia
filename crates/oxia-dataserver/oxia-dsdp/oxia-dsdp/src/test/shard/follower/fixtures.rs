@@ -43,7 +43,7 @@ use crate::sm::tests::write_entry;
 use crate::wal::tests::{
     TempDir as WalDir, append_all, open_watched, wal_buffer, wal_options_with,
 };
-use crate::wal::{INVALID_OFFSET, LogStart, WalOptions};
+use crate::wal::{INVALID_OFFSET, WalOptions};
 use fanwal::Buffer;
 use oxia_async::CancellationToken;
 use oxia_db::NoOpCallback;
@@ -165,9 +165,8 @@ impl<F: Fs + 'static> Env<F> {
 
     /// Writes the entries of `offsets` in the log, before the database holds any.
     pub(super) async fn write_log(&self, term: i64, offsets: std::ops::Range<i64>) {
-        let start = LogStart::after(INVALID_OFFSET);
-        let opened = open_watched(&self.wal, NAMESPACE, SHARD, start).await;
-        let (wal, _, _) = opened.unwrap();
+        let opened = open_watched(&self.wal, NAMESPACE, SHARD, INVALID_OFFSET).await;
+        let (wal, _) = opened.unwrap();
         append_all(&wal, offsets.map(|offset| entry(term, offset))).await;
         wal.close().await.unwrap();
     }

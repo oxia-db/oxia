@@ -28,9 +28,9 @@ use super::log::{INVALID_OFFSET, to_offset};
 pub(crate) struct Watches {
     /// What a majority holds, and this member too: the log never drops an entry
     /// up to it.
-    pub(crate) commit: CommitWatch,
+    pub(super) commit: CommitWatch,
     /// What the database applied: the log trims up to it.
-    pub(crate) applied: CommitWatch,
+    pub(super) applied: CommitWatch,
 }
 
 impl Watches {

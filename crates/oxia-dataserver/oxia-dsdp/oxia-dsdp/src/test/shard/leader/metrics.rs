@@ -16,6 +16,7 @@
 
 use crate::sm::tests::control_entry;
 use crate::wal::ShardLog;
+use crate::wal::tests::entry_at;
 use oxia_db::kvstore::tests::{kv_metric, metric};
 
 use super::fixtures::simulate;
@@ -117,7 +118,7 @@ fn test_leader_controller_reports_its_checksums_and_write_latency() {
         become_leader(&lc, 1, 1, &checksum).await.unwrap();
         write(&lc, "a").await.unwrap();
 
-        let entry_crc = lc.wal().read(0).await.unwrap().meta().checksum.unwrap();
+        let entry_crc = entry_at(&lc.wal(), 0).await.meta().checksum.unwrap();
         assert_eq!(
             kv_metric("oxia_dataserver_wal_checksum_count", namespace),
             Some(f64::from(entry_crc))

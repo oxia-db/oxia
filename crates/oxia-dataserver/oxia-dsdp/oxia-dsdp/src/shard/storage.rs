@@ -26,7 +26,7 @@ use super::ShardEnv;
 use crate::controller::term::{Role, ShardStatus, TermConfig};
 use crate::error::{ShardError, WalError};
 use crate::sm::StateMachine;
-use crate::wal::{self, INVALID_OFFSET, LogStart, ShardHooks, ShardLog, Watches};
+use crate::wal::{self, INVALID_OFFSET, ShardHooks, ShardLog, Watches};
 
 /// The log and the database of a shard on this member, in its term. Each part of the
 /// shard holds a clone, which is another handle on the same ones.
@@ -86,9 +86,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
             &env.wal_options,
             &env.wal_buffer,
             ShardHooks::new(&env.namespace, env.shard, flush),
-            LogStart::after(applied_offset),
-            &watches.applied,
-            &watches.commit,
+            &watches,
         );
         match log.await {
             Ok(log) => Ok(Storage {

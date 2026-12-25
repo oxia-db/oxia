@@ -40,13 +40,13 @@ pub enum WalError {
         #[source]
         source: buffa::DecodeError,
     },
-    /// The log put an entry at another offset than the one the entry holds:
-    /// an append before it failed, and the ones after it moved down.
+    /// The log holds an entry at another offset than the entry's own. An append checks it,
+    /// so only a version of the server that didn't can have written it.
     #[error("the entry of offset {expected} was appended at offset {actual}")]
     Misplaced {
         /// The offset that the entry holds.
         expected: i64,
-        /// The offset that the log gave it.
+        /// The offset that the log has it at.
         actual: i64,
     },
 }

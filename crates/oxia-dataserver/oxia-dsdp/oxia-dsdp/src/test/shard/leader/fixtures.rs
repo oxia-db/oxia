@@ -32,7 +32,7 @@ use crate::error::ShardError;
 use crate::shard::ShardHandle;
 use crate::sm::apply_log_entry;
 use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
-use crate::wal::{INVALID_OFFSET, LogStart, ShardLog, WalOptions};
+use crate::wal::{INVALID_OFFSET, ShardLog, WalOptions};
 use buffa::MessageView;
 use fanwal::{Buffer, Log};
 use oxia_async::CancellationToken;
@@ -220,21 +220,17 @@ impl Env {
 
     /// Opens the log of the shard of `namespace`, which starts at 0.
     pub(crate) async fn open_wal(&self, namespace: &str) -> Log {
-        let start = LogStart::after(INVALID_OFFSET);
-        let opened = open_watched(&self.wal, namespace, SHARD, start);
+        let opened = open_watched(&self.wal, namespace, SHARD, INVALID_OFFSET);
         opened.await.unwrap().0
     }
 
     /// Appends `entry` to the log of the shard: a log that ends before it
     /// starts over at it.
     pub(super) async fn append(&self, entry: &LogEntry) {
-        let start = LogStart {
-            commit_offset: INVALID_OFFSET,
-            next_offset: entry.offset,
-            previous_crc: None,
-        };
-        let opened = open_watched(&self.wal, NAMESPACE, SHARD, start);
-        let (wal, _, _) = opened.await.unwrap();
+        let wal = self.open_wal(NAMESPACE).await;
+        if wal.next_entry_offset() < entry.offset {
+            wal.start_at(entry.offset, 0).await.unwrap();
+        }
         wal.append_entry(entry, &mut Vec::new()).await.unwrap();
         wal.close().await.unwrap();
     }

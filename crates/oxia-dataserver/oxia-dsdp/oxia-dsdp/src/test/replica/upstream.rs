@@ -30,7 +30,7 @@ use crate::controller::shard_director::Shared;
 use crate::replica::Replica;
 use crate::rpc::rpc_provider::tests::FakeReplicationRpc;
 use crate::wal::INVALID_OFFSET;
-use crate::wal::tests::{TempDir, append_all, wal_buffer, wal_options};
+use crate::wal::tests::{TempDir, append_all, entry_at, wal_buffer, wal_options};
 
 #[test]
 fn test_upstream_duplicate_ack_only_synced() {
@@ -137,9 +137,9 @@ fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
         }
         assert!(env.heard.has_joined());
         let log = env.log();
-        let first = log.read(10).await.unwrap();
+        let first = entry_at(&log, 10).await;
         assert_eq!(first.meta().previous_checksum, Some(1234));
-        let second = log.read(11).await.unwrap();
+        let second = entry_at(&log, 11).await;
         assert_eq!(second.meta().previous_checksum, first.meta().checksum);
         upstream.close().await;
     });

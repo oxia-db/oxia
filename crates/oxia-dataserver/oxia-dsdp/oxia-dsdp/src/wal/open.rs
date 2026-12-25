@@ -16,12 +16,12 @@
 
 use std::path::PathBuf;
 
-use fanwal::{Buffer, CommitWatch, Format, Log};
+use fanwal::{Buffer, Format, Log};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 
+use super::Watches;
 use super::hooks::ShardHooks;
-use super::log::set_applied;
 use crate::error::WalError;
 
 /// The size of a segment of a log, as Go's default.
@@ -55,33 +55,6 @@ impl Default for WalOptions {
     }
 }
 
-/// Where a log opens: the entries that the shard's database holds, and the
-/// entry that a log created now starts with.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct LogStart {
-    /// The offset of the last entry that the database applied, which a quorum
-    /// committed, or [`INVALID_OFFSET`](super::INVALID_OFFSET).
-    pub(crate) commit_offset: i64,
-    /// The offset of the first entry of a new log: a log that ends before it
-    /// starts over there.
-    pub(crate) next_offset: i64,
-    /// The CRC that the first entry of a new log chains from, as the leader
-    /// sends it after a snapshot; 0 without one.
-    pub(crate) previous_crc: Option<u32>,
-}
-
-impl LogStart {
-    /// The start of a log whose database applied the entries up to
-    /// `commit_offset`.
-    pub(crate) fn after(commit_offset: i64) -> Self {
-        LogStart {
-            commit_offset,
-            next_offset: commit_offset + 1,
-            previous_crc: None,
-        }
-    }
-}
-
 /// The directory of the log of `shard` of `namespace`:
 /// `<base_dir>/<namespace>/shard-<shard>`, as in Go.
 ///
@@ -106,13 +79,12 @@ pub async fn remove(options: &WalOptions, namespace: &str, shard: i64) -> Result
     Ok(fanwal::remove(shard_dir(options, namespace, shard)?).await?)
 }
 
-/// Opens the log of the shard of `hooks`, or creates it at `start`, and
-/// recovers it: a damaged tail past `start.commit_offset`, which a crash cut
-/// short, is discarded. A log that ends before `start.next_offset`, as one
-/// whose entries a snapshot replaced, starts over there. The log caches its
-/// entries in `buffer`, the data slot's. It trims the entries up to `applied`,
-/// and never drops those up to `quorum`; the shard sets both, from
-/// `start.commit_offset` on.
+/// Opens the log of the shard of `hooks`, or creates it, and recovers it: a damaged
+/// tail past the commit offset of `watches`, which a crash cut short, is discarded. A
+/// log that ends before the applied offset, as one whose entries a snapshot replaced,
+/// starts over after it. The log caches its entries in `buffer`, the data slot's, and
+/// reads `watches` as they move: it trims the entries applied, and never drops one
+/// that is committed.
 ///
 /// # Errors
 ///
@@ -121,30 +93,22 @@ pub(crate) async fn open(
     options: &WalOptions,
     buffer: &Buffer,
     hooks: ShardHooks,
-    start: LogStart,
-    applied: &CommitWatch,
-    quorum: &CommitWatch,
+    watches: &Watches,
 ) -> Result<Log, WalError> {
     let (namespace, shard) = (hooks.namespace().to_owned(), hooks.shard());
-    let dir = shard_dir(options, &namespace, shard)?;
-    set_applied(applied, quorum, start.commit_offset);
-    let next_offset = u64::try_from(start.next_offset).unwrap_or(0);
-    let builder = || {
-        let builder = Log::builder(&dir)
-            .format(WAL_FORMAT)
-            .segment_size(options.segment_size)
-            .buffer(buffer)
-            .commit_watch(applied)
-            .quorum_commit_watch(quorum)
-            .initial_offset(next_offset)
-            .meter_provider(meter_provider())
-            .metric_attributes(&labels_for_shard(&namespace, shard));
-        match start.previous_crc {
-            Some(crc) => builder.initial_crc(crc),
-            None => builder,
-        }
-    };
-    let mut log = builder().hooks(hooks.clone()).open().await?;
+    let next_offset = u64::try_from(watches.applied_offset() + 1).unwrap_or(0);
+    let log = Log::builder(shard_dir(options, &namespace, shard)?)
+        .format(WAL_FORMAT)
+        .segment_size(options.segment_size)
+        .buffer(buffer)
+        .commit_watch(&watches.applied)
+        .quorum_commit_watch(&watches.commit)
+        .initial_offset(next_offset)
+        .meter_provider(meter_provider())
+        .metric_attributes(&labels_for_shard(&namespace, shard))
+        .hooks(hooks)
+        .open()
+        .await?;
     if log.head() < next_offset {
         tracing::info!(
             namespace,
@@ -153,8 +117,7 @@ pub(crate) async fn open(
             next_offset,
             "The wal ends before the database: starting it over"
         );
-        log.delete().await?;
-        log = builder().hooks(hooks).open().await?;
+        log.reset(next_offset, 0).await?;
     }
     Ok(log)
 }

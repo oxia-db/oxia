@@ -124,9 +124,9 @@ fn test_leader_controller_get_status_reports_term_features() {
 fn test_leader_controller_error_messages() {
     simulate(async |env| {
         let lc = env.open().await;
-        let err = ShardError::from(lc.wal().read(-5).await.unwrap_err());
-        assert!(matches!(err, ShardError::Wal(_)), "{err}");
-        assert!(err.to_string().contains("below the first offset"), "{err}");
+        let error = lc.wal().truncate_after(5).await.unwrap_err();
+        let message = error.to_string();
+        assert_eq!(ShardError::from(error).to_string(), message);
         let err = ShardError::from(DbError::Closed);
         assert_eq!(err.to_string(), "the database is closed");
         lc.close().await.unwrap();

@@ -16,6 +16,7 @@
 
 use crate::controller::term::TermConfig;
 use crate::wal::ShardLog;
+use crate::wal::tests::entry_at;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{CreateSessionRequest, Status};
 use std::future::ready;
@@ -291,7 +292,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         become_leader(&lc, 2, 1, &[]).await.unwrap();
         assert_eq!(lc.wal().last_offset(), 3);
         let wal = lc.wal();
-        let read = wal.read(3).await.unwrap();
+        let read = entry_at(&wal, 3).await;
         let entry = LogEntryView::decode_view(&read).unwrap();
         assert_eq!((entry.term, entry.offset, entry.value), (2, 3, NO_OP_VALUE));
 
