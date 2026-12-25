@@ -14,10 +14,10 @@
 
 //! The data plane of the Oxia data server, as the shards of
 //! `oxiad/dataserver` are in Go: the shards of a data slot
-//! ([`controller::shard_director`]), each with a controller, which leads the
-//! shard or follows its leader ([`controller::lead`], [`controller::follow`]), with its
-//! log and its database, the state machine that the log is applied to
-//! ([`sm`]); the calls of the clients to a shard
+//! ([`controller::shard_director`]), each of which leads its term or follows its leader
+//! ([`shard`]), with its log ([`wal`]) and its database, the state machine that the log is
+//! applied to ([`sm`]). A leader has a [`quorum`], and each member the replicas of its
+//! role (`replica`). Then the calls of the clients to a shard
 //! ([`handler::public`]), and those of its leader to its followers
 //! ([`handler::replication`], [`rpc`]); and the data slot that runs shards
 //! ([`slots`]).
@@ -34,7 +34,7 @@ pub mod handler;
 pub mod quorum;
 mod replica;
 pub mod rpc;
-mod shard;
+pub mod shard;
 pub mod slots;
 pub mod sm;
 pub mod wal;

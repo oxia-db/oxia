@@ -18,10 +18,10 @@
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_dsdp::controller::shard_director::ShardDirector;
-use oxia_dsdp::error::DirectorError;
+use oxia_dsdp::error::ShardError;
 use oxia_dsdp::handler::public::decode_error;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
-use oxia_error::{ProtocolError, Status};
+use oxia_error::Status;
 use oxia_proto::replication::{
     AddFollowerRequestView, AddFollowerResponse, BecomeLeaderRequestView, BecomeLeaderResponse,
     DeleteShardRequestView, DeleteShardResponse, FreezeShardRequestView, FreezeShardResponse,
@@ -37,8 +37,7 @@ use super::messages::{
 #[path = "../test/handler/handler/mod.rs"]
 mod tests;
 
-/// Serves `NewTerm`: the follower of the shard takes the term, or else its
-/// leader, which it opens if it has none.
+/// Serves `NewTerm`: the shard, which it opens if no call did, takes the term.
 ///
 /// # Errors
 ///
@@ -51,36 +50,16 @@ pub async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard = request.shard, term = request.term, "Received NewTerm request");
     let config = request.options.as_option().map(term_config);
-    let controller = director.opened(request.shard)?;
-    controller.settle().await;
-    match controller.follower() {
-        Ok(follower) => {
-            let head = follower
-                .new_term(request.term, config.as_ref())
-                .await
-                .inspect_err(|error| {
-                    tracing::warn!(shard = request.shard, term = request.term, %error, "NewTerm of follower failed");
-                })?;
-            return Ok(new_term_response(head).encode_to_bytes());
-        }
-        Err(DirectorError::ShardNotMember { .. }) => {}
-        Err(error) => return Err(error.into()),
-    }
-    let leader = controller
-        .get_or_create_leader(&namespace, config.as_ref().and_then(|c| c.key_sorting))
-        .await?;
-    let head = leader
-        .new_term(request.term, config.as_ref())
-        .await
-        .inspect_err(|error| {
-            tracing::warn!(shard = request.shard, term = request.term, %error, "New term processing of leader failed");
-        })?;
+    let shard = director.opened(request.shard)?;
+    let head = shard.new_term(&namespace, request.term, config.as_ref());
+    let head = head.await.inspect_err(|error| {
+        tracing::warn!(shard = request.shard, term = request.term, %error, "NewTerm failed");
+    })?;
     Ok(new_term_response(head).encode_to_bytes())
 }
 
-/// Serves `BecomeLeader`: the leader of the shard, which it opens if it has
-/// none, leads its term, unless `client_gone` completes first: the coordinator
-/// cancelled the call.
+/// Serves `BecomeLeader`: the shard, which it opens if no call did, leads its term, unless
+/// `client_gone` completes first: the coordinator cancelled the call.
 ///
 /// # Errors
 ///
@@ -97,15 +76,13 @@ pub async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
         term = request.term,
         "Received BecomeLeader request"
     );
-    let controller = director.opened(request.shard)?;
-    let leader = controller.get_or_create_leader(&namespace, None).await?;
+    let shard = director.opened(request.shard)?;
     // Go's leader waits for its followers with the context of the call
-    leader
-        .become_leader(&leadership(&request), client_gone)
-        .await
-        .inspect_err(|error| {
-            tracing::warn!(shard = request.shard, term = request.term, %error, "BecomeLeader failed");
-        })?;
+    let leadership = leadership(&request);
+    let led = shard.become_leader(&namespace, &leadership, client_gone);
+    led.await.inspect_err(|error| {
+        tracing::warn!(shard = request.shard, term = request.term, %error, "BecomeLeader failed");
+    })?;
     Ok(BecomeLeaderResponse::default().encode_to_bytes())
 }
 
@@ -124,8 +101,8 @@ pub async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ) -> Result<Bytes, Status> {
     let request = DeleteShardRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
-    let controller = director.opened(request.shard)?;
-    controller.delete_shard(&namespace, request.term).await?;
+    let shard = director.opened(request.shard)?;
+    shard.delete(&namespace, request.term).await?;
     leave(request.shard).await;
     Ok(DeleteShardResponse::default().encode_to_bytes())
 }
@@ -144,7 +121,7 @@ pub async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let follower = String::from_utf8_lossy(request.follower_name);
     tracing::info!(shard = request.shard, term = request.term, %follower, "Received AddFollower request");
     let leader = director.leader(request.shard).inspect_err(|error| {
-        tracing::warn!(shard = request.shard, %follower, %error, "AddFollower failed: could not get leader controller");
+        tracing::warn!(shard = request.shard, %follower, %error, "AddFollower failed: could not get the shard");
     })?;
     leader.add_follower(&new_follower(&request)).await.inspect_err(|error| {
         tracing::warn!(shard = request.shard, term = request.term, %follower, %error, "AddFollower failed");
@@ -172,7 +149,7 @@ pub async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
         "Received RemoveObserver request"
     );
     let leader = director.leader(request.shard).inspect_err(|error| {
-        tracing::warn!(shard = request.shard, %follower, %error, "RemoveObserver failed: could not get leader controller");
+        tracing::warn!(shard = request.shard, %follower, %error, "RemoveObserver failed: could not get the shard");
     })?;
     leader
         .remove_observer(request.term, &follower, request.target_shard)
@@ -201,7 +178,7 @@ pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
         "Received FreezeShard request"
     );
     let leader = director.leader(request.shard).inspect_err(|error| {
-        tracing::warn!(shard = request.shard, %error, "FreezeShard failed: could not get leader controller");
+        tracing::warn!(shard = request.shard, %error, "FreezeShard failed: could not get the shard");
     })?;
     let head_offset = leader
         .freeze(request.term, request.frozen)
@@ -216,8 +193,7 @@ pub async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     Ok(response.encode_to_bytes())
 }
 
-/// Serves `GetStatus`: the status of the follower of the shard, or else of
-/// its leader.
+/// Serves `GetStatus`: the status of the shard, whatever its role.
 ///
 /// # Errors
 ///
@@ -227,25 +203,12 @@ pub async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = GetStatusRequestView::decode_view(message).map_err(decode_error)?;
-    let Some(controller) = director.get(request.shard) else {
-        // The director closed, or the shard isn't on the core
-        return Err(match director.leader(request.shard) {
-            Err(ProtocolError::ResourceUnavailable) => ProtocolError::ResourceUnavailable.into(),
-            _ => ProtocolError::NodeIsNotMember.into(),
-        });
-    };
-    controller.settle().await;
-    match controller.follower() {
-        Ok(follower) => {
-            let status = get_status_response(follower.get_status()?);
-            return Ok(status.encode_to_bytes());
-        }
-        Err(DirectorError::ShardNotMember { .. }) => {}
-        Err(error) => return Err(error.into()),
-    }
-    let leader = controller
-        .leader()
-        .map_err(|_| ProtocolError::NodeIsNotMember)?;
-    let status = get_status_response(leader.get_status().await);
-    Ok(status.encode_to_bytes())
+    let shard = director
+        .leader(request.shard)
+        .map_err(|error| match error {
+            ShardError::NotLeader { .. } => ShardError::NotMember,
+            error => error,
+        })?;
+    let status = shard.get_status().await?;
+    Ok(get_status_response(status).encode_to_bytes())
 }

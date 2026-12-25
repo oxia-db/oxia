@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The manager of a term, with its writes, through the leader.
+//! The manager of a term, with its writes, through the quorum.
 
 use std::cell::RefCell;
 
@@ -27,22 +27,20 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::Notify;
 
-use crate::rpc::rpc_provider::ReplicationRpc;
-
 use super::manager::{SessionManager, validate_session_timeout};
 use super::read::StoredSessions;
-use crate::controller::lead::leader_controller::LeaderController;
-use crate::error::LeaderError;
-use crate::error::SessionError;
+use crate::error::{SessionError, ShardError};
+use crate::quorum::Quorum;
+use crate::sm::proposal::write_entry_value;
 use oxia_db::session_keys::session_key;
 
 /// The session manager of a term, as Go's `sessionManager` is to its leader:
 /// the [`SessionManager`], with the clock of its deadlines and the nudge of
-/// its expiry task, and its writes, through the leader. The leader owns it
-/// while it leads the term, and stops it when the term ends; its calls and its
+/// its expiry task, and its writes, through the quorum of the term. The leader
+/// owns it while it leads the term, and stops it when the term ends; its calls and its
 /// expiry task hold it until they end.
 #[derive(Debug)]
-pub(in crate::controller::lead) struct Sessions {
+pub(crate) struct Sessions {
     pub(in crate::controller::lead) manager: RefCell<SessionManager>,
     /// Wakes the expiry task, when a session is queued ahead of every other,
     /// or the manager stops.
@@ -51,7 +49,7 @@ pub(in crate::controller::lead) struct Sessions {
 }
 
 impl Sessions {
-    pub(in crate::controller::lead) fn new(runtime: Runtime, labels: &[KeyValue]) -> Self {
+    pub(crate) fn new(runtime: Runtime, labels: &[KeyValue]) -> Self {
         Self {
             manager: RefCell::new(SessionManager::new(labels)),
             wake: Notify::new(),
@@ -61,7 +59,7 @@ impl Sessions {
 
     /// Starts the sessions that a new leader read, as Go's `Initialize`, and
     /// returns the keys of the ephemeral records whose session is gone.
-    pub(in crate::controller::lead) fn initialize(&self, stored: StoredSessions) -> Vec<Vec<u8>> {
+    pub(crate) fn initialize(&self, stored: StoredSessions) -> Vec<Vec<u8>> {
         let now = self.runtime.now();
         self.manager.borrow_mut().initialize(stored, now)
     }
@@ -72,19 +70,25 @@ impl Sessions {
 
     /// Stops the manager, as Go's `stop`, and wakes its expiry task, which
     /// then ends.
-    pub(in crate::controller::lead) fn stop(&self) {
+    pub(crate) fn stop(&self) {
         self.manager.borrow_mut().stop();
         self.wake.notify_one();
     }
 
-    pub(in crate::controller::lead) async fn create_session<
-        F: Fs + 'static,
-        R: ReplicationRpc + 'static,
-    >(
+    /// Creates a session, as Go's `CreateSession`: its key, which holds its
+    /// metadata, is written in the entry whose offset is its id, and it
+    /// expires unless it gets a keep-alive within its timeout.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Session`] with [`SessionError::InvalidSessionTimeout`]:
+    ///   the timeout is out of bounds.
+    /// - Those of [`Quorum::propose`], and of the apply of the write.
+    pub(crate) async fn create_session<F: Fs + 'static, R: 'static>(
         &self,
-        leader: &LeaderController<F, R>,
+        quorum: &Quorum<F, R>,
         request: &CreateSessionRequestView<'_>,
-    ) -> Result<CreateSessionResponse, LeaderError> {
+    ) -> Result<CreateSessionResponse, ShardError> {
         let timeout_ms = request.session_timeout_ms;
         validate_session_timeout(timeout_ms)?;
         let metadata = SessionMetadata {
@@ -94,21 +98,20 @@ impl Sessions {
         }
         .encode_to_vec();
         let mut session_id = 0;
-        leader
-            .write_block(self, |offset| {
-                session_id = offset;
-                let mut key = Vec::new();
-                session_key(offset, &mut key);
-                WriteRequest {
-                    puts: vec![PutRequest {
-                        key,
-                        value: metadata,
-                        ..PutRequest::default()
-                    }],
-                    ..WriteRequest::default()
-                }
-            })
-            .await?;
+        let created = write(quorum, |offset| {
+            session_id = offset;
+            let mut key = Vec::new();
+            session_key(offset, &mut key);
+            WriteRequest {
+                puts: vec![PutRequest {
+                    key,
+                    value: metadata,
+                    ..PutRequest::default()
+                }],
+                ..WriteRequest::default()
+            }
+        });
+        created.await?;
         let identity: &[u8] = request.client_identity;
         let now = self.runtime.now();
         let mut manager = self.manager.borrow_mut();
@@ -122,27 +125,29 @@ impl Sessions {
         })
     }
 
-    pub(in crate::controller::lead) fn keep_alive(
-        &self,
-        session_id: i64,
-    ) -> Result<(), SessionError> {
+    /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
+    pub(crate) fn keep_alive(&self, session_id: i64) -> Result<(), SessionError> {
         self.manager
             .borrow()
             .keep_alive(session_id, self.runtime.now())
     }
 
-    pub(in crate::controller::lead) async fn close_session<
-        F: Fs + 'static,
-        R: ReplicationRpc + 'static,
-    >(
+    /// Closes a session, as Go's `CloseSession`: its key is deleted, which
+    /// deletes its ephemeral records.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Session`]: the session isn't live.
+    /// - Those of [`Quorum::propose`], and of the apply of the write.
+    pub(crate) async fn close_session<F: Fs + 'static, R: 'static>(
         &self,
-        leader: &LeaderController<F, R>,
+        quorum: &Quorum<F, R>,
         request: &CloseSessionRequestView<'_>,
-    ) -> Result<CloseSessionResponse, LeaderError> {
+    ) -> Result<CloseSessionResponse, ShardError> {
         self.manager
             .borrow_mut()
             .close_session(request.session_id)?;
-        self.delete_sessions(leader, &[request.session_id]).await?;
+        self.delete_sessions(quorum, &[request.session_id]).await?;
         self.manager.borrow().metrics.closed.inc();
         Ok(CloseSessionResponse::default())
     }
@@ -150,14 +155,11 @@ impl Sessions {
     /// Deletes the keys of the sessions `ids`, as Go's `deleteSessions`, which
     /// deletes their ephemeral records. The key of a session already deleted
     /// is deleted again: the expiry and the close of a session can both do it.
-    pub(in crate::controller::lead) async fn delete_sessions<
-        F: Fs + 'static,
-        R: ReplicationRpc + 'static,
-    >(
+    pub(in crate::controller::lead) async fn delete_sessions<F: Fs + 'static, R: 'static>(
         &self,
-        leader: &LeaderController<F, R>,
+        quorum: &Quorum<F, R>,
         ids: &[i64],
-    ) -> Result<(), LeaderError> {
+    ) -> Result<(), ShardError> {
         let deletes = ids
             .iter()
             .map(|&id| {
@@ -169,14 +171,28 @@ impl Sessions {
                 }
             })
             .collect();
-        leader
-            .write_block(self, |_| WriteRequest {
-                deletes,
-                ..WriteRequest::default()
-            })
-            .await?;
-        Ok(())
+        let deleted = write(quorum, |_| WriteRequest {
+            deletes,
+            ..WriteRequest::default()
+        });
+        deleted.await
     }
+}
+
+/// Writes the request that `request` gives for the offset of its entry, and waits for it
+/// to be applied, as Go's `writeBlock`.
+async fn write<F: Fs + 'static, R: 'static>(
+    quorum: &Quorum<F, R>,
+    request: impl FnOnce(i64) -> WriteRequest,
+) -> Result<(), ShardError> {
+    let shard = Some(quorum.storage().env.shard);
+    let proposed = quorum.propose(|offset| {
+        write_entry_value(WriteRequest {
+            shard,
+            ..request(offset)
+        })
+    })?;
+    proposed.await.map(drop)
 }
 
 #[cfg(test)]

@@ -24,8 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::public::{complain, decode_error, resolve_leader};
-use crate::controller::lead::leader_controller::LeaderController;
+use super::public::{Called, decode_error};
 use crate::controller::shard_director::ShardDirector;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsapi::stream::ReplySink;
@@ -45,11 +44,12 @@ pub async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
     replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
-    let leader = resolve_leader(director, request.shard)?;
+    let called = Called::find(director, request.shard)?;
     let mut batch = Vec::new();
     let mut last_len = 0;
     let mut bytes = 0;
-    leader
+    called
+        .shard
         .read(&request, async |response: &GetResponse| {
             bytes += size_bytes(response.value.as_ref().map_or(0, Vec::len));
             push_response(&mut batch, last_len, response);
@@ -61,7 +61,7 @@ pub async fn read<F: Fs + 'static, R: ReplicationRpc + 'static>(
             Ok(())
         })
         .await
-        .map_err(|error| complain("Failed to perform read operation", error))?;
+        .map_err(|error| called.complain("Failed to perform read operation", error))?;
     if !batch.is_empty() {
         replies.send(batch).await?;
     }
@@ -79,8 +79,8 @@ pub async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
     replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let mut request = ListRequestView::decode_view(message).map_err(decode_error)?;
-    let leader = resolve_leader(director, request.shard)?;
-    request.end_inclusive = includes_range_end(&leader, request.end_inclusive);
+    let called = Called::find(director, request.shard)?;
+    request.end_inclusive = includes_range_end(&called, request.end_inclusive).await?;
     let end_inclusive = request.end_inclusive;
     // What the encoding of each response has after its keys
     let rest = ListResponse {
@@ -91,7 +91,8 @@ pub async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let mut last_len = 0;
     let mut bytes = 0;
     let mut sent = false;
-    leader
+    called
+        .shard
         .list(&request, async |key: &[u8]| {
             bytes += size_bytes(key.len());
             push_header(&mut batch, last_len, key.len());
@@ -106,7 +107,7 @@ pub async fn list<F: Fs + 'static, R: ReplicationRpc + 'static>(
             Ok(())
         })
         .await
-        .map_err(|error| complain("Failed to perform list operation", error))?;
+        .map_err(|error| called.complain("Failed to perform list operation", error))?;
     if !batch.is_empty() || (end_inclusive && !sent) {
         rest.encode(&mut batch);
         replies.send(batch).await?;
@@ -126,8 +127,8 @@ pub async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
     replies: &impl ReplySink,
 ) -> Result<(), Status> {
     let mut request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
-    let leader = resolve_leader(director, request.shard)?;
-    request.end_inclusive = includes_range_end(&leader, request.end_inclusive);
+    let called = Called::find(director, request.shard)?;
+    request.end_inclusive = includes_range_end(&called, request.end_inclusive).await?;
     let end_inclusive = request.end_inclusive;
     // What the encoding of each response has after its records
     let rest = RangeScanResponse {
@@ -139,7 +140,8 @@ pub async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let mut records = 0;
     let mut bytes = 0;
     let mut sent = false;
-    leader
+    called
+        .shard
         .range_scan(&request, async |record: &GetResponse| {
             bytes += record.value.as_ref().map_or(0, Vec::len);
             records += 1;
@@ -155,7 +157,7 @@ pub async fn range_scan<F: Fs + 'static, R: ReplicationRpc + 'static>(
             Ok(())
         })
         .await
-        .map_err(|error| complain("Failed to perform range scan operation", error))?;
+        .map_err(|error| called.complain("Failed to perform range scan operation", error))?;
     if !batch.is_empty() || (end_inclusive && !sent) {
         rest.encode(&mut batch);
         replies.send(batch).await?;
@@ -191,11 +193,18 @@ fn push_header(batch: &mut Vec<u8>, last_len: usize, len: usize) {
     put_len_delimited_header(1, len as u64, batch);
 }
 
-fn includes_range_end<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    leader: &LeaderController<F, R>,
+/// Whether a read includes the end of its range, as it asks with `end_inclusive`: only a
+/// shard with the feature does.
+async fn includes_range_end<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    called: &Called<'_, F, R>,
     end_inclusive: bool,
-) -> bool {
-    end_inclusive && leader.is_feature_enabled(Feature::FEATURE_RANGE_END_INCLUSIVE)
+) -> Result<bool, Status> {
+    if !end_inclusive {
+        return Ok(false);
+    }
+    let feature = Feature::FEATURE_RANGE_END_INCLUSIVE;
+    let enabled = called.shard.is_feature_enabled(feature).await;
+    enabled.map_err(|error| called.complain("Failed to read the features of the shard", error))
 }
 
 /// The bytes that a field of `len` bytes takes, as protowire's `SizeBytes`.

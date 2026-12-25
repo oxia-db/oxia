@@ -26,9 +26,10 @@ use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::public::{complain, decode_error, resolve_leader};
+use super::public::{Called, complain, decode_error};
 use crate::controller::shard_director::ShardDirector;
-use crate::error::LeaderError;
+use crate::controller::term::Role;
+use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsapi::error::Cancelled;
 use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
@@ -46,12 +47,13 @@ pub async fn write<F: Fs + 'static, R: ReplicationRpc + 'static>(
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = decode_write(message)?;
-    let leader = resolve_leader(director, request.shard)?;
+    let called = Called::find(director, request.shard)?;
     validate_keys(&request)?;
-    let response = leader
+    let response = called
+        .shard
         .write(request)
         .await
-        .map_err(|error| complain("Failed to perform write operation", error))?;
+        .map_err(|error| called.complain("Failed to perform write operation", error))?;
     Ok(response.encode_to_bytes())
 }
 
@@ -81,7 +83,7 @@ pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
     mut requests: Requests,
     replies: Replies,
 ) -> Result<(), Status> {
-    let leader = &resolve_leader(director, Some(shard))?;
+    let called = &Called::find(director, Some(shard))?;
     let (pending, mut written) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
     let receiving = async move {
         loop {
@@ -92,7 +94,7 @@ pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
             };
             let request = decode_write(&message)?;
             validate_keys(&request)?;
-            slot.send(leader.propose_write(request).await?);
+            slot.send(called.shard.propose_write(request).await?);
         }
         // The stream ends with the last response
         drop(pending);
@@ -118,11 +120,12 @@ pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
     });
     // As Go's, a stream ends once the leader closes, with a status that the
     // client retries on the shard's next leader
-    leader
-        .until_closed(streaming)
-        .await
-        .map_err(|_| Status::from(LeaderError::NotLeader))?
-        .map_err(|error| complain("Failed to perform write operation", error))
+    let ended = called.shard.until_closed(streaming).await;
+    let ended = ended.map_err(|error| match error {
+        ShardError::Closed => Status::from(ShardError::NotLeader { role: Role::Leader }),
+        error => called.complain("Failed to perform write operation", error),
+    })?;
+    ended.map_err(|error| complain("Failed to perform write operation", error))
 }
 
 fn decode_write(mut message: &[u8]) -> Result<WriteRequest, Status> {

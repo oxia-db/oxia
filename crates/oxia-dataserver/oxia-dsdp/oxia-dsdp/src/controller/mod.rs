@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The roles of a shard, as `oxiad/dataserver/controller` is in Go.
+//! What the shards of the data plane are served with, from
+//! `oxiad/dataserver/controller`: the shards of a core ([`shard_director`]), what a
+//! leader does for its clients ([`lead`]), and the arguments and the results of the calls
+//! that move a shard from one role to the next ([`term`]). The roles are in
+//! [`shard`](crate::shard).
 
-pub mod follow;
 pub mod lead;
 pub mod shard_director;
 pub mod term;

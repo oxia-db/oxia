@@ -25,7 +25,7 @@
 //! in time too.
 //!
 //! The reads of a split child that holds records outside its hash range skip
-//! their entries (`kept_index_entries`).
+//! their entries (`PrefixIter::keep_index_entries`).
 
 mod find_entry;
 mod get;

@@ -18,19 +18,20 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use fanwal::Buffer;
+use oxia_async::CancellationToken;
+use oxia_db::kvstore;
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_error::ProtocolError;
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
 
 use super::LeaderLookup;
-use super::shard_controller::ShardController;
-use crate::controller::lead::leader_controller::LeaderController;
+use crate::controller::term::Role;
+use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::{ShardEnv, ShardHandle, ShardMetrics};
 use crate::wal::WalOptions;
-use fanwal::Buffer;
-use oxia_db::kvstore;
 
 #[cfg(test)]
 #[path = "../../test/controller/shard_director/shard_director.rs"]
@@ -43,29 +44,80 @@ mod tests;
 /// the shards across a wait.
 #[derive(Debug)]
 pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    shards: RefCell<BTreeMap<i64, Rc<ShardController<F, R>>>>,
+    shards: RefCell<BTreeMap<i64, Rc<ShardHandle<F, R>>>>,
     deleted: Cell<u64>,
     /// Whether the server closes: the director makes no more shards.
     closed: Cell<bool>,
-    pub(super) shared: Rc<Shared<F, R>>,
+    /// The context of the shards.
+    ctx: CancellationToken,
+    shared: Rc<Shared<F, R>>,
+    assignments: Rc<dyn LeaderLookup>,
 }
 
 /// What the shards of a core share: the factories of their databases and of
 /// their logs, on the core's runtime, and the calls of their leaders to their
 /// followers.
 #[derive(Debug)]
-pub(super) struct Shared<F: Fs, R> {
-    pub(super) runtime: Runtime,
-    pub(super) kv_factory: Rc<kvstore::Factory<F>>,
+pub(crate) struct Shared<F: Fs, R> {
+    pub(crate) runtime: Runtime,
+    pub(crate) kv_factory: Rc<kvstore::Factory<F>>,
     /// Where the logs are, and the data slot's cache of their entries.
-    pub(super) wal_options: WalOptions,
-    pub(super) wal_buffer: Buffer,
-    pub(super) rpc: Rc<R>,
-    pub(super) assignments: Rc<dyn LeaderLookup>,
+    pub(crate) wal_options: WalOptions,
+    pub(crate) wal_buffer: Buffer,
+    pub(crate) rpc: Rc<R>,
     /// The leaders and the followers of the core's shards, which the cores add
     /// up, as Go's director counts those of the server.
-    pub(super) leaders_count: UpDownCounter,
-    pub(super) followers_count: UpDownCounter,
+    pub(crate) leaders_count: UpDownCounter,
+    pub(crate) followers_count: UpDownCounter,
+}
+
+impl<F: Fs, R> Shared<F, R> {
+    /// What the shards on `runtime` share, whose databases and logs the factories open, and
+    /// whose leaders call their followers through `rpc`.
+    pub(crate) fn new(
+        runtime: Runtime,
+        kv_factory: Rc<kvstore::Factory<F>>,
+        wal_options: WalOptions,
+        wal_buffer: Buffer,
+        rpc: Rc<R>,
+    ) -> Self {
+        let counter = |name, description| new_up_down_counter(name, description, Unit::NONE, &[]);
+        Shared {
+            runtime,
+            kv_factory,
+            wal_options,
+            wal_buffer,
+            rpc,
+            leaders_count: counter(
+                "oxia_server_leaders_count",
+                "The number of leader controller in a dataserver",
+            ),
+            followers_count: counter(
+                "oxia_server_followers_count",
+                "The number of follower controller in a dataserver",
+            ),
+        }
+    }
+
+    /// The environment of `shard` of `namespace`, in the context `ctx`.
+    pub(crate) fn shard_env(
+        &self,
+        namespace: &str,
+        shard: i64,
+        ctx: CancellationToken,
+    ) -> ShardEnv<F, R> {
+        ShardEnv {
+            namespace: namespace.to_owned(),
+            shard,
+            runtime: self.runtime.clone(),
+            kv_factory: Rc::clone(&self.kv_factory),
+            wal_options: self.wal_options.clone(),
+            wal_buffer: self.wal_buffer.clone(),
+            rpc: Rc::clone(&self.rpc),
+            ctx,
+            metrics: ShardMetrics::new(namespace, shard),
+        }
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
@@ -81,31 +133,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         rpc: Rc<R>,
         assignments: Rc<dyn LeaderLookup>,
     ) -> Rc<Self> {
-        let shared = Shared {
-            runtime,
-            kv_factory,
-            wal_options,
-            wal_buffer,
-            rpc,
-            assignments,
-            leaders_count: new_up_down_counter(
-                "oxia_server_leaders_count",
-                "The number of leader controller in a dataserver",
-                Unit::NONE,
-                &[],
-            ),
-            followers_count: new_up_down_counter(
-                "oxia_server_followers_count",
-                "The number of follower controller in a dataserver",
-                Unit::NONE,
-                &[],
-            ),
-        };
+        let shared = Shared::new(runtime, kv_factory, wal_options, wal_buffer, rpc);
         Rc::new(ShardDirector {
             shards: RefCell::default(),
             deleted: Cell::new(0),
             closed: Cell::new(false),
+            ctx: CancellationToken::new(),
             shared: Rc::new(shared),
+            assignments,
         })
     }
 
@@ -121,27 +156,27 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
 
     /// Where the clients find the leader of a shard that the core doesn't lead.
     pub fn assignments(&self) -> &dyn LeaderLookup {
-        &*self.shared.assignments
+        &*self.assignments
     }
 
     /// The shard `shard`, if the director keeps it.
-    pub fn get(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {
+    pub fn get(&self, shard: i64) -> Option<Rc<ShardHandle<F, R>>> {
         self.shards.borrow().get(&shard).cloned()
     }
 
     /// The shard `shard`, which the core runs: made now, if the director
     /// doesn't keep it yet. It opens its log and its database itself, as its
     /// calls ask. None once the server closes.
-    pub fn get_or_create(&self, shard: i64) -> Option<Rc<ShardController<F, R>>> {
+    pub fn get_or_create(&self, shard: i64) -> Option<Rc<ShardHandle<F, R>>> {
         if self.closed.get() {
             return None;
         }
         let mut shards = self.shards.borrow_mut();
-        let controller = shards.entry(shard).or_insert_with(|| {
+        let handle = shards.entry(shard).or_insert_with(|| {
             let shared = Rc::clone(&self.shared);
-            Rc::new(ShardController::new(shared, shard))
+            Rc::new(ShardHandle::new(shared, shard, self.ctx.child_token()))
         });
-        Some(Rc::clone(controller))
+        Some(Rc::clone(handle))
     }
 
     /// The shard `shard`, for a call that opens it: the core of the call made
@@ -149,28 +184,27 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// # Errors
     ///
-    /// [`ProtocolError::ResourceUnavailable`] without it, which the caller
-    /// tries again.
-    pub fn opened(&self, shard: i64) -> Result<Rc<ShardController<F, R>>, ProtocolError> {
-        self.get(shard).ok_or(ProtocolError::ResourceUnavailable)
+    /// [`ShardError::Closed`] without it, which the caller tries again.
+    pub fn opened(&self, shard: i64) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
+        self.get(shard).ok_or(ShardError::Closed)
     }
 
-    /// The leader of `shard`, as Go's `GetLeader`.
+    /// The shard `shard`, for a call to its leader, as Go's `GetLeader`.
     ///
     /// # Errors
     ///
-    /// [`ProtocolError::ResourceUnavailable`] once the server closes, and
-    /// [`ProtocolError::NodeIsNotLeader`] if the core doesn't lead the shard.
-    pub fn leader(&self, shard: i64) -> Result<Rc<LeaderController<F, R>>, ProtocolError> {
+    /// [`ShardError::Closed`] once the server closes, and
+    /// [`ShardError::NotLeader`] if the core doesn't have the shard.
+    pub fn leader(&self, shard: i64) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
+        let role = Role::NotMember;
         match self.get(shard) {
-            Some(controller) => controller.leader(),
-            None if self.closed.get() => Err(ProtocolError::ResourceUnavailable),
-            None => Err(ProtocolError::NodeIsNotLeader),
+            Some(handle) => Ok(handle),
+            None if self.closed.get() => Err(ShardError::Closed),
+            None => Err(ShardError::NotLeader { role }),
         }
     }
 
-    /// Forgets `shard`, once it is
-    /// [deleted](ShardController::delete_shard).
+    /// Forgets `shard`, once it is [deleted](ShardHandle::delete).
     pub fn remove(&self, shard: i64) {
         self.shards.borrow_mut().remove(&shard);
         self.deleted.set(self.deleted.get() + 1);
@@ -184,20 +218,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     }
 
     /// Closes the shards, one at a time, in the order of their ids, as Go's
-    /// `Close`. The director makes none after.
+    /// `Close`. The director makes none after. A shard that fails to close is logged, and
+    /// is closed all the same.
     pub async fn close(&self) {
         self.closed.set(true);
+        self.ctx.cancel();
         for shard in self.shards.take().into_values() {
-            shard.close_controller().await;
+            let _ = shard.close().await;
         }
     }
 
-    /// The leaders of the core's shards, in the order of the shards, as Go's
-    /// `GetAllLeaders`.
-    pub fn all_leaders(&self) -> Vec<Rc<LeaderController<F, R>>> {
-        let shards = self.shards.borrow();
-        let leaders = shards.values().filter_map(|shard| shard.leader().ok());
-        leaders.collect()
+    /// The shards of the core, in the order of their ids.
+    pub fn all_shards(&self) -> Vec<Rc<ShardHandle<F, R>>> {
+        self.shards.borrow().values().cloned().collect()
     }
 }
 

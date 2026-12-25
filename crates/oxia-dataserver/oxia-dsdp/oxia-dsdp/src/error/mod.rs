@@ -15,24 +15,13 @@
 //! The errors of the data plane.
 
 mod downstream;
-mod follower;
-mod follower_cursor;
-mod leader;
-mod quorum_ack_tracker;
 mod session_manager;
 mod shard;
-mod shard_director;
 mod sm;
 mod wal;
 
 pub use self::downstream::DownstreamError;
-pub use self::follower::FollowerError;
-pub(crate) use self::follower::unavailable;
-pub use self::follower_cursor::CursorError;
-pub use self::leader::LeaderError;
-pub use self::quorum_ack_tracker::QuorumAckError;
 pub use self::session_manager::SessionError;
 pub use self::shard::ShardError;
-pub use self::shard_director::DirectorError;
 pub use self::sm::StateMachineError;
 pub use self::wal::WalError;

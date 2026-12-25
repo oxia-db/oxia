@@ -20,7 +20,6 @@ use roble::{FileFs, Fs};
 
 use oxia_db::{Db, DbError, ListPrefixIter};
 
-use crate::controller::lead::leader_controller::split_deferred_filter::kept_index_entries;
 use oxia_db::index_keys::{
     ENTRIES_END, INDEX_KEY_PREFIX, SEPARATOR, parse_secondary_index_key, range_bound,
 };
@@ -109,7 +108,7 @@ impl<F: Fs> IndexListIter<F> {
         }
         let split_filter = db.deferred_split_filter();
         let mut entries = db.list_prefix(&prefix, &read_end)?;
-        kept_index_entries(split_filter, &mut entries, b"");
+        entries.keep_index_entries(split_filter, b"");
         let mut it = Self {
             it: entries,
             encoder,

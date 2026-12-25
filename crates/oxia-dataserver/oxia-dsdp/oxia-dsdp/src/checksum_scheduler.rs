@@ -19,7 +19,6 @@
 use std::rc::{Rc, Weak};
 use std::time::Duration;
 
-use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 use roble::Fs;
 
@@ -74,12 +73,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
     }
 
     fn record_checksums(&self, shard_director: &ShardDirector<F, R>) {
-        for leader in shard_director.all_leaders() {
-            if leader.is_feature_enabled(Feature::FEATURE_DB_CHECKSUM) {
-                self.runtime
-                    .spawn(async move { leader.propose_record_checksum().await })
-                    .detach();
-            }
+        for shard in shard_director.all_shards() {
+            self.runtime
+                .spawn(async move { shard.propose_record_checksum().await })
+                .detach();
         }
     }
 }

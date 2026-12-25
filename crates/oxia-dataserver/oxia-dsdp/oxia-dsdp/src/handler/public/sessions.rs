@@ -22,10 +22,9 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::public::{complain, decode_error, resolve_leader};
+use super::public::{Called, decode_error};
 use crate::controller::shard_director::ShardDirector;
-use crate::error::LeaderError;
-use crate::error::SessionError;
+use crate::error::{SessionError, ShardError};
 use crate::rpc::rpc_provider::ReplicationRpc;
 
 /// Serves `CreateSession`: starts a session of a client.
@@ -38,11 +37,12 @@ pub async fn create_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = CreateSessionRequestView::decode_view(message).map_err(decode_error)?;
-    let leader = resolve_leader(director, Some(request.shard))?;
-    let response = leader
+    let called = Called::find(director, Some(request.shard))?;
+    let response = called
+        .shard
         .create_session(&request)
         .await
-        .map_err(|error| complain("Failed to create session", error))?;
+        .map_err(|error| called.complain("Failed to create session", error))?;
     Ok(response.encode_to_bytes())
 }
 
@@ -56,16 +56,17 @@ pub async fn keep_alive<F: Fs + 'static, R: ReplicationRpc + 'static>(
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = SessionHeartbeatView::decode_view(message).map_err(decode_error)?;
-    let leader = resolve_leader(director, Some(request.shard))?;
+    let called = Called::find(director, Some(request.shard))?;
     tracing::debug!(
         shard = request.shard,
         session = request.session_id,
         "Session keep alive"
     );
-    leader
+    called
+        .shard
         .keep_alive(request.session_id)
         .await
-        .map_err(|error| complain("Failed to listen to heartbeats", error))?;
+        .map_err(|error| called.complain("Failed to listen to heartbeats", error))?;
     Ok(KeepAliveResponse::default().encode_to_bytes())
 }
 
@@ -79,13 +80,14 @@ pub async fn close_session<F: Fs + 'static, R: ReplicationRpc + 'static>(
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = CloseSessionRequestView::decode_view(message).map_err(decode_error)?;
-    let leader = resolve_leader(director, Some(request.shard))?;
-    let response = leader
+    let called = Called::find(director, Some(request.shard))?;
+    let response = called
+        .shard
         .close_session(&request)
         .await
         .map_err(|error| match error {
-            LeaderError::Session(SessionError::SessionNotFound) => Status::from(error),
-            error => complain("Failed to close session", error),
+            ShardError::Session(SessionError::SessionNotFound) => Status::from(error),
+            error => called.complain("Failed to close session", error),
         })?;
     Ok(response.encode_to_bytes())
 }

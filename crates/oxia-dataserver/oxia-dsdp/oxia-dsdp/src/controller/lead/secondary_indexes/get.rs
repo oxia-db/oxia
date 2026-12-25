@@ -21,7 +21,6 @@ use roble::Fs;
 use oxia_db::{Db, DbError, PrefixIter, set_not_found};
 
 use super::find_entry::find_entry;
-use crate::controller::lead::leader_controller::split_deferred_filter::kept_index_entries;
 use oxia_db::index_keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
 
 /// Writes to `response` the record whose entry in the index of `request` the
@@ -45,7 +44,7 @@ pub async fn secondary_index_get<F: Fs>(
     let mut it = db.key_prefix_iterator(&buf.prefix, b"")?;
     if split_filter.is_some() {
         let end = secondary_get_skip_end(&buf.prefix, request);
-        kept_index_entries(split_filter, &mut it, &end);
+        it.keep_index_entries(split_filter, &end);
     }
     get_from(&mut it, db.encoder(), request, buf, response).await
 }

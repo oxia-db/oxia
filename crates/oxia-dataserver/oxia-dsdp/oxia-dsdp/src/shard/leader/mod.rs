@@ -12,13 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The follower of a shard, as `oxiad/dataserver/controller/follow` is in Go:
-//! [`follower_controller::FollowerController`], which appends what the leader
-//! replicates, takes the terms that the coordinator gives it and truncates its
-//! log to the head of the leader, and the buffer of the entries that it appended
-//! and hasn't applied yet, [`appended_entries::AppendedEntries`].
+//! A shard that leads its term, from `leader_controller.go`: its election, what it does
+//! with the calls of the clients and of the coordinator, and what a split child does once
+//! it leads.
 
-pub mod appended_entries;
-pub mod follower_controller;
-mod log;
-mod log_synchronizer;
+mod election;
+mod leader;
+mod split_filter;
+
+pub(super) use self::leader::Leader;

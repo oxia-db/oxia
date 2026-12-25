@@ -24,10 +24,11 @@ use oxia_dsapi::error::LeadError;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use crate::controller::shard_director::{ShardController, ShardDirector};
+use crate::controller::shard_director::ShardDirector;
 use crate::controller::term::{Leadership, TermConfig};
-use crate::error::DirectorError;
+use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::ShardHandle;
 
 /// The namespace of the shards of a standalone server.
 const NAMESPACE: &str = "default";
@@ -57,8 +58,8 @@ pub(super) async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ) -> Result<(), LeadError> {
     for shard in shards {
         let led = async {
-            let controller = director.get_or_create(shard).ok_or(DirectorError::Closed)?;
-            lead_shard(&controller, config).await
+            let shard = director.get_or_create(shard).ok_or(ShardError::Closed)?;
+            lead_shard(&shard, config).await
         };
         led.await.map_err(|error| LeadError {
             shard,
@@ -71,20 +72,18 @@ pub(super) async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The term is the one after the shard's, with a replication factor of one and
 /// the features of [`FEATURES`].
 async fn lead_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    shard: &ShardController<F, R>,
+    shard: &ShardHandle<F, R>,
     config: &TermConfig,
-) -> Result<(), DirectorError> {
-    let leader = shard
-        .get_or_create_leader(NAMESPACE, config.key_sorting)
-        .await?;
-    let term = leader.term().wrapping_add(1);
-    leader.new_term(term, Some(config)).await?;
+) -> Result<(), ShardError> {
+    let term = shard.open(NAMESPACE, config.key_sorting).await?;
+    let term = term.wrapping_add(1);
+    shard.new_term(NAMESPACE, term, Some(config)).await?;
     let leadership = Leadership {
         term,
         replication_factor: 1,
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
     };
-    leader.become_leader(&leadership, pending()).await?;
-    Ok(())
+    let led = shard.become_leader(NAMESPACE, &leadership, pending());
+    led.await
 }

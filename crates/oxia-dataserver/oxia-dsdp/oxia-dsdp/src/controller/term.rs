@@ -14,12 +14,9 @@
 
 //! What moves a shard between terms and roles, and what the shard reports
 //! back: the arguments and the results of the calls of the control plane to
-//! a [`LeaderController`] or a [`FollowerController`], in the data plane's
+//! a [`ShardHandle`](crate::shard::ShardHandle), in the data plane's
 //! own types. The control plane decodes the calls of the coordinator into
 //! them, and encodes the results into its responses.
-//!
-//! [`LeaderController`]: crate::controller::lead::leader_controller::LeaderController
-//! [`FollowerController`]: crate::controller::follow::follower_controller::FollowerController
 
 use buffa::EnumValue;
 use oxia_proto::io::oxia::proto::v1::{HashRange, Int32HashRange};

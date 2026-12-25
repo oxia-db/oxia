@@ -12,15 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a split child seeded with all the data of its parent does until it
-//! deletes the records outside its hash range, from `split_deferred_filter.go`
-//! (see [`DeferredSplitFilter`](oxia_db::DeferredSplitFilter)). None of it
-//! runs on a shard that doesn't hold such records.
+//! A shard of the server behind its gate: what opens and closes it, the changes of its
+//! term and of its role, and the calls of the clients to its leader.
 
-mod split_deferred_filter;
+mod changes;
+mod clients;
+mod handle;
+mod reads;
 
-pub(crate) use self::split_deferred_filter::kept_index_entries;
-
-#[cfg(test)]
-#[path = "../../../test/controller/lead/split_deferred_filter/mod.rs"]
-pub(crate) mod tests;
+pub use self::handle::ShardHandle;
+pub use self::reads::SequenceUpdates;

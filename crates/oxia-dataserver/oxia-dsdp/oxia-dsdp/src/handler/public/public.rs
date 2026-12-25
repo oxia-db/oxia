@@ -20,21 +20,50 @@ use buffa::DecodeError;
 use oxia_error::{Code, LeaderHint, ProtocolError, Status};
 use roble::Fs;
 
-use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shard_director::{LeaderLookup, ShardDirector};
+use crate::controller::term::Role;
+use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
+use crate::shard::ShardHandle;
 
-/// The leader of `shard`, as Go's `resolveLeader`, for a call that must name
-/// its shard, or else the error with the leader that the assignments name.
-pub(super) fn resolve_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    shard: Option<i64>,
-) -> Result<Rc<LeaderController<F, R>>, Status> {
-    let shard = shard.ok_or_else(|| Status::new(Code::InvalidArgument, "shard id is required"))?;
-    director.leader(shard).map_err(|error| match error {
-        ProtocolError::NodeIsNotLeader => not_leader(shard, director.assignments()),
-        error => error.into(),
-    })
+/// The shard of a call of a client, and where its clients find its leader if this
+/// server's isn't.
+pub(super) struct Called<'a, F: Fs + 'static, R: ReplicationRpc + 'static> {
+    pub(super) shard: Rc<ShardHandle<F, R>>,
+    assignments: &'a dyn LeaderLookup,
+}
+
+impl<'a, F: Fs + 'static, R: ReplicationRpc + 'static> Called<'a, F, R> {
+    /// The shard `shard`, for a call that must name its shard, as Go's `resolveLeader`.
+    ///
+    /// # Errors
+    ///
+    /// The shard isn't on this core: the status has the leader that the assignments name.
+    pub(super) fn find(
+        director: &'a ShardDirector<F, R>,
+        shard: Option<i64>,
+    ) -> Result<Self, Status> {
+        let id = shard.ok_or_else(|| Status::new(Code::InvalidArgument, "shard id is required"))?;
+        let assignments = director.assignments();
+        match director.leader(id) {
+            Ok(shard) => Ok(Called { shard, assignments }),
+            Err(ShardError::NotLeader { .. }) => Err(not_leader(id, assignments)),
+            Err(error) => Err(error.into()),
+        }
+    }
+
+    /// The status of `error`, of a call that failed `message`, which it logs. The clients
+    /// of a shard that another member leads get the leader that the assignments name, as
+    /// Go's `resolveLeader` gives it: not those of one that has no leader yet, or whose
+    /// writes are frozen for a split, as they wait for the next assignments.
+    pub(super) fn complain(&self, message: &str, error: ShardError) -> Status {
+        match error {
+            ShardError::NotLeader {
+                role: Role::NotMember | Role::Follower,
+            } => not_leader(self.shard.shard(), self.assignments),
+            error => complain(message, error),
+        }
+    }
 }
 
 /// The status of a request message that doesn't decode, as grpc-go answers it.

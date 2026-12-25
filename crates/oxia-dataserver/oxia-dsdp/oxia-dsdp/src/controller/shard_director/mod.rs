@@ -12,21 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The controllers of the shards of a data server, from
-//! `shards_director.go`.
+//! The shards of a data server, from `shards_director.go`.
 //!
-//! The director keeps the shards of a core, as Go's keeps those of the
-//! server. Each shard has its own
-//! [`ShardController`]: the controller that serves it, a leader or a
-//! follower, which the coordinator's and the leaders' calls create and switch,
-//! as Go's `GetOrCreateLeader` and `GetOrCreateFollower` do, one at a time, as
-//! Go's director's lock has them.
+//! The director keeps the shards of a core, as Go's keeps those of the server, each a
+//! [`ShardHandle`](crate::shard::ShardHandle), which the coordinator's and the leaders'
+//! calls open and move from one role to the next.
 
-mod shard_controller;
 mod shard_director;
 
-pub use self::shard_controller::ShardController;
 pub use self::shard_director::ShardDirector;
+pub(crate) use self::shard_director::Shared;
 
 /// Where the clients find the leader of a shard that the core doesn't lead, as
 /// Go's `resolveLeader` finds it: the assignments that the coordinator
@@ -35,7 +30,3 @@ pub trait LeaderLookup: std::fmt::Debug {
     /// The address of the leader of `shard`, if the assignments name one.
     fn leader(&self, shard: i64) -> Option<Vec<u8>>;
 }
-
-// The tests of `shard_controller`, whose helpers the tests of other modules use
-#[cfg(any(test, feature = "test-util"))]
-pub use self::shard_controller::tests;
