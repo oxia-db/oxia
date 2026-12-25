@@ -29,7 +29,7 @@ use super::fixtures::{
     connect, coordinate, get_metrics, new_term_request, options, ports, run, seed_shard, start,
     value,
 };
-use crate::server::Server;
+use crate::{DataServer, Server};
 
 const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";

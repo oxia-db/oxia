@@ -36,7 +36,7 @@ use super::fixtures::{
     start_panicking,
 };
 use crate::error::SlotError;
-use crate::server::Server;
+use crate::{DataServer, Server};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server

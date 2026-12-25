@@ -24,7 +24,7 @@ use compio_sim::process::{self, Process};
 use oxia_rt::Runtime;
 use oxia_server::error::StartError;
 use oxia_server::option::Options;
-use oxia_server::server::Server;
+use oxia_server::{DataServer, Server};
 use tokio::sync::oneshot;
 
 use crate::fs::SimFileFs;

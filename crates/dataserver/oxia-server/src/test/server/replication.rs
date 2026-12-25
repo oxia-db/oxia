@@ -43,7 +43,7 @@ use super::fixtures::{
     coordinate, get_metrics, new_term_request, open_db, open_log, options, ports, run, seed_shard,
     start, value,
 };
-use crate::server::Server;
+use crate::{DataServer, Server};
 
 const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
@@ -180,7 +180,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
             servers.push(Server::start(options).await.unwrap());
         }
         let internal: Vec<_> = servers.iter().map(Server::internal_port).collect();
-        let public: Vec<_> = servers.iter().map(Server::public_port).collect();
+        let public: Vec<_> = servers.iter().map(DataServer::public_port).collect();
         let metrics_port = servers[0].metrics_port().unwrap();
         let coordinators: Vec<_> = internal.iter().map(|&port| connect(port)).collect();
         let writer = connect(public[0]);

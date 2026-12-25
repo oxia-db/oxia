@@ -42,7 +42,6 @@ http.workspace = true
 # The logger, whose level follows the options of --sconfig, and the metrics
 oxia-server.workspace = true
 oxia-dscp.workspace = true
-oxia-dsdp.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
 oxia-rt.workspace = true
@@ -65,6 +64,8 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 
 [dev-dependencies]
 grpc-compio.workspace = true
+# The provider of the server that the tests of `server` make panic
+oxia-dsdp.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 # The certificates of the TLS tests of `health`

@@ -43,7 +43,7 @@ use super::fixtures::{
 };
 use crate::error::StartError;
 use crate::option::Options;
-use crate::server::{Server, StandaloneShards};
+use crate::{DataServer, Server, Standalone, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
@@ -246,7 +246,7 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
             key_sorting: KeySortingType::HIERARCHICAL,
             notifications_enabled: true,
         };
-        let standalone = Server::start_standalone(options, shards).await;
+        let standalone = Standalone::start(options, shards).await;
         for error in [started.err(), standalone.err()] {
             let error = error.unwrap();
             assert!(matches!(error, StartError::Options(_)), "{error}");

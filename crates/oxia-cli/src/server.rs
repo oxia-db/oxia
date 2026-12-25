@@ -22,14 +22,12 @@ use std::{fs, thread};
 
 use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
-use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_rt::Runtime;
 use oxia_server::error::OptionsError;
 use oxia_server::option::Options;
-use oxia_server::server::Server;
+use oxia_server::{DataServer, Server};
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
-use roble::Fs;
 use signal_hook::consts::{SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
@@ -397,15 +395,11 @@ async fn run(
 /// Runs `server`, which its logs call the `name`, until one of the `signals` of
 /// [`catch_signals`], and closes it then. Fails once the server does, whose
 /// slots have all stopped, so that the process ends.
-pub(crate) async fn serve<F, R>(
-    mut server: Server<F, R>,
+pub(crate) async fn serve(
+    mut server: impl DataServer,
     name: &str,
     mut signals: UnboundedReceiver<()>,
-) -> io::Result<()>
-where
-    F: Fs + Clone + Send + Sync + 'static,
-    R: ReplicationRpc + 'static,
-{
+) -> io::Result<()> {
     let failed = {
         let mut failing = pin!(server.wait_failed());
         poll_fn(|cx| {

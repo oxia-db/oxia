@@ -27,7 +27,7 @@ use crate::proto::replication::{
 };
 use oxia_dscp::manifest::Manifest;
 use oxia_server::option::Options;
-use oxia_server::server::Server;
+use oxia_server::{DataServer, Server};
 use roble::FileFs;
 
 #[test]

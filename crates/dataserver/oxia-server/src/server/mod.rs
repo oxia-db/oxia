@@ -12,24 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data server on grpc-compio's slots
+//! The data servers on grpc-compio's slots
 //! ([architecture](../../../../../docs/rust/2-architecture.md) §2): the start
-//! and the close of its threads.
+//! and the close of their threads.
 //!
 //! [`Server::start`] opens the `MANIFEST`, checks both ports, and starts two
 //! sets of slots, joined by a bridge: the data slots
 //! ([`DataSlot`](oxia_dsdp::slots::DataSlot)), which run the shards and serve
-//! the ports, and the ctl slot ([`CtlSlot`](oxia_dscp::slots::CtlSlot)).
-//! [`Server::close`] closes them in Go's order.
+//! the ports, and the ctl slot ([`CtlSlot`](oxia_dscp::slots::CtlSlot)). They
+//! close in Go's order.
 //!
-//! A [standalone](Server::start_standalone) server has no `MANIFEST` and no
-//! internal port: the ctl slot has the data slots lead its shards, before the
-//! public port serves.
+//! A [`Standalone`] server has no `MANIFEST` and no internal port: the ctl slot
+//! has the data slots lead its shards, before the public port serves.
 
 mod bootstrap;
 mod server;
+mod standalone;
 
 pub use self::server::Server;
+pub use self::standalone::Standalone;
 pub use oxia_dscp::slots::StandaloneShards;
 
 #[cfg(test)]

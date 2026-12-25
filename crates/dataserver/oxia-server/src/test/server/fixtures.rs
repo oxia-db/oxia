@@ -48,8 +48,8 @@ use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::Runtime;
 use roble::FileFs;
 
+use crate::Server;
 use crate::option::Options;
-use crate::server::Server;
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
