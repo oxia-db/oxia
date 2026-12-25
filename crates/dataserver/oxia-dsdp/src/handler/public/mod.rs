@@ -27,7 +27,6 @@ mod writes;
 mod tests;
 
 pub use self::notifications::{get_notifications, get_sequence_updates};
-pub use self::public::decode_error;
 pub use self::reads::{list, range_scan, read};
 pub use self::sessions::{close_session, create_session, keep_alive};
 pub use self::writes::{write, write_stream, write_stream_shard};

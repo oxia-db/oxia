@@ -26,12 +26,12 @@ use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::public::{Called, complain, decode_error};
+use super::public::{Called, complain};
 use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::director::ShardDirector;
 use crate::shard::term::Role;
-use oxia_dsapi::error::Cancelled;
+use oxia_dsapi::error::{Cancelled, decode_error};
 use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_dsapi::stream::{Replies, Requests};
 

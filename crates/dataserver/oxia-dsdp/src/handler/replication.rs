@@ -18,6 +18,7 @@
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use http::HeaderMap;
+use oxia_dsapi::error::decode_error;
 use oxia_dsapi::headers::{
     METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
     read_split_parent_hash_range, read_term,
@@ -28,7 +29,6 @@ use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::handler::public::decode_error;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::director::ShardDirector;
 use crate::shard::term::SplitRange;

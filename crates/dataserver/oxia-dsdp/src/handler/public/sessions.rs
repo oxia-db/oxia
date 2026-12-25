@@ -22,10 +22,11 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::public::{Called, decode_error};
+use super::public::Called;
 use crate::error::{SessionError, ShardError};
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::director::ShardDirector;
+use oxia_dsapi::error::decode_error;
 
 /// Serves `CreateSession`: starts a session of a client.
 ///

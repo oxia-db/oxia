@@ -16,7 +16,6 @@
 
 use std::rc::Rc;
 
-use buffa::DecodeError;
 use oxia_error::{Code, LeaderHint, ProtocolError, Status};
 use roble::Fs;
 
@@ -64,15 +63,6 @@ impl<'a, F: Fs + 'static, R: ReplicationRpc + 'static> Called<'a, F, R> {
             error => complain(message, error),
         }
     }
-}
-
-/// The status of a request message that doesn't decode, as grpc-go answers it.
-#[must_use]
-pub fn decode_error(error: DecodeError) -> Status {
-    Status::new(
-        Code::Internal,
-        format!("error decoding the request message: {error}"),
-    )
 }
 
 /// The status of `error`, which is logged, as Go's `complain`: not at all

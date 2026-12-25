@@ -16,12 +16,14 @@
 
 mod assignment;
 mod authority;
+mod decode;
 mod headers;
 mod messages;
 mod stream;
 
 pub use self::assignment::AssignmentError;
 pub use self::authority::{AuthorityError, Problem};
+pub use self::decode::decode_error;
 pub use self::headers::MetadataError;
 pub use self::messages::LeadError;
 pub use self::stream::Cancelled;

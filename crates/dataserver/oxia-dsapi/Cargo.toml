@@ -23,6 +23,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+buffa.workspace = true
 bytes.workspace = true
 futures-core.workspace = true
 grpc-compio.workspace = true
@@ -41,7 +42,6 @@ tokio = { workspace = true, features = ["sync"] }
 test-util = []
 
 [dev-dependencies]
-buffa.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 

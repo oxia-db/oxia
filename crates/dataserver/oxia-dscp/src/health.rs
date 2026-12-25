@@ -27,8 +27,8 @@ use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
 use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
+use oxia_dsapi::error::decode_error;
 use oxia_dsapi::stream::{ReplySink, ReplyStream, stream_replies};
-use oxia_dsdp::handler::public::decode_error;
 use oxia_error::{Code, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
