@@ -34,7 +34,7 @@ use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use roble::Fs;
 
 use super::{notifications, reads, sessions, writes};
-use crate::service::checks::{AuthorityRefusal, CalledAuthority};
+use crate::route::{AuthorityRefusal, CalledAuthority};
 
 /// The writes of a stream that wait for the shard, besides those that it has
 /// appended.

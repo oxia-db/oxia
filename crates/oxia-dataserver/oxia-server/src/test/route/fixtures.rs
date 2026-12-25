@@ -41,46 +41,45 @@ use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
 use crate::grpc::build_server;
-use crate::service::checks::CalledAuthority;
-use crate::service::placement::find_method;
-use crate::service::{
-    AuthorityCheck, InstanceCheck, Placed, internal_routes, public_routes, route_call,
+use crate::route::{
+    AuthorityCheck, CalledAuthority, InstanceCheck, Placed, find_method, internal_routes,
+    public_routes, route_call,
 };
 
 type Ctl = CtlSlot<SimFs, ReplicationRpcProvider>;
 
 type TestData = Data<SimFs, ReplicationRpcProvider>;
 
-pub(super) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
-pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
-pub(super) const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
-pub(super) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
-pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
-pub(super) const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
-pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
-pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
-pub(super) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
-pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
-pub(super) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
-pub(super) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
-pub(super) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
-pub(super) const PUSH: &str = "/replication.OxiaCoordination/PushShardAssignments";
-pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
-pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
-pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
-pub(super) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
+pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
+pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
+pub(crate) const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
+pub(crate) const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
+pub(crate) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
+pub(crate) const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
+pub(crate) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
+pub(crate) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
+pub(crate) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
+pub(crate) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+pub(crate) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
+pub(crate) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
+pub(crate) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+pub(crate) const PUSH: &str = "/replication.OxiaCoordination/PushShardAssignments";
+pub(crate) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
+pub(crate) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
+pub(crate) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+pub(crate) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 
 const INSTANCE: &str = "cluster-a";
 
 /// The header with the instance that the server is bound to.
-pub(super) const ID: (&str, &str) = ("instance-id", INSTANCE);
+pub(crate) const ID: (&str, &str) = ("instance-id", INSTANCE);
 
 /// The authority that the calls name.
-pub(super) const AUTHORITY: &str = "a:1";
+pub(crate) const AUTHORITY: &str = "a:1";
 
 /// What the server starts with.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Start {
+pub(crate) enum Start {
     /// No handshake has bound it yet, and it checks the authorities.
     Unbound,
     /// It is bound to the instance of [`ID`], and checks no authority.
@@ -92,14 +91,14 @@ pub(super) enum Start {
 
 /// Where a call goes.
 #[derive(Debug, Clone, Copy)]
-pub(super) enum Port {
+pub(crate) enum Port {
     Public,
     Internal,
 }
 
 /// A server of two data slots, each of which listens on ports of its own, so
 /// that a test chooses the slot that accepts its call.
-pub(super) struct TestServer {
+pub(crate) struct TestServer {
     data: SlotsHandle<TestData>,
     ctl: Option<SlotHandle<Ctl>>,
     /// The public and the internal port of each slot.
@@ -166,7 +165,7 @@ impl TestServer {
 
     /// A client of `port` on the data slot `slot`, whose calls name
     /// `authority`.
-    pub(super) fn client(&self, slot: usize, port: Port, authority: &str) -> Client {
+    pub(crate) fn client(&self, slot: usize, port: Port, authority: &str) -> Client {
         let target = format!("127.0.0.1:{}", self.ports[slot][port as usize]);
         let endpoint = build_endpoint(&target, None).unwrap();
         let endpoint = endpoint.origin(authority.parse().unwrap());
@@ -175,7 +174,7 @@ impl TestServer {
 
     /// The answer to a call of the internal port that the data slot `slot`
     /// accepts, or the code of its error.
-    pub(super) async fn call(
+    pub(crate) async fn call(
         &self,
         slot: usize,
         path: &str,
@@ -188,18 +187,18 @@ impl TestServer {
     }
 
     /// Opens `shard` with a call that the data slot `slot` accepts.
-    pub(super) async fn open(&self, slot: usize, shard: u8) -> Result<String, Code> {
+    pub(crate) async fn open(&self, slot: usize, shard: u8) -> Result<String, Code> {
         self.call(slot, NEW_TERM, &[ID], &[0x10, shard]).await
     }
 
     /// Asks for `shard`, which opens nothing, with a call that the data slot
     /// `slot` accepts.
-    pub(super) async fn status(&self, slot: usize, shard: u8) -> Result<String, Code> {
+    pub(crate) async fn status(&self, slot: usize, shard: u8) -> Result<String, Code> {
         self.call(slot, GET_STATUS, &[ID], &[0x08, shard]).await
     }
 
     /// Gives the data slots assignments that allow `authority`.
-    pub(super) async fn allow(&self, authority: &str) {
+    pub(crate) async fn allow(&self, authority: &str) {
         let message = ShardAssignments {
             allowed_authorities: vec![authority.into()],
             ..Default::default()
@@ -208,7 +207,7 @@ impl TestServer {
     }
 
     /// Gives the data slots `assignments`, which they may not have read yet.
-    pub(super) async fn assign(&self, assignments: Assignments) {
+    pub(crate) async fn assign(&self, assignments: Assignments) {
         let assignments = Box::new(assignments);
         let (reply, assigned) = oneshot::channel();
         let ctl = self.ctl.as_ref().unwrap().mailbox();
@@ -219,7 +218,7 @@ impl TestServer {
 
     /// Stops the ctl slot in the middle of a message, and fills its mailbox: the
     /// next one that a data slot sends waits until the [`HeldCtl`] is dropped.
-    pub(super) async fn hold_ctl_slot(&self) -> HeldCtl {
+    pub(crate) async fn hold_ctl_slot(&self) -> HeldCtl {
         let ctl = self.ctl.as_ref().unwrap().mailbox();
         let find = |reply| {
             CtlMessage::Data(ToCtl::Find {
@@ -247,7 +246,7 @@ impl TestServer {
         }
     }
 
-    pub(super) async fn stop_ctl_slot(&mut self) {
+    pub(crate) async fn stop_ctl_slot(&mut self) {
         let ctl = self.ctl.take().unwrap();
         ctl.shutdown();
         ctl.await.unwrap();
@@ -255,7 +254,7 @@ impl TestServer {
 }
 
 /// A ctl slot that is stopped until this is dropped.
-pub(super) struct HeldCtl {
+pub(crate) struct HeldCtl {
     /// Whose waker holds the ctl slot.
     _answer: oneshot::Receiver<Found>,
     _release: Sender<()>,
@@ -276,7 +275,7 @@ impl Wake for Gate {
 }
 
 /// Runs `test` on a server.
-pub(super) fn with_server(start: Start, test: impl AsyncFnOnce(&mut TestServer)) {
+pub(crate) fn with_server(start: Start, test: impl AsyncFnOnce(&mut TestServer)) {
     Runtime::block_on_compio(|_| async {
         let mut server = TestServer::start(start).await;
         test(&mut server).await;
@@ -290,7 +289,7 @@ pub(super) fn with_server(start: Start, test: impl AsyncFnOnce(&mut TestServer))
     .unwrap();
 }
 
-pub(super) async fn invoke(
+pub(crate) async fn invoke(
     client: &Client,
     path: &str,
     fields: &[(&'static str, &str)],
@@ -301,7 +300,7 @@ pub(super) async fn invoke(
     Ok(String::from_utf8(answered.into()).unwrap())
 }
 
-pub(super) fn headers(fields: &[(&'static str, &str)]) -> HeaderMap {
+pub(crate) fn headers(fields: &[(&'static str, &str)]) -> HeaderMap {
     let fields = fields.iter().map(|&(name, value)| {
         let value = HeaderValue::from_bytes(value.as_bytes()).unwrap();
         (HeaderName::from_static(name), value)

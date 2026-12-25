@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How grpc-compio finds the slot of a call
-//! ([routing](../../../../../docs/rust/3-routing.md) §3): from the shard that the call
-//! names, which this slot runs, or else the one that the ctl slot says, which
-//! the slot remembers until the shard is deleted.
+//! The routers of the two ports, and how grpc-compio finds the slot of a call: from
+//! the shard that the call names, which this slot runs, or else the one that the ctl
+//! slot says, which the slot remembers until the shard is deleted.
 //!
 //! The table of the [`ShardMethod`]s says where a call to each names its shard,
 //! which the slot that accepts it finds before anything decodes the call. A call
@@ -23,18 +22,105 @@
 //! its method needs it: its handler refuses it.
 
 use std::pin::Pin;
+use std::rc::Rc;
 
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
 use buffa::types::decode_int64;
+use grpc_compio::BoxError;
 use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, SlotId};
-use grpc_compio::server::SlotContext;
+use grpc_compio::server::{Router, Routes, SlotContext};
 use http::HeaderMap;
 use oxia_dsapi::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
+use oxia_dscp::health::HealthService;
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
+use oxia_metrics::grpc::register;
+use oxia_proto::services::compat::oxia_client_server as compat;
+use oxia_proto::services::health::health_server::{self, HealthServer};
+use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
+use oxia_proto::services::replication::oxia_log_replication_server::{
+    self, OxiaLogReplicationServer,
+};
+use oxia_proto::services::v1::oxia_client_server as v1;
+use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use roble::Fs;
+
+use super::checks::{AuthorityCheck, InstanceCheck};
+use crate::grpc::Port;
+use crate::service::{ClientService, CoordinationService, ReplicationService};
+
+/// The server of the public port on a data slot. In a standalone server, it
+/// waits for the assignments, which come once the shards lead.
+pub(crate) async fn public_router<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    slot_ctx: SlotContext<Data<F, R>>,
+    port: Port,
+    validate: bool,
+    is_standalone: bool,
+) -> Result<Router, BoxError> {
+    let assignments = Rc::clone(slot_ctx.local().assignments());
+    while is_standalone && !assignments.initialized() {
+        assignments.changed().await;
+    }
+    let server = port.build_server(slot_ctx.local().runtime()).await?;
+    let check = AuthorityCheck {
+        assignments,
+        validate,
+    };
+    Ok(server
+        .route_by(Placed(slot_ctx.clone()), route_call)
+        .layer(check)
+        .add_routes(public_routes(&slot_ctx)))
+}
+
+/// The server of the internal port on a data slot.
+pub(crate) async fn internal_router<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    slot_ctx: SlotContext<Data<F, R>>,
+    port: Port,
+) -> Result<Router, BoxError> {
+    let server = port.build_server(slot_ctx.local().runtime()).await?;
+    let routes = internal_routes(&slot_ctx);
+    Ok(server
+        .route_by(Placed(slot_ctx.clone()), route_call)
+        .layer(InstanceCheck { slot_ctx })
+        .add_routes(routes))
+}
+
+/// `OxiaClient`, under both of its names, and the health.
+pub(crate) fn public_routes<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    slot_ctx: &SlotContext<Data<F, R>>,
+) -> Routes {
+    let service = v1::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    // For the clients that know the service by its former name
+    let former = compat::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+    register(v1::SERVICE_NAME);
+    register(compat::SERVICE_NAME);
+    register(health_server::SERVICE_NAME);
+    Routes::new(service)
+        .add_service(former)
+        .add_service(HealthServer::new(health))
+}
+
+/// `OxiaCoordination`, `OxiaLogReplication`, and the health.
+pub(crate) fn internal_routes<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    slot_ctx: &SlotContext<Data<F, R>>,
+) -> Routes {
+    let coordination = OxiaCoordinationServer::new(CoordinationService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+    register(oxia_coordination_server::SERVICE_NAME);
+    register(oxia_log_replication_server::SERVICE_NAME);
+    register(health_server::SERVICE_NAME);
+    Routes::new(coordination)
+        .add_service(replication)
+        .add_service(HealthServer::new(health))
+}
 
 /// Routes a call to its shard, from its headers or from its message.
 #[must_use]
@@ -98,7 +184,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<SlotCont
 
 /// Where the shard of a call to a method is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ShardIn {
+pub(crate) enum ShardIn {
     /// In an `int64` field of the request message.
     Field {
         /// The number of the field.
@@ -113,22 +199,22 @@ pub(super) enum ShardIn {
 
 /// A method that is for one shard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ShardMethod {
+pub(crate) struct ShardMethod {
     /// The full name of its service, as `io.oxia.proto.v1.OxiaClient`.
-    pub(super) service: &'static str,
+    pub(crate) service: &'static str,
     /// Its name, as `Write`.
-    pub(super) name: &'static str,
+    pub(crate) name: &'static str,
     /// Where the shard of a call to it is.
-    pub(super) shard: ShardIn,
+    pub(crate) shard: ShardIn,
     /// Whether a call to it opens the shard, if no core runs it.
-    pub(super) opens: bool,
+    pub(crate) opens: bool,
 }
 
 impl ShardMethod {
     /// The shard of a call to the method, or None if the call doesn't say, and
     /// its handler refuses it: from the call's `headers`, or from the
     /// `message` of its request.
-    pub(super) fn find_shard(&self, headers: &HeaderMap, message: &[u8]) -> Option<i64> {
+    pub(crate) fn find_shard(&self, headers: &HeaderMap, message: &[u8]) -> Option<i64> {
         match self.shard {
             ShardIn::Header => read_header_int64(headers, METADATA_SHARD_ID).ok(),
             ShardIn::Field { number, optional } => match read_int64_field(message, number) {
@@ -141,7 +227,7 @@ impl ShardMethod {
 }
 
 /// The method of a shard that a call names with `path`, if it is one.
-pub(super) fn find_method(path: &str) -> Option<ShardMethod> {
+pub(crate) fn find_method(path: &str) -> Option<ShardMethod> {
     let (service, name) = path.strip_prefix('/')?.rsplit_once('/')?;
     // The clients that know `OxiaClient` by its former name
     let service = match service {
@@ -221,5 +307,5 @@ static METHODS: [(&str, &str, ShardIn, bool); 20] = [
 ];
 
 #[cfg(test)]
-#[path = "../test/service/placement.rs"]
+#[path = "../test/route/route.rs"]
 mod tests;

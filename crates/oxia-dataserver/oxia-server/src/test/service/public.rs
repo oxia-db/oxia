@@ -30,7 +30,7 @@ use oxia_proto::replication::{
 };
 use oxia_rpc::client::{Client, ClientStream};
 
-use super::fixtures::{
+use crate::route::tests::fixtures::{
     AUTHORITY, BECOME_LEADER, GET_SHARD_ASSIGNMENTS, ID, NEW_TERM, Port, Start, TestServer, WRITE,
     WRITE_STREAM, headers, with_server,
 };

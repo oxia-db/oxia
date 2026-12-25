@@ -32,20 +32,20 @@ use oxia_dsdp::slots::DataSlot;
 use oxia_error::{Code, ProtocolError, Status};
 use roble::Fs;
 
-use super::placement::{ShardIn, ShardMethod, find_method};
+use super::route::{ShardIn, ShardMethod, find_method};
 
 /// The authority that a call was sent to, if it names one, which the request of
 /// a `GetShardAssignments` carries: no other service needs it.
 #[derive(Debug, Clone)]
-pub(super) struct CalledAuthority(pub(super) Option<String>);
+pub(crate) struct CalledAuthority(pub(crate) Option<String>);
 
 /// The refusal of the authority of a call whose method Go checks the shard of
 /// first: the service answers it once the call names its shard, and the
 /// handler answers a call that doesn't, as Go's does.
 #[derive(Debug, Clone)]
-pub(super) struct AuthorityRefusal {
-    pub(super) status: Status,
-    pub(super) method: ShardMethod,
+pub(crate) struct AuthorityRefusal {
+    pub(crate) status: Status,
+    pub(crate) method: ShardMethod,
 }
 
 /// The end of the path of the method, of the service under both of its names.
@@ -211,5 +211,5 @@ fn check_instance_id(
 }
 
 #[cfg(test)]
-#[path = "../test/service/checks.rs"]
+#[path = "../test/route/checks.rs"]
 mod tests;

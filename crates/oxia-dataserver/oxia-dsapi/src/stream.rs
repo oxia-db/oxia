@@ -31,6 +31,7 @@ use std::task::{Context, Poll};
 use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::codec::Streaming;
+use grpc_compio::{Request, Response};
 use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
 use tokio::sync::{mpsc, oneshot};
@@ -128,6 +129,26 @@ where
 {
     let (_waiting, gone) = oneshot::channel();
     answer_of(run_apart(runtime, change(ClientGone(gone))).await)
+}
+
+/// The answer of `handler` to `request`, which changes one of `shards`. The handler
+/// runs to its end, as in [`run_to_end`].
+///
+/// # Errors
+///
+/// Those of `handler`.
+pub async fn change<T: 'static, H>(
+    runtime: &Runtime,
+    shards: &Rc<T>,
+    request: Request<Bytes>,
+    handler: H,
+) -> Result<Response<Bytes>, Status>
+where
+    H: AsyncFnOnce(&T, &[u8]) -> Result<Bytes, Status> + 'static,
+{
+    let (shards, message) = (Rc::clone(shards), request.into_inner());
+    let handled = async move { handler(&shards, &message).await };
+    run_to_end(runtime, handled).await.map(Response::new)
 }
 
 /// Completes once the client of a call is gone.

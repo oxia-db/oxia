@@ -20,15 +20,14 @@ use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_dsapi::stream::{run_to_end, run_to_end_with};
+use oxia_dsapi::stream::{change, run_to_end, run_to_end_with};
 use oxia_dscp::handler;
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::slots::DataSlot;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use roble::Fs;
-
-use super::change;
 
 /// The service of the coordinator on a data slot.
 #[derive(Debug)]
@@ -42,6 +41,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
     pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
         CoordinationService { slot_ctx }
     }
+
+    /// The answer to `request` of `handler`, which changes a shard.
+    async fn change<H>(
+        &self,
+        request: Request<Bytes>,
+        handler: H,
+    ) -> Result<Response<Bytes>, Status>
+    where
+        H: AsyncFnOnce(&ShardDirector<F, R>, &[u8]) -> Result<Bytes, Status> + 'static,
+    {
+        let slot = self.slot_ctx.local();
+        change(slot.runtime(), slot.director(), request, handler).await
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for CoordinationService<F, R> {
@@ -54,7 +66,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
     }
 
     async fn new_term(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        change(&self.slot_ctx, request, handler::new_term).await
+        self.change(request, handler::new_term).await
     }
 
     async fn become_leader(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
@@ -67,7 +79,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
     }
 
     async fn add_follower(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        change(&self.slot_ctx, request, handler::add_follower).await
+        self.change(request, handler::add_follower).await
     }
 
     async fn get_status(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
@@ -97,10 +109,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
     }
 
     async fn remove_observer(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        change(&self.slot_ctx, request, handler::remove_observer).await
+        self.change(request, handler::remove_observer).await
     }
 
     async fn freeze_shard(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        change(&self.slot_ctx, request, handler::freeze_shard).await
+        self.change(request, handler::freeze_shard).await
     }
 }

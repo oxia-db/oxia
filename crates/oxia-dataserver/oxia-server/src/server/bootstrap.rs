@@ -23,8 +23,7 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use fanwal::{Buffer, Permits};
-use grpc_compio::BoxError;
-use grpc_compio::server::{Router, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
+use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::transport;
 use oxia_config::MetricOptions;
 use oxia_db::kvstore::{self, StoreEnv};
@@ -48,9 +47,7 @@ use super::server::Server;
 use crate::error::{SlotError, StartError};
 use crate::grpc::{Port, resolve};
 use crate::option::{Options, StorageOptions};
-use crate::service::{
-    AuthorityCheck, InstanceCheck, Placed, internal_routes, public_routes, route_call,
-};
+use crate::route::{internal_router, public_router};
 
 impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<F, R> {
     pub(super) async fn bootstrap(
@@ -90,11 +87,10 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
             // They close in this order, as Go's
             .add_server(move |slot_ctx| {
                 let port = public.clone();
-                build_public_server(slot_ctx, port, validate_authority, standalone.is_some())
+                public_router(slot_ctx, port, validate_authority, standalone.is_some())
             });
         if let Some(internal) = internal {
-            data =
-                data.add_server(move |slot_ctx| build_internal_server(slot_ctx, internal.clone()));
+            data = data.add_server(move |slot_ctx| internal_router(slot_ctx, internal.clone()));
         }
         let data = data.serve();
         let ctl = Slot::new("ctl")
@@ -269,42 +265,6 @@ fn new_director<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
         slot_buffer(permits),
         Rc::clone(rpc),
     )
-}
-
-/// The server of the public port on a data slot. In a standalone server, it
-/// waits for the assignments, which come once the shards lead.
-async fn build_public_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    slot_ctx: SlotContext<Data<F, R>>,
-    port: Port,
-    validate: bool,
-    is_standalone: bool,
-) -> Result<Router, BoxError> {
-    let assignments = Rc::clone(slot_ctx.local().assignments());
-    while is_standalone && !assignments.initialized() {
-        assignments.changed().await;
-    }
-    let server = port.build_server(slot_ctx.local().runtime()).await?;
-    let check = AuthorityCheck {
-        assignments,
-        validate,
-    };
-    Ok(server
-        .route_by(Placed(slot_ctx.clone()), route_call)
-        .layer(check)
-        .add_routes(public_routes(&slot_ctx)))
-}
-
-/// The server of the internal port on a data slot.
-async fn build_internal_server<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    slot_ctx: SlotContext<Data<F, R>>,
-    port: Port,
-) -> Result<Router, BoxError> {
-    let server = port.build_server(slot_ctx.local().runtime()).await?;
-    let routes = internal_routes(&slot_ctx);
-    Ok(server
-        .route_by(Placed(slot_ctx.clone()), route_call)
-        .layer(InstanceCheck { slot_ctx })
-        .add_routes(routes))
 }
 
 /// Warns of the options of the logs that a Rust data server takes, as Go's,

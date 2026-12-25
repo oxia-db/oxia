@@ -12,34 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How a call of either port reaches the slot of its shard
-//! ([routing](../../../../../docs/rust/3-routing.md) §3), what the port checks
-//! of it there, and how its service answers it.
+//! The services of the two ports, one per file: [`ClientService`] on the public one,
+//! [`CoordinationService`] and [`ReplicationService`] on the internal one. A call comes
+//! to its service on the slot of its shard, once it is checked ([`route`](crate::route)).
 //!
-//! grpc-compio takes a call to the slot of its shard first ([`Placed`], with
-//! [`route_call`]), where the layer of the port ([`AuthorityCheck`] or
-//! [`InstanceCheck`]) checks it before its service gets it. The services
-//! ([`ClientService`] on the public port, [`CoordinationService`] and
-//! [`ReplicationService`] on the internal one) then run its handler on the
-//! shard. The handlers of the clients' calls and of the leaders' are with their
-//! services, and those of the coordinator's in the control plane
-//! (`oxia_dscp::handler`). [`public_routes`] and [`internal_routes`] are the
-//! services of each port.
+//! The handlers of the clients' calls and of the leaders' are with their services, and
+//! those of the coordinator's in the control plane (`oxia_dscp::handler`).
 
-mod checks;
 mod client;
 mod coordination;
-mod placement;
 mod replication;
-mod service;
 
-pub(crate) use self::checks::{AuthorityCheck, InstanceCheck};
 pub(crate) use self::client::ClientService;
 pub(crate) use self::coordination::CoordinationService;
-pub(crate) use self::placement::{Placed, route_call};
 pub(crate) use self::replication::ReplicationService;
-use self::service::change;
-pub(crate) use self::service::{internal_routes, public_routes};
 
 #[cfg(test)]
 #[path = "../test/service/mod.rs"]

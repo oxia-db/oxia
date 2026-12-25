@@ -23,6 +23,7 @@
 pub mod error;
 pub mod grpc;
 pub mod option;
+mod route;
 mod server;
 mod service;
 

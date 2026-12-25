@@ -12,12 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The routing and the checks of the two ports of a server on real slots,
-//! whose service says where each call came, and the services of the two ports
-//! ([`public`], [`internal`]).
+//! The services of the two ports, on a server with real slots.
 
-mod fixtures;
 mod internal;
 mod public;
-mod refusals;
-mod routing;

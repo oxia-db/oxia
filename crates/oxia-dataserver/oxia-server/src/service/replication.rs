@@ -29,7 +29,7 @@ use oxia_dsapi::headers::{
     METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
     read_split_parent_hash_range, read_term,
 };
-use oxia_dsapi::stream::{Replies, ReplyStream, Requests, stream_apart};
+use oxia_dsapi::stream::{Replies, ReplyStream, Requests, change, stream_apart};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::rpc::ReplicationRpc;
@@ -38,8 +38,6 @@ use oxia_dsdp::shard::term::SplitRange;
 use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
 use roble::Fs;
-
-use super::change;
 
 /// The entries of a leader that wait for the log, besides the one that it
 /// appends.
@@ -61,7 +59,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ReplicationService<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for ReplicationService<F, R> {
     async fn truncate(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        change(&self.slot_ctx, request, truncate).await
+        let slot = self.slot_ctx.local();
+        change(slot.runtime(), slot.director(), request, truncate).await
     }
 
     type ReplicateStream = ReplyStream;
