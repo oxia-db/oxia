@@ -21,8 +21,8 @@ use bytes::Bytes;
 use oxia_db::kvstore::{self, FactoryOptions, StoreEnv};
 use oxia_db::tests::{Logs, poll_now};
 use oxia_dsdp::rpc::{ReplicationRpc, ReplicationRpcProvider};
-use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::shard::director::ShardDirector;
+use oxia_dsdp::shard::director::tests::TestShard;
 use oxia_dsdp::shard::term::Leadership;
 use oxia_dsdp::wal::tests::{TempDir, wal_buffer, wal_options};
 use oxia_error::Status;
@@ -81,7 +81,7 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .collect()
 }
 
-pub(super) type Sd<R = ReplicationRpcProvider> = ShardHandle<SimFs, R>;
+pub(super) type Sd<R = ReplicationRpcProvider> = TestShard<SimFs, R>;
 
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
@@ -94,7 +94,7 @@ pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
 impl<R: ReplicationRpc + 'static> Env<R> {
     /// The shard `shard`, which the core runs.
     pub(super) fn shard(&self, shard: i64) -> Rc<Sd<R>> {
-        self.director.get_or_create(shard).unwrap()
+        TestShard::create(&self.director, shard)
     }
 
     /// The shard `shard`, which leads `term` alone.

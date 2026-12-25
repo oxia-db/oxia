@@ -17,8 +17,7 @@
 use crate::shard::term::TermConfig;
 use crate::wal::ShardLog;
 use crate::wal::tests::entry_at;
-use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::{CreateSessionRequest, Status};
+use oxia_proto::io::oxia::proto::v1::Status;
 use std::future::ready;
 
 use crate::shard::term::Role;
@@ -29,7 +28,7 @@ use crate::shard::lead::session_manager::tests::{close_session, create_session};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 
-use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
+use super::fixtures::{NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{
     become_leader, become_leader_request, capture_logs, get, head, new_term, read_all, read_value,
     write,
@@ -40,7 +39,6 @@ use crate::shard::lead::election::NO_OP_VALUE;
 use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
 use oxia_db::{DbError, INVALID_TERM};
-use oxia_proto::io::oxia::proto::v1::CreateSessionRequestView;
 use oxia_proto::replication::{Feature, LogEntryView};
 
 #[test]
@@ -373,14 +371,7 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.wal().last_offset(), INVALID_OFFSET);
         assert_eq!(lc.wal().next_entry_offset(), 10);
-        let request = CreateSessionRequest {
-            shard: SHARD,
-            session_timeout_ms: 5_000,
-            ..CreateSessionRequest::default()
-        };
-        let bytes = request.encode_to_vec();
-        let view = CreateSessionRequestView::decode_view(&bytes).unwrap();
-        assert_eq!(lc.create_session(&view).await.unwrap().session_id, 10);
+        assert_eq!(create_session(&lc, 5_000).await.unwrap(), 10);
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 10);
 
         let response = new_term(&lc, 2).await.unwrap();

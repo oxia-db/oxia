@@ -572,23 +572,23 @@ TestInternalRemoveObserver = { ported = "oxia_server::service::coordination::tes
 TestInternalFreezeShardError = { ported = "oxia_server::service::coordination::tests::shards::test_internal_freeze_shard_error" }
 TestPublicRpcServerGetNotificationsNotLeader = { ported = "oxia_server::service::tests::public::test_client_service_serves_the_shards_of_every_slot" }
 TestPublicRpcServerSessionsNotLeader = { ported = "oxia_server::service::client::tests::sessions::test_public_rpc_server_sessions_not_leader" }
-TestWriteClientClose = { ported = "oxia_server::service::client::tests::write_calls::test_write_client_close" }
-TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_server::service::client::tests::write_calls::test_write_rejects_key_that_is_not_valid_utf8" }
-TestWriteStreamRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_server::service::client::tests::write_calls::test_write_stream_rejects_key_that_is_not_valid_utf8" }
-TestWriteStreamLeaderControllerClosed = { ported = "oxia_server::service::client::tests::write_calls::test_write_stream_leader_controller_closed" }
-TestWriteStreamSlowClientDoesNotBlockWriteCallbacks = { ported = "oxia_server::service::client::tests::write_calls::test_write_stream_slow_client_does_not_block_write_callbacks" }
-TestWriteStreamSendsNoResponseAfterAFailedWrite = { ported = "oxia_server::service::client::tests::write_calls::test_write_stream_sends_no_response_after_a_failed_write" }
-TestWriteStreamEndsAtOnceWhenAWriteFails = { ported = "oxia_server::service::client::tests::write_calls::test_write_stream_ends_at_once_when_a_write_fails" }
-TestLogFailure = { ported = "oxia_server::service::client::client::tests::test_log_failure" }
-TestProcessWriteStreamStopsWhenStreamContextDone = { ported = "oxia_server::service::client::tests::write_calls::test_write_stream_ends_when_cancelled_after_the_client_closed_its_side" }
+TestWriteClientClose = { ported = "oxia_server::service::client::tests::writes::test_write_client_close" }
+TestWriteRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_server::service::client::tests::writes::test_write_rejects_key_that_is_not_valid_utf8" }
+TestWriteStreamRejectsKeyThatIsNotValidUTF8 = { ported = "oxia_server::service::client::tests::writes::test_write_stream_rejects_key_that_is_not_valid_utf8" }
+TestWriteStreamLeaderControllerClosed = { ported = "oxia_server::service::client::tests::writes::test_write_stream_leader_controller_closed" }
+TestWriteStreamSlowClientDoesNotBlockWriteCallbacks = { ported = "oxia_server::service::client::tests::writes::test_write_stream_slow_client_does_not_block_write_callbacks" }
+TestWriteStreamSendsNoResponseAfterAFailedWrite = { ported = "oxia_server::service::client::tests::writes::test_write_stream_sends_no_response_after_a_failed_write" }
+TestWriteStreamEndsAtOnceWhenAWriteFails = { ported = "oxia_server::service::client::tests::writes::test_write_stream_ends_at_once_when_a_write_fails" }
+TestLogFailure = { ported = "oxia_server::service::client::tests::calls::test_log_failure" }
+TestProcessWriteStreamStopsWhenStreamContextDone = { ported = "oxia_server::service::client::tests::writes::test_write_stream_ends_when_cancelled_after_the_client_closed_its_side" }
 TestProcessWriteStreamNilRequest = { not_applicable = "Go's Recv can return a nil request with no error, which ends the stream with an error. A Rust shard reads frames, where a request is always a message, and the end of the client's requests is a HalfClose, which ends the stream as Go's io.EOF does: test_write_client_close checks it." }
-TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_server::service::client::tests::write_calls::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
+TestProcessWriteStreamContextDoneWhileWaitingForPendingWrite = { ported = "oxia_server::service::client::tests::writes::test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write" }
 TestWriteStreamSendError = { not_applicable = "Go's Send can fail apart from the stream's context. A Rust shard's send fails only once its caller has gone, which is the cancellation of the call: test_write_stream_ends_when_the_client_cancels checks that the stream ends then." }
-TestWriteStreamEndsWhileWaitingForAResponse = { ported = "oxia_server::service::client::tests::write_calls::test_write_stream_ends_while_waiting_for_a_response" }
+TestWriteStreamEndsWhileWaitingForAResponse = { ported = "oxia_server::service::client::tests::writes::test_write_stream_ends_while_waiting_for_a_response" }
 TestCompatPublicRpcServer = { ported = "oxia_server::server::tests::standalone::test_compat_public_rpc_server" }
 TestNewInternalRpcServerDefaultAuth = { ported = "oxia_server::server::tests::start::test_server_start_serves_tls_and_checks_the_tokens" }
 TestNewInternalRpcServerBindError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
-TestPublicRpcServerWrite = { ported = "oxia_server::service::client::tests::write_calls::test_public_rpc_server_write" }
+TestPublicRpcServerWrite = { ported = "oxia_server::service::client::tests::writes::test_public_rpc_server_write" }
 TestPublicRpcServerRead = { ported = "oxia_server::service::client::tests::reads::test_public_rpc_server_read" }
 TestPublicRpcServerList = { ported = "oxia_server::service::client::tests::reads::test_public_rpc_server_list" }
 TestPublicRpcServerRangeScan = { ported = "oxia_server::service::client::tests::reads::test_public_rpc_server_range_scan" }
@@ -682,20 +682,20 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_server::slot::data::tests::test_data_slot_shuts_down" }
-TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dsdp::shard::handle::tests::close::test_shards_director_get_or_create_follower_after_close" }
-TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dsdp::shard::handle::tests::close::test_shards_director_commit_offset_fails_when_closed" }
-TestShardsDirector_DeleteShardLeader = { ported = "oxia_dsdp::shard::handle::tests::delete::test_shards_director_delete_shard_leader" }
-TestShardsDirector_GetOrCreateFollower = { ported = "oxia_dsdp::shard::handle::tests::roles::test_shards_director_get_or_create_follower" }
-TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_dsdp::shard::handle::tests::roles::test_shards_director_open_with_an_invalid_namespace" }
-TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_dsdp::shard::handle::tests::delete::test_shards_director_delete_shard_leader_error" }
-TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_dsdp::shard::handle::tests::delete::test_shards_director_delete_shard_follower_error" }
-TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_dsdp::shard::handle::tests::delete::test_shards_director_delete_shard_not_hosted" }
-TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_dsdp::shard::handle::tests::delete::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
-TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dsdp::shard::handle::tests::close::test_shards_director_checkpoint_fails_when_closed" }
-TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dsdp::shard::handle::tests::close::test_shards_director_with_database_fails_when_closed" }
-TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dsdp::shard::handle::tests::roles::test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard" }
-TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_dsdp::shard::handle::tests::roles::test_shards_director_get_or_create_follower checks the change." }
-TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_dsdp::shard::handle::tests::roles::test_shards_director_get_or_create_follower checks the change." }
+TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dsdp::shard::director::gate::tests::close::test_shards_director_get_or_create_follower_after_close" }
+TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dsdp::shard::director::gate::tests::close::test_shards_director_commit_offset_fails_when_closed" }
+TestShardsDirector_DeleteShardLeader = { ported = "oxia_dsdp::shard::director::gate::tests::delete::test_shards_director_delete_shard_leader" }
+TestShardsDirector_GetOrCreateFollower = { ported = "oxia_dsdp::shard::director::gate::tests::roles::test_shards_director_get_or_create_follower" }
+TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_dsdp::shard::director::gate::tests::roles::test_shards_director_open_with_an_invalid_namespace" }
+TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_dsdp::shard::director::gate::tests::delete::test_shards_director_delete_shard_leader_error" }
+TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_dsdp::shard::director::gate::tests::delete::test_shards_director_delete_shard_follower_error" }
+TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_dsdp::shard::director::gate::tests::delete::test_shards_director_delete_shard_not_hosted" }
+TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_dsdp::shard::director::gate::tests::delete::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
+TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_dsdp::shard::director::gate::tests::close::test_shards_director_checkpoint_fails_when_closed" }
+TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_dsdp::shard::director::gate::tests::close::test_shards_director_with_database_fails_when_closed" }
+TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_dsdp::shard::director::gate::tests::roles::test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard" }
+TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_dsdp::shard::director::gate::tests::roles::test_shards_director_get_or_create_follower checks the change." }
+TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_dsdp::shard::director::gate::tests::roles::test_shards_director_get_or_create_follower checks the change." }
 
 ["oxiad/dataserver/controller/follow"]
 TestAppendedEntries_Take = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot." }

@@ -25,11 +25,11 @@ use super::fixtures::{
     list_request, new_split_child_db, split_child_records, split_keys_with, warm_index,
     with_separators,
 };
-use crate::shard::lead::tests::simulate;
-use crate::shard::lead::{
+use crate::shard::lead::secondary_indexes::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };
+use crate::shard::lead::tests::simulate;
 use oxia_db::split_deferred_filter::tests::{control, step_request};
 use oxia_db::tests::index_key_of;
 use oxia_db::tests::{poll_now, text};

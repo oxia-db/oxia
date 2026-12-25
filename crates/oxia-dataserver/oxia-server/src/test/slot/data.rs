@@ -192,9 +192,9 @@ fn test_data_slot_find_slot_races() {
         assert!(poll_now(second.as_mut()).is_pending());
         answers.add_permits(2);
         assert_eq!(first.await, here);
-        let made = director.get(1).unwrap();
+        director.new_term(NAMESPACE, 1, 1, None).await.unwrap();
         assert_eq!(second.await, here);
-        assert!(Rc::ptr_eq(&made, &director.get(1).unwrap()));
+        assert_eq!(director.get_status(1).await.unwrap().term, 1);
 
         // A shard was deleted since the question: the call asks again
         let mut call = pin!(find(2));
@@ -202,13 +202,13 @@ fn test_data_slot_find_slot_races() {
         director.remove(1);
         answers.add_permits(2);
         assert_eq!(call.await, here);
-        assert!(director.get(2).is_some());
+        assert!(director.contains(2));
         assert_eq!(answers.available_permits(), 0);
 
         // It left since, and the call opens nothing
         answers.add_permits(1);
         assert_eq!(Slot::find_slot(slot_ctx, 3, false, None).await, here);
-        assert!(director.get(3).is_none());
+        assert!(!director.contains(3));
     });
 }
 
@@ -229,7 +229,7 @@ fn test_data_slot_find_slot_remembers_the_other_slots() {
         assert_eq!(state.recall_slot(FAR), None);
         assert_eq!(find().await, far);
         assert_eq!(state.recall_slot(FAR), far);
-        assert!(state.director().get(FAR).is_none());
+        assert!(!state.director().contains(FAR));
         leave().await;
         assert_eq!(state.recall_slot(FAR), None);
 
@@ -279,12 +279,12 @@ fn test_data_slot_fetch_instance_id_asks_once() {
 fn test_data_slot_release_shard() {
     on_data_slot(async |slot_ctx, script| {
         let director = slot_ctx.local().director();
-        let shard = director.get_or_create(1).unwrap();
-        shard.delete(NAMESPACE, -1).await.unwrap();
-        assert!(director.get(1).is_some());
+        director.create(1).unwrap();
+        director.delete(NAMESPACE, 1, -1).await.unwrap();
+        assert!(director.contains(1));
 
         Slot::release_shard(slot_ctx, 1).await;
-        assert!(director.get(1).is_none());
+        assert!(!director.contains(1));
         assert_eq!(director.deleted(), 1);
         assert_eq!(script.left.lock().await.recv().await, Some(1));
     });
@@ -310,22 +310,23 @@ fn test_data_slot_takes_the_assignments() {
 fn test_data_slot_leads_the_shards_of_a_standalone_server() {
     on_data_slot(async |slot_ctx, _| {
         let director = slot_ctx.local().director();
+        let term_of = async |shard| director.get_status(shard).await.unwrap().term;
         lead(slot_ctx, vec![1, 2]).await.unwrap();
-        let term = director.leader(1).unwrap().term();
-        assert_eq!(director.leader(2).unwrap().term(), term);
+        let term = term_of(1).await;
+        assert_eq!(term_of(2).await, term);
         lead(slot_ctx, vec![1]).await.unwrap();
-        assert_eq!(director.leader(1).unwrap().term(), term + 1);
+        assert_eq!(term_of(1).await, term + 1);
 
-        let last = director.leader(2).unwrap();
-        last.new_term(NAMESPACE, i64::MAX, None).await.unwrap();
+        let fenced = director.new_term(NAMESPACE, 2, i64::MAX, None);
+        fenced.await.unwrap();
         let error = lead(slot_ctx, vec![1, 2, 3]).await.unwrap_err();
         assert_eq!(error.shard, 2);
         let protocol = ProtocolError::from_status(&error.source);
         assert_eq!(protocol, Some(ProtocolError::InvalidTerm));
         let message = error.to_string();
         assert!(message.starts_with("failed to lead shard 2: "), "{message}");
-        assert_eq!(director.leader(1).unwrap().term(), term + 2);
-        assert!(director.get(3).is_none());
+        assert_eq!(term_of(1).await, term + 2);
+        assert!(!director.contains(3));
     });
 }
 
@@ -337,11 +338,10 @@ fn test_data_slot_shuts_down() {
     on_data_slot(async |slot_ctx, script| {
         let state = slot_ctx.local();
         lead(slot_ctx, vec![1]).await.unwrap();
-        let shard = state.director().get(1).unwrap();
         state.on_shutdown(slot_ctx).await;
         assert_eq!(state.status(), SlotStatus::Closing);
         assert!(state.assignments().is_closed());
-        assert!(!shard.is_open());
+        assert!(!state.director().contains(1));
         script.answers.add_permits(1);
         assert_eq!(Slot::find_slot(slot_ctx, 1, true, None).await, None);
         // The answer of the ctl slot doesn't have it serve again

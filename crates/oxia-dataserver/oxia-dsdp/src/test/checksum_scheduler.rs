@@ -21,7 +21,7 @@ use std::path::Path;
 
 use super::*;
 use crate::rpc::ReplicationRpcProvider;
-use crate::shard::ShardHandle;
+use crate::shard::director::tests::TestShard;
 use crate::shard::term::{Leadership, TermConfig};
 use crate::wal::tests::TempDir;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
@@ -31,18 +31,17 @@ const NAMESPACE: &str = "default";
 const INTERVAL: Duration = Duration::from_millis(20);
 
 type Director = ShardDirector<SimFs, ReplicationRpcProvider>;
-type Leader = ShardHandle<SimFs, ReplicationRpcProvider>;
+type Leader = TestShard<SimFs, ReplicationRpcProvider>;
 
 /// Each tick proposes a record of the checksum to the leaders whose database
 /// has `FEATURE_DB_CHECKSUM` enabled, and to no other.
 #[test]
 fn test_checksum_scheduler_record_checksums() {
-    simulate(async |runtime, director| {
+    simulate(async |_, director| {
         let with = lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         let without = lead(&director, 2, &[]).await;
         let (with_head, without_head) = (head(&with).await, head(&without).await);
-        let scheduler = ChecksumScheduler::new(INTERVAL, &director);
-        runtime.spawn(scheduler.run()).detach();
+        director.schedule_checksums(INTERVAL);
 
         let mut ticks = 0;
         while head(&with).await < with_head + 2 {
@@ -61,7 +60,7 @@ fn test_checksum_scheduler_skips_closed_leaders() {
     simulate(async |_, director| {
         lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         close(&director, &[1]).await;
-        record_checksums(&director);
+        director.record_checksums();
         oxia_rt::sleep(INTERVAL).await;
     });
 }
@@ -76,8 +75,7 @@ fn test_checksum_scheduler_run_drops_the_ticks_it_misses() {
         let leader = lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
         let start = head(&leader).await;
         let interval = Duration::from_millis(200);
-        let scheduler = ChecksumScheduler::new(interval, &director);
-        runtime.spawn(scheduler.run()).detach();
+        director.schedule_checksums(interval);
         oxia_rt::sleep(interval / 4).await;
 
         std::thread::sleep(interval * 5 / 2);
@@ -134,8 +132,8 @@ fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Director> {
     )
 }
 
-async fn lead(director: &Director, shard: i64, features: &[Feature]) -> Rc<Leader> {
-    let leader = director.get_or_create(shard).unwrap();
+async fn lead(director: &Rc<Director>, shard: i64, features: &[Feature]) -> Rc<Leader> {
+    let leader = TestShard::create(director, shard);
     let features: Vec<_> = features.iter().map(|f| (*f).into()).collect();
     let config = TermConfig {
         features: features.clone(),
@@ -158,8 +156,8 @@ async fn head(leader: &Leader) -> i64 {
     leader.get_status().await.unwrap().head_offset
 }
 
-async fn close(director: &Director, ids: &[i64]) {
+async fn close(director: &Rc<Director>, ids: &[i64]) {
     for id in ids {
-        director.get(*id).unwrap().close().await.unwrap();
+        TestShard::of(director, *id).close().await.unwrap();
     }
 }

@@ -28,7 +28,7 @@ use super::fixtures::{
     AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,
     write_on,
 };
-use crate::service::client::writes::{self, MAX_WRITE_STREAM_PENDING_WRITES};
+use crate::service::client::{MAX_WRITE_STREAM_PENDING_WRITES, write_stream_shard};
 
 #[test]
 fn test_public_rpc_server_write() {
@@ -133,7 +133,7 @@ fn test_write_stream_shard_reads_the_headers() {
         headers
     };
     let named = headers(&[("shard-id", "7"), ("namespace", "default")]);
-    assert_eq!(writes::write_stream_shard(&named).unwrap(), 7);
+    assert_eq!(write_stream_shard(&named).unwrap(), 7);
 
     let refused = [
         headers(&[("namespace", "default")]),
@@ -146,7 +146,7 @@ fn test_write_stream_shard_reads_the_headers() {
         ]),
     ];
     for headers in refused {
-        let status = writes::write_stream_shard(&headers).unwrap_err();
+        let status = write_stream_shard(&headers).unwrap_err();
         assert_eq!(status.code(), Code::Unknown, "{headers:?}: {status:?}");
     }
 }

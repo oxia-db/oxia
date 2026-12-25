@@ -23,6 +23,7 @@ use std::rc::Rc;
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::slot::Data;
 use crate::slot::DataSlot;
+use grpc_compio::Request;
 use grpc_compio::server::{Call, SlotContext};
 use grpc_compio::service::{Layer, Next};
 use http::HeaderMap;
@@ -40,12 +41,27 @@ use super::route::{ShardIn, ShardMethod, find_method};
 pub(crate) struct CalledAuthority(pub(crate) Option<String>);
 
 /// The refusal of the authority of a call whose method Go checks the shard of
-/// first: the service answers it once the call names its shard, and the
-/// handler answers a call that doesn't, as Go's does.
+/// first: the service [refuses](refuse_authority) the call once it names its shard.
 #[derive(Debug, Clone)]
 pub(crate) struct AuthorityRefusal {
     pub(crate) status: Status,
     pub(crate) method: ShardMethod,
+}
+
+/// Refuses the call of `request`, whose message is `message`, if its authority was: but for one
+/// that doesn't name its shard, which the handler refuses, as Go's does.
+///
+/// # Errors
+///
+/// The refusal of the authority.
+pub(crate) fn refuse_authority<T>(request: &Request<T>, message: &[u8]) -> Result<(), Status> {
+    let Some(AuthorityRefusal { status, method }) = request.extensions().get() else {
+        return Ok(());
+    };
+    match method.find_shard(request.metadata().as_ref(), message) {
+        Some(_) => Err(status.clone()),
+        None => Ok(()),
+    }
 }
 
 /// The end of the path of the method, of the service under both of its names.

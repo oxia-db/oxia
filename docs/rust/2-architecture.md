@@ -27,7 +27,11 @@ the other two, which know neither each other nor it. It alone knows the ports an
 cores and threads there are, and starts the slots.
 
 - `oxia-dsdp` knows shards: what each is on this server, and the director that keeps those of
-  a slot. It never sees a message of the coordinator: the service of `OxiaCoordination`
+  a slot. The director is all that the server has of them: a service calls it with the id of
+  the shard, and the gate of each shard (§3.2) stays inside. For a read, it gives the service
+  a `Reader` of the leader's database, which the service reads from as the client takes the
+  results.
+- `oxia-dsdp` never sees a message of the coordinator: the service of `OxiaCoordination`
   decodes its calls and moves a shard between terms and roles with plain arguments and the
   crate's own types (`oxia_dsdp::shard::term`), whose results it encodes in the responses. The
   shard keeps the checks of Go's controllers, such as the fencing of the terms, in their

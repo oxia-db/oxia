@@ -21,7 +21,9 @@ use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{poll_now, put, puts};
+use oxia_dsdp::error::ShardError;
 use oxia_dsdp::shard::director::tests::{simulate, simulate_once};
+use oxia_dsdp::shard::term::Role;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
@@ -31,6 +33,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve, write_on,
 };
+use crate::service::client::complain;
 use crate::service::tests::fixtures::assignments;
 
 #[test]
@@ -175,4 +178,27 @@ fn test_public_rpc_server_logs_the_failed_calls() {
     for (log, (level, message)) in logs.iter().zip(expected) {
         assert!(log.contains(level) && log.contains(message), "{logs:#?}");
     }
+}
+
+/// The status of a failure tells how it is logged.
+#[test]
+fn test_log_failure() {
+    let logs = capture_logs(|| {
+        complain("Failed", ShardError::DatabaseReplaced);
+        complain(
+            "Redirected",
+            ShardError::NotLeader {
+                role: Role::Follower,
+            },
+        );
+        complain("Unavailable", ShardError::Closed);
+        complain("Cancelled", ShardError::Cancelled);
+    });
+    assert_eq!(logs.len(), 3, "{logs:?}");
+    assert!(logs[0].contains("WARN"), "{logs:?}");
+    assert!(logs[0].contains("Failed error="), "{logs:?}");
+    assert!(logs[1].contains("DEBUG"), "{logs:?}");
+    assert!(logs[1].contains("Redirected"), "{logs:?}");
+    assert!(logs[2].contains("DEBUG"), "{logs:?}");
+    assert!(logs[2].contains("Unavailable"), "{logs:?}");
 }

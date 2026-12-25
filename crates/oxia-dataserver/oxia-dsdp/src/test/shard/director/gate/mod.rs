@@ -12,21 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `OxiaClient`, the service of the clients, on the public port
-//! ([`ClientService`]), and the handlers of its calls to a shard, from
-//! `public_rpc_server.go`. A handler decodes the request, runs it on the leader
-//! of the shard, and encodes the answer: its error is the status that the call
-//! ends with. One that changes the shard must run to its end, even once the
-//! client is gone (see [`crate::stream`]).
-
-mod client;
-mod notifications;
-mod reads;
-mod sessions;
-mod writes;
+//! The tests of the gate of a shard, one file per behavior, and a shard of a director for
+//! the tests of the other modules, which look at it behind its gate.
 
 #[cfg(test)]
-#[path = "../../test/service/client/mod.rs"]
-mod tests;
+mod close;
+#[cfg(test)]
+mod delete;
+#[cfg(test)]
+mod roles;
+#[cfg(test)]
+mod snapshots;
+mod test_shard;
 
-pub(crate) use self::client::ClientService;
+pub use self::test_shard::TestShard;

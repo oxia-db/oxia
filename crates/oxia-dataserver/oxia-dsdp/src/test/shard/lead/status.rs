@@ -168,7 +168,7 @@ fn test_leader_controller_logs() {
     assert_eq!(
         logs,
         [
-            "INFO oxia_dsdp::shard::handle::handle: Opened the shard namespace=\"default\" shard=1 \
+            "INFO oxia_dsdp::shard::director::gate: Opened the shard namespace=\"default\" shard=1 \
              term=-1 commit_offset=0",
             "ERROR oxia_dsdp::shard::stopped: Rejecting new term: it pins features not supported by \
              this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
@@ -181,14 +181,14 @@ fn test_leader_controller_logs() {
             "INFO oxia_dsdp::shard::lead::session_manager::read: Recovered sessions count=0",
             "INFO oxia_dsdp::shard::lead::election: Started leading the shard \
              namespace=\"default\" shard=1 term=1",
-            "WARN oxia_dsdp::shard::handle::handle: Invalid term when deleting shard \
+            "WARN oxia_dsdp::shard::director::gate: Invalid term when deleting shard \
              namespace=\"default\" shard=1 term=1 new_term=0",
             "INFO oxia_dsdp::shard::fenced: Shard successfully initialized in new term \
              namespace=\"default\" shard=1 term=2 head_term=-1 head_offset=0 commit_offset=0",
             "INFO oxia_dsdp::shard::lead::session_manager::read: Recovered sessions count=0",
             "INFO oxia_dsdp::shard::lead::election: Started leading the shard \
              namespace=\"default\" shard=1 term=2",
-            "INFO oxia_dsdp::shard::handle::handle: Deleting shard namespace=\"default\" shard=1 \
+            "INFO oxia_dsdp::shard::director::gate: Deleting shard namespace=\"default\" shard=1 \
              term=2",
         ]
     );

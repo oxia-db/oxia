@@ -152,7 +152,7 @@ fn test_ctl_slot_find_places_a_new_shard_once() {
                 let owner = open(slot_ctx, shard).await;
                 answers.lock().unwrap().push((shard, owner));
                 let is_here = owner == Some(slot_ctx.id().index() as u32);
-                let made = slot_ctx.local().director().get(shard).is_some();
+                let made = slot_ctx.local().director().contains(shard);
                 assert_eq!(made, is_here);
             }
         },
@@ -179,7 +179,7 @@ fn test_ctl_slot_find_creates_nothing_for_other_calls() {
             assert_eq!(find(false, Some(INSTANCE)).await, None);
             assert_eq!(find(true, None).await, None);
             assert_eq!(find(true, Some("cluster-b")).await, None);
-            assert!(slot_ctx.local().director().get(1).is_none());
+            assert!(!slot_ctx.local().director().contains(1));
             steps.wait().await;
             // The first shard of the table; any call finds it from then on
             assert_eq!(open(slot_ctx, 1).await, Some(0));
@@ -205,13 +205,12 @@ fn test_ctl_slot_left_places_the_shard_again() {
             }
             steps.wait().await;
             if is_first {
-                let shard = director.get(1).unwrap();
-                shard.delete("default", -1).await.unwrap();
+                director.delete("default", 1, -1).await.unwrap();
                 TestData::release_shard(slot_ctx, 1).await;
                 // The first slot has the most shards once it gets this one
                 assert_eq!(open(slot_ctx, 4).await, Some(0));
                 assert_eq!(open(slot_ctx, 1).await, Some(1));
-                assert!(director.get(1).is_none());
+                assert!(!director.contains(1));
                 // An answer that waited while a shard left isn't kept
                 while state.recall_slot(1).is_none() {
                     oxia_rt::sleep(Duration::from_millis(1)).await;
@@ -227,7 +226,7 @@ fn test_ctl_slot_left_places_the_shard_again() {
                     oxia_rt::sleep(Duration::from_millis(1)).await;
                 }
                 assert_eq!(open(slot_ctx, 1).await, Some(1));
-                assert!(director.get(1).is_some());
+                assert!(director.contains(1));
                 assert_eq!(state.recall_slot(1), None);
             }
         },
@@ -355,7 +354,7 @@ fn test_ctl_slot_lead_standalone() {
                 state.assignments().changed().await;
             }
             for shard in 0..3 {
-                let leads = state.director().leader(shard).is_ok();
+                let leads = state.director().reader(shard).await.is_ok();
                 assert_eq!(leads, shard % 2 == id);
                 let slot = TestData::find_slot(slot_ctx, shard, false, None).await;
                 assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
@@ -377,8 +376,9 @@ fn test_ctl_slot_lead_standalone() {
             // A shard at the last term can't lead again
             steps.wait().await;
             if id == 1 {
-                let leader = state.director().leader(1).unwrap();
-                leader.new_term("default", i64::MAX, None).await.unwrap();
+                let director = state.director();
+                let fenced = director.new_term("default", 1, i64::MAX, None);
+                fenced.await.unwrap();
                 let error = lead(slot_ctx, 3).await.unwrap_err();
                 assert!(error.to_string().starts_with("failed to lead shard 1: "));
             }
@@ -396,8 +396,8 @@ fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
             if slot_ctx.id() == SlotId::new(0) {
                 lead(slot_ctx, 0).await.unwrap();
                 let director = slot_ctx.local().director();
-                assert!(director.leader(0).is_ok());
-                assert!(director.leader(1).is_err());
+                assert!(director.reader(0).await.is_ok());
+                assert!(!director.contains(1));
             }
         },
         async |ctl| {

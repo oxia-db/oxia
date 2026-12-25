@@ -28,10 +28,8 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_ctl::error::LeadError;
 use oxia_ctl::{Found, ToCtl, ToData};
 use oxia_db::kvstore::{self, StoreEnv};
-use oxia_dsdp::ChecksumScheduler;
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::rpc::ReplicationRpc;
-use oxia_dsdp::shard::ShardHandle;
 use oxia_dsdp::shard::director::ShardDirector;
 use oxia_dsdp::shard::term::{Leadership, TermConfig};
 use oxia_dsdp::wal::WalOptions;
@@ -172,7 +170,7 @@ where
             }
             // The answer waited for this task to run: look here again. From
             // here on, nothing waits
-            if director.get(shard).is_some() {
+            if director.contains(shard) {
                 return Some(owner);
             }
             if director.deleted() != deleted {
@@ -180,7 +178,7 @@ where
                 continue;
             }
             if may_open {
-                director.get_or_create(shard)?;
+                director.create(shard).ok()?;
             }
             return Some(owner);
         }
@@ -365,8 +363,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
         let director = self.new_director(&runtime, rpc);
         let interval = self.options.scheduler.checksum.interval.to_duration();
         if !interval.is_zero() {
-            let scheduler = ChecksumScheduler::new(interval, &director);
-            runtime.spawn(scheduler.run()).detach();
+            director.schedule_checksums(interval);
         }
         DataSlot::new(runtime, director, assignments, instance_id)
     }
@@ -440,16 +437,13 @@ const FEATURES: [Feature; 10] = [
 /// Leads `shards` on the slot of `director`, in their order, each in a new
 /// term with `config`, as Go's `initializeShards`, until one fails.
 async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &Rc<ShardDirector<F, R>>,
+    director: &ShardDirector<F, R>,
     shards: Vec<i64>,
     config: &TermConfig,
 ) -> Result<(), LeadError> {
     for shard in shards {
-        let led = async {
-            let shard = director.get_or_create(shard).ok_or(ShardError::Closed)?;
-            lead_shard(&shard, config).await
-        };
-        led.await.map_err(|error| LeadError {
+        let led = lead_shard(director, shard, config).await;
+        led.map_err(|error| LeadError {
             shard,
             source: error.into(),
         })?;
@@ -460,18 +454,21 @@ async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The term is the one after the shard's, with a replication factor of one and
 /// the features of [`FEATURES`].
 async fn lead_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    shard: &ShardHandle<F, R>,
+    director: &ShardDirector<F, R>,
+    shard: i64,
     config: &TermConfig,
 ) -> Result<(), ShardError> {
-    let term = shard.open(NAMESPACE, config.key_sorting).await?;
-    let term = term.wrapping_add(1);
-    shard.new_term(NAMESPACE, term, Some(config)).await?;
+    director.create(shard)?;
+    let opened = director.open(NAMESPACE, shard, config.key_sorting).await;
+    let term = opened?.wrapping_add(1);
+    let fenced = director.new_term(NAMESPACE, shard, term, Some(config));
+    fenced.await?;
     let leadership = Leadership {
         term,
         replication_factor: 1,
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
     };
-    let led = shard.become_leader(NAMESPACE, &leadership, pending());
+    let led = director.become_leader(NAMESPACE, shard, &leadership, pending());
     led.await
 }

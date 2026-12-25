@@ -112,7 +112,6 @@ fn test_follower_controller_closed() {
         let fc = env.open().await;
         assert_eq!(fc.term(), INVALID_TERM);
         assert_eq!(fc.role(), Role::NotMember);
-        assert_eq!(format!("{fc:?}"), "ShardHandle { shard: 0, .. }");
         fc.close().await.unwrap();
 
         let err = new_term(&fc, 2).await.unwrap_err();

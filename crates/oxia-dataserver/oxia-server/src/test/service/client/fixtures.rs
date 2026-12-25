@@ -34,8 +34,7 @@ use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
-use crate::service::client::client::Leaders;
-use crate::service::client::{notifications, reads, sessions, writes};
+use crate::service::client::Handlers;
 
 pub(super) const SHARD: i64 = 1;
 
@@ -149,7 +148,7 @@ impl CallerEnd {
 
 /// The shard's end of a call to `method`.
 pub(super) struct CallEnd {
-    leaders: Rc<TestLeaders>,
+    handlers: Rc<TestHandlers>,
     method: String,
     /// The request, which the transport read before the handler runs.
     request: Option<Bytes>,
@@ -158,12 +157,12 @@ pub(super) struct CallEnd {
     status: oneshot::Sender<Status>,
 }
 
-type TestLeaders = Leaders<SimFs, ReplicationRpcProvider>;
+type TestHandlers = Handlers<SimFs, ReplicationRpcProvider>;
 
 /// Serves `end`, as the service of the data server does.
 pub(super) async fn serve(led: &Sd, end: CallEnd) {
     let CallEnd {
-        leaders,
+        handlers,
         method,
         request,
         requests,
@@ -171,25 +170,23 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
         status,
     } = end;
     let served = if method == "WriteStream" {
-        writes::write_stream(&leaders, led.shard(), requests, replies).await
+        handlers.write_stream(led.shard(), requests, replies).await
     } else {
         let request = request.unwrap();
         let handled = async {
-            let (leaders, request) = (&*leaders, &request[..]);
+            let request = &request[..];
             let answered = match method.as_str() {
-                "Read" => return reads::read(leaders, request, &replies).await,
-                "List" => return reads::list(leaders, request, &replies).await,
-                "RangeScan" => return reads::range_scan(leaders, request, &replies).await,
-                "GetNotifications" => {
-                    return notifications::get_notifications(leaders, request, &replies).await;
-                }
+                "Read" => return handlers.read(request, &replies).await,
+                "List" => return handlers.list(request, &replies).await,
+                "RangeScan" => return handlers.range_scan(request, &replies).await,
+                "GetNotifications" => return handlers.get_notifications(request, &replies).await,
                 "GetSequenceUpdates" => {
-                    return notifications::get_sequence_updates(leaders, request, &replies).await;
+                    return handlers.get_sequence_updates(request, &replies).await;
                 }
-                "Write" => writes::write(leaders, request).await,
-                "CreateSession" => sessions::create_session(leaders, request).await,
-                "KeepAlive" => sessions::keep_alive(leaders, request).await,
-                "CloseSession" => sessions::close_session(leaders, request).await,
+                "Write" => handlers.write(request).await,
+                "CreateSession" => handlers.create_session(request).await,
+                "KeepAlive" => handlers.keep_alive(request).await,
+                "CloseSession" => handlers.close_session(request).await,
                 name => unreachable!("{name} is not for a shard"),
             };
             let _ = replies.send(answered?).await;
@@ -210,13 +207,17 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
     let _ = status.send(served.err().unwrap_or_else(|| Status::ok("")));
 }
 
-/// The leaders on the core of `env`, whose clients find the others with `assignments`.
-pub(super) fn leaders(env: &Env, assignments: ShardAssignmentsDispatcher) -> Rc<TestLeaders> {
-    Rc::new(Leaders::new(Rc::clone(&env.director), Rc::new(assignments)))
+/// The handlers of the calls to the shards of the core of `env`, and to those whose leaders
+/// the `assignments` name.
+pub(super) fn handlers(env: &Env, assignments: ShardAssignmentsDispatcher) -> Rc<TestHandlers> {
+    Rc::new(Handlers {
+        director: Rc::clone(&env.director),
+        assignments: Rc::new(assignments),
+    })
 }
 
 /// The calls of the clients to the shards of a core.
-pub(super) struct Calls(Rc<TestLeaders>);
+pub(super) struct Calls(Rc<TestHandlers>);
 
 impl Calls {
     pub(super) fn new(env: &Env) -> Self {
@@ -225,7 +226,7 @@ impl Calls {
 
     /// As [`new`](Self::new), with the `assignments` that name the leaders on other servers.
     pub(super) fn with_assignments(env: &Env, assignments: ShardAssignmentsDispatcher) -> Self {
-        Calls(leaders(env, assignments))
+        Calls(handlers(env, assignments))
     }
 
     /// Opens a call of `method` of `OxiaClient`.
@@ -254,7 +255,7 @@ impl Calls {
             status: RefCell::new(ended),
         };
         let end = CallEnd {
-            leaders: Rc::clone(&self.0),
+            handlers: Rc::clone(&self.0),
             method: method.to_owned(),
             request,
             requests,
@@ -308,8 +309,8 @@ pub(super) fn message(request: &impl Message) -> Bytes {
     Bytes::from(request.encode_to_vec())
 }
 
-/// The lines that `run` logs from the module, from the debug level on.
-pub(in crate::service::client) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+/// The lines that `run` logs from the service, from the debug level on.
+pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     // With a second subscriber, each log asks the subscriber of its thread
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
@@ -324,7 +325,7 @@ pub(in crate::service::client) fn capture_logs(run: impl FnOnce()) -> Vec<String
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_server::service::client::"))
+        .filter(|line| line.contains(" oxia_server::service::client: "))
         .map(str::to_owned)
         .collect()
 }

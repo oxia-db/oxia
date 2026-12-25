@@ -28,7 +28,7 @@ use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 
 use crate::error::decode_error;
-use crate::service::client::client::get_shard_assignments;
+use crate::service::client::get_shard_assignments;
 use crate::service::tests::fixtures::{assignments, leading};
 
 /// A client on `a:1` that asks for the assignments. One response waits for it,

@@ -27,15 +27,14 @@ use oxia_db::tests::{put, puts};
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::error::ShardError;
-use crate::shard::ShardHandle;
-use crate::shard::director::Shared;
+use crate::shard::director::ShardDirector;
+use crate::shard::director::tests::TestShard;
 use crate::shard::lead::WrapperUpdateCallback;
 use crate::sm::apply_log_entry;
 use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
 use crate::wal::{INVALID_OFFSET, ShardLog, WalOptions};
 use buffa::MessageView;
 use fanwal::{Buffer, Log};
-use oxia_async::CancellationToken;
 use oxia_db::{Db, TermOptions};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationsRequestView, WriteResponse};
@@ -48,7 +47,7 @@ pub(crate) const NAMESPACE: &str = "default";
 
 pub(crate) const SHARD: i64 = 1;
 
-pub(crate) type Lc<F = SimFs> = ShardHandle<F, FakeReplicationRpc>;
+pub(crate) type Lc<F = SimFs> = TestShard<F, FakeReplicationRpc>;
 
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,
@@ -62,17 +61,16 @@ pub(crate) struct Env {
 }
 
 impl Env {
-    /// The shard, which no call opened yet.
+    /// The shard, of a new director, which no call opened yet.
     pub(crate) fn shard(&self) -> Rc<Lc> {
-        let shared = Shared::new(
+        let director = ShardDirector::new(
             self.runtime.clone(),
             Rc::clone(&self.kv),
             self.wal.clone(),
             self.wal_buffer.clone(),
             Rc::clone(&self.rpc),
         );
-        let ctx = CancellationToken::new();
-        Rc::new(ShardHandle::new(Rc::new(shared), SHARD, ctx))
+        TestShard::create(&director, SHARD)
     }
 
     pub(crate) async fn open(&self) -> Rc<Lc> {

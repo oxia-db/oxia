@@ -59,12 +59,7 @@ impl NotificationBatches {
 
     /// Adds the batch at `offset`, of `bytes`, which carries `notifications`
     /// notifications.
-    pub(crate) fn push(
-        &mut self,
-        offset: i64,
-        bytes: impl IntoIterator<Item = u8>,
-        notifications: usize,
-    ) {
+    pub fn push(&mut self, offset: i64, bytes: impl IntoIterator<Item = u8>, notifications: usize) {
         self.bytes.extend(bytes);
         self.batches.push((offset, self.bytes.len()));
         self.notifications += notifications;

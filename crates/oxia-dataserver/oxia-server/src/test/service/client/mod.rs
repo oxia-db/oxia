@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the handlers of the clients' calls to a shard, by method group,
-//! on the shards of a core, without a server.
+//! The tests of the handlers of the clients' calls, by method group, on the shards of a core,
+//! without a server.
 
 #[cfg(not(target_env = "msvc"))]
 mod allocations;
@@ -23,6 +23,4 @@ mod fixtures;
 mod notifications;
 mod reads;
 mod sessions;
-mod write_calls;
-
-pub(super) use fixtures::capture_logs;
+mod writes;

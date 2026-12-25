@@ -14,39 +14,60 @@
 
 //! The tests of the shards that a director keeps.
 
-use std::rc::Rc;
-
 use super::fixtures::{NAMESPACE, lead, simulate};
 use crate::error::ShardError;
+use crate::shard::director::gate::Place;
+use crate::shard::director::tests::TestShard;
+use crate::shard::term::Role;
 
+/// The core runs a shard once: it stays as its calls left it.
 #[test]
-fn test_shard_director_makes_a_shard_once() {
+fn test_shard_director_create_keeps_the_shard() {
     simulate(async |env| {
         let director = &env.director;
-        assert!(director.get(1).is_none());
-        let err = director.opened(1).unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
+        assert!(!director.contains(1));
+        director.create(1).unwrap();
+        assert!(director.contains(1));
+        assert!(!director.contains(2));
 
-        let made = director.get_or_create(1).unwrap();
-        assert_eq!(made.shard(), 1);
-        assert!(Rc::ptr_eq(&made, &director.get_or_create(1).unwrap()));
-        assert!(Rc::ptr_eq(&made, &director.get(1).unwrap()));
-        assert!(Rc::ptr_eq(&made, &director.opened(1).unwrap()));
-        assert!(director.get(2).is_none());
+        director.new_term(NAMESPACE, 1, 3, None).await.unwrap();
+        director.create(1).unwrap();
+        assert_eq!(director.get_status(1).await.unwrap().term, 3);
+        director.close().await;
     });
 }
 
+/// A core that doesn't run a shard says so, but to a call that opens it: another call
+/// deleted the shard since the core of the call created it, so the caller tries again. Once
+/// the server closes, every call is to be tried again.
 #[test]
-fn test_shard_director_leader() {
+fn test_shard_director_calls_to_a_shard_that_is_not_here() {
     simulate(async |env| {
-        let director = &env.director;
-        let err = director.leader(1).unwrap_err();
-        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        let shard = TestShard::of(&env.director, 1);
+        let err = shard.open(NAMESPACE, None).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = shard.delete(NAMESPACE, 1).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = shard.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+        let role = Role::NotMember;
+        for err in [
+            shard.freeze(1, true).await.unwrap_err(),
+            shard.reader().await.unwrap_err(),
+        ] {
+            let not_leader = matches!(err, ShardError::NotLeader { role: r } if r == role);
+            assert!(not_leader, "{err}");
+        }
 
-        let shard = director.get_or_create(1).unwrap();
-        assert!(Rc::ptr_eq(&shard, &director.leader(1).unwrap()));
-        assert!(Rc::ptr_eq(&shard, &director.all_shards()[0]));
-        director.close().await;
+        env.director.close().await;
+        for err in [
+            shard.open(NAMESPACE, None).await.unwrap_err(),
+            shard.get_status().await.unwrap_err(),
+            shard.freeze(1, true).await.unwrap_err(),
+            shard.reader().await.unwrap_err(),
+        ] {
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        }
     });
 }
 
@@ -56,23 +77,22 @@ fn test_shard_director_leader() {
 fn test_shard_director_remove_forgets_a_deleted_shard() {
     simulate(async |env| {
         let director = &env.director;
-        let shard = director.get_or_create(1).unwrap();
+        let shard = TestShard::create(director, 1);
         shard.open(NAMESPACE, None).await.unwrap();
         shard.delete(NAMESPACE, -1).await.unwrap();
-        assert!(Rc::ptr_eq(&shard, &director.get(1).unwrap()));
-        let err = director.leader(1).unwrap().get_status().await.unwrap_err();
+        assert!(director.contains(1));
+        let err = shard.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
 
         assert_eq!(director.deleted(), 0);
         director.remove(1);
         assert_eq!(director.deleted(), 1);
-        assert!(director.get(1).is_none());
-        let err = director.leader(1).unwrap_err();
-        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        assert!(!director.contains(1));
+        let err = shard.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
 
-        let made = director.get_or_create(1).unwrap();
-        assert!(!Rc::ptr_eq(&shard, &made));
-        made.open(NAMESPACE, None).await.unwrap();
+        director.create(1).unwrap();
+        shard.open(NAMESPACE, None).await.unwrap();
         director.close().await;
     });
 }
@@ -82,22 +102,19 @@ fn test_shard_director_close_closes_the_shards() {
     simulate(async |env| {
         let director = &env.director;
         let leading = lead(&env, 1, 1, None).await;
-        let following = director.get_or_create(2).unwrap();
+        let following = TestShard::create(director, 2);
         following.open(NAMESPACE, None).await.unwrap();
-        assert_eq!(director.all_shards().len(), 2);
+        let gates = [1, 2].map(|shard| director.gate(shard, ShardError::NotMember).unwrap());
 
         director.close().await;
 
+        for gate in gates {
+            assert!(matches!(*gate.place.read().await, Place::Closed));
+        }
         for shard in [leading, following] {
-            let err = shard.get_status().await.unwrap_err();
+            assert!(!director.contains(shard.shard()));
+            let err = director.create(shard.shard()).unwrap_err();
             assert!(matches!(err, ShardError::Closed), "{err}");
         }
-        assert!(director.all_shards().is_empty());
-        assert!(director.get(1).is_none());
-        assert!(director.get_or_create(1).is_none());
-        let err = director.leader(1).unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
-        let err = director.opened(1).unwrap_err();
-        assert!(matches!(err, ShardError::Closed), "{err}");
     });
 }

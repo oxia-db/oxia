@@ -31,7 +31,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_rt::allocation::allocated_bytes;
 
 use super::fixtures::{Calls, finish, lead, message, serve};
-use crate::service::client::reads::{
+use crate::service::client::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
 

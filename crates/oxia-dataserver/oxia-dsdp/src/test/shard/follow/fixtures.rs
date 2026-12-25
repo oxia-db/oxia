@@ -35,9 +35,10 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::rpc::tests::FakeReplicationRpc;
-use crate::shard::director::Shared;
+use crate::shard::Shard;
+use crate::shard::director::ShardDirector;
+use crate::shard::director::tests::TestShard;
 use crate::shard::term::{FencedHead, ShardStatus, SplitRange, TermConfig};
-use crate::shard::{Shard, ShardHandle};
 use crate::sm::apply_log_entry;
 use crate::sm::tests::write_entry;
 use crate::stream::{LocalClient, Replies, Requests};
@@ -46,7 +47,6 @@ use crate::wal::tests::{
 };
 use crate::wal::{INVALID_OFFSET, WalOptions};
 use fanwal::Buffer;
-use oxia_async::CancellationToken;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
@@ -58,7 +58,7 @@ use oxia_db::{Db, INVALID_TERM, TermOptions};
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
 
-pub(super) type Fc<F = DirFs> = ShardHandle<F, FakeReplicationRpc>;
+pub(super) type Fc<F = DirFs> = TestShard<F, FakeReplicationRpc>;
 
 /// The messages that wait for either end of a call: those of a test that reads the acks
 /// once it has sent every entry.
@@ -605,22 +605,21 @@ impl Crashed {
     }
 }
 
-/// The shard on what is on disk, which no call opened yet.
+/// The shard on what is on disk, of a new director, which no call opened yet.
 fn shard<F: Fs + 'static>(
     runtime: &Runtime,
     kv: &Rc<Factory<F>>,
     wal: &WalOptions,
     wal_buffer: &Buffer,
 ) -> Rc<Fc<F>> {
-    let shared = Shared::new(
+    let director = ShardDirector::new(
         runtime.clone(),
         Rc::clone(kv),
         wal.clone(),
         wal_buffer.clone(),
         Rc::default(),
     );
-    let ctx = CancellationToken::new();
-    Rc::new(ShardHandle::new(Rc::new(shared), SHARD, ctx))
+    TestShard::create(&director, SHARD)
 }
 
 /// The range that the split child keeps of the parent's.

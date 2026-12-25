@@ -13,8 +13,9 @@
 // limitations under the License.
 
 //! The shards of a data slot, from `oxiad/dataserver/controller`. The [`director`] keeps
-//! them, each a [`ShardHandle`], the gate that the calls to the shard pass. The arguments
-//! and the results of those that move it from one role to the next are in [`term`].
+//! them, and every call to a shard goes through it. The arguments and the results of those
+//! that move a shard from one role to the next are in [`term`], and a client reads from a
+//! leader with a [`Reader`].
 //!
 //! A `Shard` is in the role that it has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
@@ -26,7 +27,6 @@ pub mod director;
 mod env;
 mod fenced;
 mod follow;
-mod handle;
 pub(crate) mod lead;
 mod not_member;
 mod replica;
@@ -44,8 +44,8 @@ use crate::rpc::ReplicationRpc;
 pub(crate) use self::env::{ShardEnv, ShardMetrics};
 use self::fenced::Fenced;
 use self::follow::Follower;
-pub use self::handle::ShardHandle;
 use self::lead::Leader;
+pub use self::lead::{Gets, Keys, Reader, Records, Subscription};
 use self::not_member::NotMember;
 use self::replica::Stream;
 use self::shard::Shard;

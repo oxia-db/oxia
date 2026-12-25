@@ -19,15 +19,21 @@
 //! changes the shard runs on a task of its own, to its end, so that the change
 //! doesn't stop halfway: its answer comes back to the call ([`run_to_end`]),
 //! or, for a stream, two channels join it to the call ([`stream_apart`]).
+//!
+//! A read sends what it finds in [`Batches`].
 
 use std::cell::RefCell;
 use std::convert::Infallible;
 use std::fmt;
 use std::future::{pending, poll_fn};
+use std::mem;
 use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll};
 
+use buffa::encoding::varint_len;
+use buffa::types::put_len_delimited_header;
+use buffa::{Message, SizeCache};
 use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::codec::Streaming;
@@ -63,6 +69,124 @@ impl ReplySink for Replies {
     }
 }
 
+/// The replies of a read: messages of type `M`, each with the results that come until it is
+/// full. The results are the field 1 of the message, which they are encoded into as they
+/// come: building the message first would take a copy of each of them (D39).
+#[derive(Debug)]
+pub(crate) struct Batches<'a, S, M> {
+    replies: &'a S,
+    /// What each message has beside its results.
+    rest: M,
+    /// How many bytes of results fill a message, or how many results.
+    max_bytes: usize,
+    max_results: usize,
+    /// The encoding of the results of the next message, how many there are, and of how many
+    /// bytes.
+    message: Vec<u8>,
+    results: usize,
+    bytes: usize,
+    /// The length of the last message sent, if any.
+    last_len: Option<usize>,
+}
+
+impl<'a, S: ReplySink, M: Message> Batches<'a, S, M> {
+    /// The batches sent to `replies`, each with `rest` beside its results, which `max_bytes`
+    /// of them fill.
+    pub(crate) fn new(replies: &'a S, rest: M, max_bytes: usize) -> Self {
+        Batches {
+            replies,
+            rest,
+            max_bytes,
+            max_results: usize::MAX,
+            message: Vec::new(),
+            results: 0,
+            bytes: 0,
+            last_len: None,
+        }
+    }
+
+    /// The same, which `max_results` results fill too.
+    pub(crate) fn max_results(self, max_results: usize) -> Self {
+        Batches {
+            max_results,
+            ..self
+        }
+    }
+
+    /// Adds `result`, which counts for `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`Cancelled`] once the client is gone.
+    pub(crate) async fn push(
+        &mut self,
+        result: &impl Message,
+        bytes: usize,
+    ) -> Result<(), Cancelled> {
+        let mut sizes = SizeCache::new();
+        let len = result.compute_size(&mut sizes);
+        self.push_header(len as usize);
+        result.write_to(&mut sizes, &mut self.message);
+        self.count(bytes).await
+    }
+
+    /// Adds `result`, as [`push`](Self::push) does, for the messages whose results are bytes.
+    pub(crate) async fn push_bytes(
+        &mut self,
+        result: &[u8],
+        bytes: usize,
+    ) -> Result<(), Cancelled> {
+        self.push_header(result.len());
+        self.message.extend_from_slice(result);
+        self.count(bytes).await
+    }
+
+    /// Sends the results that are left. Without any result at all, it sends what the messages
+    /// have beside them, if anything.
+    ///
+    /// # Errors
+    ///
+    /// [`Cancelled`] once the client is gone.
+    pub(crate) async fn finish(mut self) -> Result<(), Cancelled> {
+        let said = self.last_len.is_some() || self.rest.encoded_len() == 0;
+        if self.message.is_empty() && said {
+            return Ok(());
+        }
+        self.send().await
+    }
+
+    /// Appends the header of a result, with room for the `len` bytes that come after it.
+    ///
+    /// A message leaves with its buffer. The first result of the next one takes another, with
+    /// the length of the last message and an eighth more: enough for a message that is a
+    /// little longer.
+    fn push_header(&mut self, len: usize) {
+        let room = match self.last_len {
+            Some(last_len) if self.message.is_empty() => last_len + last_len / 8,
+            _ => 0,
+        };
+        let size = 1 + varint_len(len as u64) + len;
+        self.message.reserve(size.max(room));
+        put_len_delimited_header(1, len as u64, &mut self.message);
+    }
+
+    async fn count(&mut self, bytes: usize) -> Result<(), Cancelled> {
+        self.results += 1;
+        self.bytes += bytes;
+        if self.results < self.max_results && self.bytes < self.max_bytes {
+            return Ok(());
+        }
+        self.send().await
+    }
+
+    async fn send(&mut self) -> Result<(), Cancelled> {
+        self.rest.encode(&mut self.message);
+        self.last_len = Some(self.message.len());
+        (self.results, self.bytes) = (0, 0);
+        self.replies.send(mem::take(&mut self.message)).await
+    }
+}
+
 /// Runs `change` on a task of its own, to its end, even once the client is
 /// gone, and returns what it returns.
 ///
@@ -94,7 +218,7 @@ where
     answer_of(run_apart(runtime, change(ClientGone(gone))).await)
 }
 
-/// The answer of `handler` to `request`, which changes one of `shards`. The handler
+/// The answer of `handler` to `request`, which changes a shard with `state`. The handler
 /// runs to its end, as in [`run_to_end`].
 ///
 /// # Errors
@@ -102,15 +226,15 @@ where
 /// Those of `handler`.
 pub(crate) async fn change<T: 'static, H>(
     runtime: &Runtime,
-    shards: &Rc<T>,
+    state: &Rc<T>,
     request: Request<Bytes>,
     handler: H,
 ) -> Result<Response<Bytes>, Status>
 where
     H: AsyncFnOnce(&T, &[u8]) -> Result<Bytes, Status> + 'static,
 {
-    let (shards, message) = (Rc::clone(shards), request.into_inner());
-    let handled = async move { handler(&shards, &message).await };
+    let (state, message) = (Rc::clone(state), request.into_inner());
+    let handled = async move { handler(&state, &message).await };
     run_to_end(runtime, handled).await.map(Response::new)
 }
 
@@ -298,7 +422,7 @@ impl Stream for ReplyStream {
         if self.running.is_some() {
             return Poll::Pending;
         }
-        let status = std::mem::replace(&mut self.status, Ok(()));
+        let status = mem::replace(&mut self.status, Ok(()));
         Poll::Ready(status.err().map(Err))
     }
 }

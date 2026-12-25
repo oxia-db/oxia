@@ -16,26 +16,23 @@
 //! it does with the calls of the clients and of the coordinator, and what a split child
 //! does once it leads. The [`quorum`] of the term has what a majority of its members holds.
 //!
-//! It also has what its clients need beside plain writes and reads: the sessions of its term,
-//! [`session_manager::SessionManager`]; the reads through the secondary indexes,
-//! [`secondary_index_list`], [`secondary_index_range_scan`] and [`secondary_index_get`];
-//! and the callback of the writes, [`WrapperUpdateCallback`], which keeps the shadow keys of
-//! the sessions and the entries of the indexes in step with the records. The followers apply
-//! the writes with it too.
+//! Its clients read from its database with a [`Reader`], through the secondary indexes too, and
+//! have the sessions of its term, [`session_manager::SessionManager`]. The callback of the
+//! writes, [`WrapperUpdateCallback`], keeps the shadow keys of the sessions and the entries of
+//! the indexes in step with the records. The followers apply the writes with it too.
 
 mod election;
 mod leader;
 pub(super) mod quorum;
+mod reader;
 mod secondary_indexes;
 mod session;
 pub(crate) mod session_manager;
 mod split_filter;
 
 pub(super) use self::leader::Leader;
-pub(crate) use self::secondary_indexes::{
-    IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
-    secondary_index_range_scan,
-};
+pub use self::reader::{Gets, Keys, Reader, Records, Subscription};
+pub(crate) use self::secondary_indexes::WrapperUpdateCallback;
 
 #[cfg(test)]
 #[path = "../../test/shard/lead/mod.rs"]

@@ -31,15 +31,14 @@ mod tests;
 /// Records, every interval, the checksum of the database of each shard that the
 /// core leads, whose leader enables the feature.
 #[derive(Debug)]
-pub struct ChecksumScheduler<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct ChecksumScheduler<F: Fs + 'static, R: ReplicationRpc + 'static> {
     interval: Duration,
     shard_director: Weak<ShardDirector<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
     /// The scheduler of the leaders of `shard_director`, every `interval`.
-    #[must_use]
-    pub fn new(interval: Duration, shard_director: &Rc<ShardDirector<F, R>>) -> Self {
+    pub(crate) fn new(interval: Duration, shard_director: &Rc<ShardDirector<F, R>>) -> Self {
         ChecksumScheduler {
             interval,
             shard_director: Rc::downgrade(shard_director),
@@ -47,14 +46,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
     }
 
     /// Records the checksums every interval, until the shards director is gone.
-    pub async fn run(self) {
+    pub(crate) async fn run(self) {
         let mut tick = Instant::now() + self.interval;
         loop {
             oxia_rt::sleep_until(tick).await;
             let Some(shard_director) = self.shard_director.upgrade() else {
                 return;
             };
-            record_checksums(&shard_director);
+            shard_director.record_checksums();
             // As Go's ticker, which drops the ticks that a slow receiver misses
             let now = Instant::now();
             tick += self.interval;
@@ -62,16 +61,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
                 tick = now + self.interval;
             }
         }
-    }
-}
-
-fn record_checksums<F, R>(shard_director: &ShardDirector<F, R>)
-where
-    F: Fs + 'static,
-    R: ReplicationRpc + 'static,
-{
-    for shard in shard_director.all_shards() {
-        let record = async move { shard.propose_record_checksum().await };
-        shard_director.runtime().spawn(record).detach();
     }
 }

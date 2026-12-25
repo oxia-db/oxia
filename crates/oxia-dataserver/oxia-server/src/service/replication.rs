@@ -36,6 +36,7 @@ use oxia_rpc::headers::{
     METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
     read_split_parent_hash_range, read_term,
 };
+use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::error::decode_error;
@@ -48,21 +49,26 @@ const ENTRIES_AHEAD: usize = 64;
 /// The service of the leaders of other servers on a data slot.
 #[derive(Debug)]
 pub(crate) struct ReplicationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    slot_ctx: SlotContext<Data<F, R>>,
+    /// Runs the handlers.
+    runtime: Runtime,
+    director: Rc<ShardDirector<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ReplicationService<F, R> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
-        ReplicationService { slot_ctx }
+    pub(crate) fn new(slot_ctx: &SlotContext<Data<F, R>>) -> Self {
+        let slot = slot_ctx.local();
+        ReplicationService {
+            runtime: slot.runtime().clone(),
+            director: Rc::clone(slot.director()),
+        }
     }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for ReplicationService<F, R> {
     async fn truncate(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let slot = self.slot_ctx.local();
-        change(slot.runtime(), slot.director(), request, truncate).await
+        change(&self.runtime, &self.director, request, truncate).await
     }
 
     type ReplicateStream = ReplyStream;
@@ -71,12 +77,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for Replic
         &self,
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<ReplyStream>, Status> {
-        let slot = self.slot_ctx.local();
-        let director = Rc::clone(slot.director());
+        let director = Rc::clone(&self.director);
         let headers = request.metadata().clone().into_headers();
         let entries = request.into_inner();
         Ok(Response::new(stream_apart(
-            slot.runtime(),
+            &self.runtime,
             entries,
             ENTRIES_AHEAD,
             |requests, replies| async move { replicate(&director, &headers, requests, replies).await },
@@ -87,12 +92,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for Replic
         &self,
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<Bytes>, Status> {
-        let slot = self.slot_ctx.local();
-        let director = Rc::clone(slot.director());
+        let director = Rc::clone(&self.director);
         let headers = request.metadata().clone().into_headers();
         let chunks = request.into_inner();
         // One chunk at a time: they are large
-        let installed = stream_apart(slot.runtime(), chunks, 1, |requests, replies| async move {
+        let installed = stream_apart(&self.runtime, chunks, 1, |requests, replies| async move {
             send_snapshot(&director, &headers, requests, replies).await
         });
         installed.into_single().await.map(Response::new)
@@ -109,8 +113,7 @@ async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let (shard, term) = (request.shard, request.term);
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard, term, "Received Truncate request");
-    let handle = director.opened(shard)?;
-    let truncated = handle.truncate(&namespace, term, request.head_entry_id.offset);
+    let truncated = director.truncate(&namespace, shard, term, request.head_entry_id.offset);
     let offset = truncated.await.inspect_err(|error| {
         tracing::warn!(shard, term, %error, "Truncate failed");
     })?;
@@ -172,8 +175,7 @@ async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
         split,
     } = Head::read(headers)?;
     tracing::info!(%namespace, shard, "Received Replicate request");
-    let handle = director.opened(shard)?;
-    let replicated = handle.append_entries(&namespace, term, split, requests, replies);
+    let replicated = director.append_entries(&namespace, shard, term, split, requests, replies);
     replicated.await.map_err(|error| {
         if !matches!(error, ShardError::StreamEnded) {
             tracing::warn!(%namespace, shard, %error, "Replicate failed");
@@ -197,8 +199,7 @@ async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
         split,
     } = Head::read(headers)?;
     tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
-    let handle = director.opened(shard)?;
-    let installed = handle.install_snapshot(&namespace, term, split, requests, replies);
+    let installed = director.install_snapshot(&namespace, shard, term, split, requests, replies);
     installed.await.map_err(|error| {
         tracing::warn!(%namespace, shard, term, %error, "SendSnapshot failed");
         error.into()

@@ -25,9 +25,8 @@ use oxia_rt::Runtime;
 
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpcProvider;
-use crate::shard::ShardHandle;
 use crate::shard::director::ShardDirector;
-use crate::shard::director::tests::{NAMESPACE, new_director};
+use crate::shard::director::tests::{NAMESPACE, TestShard, new_director};
 use crate::shard::term::Leadership;
 
 /// A shard removes the snapshots that a previous run left of it, and of no
@@ -38,7 +37,7 @@ fn test_shards_director_removes_its_old_snapshots_once() {
     on_disk("old-snapshots", async |director, _, dir| {
         let own = old_snapshot(dir, 1);
         let other = old_snapshot(dir, 2);
-        let sd = director.get_or_create(1).unwrap();
+        let sd = TestShard::create(&director, 1);
         assert_eq!(files(&own), ["a"]);
         sd.open(NAMESPACE, None).await.unwrap();
         assert!(files(&own).is_empty());
@@ -63,7 +62,7 @@ fn test_shards_director_removes_its_old_snapshots_once() {
 fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
     on_disk("snapshots-kept", async |director, fs, dir| {
         let own = old_snapshot(dir, 1);
-        let sd = director.get_or_create(1).unwrap();
+        let sd = TestShard::create(&director, 1);
         fs.fail_when(|op, _| op == Op::Remove);
         let err = sd.open(NAMESPACE, None).await.unwrap_err();
         fs.heal();
@@ -117,7 +116,7 @@ fn files(dir: &Path) -> Vec<OsString> {
 }
 
 /// Has the shard lead `term` alone.
-async fn lead(sd: &ShardHandle<FaultFs, ReplicationRpcProvider>, term: i64) {
+async fn lead(sd: &TestShard<FaultFs, ReplicationRpcProvider>, term: i64) {
     let leadership = Leadership {
         term,
         replication_factor: 1,

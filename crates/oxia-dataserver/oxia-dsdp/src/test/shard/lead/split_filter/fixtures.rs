@@ -27,11 +27,11 @@ use oxia_proto::proto::{FeatureEnableRequest, SessionMetadata};
 use roble::sim::SimFs;
 
 use crate::rpc::tests::SnapshotEvent;
-use crate::shard::lead::tests::{Env, Lc, NAMESPACE, follower_head};
-use crate::shard::lead::{
+use crate::shard::lead::secondary_indexes::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };
+use crate::shard::lead::tests::{Env, Lc, NAMESPACE, follower_head};
 use crate::shard::term::{NewFollower, Observer};
 use crate::sm::apply_log_entry;
 use oxia_db::kvstore::tests::DirFs;

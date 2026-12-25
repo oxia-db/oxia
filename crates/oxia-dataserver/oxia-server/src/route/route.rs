@@ -90,10 +90,10 @@ pub(crate) async fn internal_router<F: Fs + 'static, R: ReplicationRpc + 'static
 pub(crate) fn public_routes<F: Fs + 'static, R: ReplicationRpc + 'static>(
     slot_ctx: &SlotContext<Data<F, R>>,
 ) -> Routes {
-    let service = v1::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+    let service = v1::OxiaClientServer::new(ClientService::new(slot_ctx))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     // For the clients that know the service by its former name
-    let former = compat::OxiaClientServer::new(ClientService::new(slot_ctx.clone()))
+    let former = compat::OxiaClientServer::new(ClientService::new(slot_ctx))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
     register(v1::SERVICE_NAME);
@@ -110,7 +110,7 @@ pub(crate) fn internal_routes<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ) -> Routes {
     let coordination = OxiaCoordinationServer::new(CoordinationService::new(slot_ctx.clone()))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
-    let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx.clone()))
+    let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
     register(oxia_coordination_server::SERVICE_NAME);
@@ -158,7 +158,7 @@ pub(crate) struct Placed<C>(pub(crate) C);
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<SlotContext<Data<F, R>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
         let (slot, shard) = (self.0.local(), key.get().cast_signed());
-        if slot.director().get(shard).is_some() {
+        if slot.director().contains(shard) {
             return Lookup::Slot(self.0.id());
         }
         slot.recall_slot(shard).map_or(Lookup::Miss, Lookup::Slot)

@@ -30,10 +30,7 @@ use std::time::{Duration, Instant};
 
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{
-    CloseSessionRequestView, CloseSessionResponse, CreateSessionRequest, CreateSessionRequestView,
-    PutRequest, Status,
-};
+use oxia_proto::io::oxia::proto::v1::{PutRequest, Status};
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
 use roble::sim::SimFs;
 
@@ -76,28 +73,11 @@ pub(in crate::shard::lead::session_manager) async fn reopen(
 }
 
 pub(crate) async fn create_session(lc: &Lc, timeout_ms: u32) -> Result<i64, ShardError> {
-    let request = CreateSessionRequest {
-        shard: 1,
-        session_timeout_ms: timeout_ms,
-        ..CreateSessionRequest::default()
-    };
-    let bytes = request.encode_to_vec();
-    let view = CreateSessionRequestView::decode_view(&bytes).unwrap();
-    Ok(lc.create_session(&view).await?.session_id)
+    lc.create_session(timeout_ms, b"").await
 }
 
-pub(in crate::shard::lead::session_manager) fn close_request(
-    id: i64,
-) -> CloseSessionRequestView<'static> {
-    CloseSessionRequestView {
-        shard: 1,
-        session_id: id,
-        ..CloseSessionRequestView::default()
-    }
-}
-
-pub(crate) async fn close_session(lc: &Lc, id: i64) -> Result<CloseSessionResponse, ShardError> {
-    lc.close_session(&close_request(id)).await
+pub(crate) async fn close_session(lc: &Lc, id: i64) -> Result<(), ShardError> {
+    lc.close_session(id).await
 }
 
 pub(in crate::shard::lead::session_manager) async fn assert_not_leader(lc: &Lc, id: i64) {

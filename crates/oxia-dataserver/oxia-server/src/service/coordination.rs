@@ -33,7 +33,6 @@ use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_ctl::error::ManifestError;
 use oxia_ctl::{Assignments, ToCtl};
-use oxia_dsdp::error::ShardError;
 use oxia_dsdp::feature;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::director::ShardDirector;
@@ -245,9 +244,10 @@ async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let (shard, term) = (request.shard, request.term);
     tracing::info!(%namespace, shard, term, "Received NewTerm request");
     let config = request.options.as_option().map(term_config);
-    let handle = director.opened(shard)?;
-    let head = handle.new_term(&namespace, term, config.as_ref()).await;
-    let head = head.inspect_err(|error| tracing::warn!(shard, term, %error, "NewTerm failed"))?;
+    let fenced = director.new_term(&namespace, shard, term, config.as_ref());
+    let head = fenced
+        .await
+        .inspect_err(|error| tracing::warn!(shard, term, %error, "NewTerm failed"))?;
     Ok(new_term_response(head).encode_to_bytes())
 }
 
@@ -263,9 +263,8 @@ async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
     tracing::info!(shard, term, "Received BecomeLeader request");
-    let handle = director.opened(shard)?;
     let leadership = leadership(&request);
-    let led = handle.become_leader(&namespace, &leadership, client_gone);
+    let led = director.become_leader(&namespace, shard, &leadership, client_gone);
     let led = led.await;
     led.inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;
     Ok(BecomeLeaderResponse::default().encode_to_bytes())
@@ -280,10 +279,7 @@ async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let follower = String::from_utf8_lossy(request.follower_name);
     let (shard, term) = (request.shard, request.term);
     tracing::info!(shard, term, %follower, "Received AddFollower request");
-    let leader = director.leader(shard).inspect_err(|error| {
-        tracing::warn!(shard, %follower, %error, "AddFollower failed: could not get the shard");
-    })?;
-    let added = leader.add_follower(&new_follower(&request)).await;
+    let added = director.add_follower(shard, &new_follower(&request)).await;
     added.inspect_err(|error| {
         tracing::warn!(shard, term, %follower, %error, "AddFollower failed");
     })?;
@@ -299,11 +295,8 @@ async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let follower = String::from_utf8_lossy(request.follower_name);
     let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
     tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
-    let leader = director.leader(shard).inspect_err(|error| {
-        tracing::warn!(shard, %follower, %error, "RemoveObserver failed: could not get the shard");
-    })?;
-    let removed = leader.remove_observer(term, &follower, target_shard).await;
-    removed.inspect_err(|error| {
+    let removed = director.remove_observer(shard, term, &follower, target_shard);
+    removed.await.inspect_err(|error| {
         tracing::warn!(shard, term, %follower, %error, "RemoveObserver failed");
     })?;
     Ok(RemoveObserverResponse::default().encode_to_bytes())
@@ -317,10 +310,7 @@ async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = FreezeShardRequestView::decode_view(message).map_err(decode_error)?;
     let (shard, term, frozen) = (request.shard, request.term, request.frozen);
     tracing::info!(shard, term, frozen, "Received FreezeShard request");
-    let leader = director.leader(shard).inspect_err(|error| {
-        tracing::warn!(shard, %error, "FreezeShard failed: could not get the shard");
-    })?;
-    let head_offset = leader.freeze(term, frozen).await;
+    let head_offset = director.freeze(shard, term, frozen).await;
     let head_offset = head_offset
         .inspect_err(|error| tracing::warn!(shard, term, %error, "FreezeShard failed"))?;
     let response = FreezeShardResponse {
@@ -340,9 +330,9 @@ async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ) -> Result<Bytes, Status> {
     let request = DeleteShardRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
-    let shard = director.opened(request.shard)?;
-    shard.delete(&namespace, request.term).await?;
-    leave(request.shard).await;
+    let (shard, term) = (request.shard, request.term);
+    director.delete(&namespace, shard, term).await?;
+    leave(shard).await;
     Ok(DeleteShardResponse::default().encode_to_bytes())
 }
 
@@ -352,12 +342,7 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     message: &[u8],
 ) -> Result<Bytes, Status> {
     let request = GetStatusRequestView::decode_view(message).map_err(decode_error)?;
-    let shard = director.leader(request.shard);
-    let shard = shard.map_err(|error| match error {
-        ShardError::NotLeader { .. } => ShardError::NotMember,
-        error => error,
-    })?;
-    let status = shard.get_status().await?;
+    let status = director.get_status(request.shard).await?;
     Ok(get_status_response(status).encode_to_bytes())
 }
 

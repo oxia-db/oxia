@@ -24,3 +24,4 @@ pub use self::fixtures::{
 };
 #[cfg(test)]
 pub(crate) use self::fixtures::{follow_with_entry, lead};
+pub use crate::shard::director::gate::tests::TestShard;

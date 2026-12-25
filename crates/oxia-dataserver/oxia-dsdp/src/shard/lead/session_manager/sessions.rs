@@ -19,10 +19,7 @@ use std::time::Instant;
 
 use buffa::Message;
 use oxia_metrics::KeyValue;
-use oxia_proto::io::oxia::proto::v1::{
-    CloseSessionRequestView, CloseSessionResponse, CreateSessionRequestView, CreateSessionResponse,
-    DeleteRequest, PutRequest, WriteRequest,
-};
+use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, WriteRequest};
 use oxia_proto::proto::SessionMetadata;
 use roble::Fs;
 use tokio::sync::Notify;
@@ -72,9 +69,9 @@ impl Sessions {
         self.wake.notify_one();
     }
 
-    /// Creates a session, as Go's `CreateSession`: its key, which holds its
-    /// metadata, is written in the entry whose offset is its id, and it
-    /// expires unless it gets a keep-alive within its timeout.
+    /// Creates a session of the client `identity`, as Go's `CreateSession`, and returns its
+    /// id: its key, which holds its metadata, is written in the entry whose offset is its
+    /// id, and it expires unless it gets a keep-alive within `timeout_ms`.
     ///
     /// # Errors
     ///
@@ -84,13 +81,13 @@ impl Sessions {
     pub(in crate::shard) async fn create_session<F: Fs + 'static, R: 'static>(
         &self,
         quorum: &Quorum<F, R>,
-        request: &CreateSessionRequestView<'_>,
-    ) -> Result<CreateSessionResponse, ShardError> {
-        let timeout_ms = request.session_timeout_ms;
+        timeout_ms: u32,
+        identity: &[u8],
+    ) -> Result<i64, ShardError> {
         validate_session_timeout(timeout_ms)?;
         let metadata = SessionMetadata {
             timeout_ms,
-            identity: request.client_identity.into(),
+            identity: identity.into(),
             ..SessionMetadata::default()
         }
         .encode_to_vec();
@@ -109,17 +106,13 @@ impl Sessions {
             }
         });
         created.await?;
-        let identity: &[u8] = request.client_identity;
         let now = Instant::now();
         let mut manager = self.manager.borrow_mut();
         if manager.start_session(session_id, timeout_ms, identity, now) {
             self.wake.notify_one();
         }
         manager.metrics.created.inc();
-        Ok(CreateSessionResponse {
-            session_id,
-            ..CreateSessionResponse::default()
-        })
+        Ok(session_id)
     }
 
     /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
@@ -127,7 +120,7 @@ impl Sessions {
         self.manager.borrow().keep_alive(session_id, Instant::now())
     }
 
-    /// Closes a session, as Go's `CloseSession`: its key is deleted, which
+    /// Closes the session `session_id`, as Go's `CloseSession`: its key is deleted, which
     /// deletes its ephemeral records.
     ///
     /// # Errors
@@ -137,14 +130,12 @@ impl Sessions {
     pub(in crate::shard) async fn close_session<F: Fs + 'static, R: 'static>(
         &self,
         quorum: &Quorum<F, R>,
-        request: &CloseSessionRequestView<'_>,
-    ) -> Result<CloseSessionResponse, ShardError> {
-        self.manager
-            .borrow_mut()
-            .close_session(request.session_id)?;
-        self.delete_sessions(quorum, &[request.session_id]).await?;
+        session_id: i64,
+    ) -> Result<(), ShardError> {
+        self.manager.borrow_mut().close_session(session_id)?;
+        self.delete_sessions(quorum, &[session_id]).await?;
         self.manager.borrow().metrics.closed.inc();
-        Ok(CloseSessionResponse::default())
+        Ok(())
     }
 
     /// Deletes the keys of the sessions `ids`, as Go's `deleteSessions`, which

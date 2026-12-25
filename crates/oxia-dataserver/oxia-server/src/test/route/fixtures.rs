@@ -334,11 +334,10 @@ impl Service for Whereabouts {
             if call.path() == DELETE_SHARD {
                 let method = find_method(DELETE_SHARD).unwrap();
                 let shard = method.find_shard(call.headers(), &message).unwrap();
-                let handle = director.get(shard).unwrap();
-                handle.delete(NAMESPACE, -1).await.unwrap();
+                director.delete(NAMESPACE, shard, -1).await.unwrap();
                 TestData::release_shard(&self.0, shard).await;
             }
-            let shards = (0..10).filter(|&shard| director.get(shard).is_some());
+            let shards = (0..10).filter(|&shard| director.contains(shard));
             let shards: Vec<_> = shards.collect();
             let mut answer = format!("slot {} runs {shards:?}", self.0.id().index());
             if let Some(called) = call.extensions_mut().get::<CalledAuthority>() {

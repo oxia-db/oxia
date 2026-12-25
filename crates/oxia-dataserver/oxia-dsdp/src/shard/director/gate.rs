@@ -21,26 +21,23 @@ use std::rc::Rc;
 use oxia_async::CancellationToken;
 use oxia_key::compare::Encoder;
 use oxia_metrics::UpDownCounter;
+use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::RwLock;
 
+use super::Shared;
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
-use crate::shard::director::Shared;
 use crate::shard::lead::Leader;
 use crate::shard::term::Role;
 use crate::shard::{Change, Shard, ShardRole, Stopped, Storage};
 
-/// A shard of the server, which the calls reach through its gate: those of the clients
-/// pass it together, and hold it only until they have what they need of the leader; a
-/// change of the shard passes it alone, and holds it until it ends.
-///
-/// The coordinator's and the leaders' calls open the shard, as Go's `GetOrCreateLeader`
-/// and `GetOrCreateFollower` do, and move it from one role to the next. Each of them must
-/// run to its end: dropped halfway, it takes the shard with it.
-pub struct ShardHandle<F: Fs + 'static, R: ReplicationRpc + 'static> {
+/// The gate of a shard, which its calls pass: those of the clients together, which hold it
+/// only until they have what they need of the leader; a change of the shard alone, which
+/// holds it until it ends.
+pub(super) struct Gate<F: Fs + 'static, R: ReplicationRpc + 'static> {
     shard: i64,
-    pub(super) shared: Rc<Shared<F, R>>,
+    shared: Rc<Shared<F, R>>,
     /// The context of the shard, the parent of those of its roles, cancelled as it closes.
     ctx: CancellationToken,
     pub(super) place: RwLock<Place<F, R>>,
@@ -98,47 +95,25 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Place<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for ShardHandle<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for Gate<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("ShardHandle")
+        f.debug_struct("Gate")
             .field("shard", &self.shard)
             .finish_non_exhaustive()
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
-    /// The shard `shard`, which no call opened yet, with what it shares with the others of
-    /// its core. `ctx` is its context.
-    pub(crate) fn new(shared: Rc<Shared<F, R>>, shard: i64, ctx: CancellationToken) -> Self {
-        ShardHandle {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Gate<F, R> {
+    /// The gate of `shard`, which no call opened yet, with what it shares with the others
+    /// of its core. `ctx` is its context.
+    pub(super) fn new(shared: Rc<Shared<F, R>>, shard: i64, ctx: CancellationToken) -> Self {
+        Gate {
             shard,
             shared,
             ctx,
             place: RwLock::new(Place::Unopened),
             cleaned: Cell::new(false),
         }
-    }
-
-    /// The id of the shard.
-    pub fn shard(&self) -> i64 {
-        self.shard
-    }
-
-    /// Opens the shard, if no call did yet, and returns its term, or -1 without one.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`], and those of the database and of the log.
-    pub async fn open(
-        &self,
-        namespace: &str,
-        key_sorting: Option<Encoder>,
-    ) -> Result<i64, ShardError> {
-        let opened = async |shard: Shard<F, R>| {
-            let term = shard.storage().term;
-            (Some(shard), Ok(term))
-        };
-        self.change(namespace, key_sorting, opened).await
     }
 
     /// Has `change` move the shard to its next role, alone. A shard that no call opened
@@ -229,13 +204,34 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         Ok(Stopped::opened(storage).into_shard())
     }
 
-    /// Closes the shard, as the server shuts down: it refuses every call after. Closing it
-    /// again does nothing.
-    ///
-    /// # Errors
-    ///
-    /// Those of the log and of the database, which close all the same.
-    pub async fn close(&self) -> Result<(), ShardError> {
+    /// Records the checksum of the database, if the shard leads and has the feature, as
+    /// Go's `ProposeRecordChecksum`: each member that applies the entry has the checksum of
+    /// its database at the same offset. It logs whether the entry was applied, and fails no
+    /// caller.
+    pub(super) async fn record_checksum(&self) {
+        let (term, proposed) = {
+            let place = self.place.read().await;
+            let Ok(leader) = place.leader() else { return };
+            let storage = leader.storage();
+            let features = storage.sm.features();
+            if !features.contains(Feature::FEATURE_DB_CHECKSUM) {
+                return;
+            }
+            (storage.term, leader.propose_record_checksum())
+        };
+        let recorded = async { proposed?.await };
+        match recorded.await {
+            Ok(_) => tracing::debug!(shard = self.shard, term, "Recorded checksum"),
+            Err(error) => {
+                tracing::warn!(shard = self.shard, term, %error, "Failed to record checksum");
+            }
+        }
+    }
+
+    /// Closes the shard, as the server shuts down: it refuses every call after. The log and
+    /// the database close even if one of them fails to, which this returns. Closing the
+    /// shard again does nothing.
+    pub(super) async fn close(&self) -> Result<(), ShardError> {
         // An election, or a call to a follower, ends, and lets the gate go
         self.ctx.cancel();
         let mut place = self.place.write().await;
@@ -254,16 +250,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         closed
     }
 
-    /// Deletes the shard of `namespace` in `term`, as Go's `DeleteShard`, with its log and
-    /// its database. It refuses every call from then on, and the caller has the director
-    /// [remove](crate::shard::director::ShardDirector::remove) it.
-    ///
-    /// # Errors
-    ///
-    /// - [`ShardError::Closed`]: the server shut down, or another call deleted the shard.
-    /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
-    /// - Those of the log and of the database. What is left opens again for the next call.
-    pub async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
+    /// Deletes the shard of `namespace` in `term`, which refuses every call from then on.
+    /// What is left of one that fails to go opens again for the next call.
+    pub(super) async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
         let mut place = self.place.write().await;
         let shard = self.take(&mut place, namespace, None).await?;
         let (before, current) = (shard.role(), shard.storage().term);
@@ -293,3 +282,21 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         deleted.map_err(|error| error.unavailable("delete shard failed"))
     }
 }
+
+// The tests of the gate, and what the tests of other modules look at behind it
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "../../test/shard/director/gate/mod.rs"]
+pub mod tests;

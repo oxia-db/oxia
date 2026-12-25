@@ -31,8 +31,8 @@ use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::rpc::ReplicationRpcProvider;
-use crate::shard::ShardHandle;
 use crate::shard::director::director::ShardDirector;
+use crate::shard::director::tests::TestShard;
 use crate::shard::term::{Leadership, TermConfig};
 use crate::sm::tests::write_entry;
 
@@ -87,7 +87,7 @@ pub(crate) async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<E
     sd
 }
 
-pub type Sd = ShardHandle<SimFs, ReplicationRpcProvider>;
+pub type Sd = TestShard<SimFs, ReplicationRpcProvider>;
 
 pub struct Env {
     pub fs: SimFs,
@@ -101,7 +101,7 @@ impl Env {
     /// was deleted.
     pub fn shard(&self, shard: i64) -> Rc<Sd> {
         self.director.remove(shard);
-        self.director.get_or_create(shard).unwrap()
+        TestShard::create(&self.director, shard)
     }
 }
 

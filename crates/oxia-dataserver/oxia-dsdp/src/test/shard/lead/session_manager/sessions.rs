@@ -19,11 +19,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, CreateSessionRequestView, DeleteRequest, Status, WriteRequest,
-};
+use oxia_proto::io::oxia::proto::v1::{DeleteRequest, Status, WriteRequest};
 
 use crate::error::SessionError;
 use crate::shard::lead::session_manager::tests::*;
@@ -303,10 +300,7 @@ fn test_session_manager_session_calls_on_node_not_leading() {
             term_one.keep_alive(id).unwrap_err(),
             SessionError::NodeIsNotLeader
         );
-        let err = term_one
-            .close_session(&quorum, &close_request(id))
-            .await
-            .unwrap_err();
+        let err = term_one.close_session(&quorum, id).await.unwrap_err();
         drop(quorum);
         assert!(
             matches!(err, ShardError::Session(SessionError::NodeIsNotLeader)),
@@ -419,15 +413,7 @@ fn test_session_manager_initialize_fails_when_reads_fail() {
         failures = leader_simulate(async |env| {
             let large = "x".repeat(20 * 1024);
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
-            let request = CreateSessionRequest {
-                shard: 1,
-                session_timeout_ms: 60_000,
-                client_identity: large.clone().into(),
-                ..CreateSessionRequest::default()
-            };
-            let bytes = request.encode_to_vec();
-            let view = CreateSessionRequestView::decode_view(&bytes).unwrap();
-            let id = lc.create_session(&view).await.unwrap().session_id;
+            let id = lc.create_session(60_000, large.as_bytes()).await.unwrap();
             lc.write(puts(vec![put(shadow_of(99, b"orphan"), "")]))
                 .await
                 .unwrap();
@@ -686,18 +672,7 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
 fn test_leader_controller_duplicate_new_term_with_session() {
     leader_simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
-        let request = CreateSessionRequest {
-            shard: 1,
-            session_timeout_ms: 5000,
-            client_identity: "my-identity".into(),
-            ..CreateSessionRequest::default()
-        };
-        let bytes = request.encode_to_vec();
-        let id = lc
-            .create_session(&CreateSessionRequestView::decode_view(&bytes).unwrap())
-            .await
-            .unwrap()
-            .session_id;
+        let id = lc.create_session(5000, b"my-identity").await.unwrap();
         let key = b"/namespace/sn/system/0xe0000000_0xf0000000";
         let response = lc
             .write(puts(vec![ephemeral_with(

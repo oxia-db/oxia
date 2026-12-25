@@ -29,7 +29,6 @@ pub mod sm;
 pub mod stream;
 pub mod wal;
 
-pub use self::checksum_scheduler::ChecksumScheduler;
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;

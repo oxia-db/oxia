@@ -301,7 +301,7 @@ fn test_leader_controller_propose_record_checksum() {
         let before = db.checksum();
         assert!(!before.is_zero());
 
-        lc.propose_record_checksum().await;
+        lc.record_checksum().await;
         let entries = entries(&lc).await;
         let last = entries.last().unwrap();
         let value = LogEntryValue::decode_from_slice(&last.value).unwrap();
@@ -328,10 +328,10 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
             let lc = env.leader_with(Encoder::Hierarchical, &checksum).await;
             write(&lc, "a").await.unwrap();
             freeze(&lc, 1, true).await.unwrap();
-            lc.propose_record_checksum().await;
+            lc.record_checksum().await;
             // Only a leader records it: a shard that doesn't lead has nothing to say
             new_term(&lc, 2).await.unwrap();
-            lc.propose_record_checksum().await;
+            lc.record_checksum().await;
             lc.close().await.unwrap();
         });
     });
@@ -339,7 +339,7 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
         .iter()
         .filter(|line| line.contains("Failed to record checksum"))
         .collect();
-    let expected = "WARN oxia_dsdp::shard::handle::clients: Failed to record checksum shard=1 \
+    let expected = "WARN oxia_dsdp::shard::director::gate: Failed to record checksum shard=1 \
                     term=1 error=oxia: node is not leader";
     assert_eq!(failed, [expected], "{logs:#?}");
 }

@@ -29,11 +29,10 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::Feature;
 
 use super::fixtures::{
-    Calls, SHARD, ToCaller, expected_keys, fence, lead, leaders, many_keys, message,
+    Calls, SHARD, ToCaller, expected_keys, fence, handlers, lead, many_keys, message,
 };
-use crate::service::client::notifications;
-use crate::service::client::reads::{
-    self, MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
+use crate::service::client::{
+    MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
 
 #[test]
@@ -549,9 +548,9 @@ fn test_public_rpc_server_read_client_gone() {
         };
         let (client, _requests, replies) = LocalClient::open(1);
         drop(client);
-        let leaders = leaders(&env, ShardAssignmentsDispatcher::new());
+        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
         let request = message(&request);
-        let read = reads::read(&leaders, &request, &replies).await;
+        let read = handlers.read(&request, &replies).await;
         assert_eq!(read.unwrap_err().code(), Code::Cancelled);
         // From the first entry on
         let request = message(&NotificationsRequest {
@@ -559,7 +558,7 @@ fn test_public_rpc_server_read_client_gone() {
             start_offset_exclusive: Some(-1),
             ..NotificationsRequest::default()
         });
-        let sent = notifications::get_notifications(&leaders, &request, &replies).await;
+        let sent = handlers.get_notifications(&request, &replies).await;
         assert_eq!(sent.unwrap_err().code(), Code::Cancelled);
         led.close().await.unwrap();
     });
