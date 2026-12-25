@@ -18,7 +18,19 @@ use tokio::sync::watch;
 use tracing::Level;
 
 use super::fixtures::{DataDir, options, ports, run};
+use crate::option::Options;
 use crate::{DataServer, Server, ServerConfig};
+
+/// What a server starts from shows its options, and that it has a coordinator.
+#[test]
+fn test_server_config_debug() {
+    let debug = format!("{:?}", ServerConfig::new(Options::default()));
+    assert!(
+        debug.starts_with("ServerConfig { options: Options { "),
+        "{debug}"
+    );
+    assert!(debug.ends_with(", standalone: None, .. }"), "{debug}");
+}
 
 /// The level of the logs, which is the process's, follows the options while the
 /// server runs, and no longer once it has closed.

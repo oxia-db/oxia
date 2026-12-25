@@ -14,6 +14,7 @@
 
 use std::cell::RefCell;
 use std::future::{pending, poll_fn};
+use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
@@ -23,14 +24,14 @@ use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::tests::Logs;
+use oxia_db::tests::{Logs, put, puts};
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_shard::stream::{LocalClient, Replies, Requests};
 use oxia_shard::term::Leadership;
-use oxia_shard::tests::{Env, Sd};
+use oxia_shard::tests::{Env, Sd, new_director};
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
@@ -59,6 +60,23 @@ pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_facto
     let leading = led.become_leader(DEFAULT_NAMESPACE, &leadership, pending());
     leading.await.unwrap();
     led
+}
+
+/// The leader of [`SHARD`] with the records `k000` to `k199` on disk, and none of them cached,
+/// on a new director.
+pub(super) async fn lead_cold(env: Env) -> (Env, Rc<Sd>) {
+    let led = lead(&env, &[]).await;
+    let value = "v".repeat(1024);
+    for i in 0..200 {
+        let request = puts(vec![put(format!("k{i:03}"), &value)]);
+        led.write(request).await.unwrap();
+    }
+    led.close().await.unwrap();
+    let (runtime, dir) = (led.runtime().clone(), Path::new(""));
+    let director = new_director(env.fs.clone(), runtime, dir, &env.wal_dir.0);
+    let env = Env { director, ..env };
+    let led = lead(&env, &[]).await;
+    (env, led)
 }
 
 /// Takes the lead from `led`, whose clients then look for another leader.
@@ -278,6 +296,14 @@ impl Calls {
         let runtime = director.runtime().clone();
         let served = runtime.spawn(async move { serve(&director, end).await });
         (caller, served)
+    }
+
+    /// The status that a call of `method` with `request` ends with.
+    pub(super) async fn end_of(&self, led: &Rc<Sd>, method: &str, request: &Bytes) -> Status {
+        let (caller, served) = self.stream(led, method, Some(request.clone()));
+        let (_, status) = finish(&caller).await;
+        served.await;
+        status
     }
 
     /// Calls `method` with `request`: its responses, and the status it ends

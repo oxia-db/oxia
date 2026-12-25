@@ -26,7 +26,7 @@ use std::time::Duration;
 use oxia_proto::replication::SnapshotResponse;
 
 use super::fixtures::*;
-use oxia_db::tests::Logs;
+use oxia_db::tests::{CapturedLogs, Logs};
 
 #[test]
 fn test_follower_cursor() {
@@ -326,6 +326,27 @@ fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
             fc.close().await;
         });
     }
+}
+
+/// An entry that doesn't decode is never sent: the leader says why, and tries again.
+#[test]
+fn test_follower_cursor_does_not_send_an_entry_that_does_not_decode() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    simulate(async |mut env| {
+        env.wal.append(0, b"\xff").await.unwrap();
+        let votes = env.votes(2, 0, INVALID_OFFSET);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
+        env.eventually(|| env.provider.streams.borrow().len() > 1)
+            .await;
+        env.no_append().await;
+        fc.close().await;
+    });
+    let logs = logs.lines("oxia_shard::replica::downstream");
+    let message = "the entry at offset 0 of the log doesn't decode: ";
+    let failed = logs.iter().find(|line| line.contains(message));
+    let failed = failed.unwrap_or_else(|| panic!("{logs:#?}"));
+    let pushing = "WARN oxia_shard::replica::downstream::sending: Error while pushing entries";
+    assert!(failed.contains(pushing), "{failed}");
 }
 
 #[test]

@@ -12,19 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::future::pending;
 use std::pin::pin;
 use std::time::Duration;
 
 use buffa::Message;
+use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequest, GetSequenceUpdatesResponse, NotificationBatch, NotificationsRequest,
     PutRequest,
 };
-use oxia_shard::tests::simulate;
+use oxia_shard::stream::LocalClient;
+use oxia_shard::term::{Leadership, TermConfig};
+use oxia_shard::tests::{simulate, simulate_once};
 
-use super::fixtures::{Calls, SHARD, ToCaller, capture_logs, fence, finish, lead, message, serve};
+use super::fixtures::{
+    Calls, SHARD, ToCaller, capture_logs, fence, finish, handlers, lead, lead_cold, message, serve,
+};
+use crate::assignment::ShardAssignmentsDispatcher;
 
 #[test]
 fn test_public_rpc_server_get_notifications() {
@@ -76,6 +83,37 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
             Some(ProtocolError::ResourceUnavailable)
         );
         served.await;
+        led.close().await.unwrap();
+    });
+}
+
+/// A term without notifications refuses the subscriptions.
+#[test]
+fn test_public_rpc_server_get_notifications_not_enabled() {
+    simulate(async |env| {
+        let led = env.shard(SHARD);
+        let config = TermConfig::default();
+        let fenced = led.new_term(DEFAULT_NAMESPACE, 1, Some(&config)).await;
+        fenced.unwrap();
+        let leadership = Leadership {
+            term: 1,
+            replication_factor: 1,
+            ..Leadership::default()
+        };
+        let leading = led.become_leader(DEFAULT_NAMESPACE, &leadership, pending());
+        leading.await.unwrap();
+
+        let request = NotificationsRequest {
+            shard: SHARD,
+            ..NotificationsRequest::default()
+        };
+        let calls = Calls::new(&env);
+        let (responses, status) = calls.call(&led, "GetNotifications", &request).await;
+        assert!(responses.is_empty());
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NotificationsNotEnabled)
+        );
         led.close().await.unwrap();
     });
 }
@@ -159,6 +197,50 @@ fn test_public_rpc_server_get_sequence_updates_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
+        led.close().await.unwrap();
+    });
+}
+
+/// A subscription to a sequence whose last key the disk fails to give.
+#[test]
+fn test_public_rpc_server_get_sequence_updates_fails_with_the_disk() {
+    simulate_once(async |env| {
+        let (env, led) = lead_cold(env).await;
+        let request = message(&GetSequenceUpdatesRequest {
+            shard: SHARD,
+            key: b"k100".to_vec(),
+            ..GetSequenceUpdatesRequest::default()
+        });
+        env.fs.fail_at(1);
+        let calls = Calls::new(&env);
+        let status = calls.end_of(&led, "GetSequenceUpdates", &request).await;
+        env.fs.stop_failing();
+        assert_eq!(status.code(), Code::Unknown, "{status}");
+        led.close().await.unwrap();
+    });
+}
+
+/// The updates of a sequence stop at the first that a client that is gone doesn't take.
+#[test]
+fn test_public_rpc_server_get_sequence_updates_stops_without_its_client() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let sequential = PutRequest {
+            sequence_key_delta: vec![1],
+            partition_key: Some("x".into()),
+            ..put("a", "v")
+        };
+        led.write(puts(vec![sequential])).await.unwrap();
+        let request = message(&GetSequenceUpdatesRequest {
+            shard: SHARD,
+            key: b"a".to_vec(),
+            ..GetSequenceUpdatesRequest::default()
+        });
+        let (client, _requests, replies) = LocalClient::open(1);
+        drop(client);
+        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
+        let updated = handlers.get_sequence_updates(&request, &replies).await;
+        assert_eq!(updated.unwrap_err().code(), Code::Cancelled);
         led.close().await.unwrap();
     });
 }

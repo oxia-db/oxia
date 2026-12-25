@@ -14,7 +14,6 @@
 
 //! The ctl slot of the server.
 
-use std::fmt;
 use std::marker::PhantomData;
 
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
@@ -66,10 +65,4 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for CtlSlot<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Bridged for CtlSlot<F, R> {
     type Peer = Data<F, R>;
-}
-
-impl<F: Fs, R> fmt::Debug for CtlSlot<F, R> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("CtlSlot").field(&self.ctl).finish()
-    }
 }

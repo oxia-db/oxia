@@ -27,11 +27,12 @@ use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
 use oxia_shard::error::ShardError;
+use oxia_shard::stream::LocalClient;
 use oxia_shard::term::Role;
 use oxia_shard::tests::{simulate, simulate_once};
 
 use super::fixtures::{
-    Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve, write_on,
+    Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, write_on,
 };
 use crate::service::client::complain;
 use crate::service::tests::fixtures::assignments;
@@ -124,6 +125,25 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
             );
         }
         led.close().await.unwrap();
+    });
+}
+
+/// A call that leaves out the shard that it must name.
+#[test]
+fn test_public_rpc_server_call_without_its_shard() {
+    simulate(async |env| {
+        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
+        let (_client, _requests, replies) = LocalClient::open(1);
+        for refused in [
+            handlers.write(b"").await.map(drop),
+            handlers.read(b"", &replies).await,
+            handlers.list(b"", &replies).await,
+            handlers.range_scan(b"", &replies).await,
+        ] {
+            let status = refused.unwrap_err();
+            assert_eq!(status.code(), Code::InvalidArgument);
+            assert_eq!(status.message(), "shard id is required");
+        }
     });
 }
 
