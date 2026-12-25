@@ -5,7 +5,7 @@
 
 What a Rust data server is made of, which thread runs what, and how a shard that the Go
 server guards with locks becomes a shard owned by one event loop. Everything here is a
-proposal except what D1, D2, D3, D9, D11, D15 and D16 fix. The Go code is described as
+proposal except what D1, D2, D3, D9, D11, D15, D16 and D51 fix. The Go code is described as
 it is in `main` at `a804a440`.
 
 ## 1. Components
@@ -22,8 +22,8 @@ it is in `main` at `a804a440`.
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | The tasks of a core, whose panics stop it. The clock, the timers and the random numbers are std's and compio's. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
-The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-server` uses
-the other two, which know neither each other nor it. It alone knows the ports and how many
+The crates are in the [implementation plan](implementation-plan.md) §2 (D51). `oxia-server`
+uses the other two, which know neither each other nor it. It alone knows the ports and how many
 cores and threads there are, and starts the slots.
 
 - `oxia-shard` knows shards: what each is on this server, and the director that keeps those of

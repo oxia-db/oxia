@@ -17,7 +17,7 @@
 # tests"):
 #
 # - a code file has at most 500 lines, and a test file at most 800: a file
-#   file under crates/*/src/test/, or a Cargo integration test under
+#   under crates/*/src/test/, or a Cargo integration test under
 #   crates/*/tests/;
 # - the tests are in test files: a code file has no #[test];
 # - crates/*/src holds .rs files only: test data goes in crates/*/testdata.
