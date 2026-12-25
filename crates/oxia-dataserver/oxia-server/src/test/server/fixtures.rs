@@ -48,8 +48,8 @@ use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::Runtime;
 use roble::FileFs;
 
-use crate::Server;
 use crate::option::Options;
+use crate::{DataServer, Server, ServerConfig};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
@@ -78,12 +78,12 @@ pub(super) fn are_free(ports: [u16; 2]) -> bool {
 
 /// A server whose leaders panic as they call a follower.
 pub(super) async fn start_panicking(options: Options) -> Server<FileFs, FakeReplicationRpc> {
-    let started = Server::start_with_rpc(options, FileFs, |_, _| {
+    let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, |_, _| {
         let rpc = FakeReplicationRpc::default();
         *rpc.get_replicate_stream.borrow_mut() =
             Box::new(|follower| panic!("the call of {follower}"));
         Rc::new(rpc)
-    });
+    }));
     started.await.unwrap()
 }
 

@@ -29,7 +29,7 @@ use std::thread;
 use oxia_dscp::manifest::Manifest;
 use oxia_rt::Runtime;
 use oxia_server::option::Options;
-use oxia_server::{DataServer, Server};
+use oxia_server::{DataServer, Server, ServerConfig};
 use roble::FileFs;
 use tokio::sync::mpsc;
 
@@ -153,7 +153,9 @@ async fn start_data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let started = Server::start_with_rpc(options, FileFs, move |_, _| replication.for_core());
+    let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, move |_, _| {
+        replication.for_core()
+    }));
     Ok(started.await?)
 }
 

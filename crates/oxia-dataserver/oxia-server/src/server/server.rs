@@ -12,101 +12,279 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! A data server on grpc-compio's slots: what it starts from, and its life.
+
+use std::fmt;
 use std::future::poll_fn;
-use std::pin::Pin;
+use std::net::SocketAddr;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use grpc_compio::server::{SlotHandle, SlotsHandle};
+use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::transport;
-use oxia_dscp::slots::{CtlSlot, Data};
+use oxia_config::MetricOptions;
+use oxia_dsapi::error::LeadError;
+use oxia_dscp::error::StandaloneError;
+use oxia_dscp::manifest::Manifest;
+use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneShards};
 use oxia_dsdp::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_logging::reconfigure_logger;
 use oxia_metrics::PrometheusMetrics;
 use oxia_rt::{JoinHandle, Runtime};
+use oxia_tls::TlsError;
 use roble::{FileFs, Fs};
-use tokio::sync::mpsc::UnboundedReceiver;
-use tokio::sync::watch;
+use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
+use tokio::sync::{oneshot, watch};
 
-use crate::DataServer;
+use super::DataServer;
 use crate::error::{SlotError, StartError};
+use crate::grpc::{Port, resolve};
 use crate::option::Options;
+use crate::route::{internal_router, public_router};
+use crate::slot::{NewRpc, SlotFactory};
 
-/// A member of a cluster, as Go's `Server`, whose coordinator gives it its
-/// shards: its data slots, its ctl slot, and the server of the metrics.
-#[derive(Debug)]
-pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = ReplicationRpcProvider> {
-    /// The data slots, until they end.
-    pub(super) data: Option<SlotsHandle<Data<F, R>>>,
-    /// The ctl slot, until it ends.
-    pub(super) ctl: Option<SlotHandle<CtlSlot<F, R>>>,
-    /// The first panic of a task of each data slot.
-    pub(super) panics: UnboundedReceiver<SlotError>,
-    /// Why the server stopped by itself, until someone hears it.
-    pub(super) stopped: Option<SlotError>,
-    pub(super) public_port: u16,
-    pub(super) internal_port: u16,
-    pub(super) metrics: Option<PrometheusMetrics>,
-    /// Applies the changes of the options.
-    pub(super) options: Option<JoinHandle<()>>,
+/// What a [`Server`] starts from: its options, where its files are, and how its leaders call
+/// their followers.
+pub struct ServerConfig<F: Fs = FileFs, R = ReplicationRpcProvider> {
+    options: Options,
+    fs: F,
+    rpc: RpcOfOptions<R>,
+    /// The shards that the server leads by itself, without a coordinator.
+    standalone: Option<StandaloneShards>,
 }
 
-impl Server {
-    /// Starts a server with `options`, as Go's `New`, and returns once
-    /// every slot serves, and the metrics if they are enabled. It must be called
-    /// on a runtime of compio's.
-    ///
-    /// # Errors
-    ///
-    /// If the options are refused; if the `MANIFEST` can't be opened, if the
-    /// TLS or the authentication of a port can't be configured, if a port
-    /// can't be bound, that of the metrics too, or if a slot fails as it
-    /// starts. What the server
-    /// started has then ended, and its ports are free.
-    pub async fn start(options: Options) -> Result<Server, StartError> {
-        Server::start_on(options, FileFs).await
+/// Makes the [`NewRpc`] of a server from its options, whose TLS it may refuse.
+type RpcOfOptions<R> = Box<dyn FnOnce(&Options) -> Result<NewRpc<R>, TlsError> + Send>;
+
+impl ServerConfig {
+    /// A member of a cluster, as Go's `New`, whose coordinator gives it its shards.
+    #[must_use]
+    pub fn new(options: Options) -> Self {
+        Self::on(options, FileFs)
     }
-}
 
-impl<F: Fs + Clone + Send + Sync + 'static> Server<F> {
-    /// Starts a server, as [`start`](Server::start), whose `MANIFEST`,
-    /// databases and logs are on `fs`, such as the disk of a simulation.
+    /// A server that serves the clients without a coordinator, as Go's `NewStandalone`, for
+    /// development and tests: it leads `shards`, all those of the namespace `default`, with a
+    /// replication factor of one, and tells the clients that the authority they connected to
+    /// leads them.
     ///
-    /// # Errors
+    /// They lead before it serves: once a client connects, the server is ready. A shard that
+    /// can't be opened or refuses to lead fails the start with [`StartError::Lead`], such as
+    /// one whose log is corrupted, one that has enabled a feature that this binary doesn't
+    /// support, or one at the last term.
     ///
-    /// Those of [`start`](Server::start).
-    pub async fn start_on(options: Options, fs: F) -> Result<Self, StartError> {
-        let tls = options.replication.tls.try_into_client_tls_conf()?;
-        let rpc = move |_: &Runtime, instance_id: Box<dyn Fn() -> String>| {
-            ReplicationRpcProvider::new(tls.clone(), instance_id)
+    /// It has no `MANIFEST` and no internal port, and ignores the options of that port, of the
+    /// replication and of the scheduler.
+    #[must_use]
+    pub fn standalone(mut options: Options, shards: StandaloneShards) -> Self {
+        // Its shards have no checksums of their databases
+        options.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
+        let new_rpc = |_: &Runtime, _: Box<dyn Fn() -> String>| {
+            ReplicationRpcProvider::new(None, String::new)
         };
-        Server::start_with_rpc(options, fs, rpc).await
+        ServerConfig {
+            standalone: Some(shards),
+            ..Self::with_rpc(options, FileFs, new_rpc)
+        }
     }
 }
 
-impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<F, R> {
-    /// Starts a server, as [`start_on`](Server::start_on), whose leaders
-    /// call their followers through the provider that `new_rpc` makes on each
-    /// data slot, as Go's `NewWithGrpcProvider` takes its
-    /// `ReplicationRpcProvider`: from the slot's runtime, for the tasks of the
-    /// provider, and a function that gives the id of the instance that the server
-    /// is bound to, empty until the slot knows it. The server closes each provider
-    /// last.
-    ///
-    /// # Errors
-    ///
-    /// Those of [`start`](Server::start).
-    pub async fn start_with_rpc(
+impl<F: Fs> ServerConfig<F> {
+    /// As [`new`](ServerConfig::new), with the `MANIFEST`, the databases and the logs on `fs`,
+    /// such as the disk of a simulation.
+    #[must_use]
+    pub fn on(options: Options, fs: F) -> Self {
+        let rpc = |options: &Options| {
+            let tls = options.replication.tls.try_into_client_tls_conf()?;
+            let new_rpc = move |_: &Runtime, instance_id: Box<dyn Fn() -> String>| {
+                ReplicationRpcProvider::new(tls.clone(), instance_id)
+            };
+            Ok(Box::new(new_rpc) as NewRpc<_>)
+        };
+        ServerConfig {
+            options,
+            fs,
+            rpc: Box::new(rpc),
+            standalone: None,
+        }
+    }
+}
+
+impl<F: Fs, R: 'static> ServerConfig<F, R> {
+    /// As [`on`](ServerConfig::on), with the calls of the leaders to their followers through the
+    /// provider that `new_rpc` makes on each data slot, as Go's `NewWithGrpcProvider` takes its
+    /// `ReplicationRpcProvider`: from the slot's runtime, for the tasks of the provider, and a
+    /// function that gives the id of the instance that the server is bound to, empty until the
+    /// slot knows it. The server closes each provider last.
+    #[must_use]
+    pub fn with_rpc(
         options: Options,
         fs: F,
         new_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync + 'static,
-    ) -> Result<Self, StartError> {
-        Server::bootstrap(options, fs, None, new_rpc).await
+    ) -> Self {
+        ServerConfig {
+            options,
+            fs,
+            rpc: Box::new(|_| Ok(Box::new(new_rpc))),
+            standalone: None,
+        }
+    }
+}
+
+impl<F: Fs, R> fmt::Debug for ServerConfig<F, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("options", &self.options)
+            .field("standalone", &self.standalone)
+            .finish_non_exhaustive()
+    }
+}
+
+/// A data server, as Go's `Server`, or its `Standalone`: its data slots, its ctl slot, and the
+/// server of the metrics.
+#[derive(Debug)]
+pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = ReplicationRpcProvider> {
+    /// The data slots, until they end.
+    data: Option<SlotsHandle<Data<F, R>>>,
+    /// The ctl slot, until it ends.
+    pub(super) ctl: Option<SlotHandle<CtlSlot<F, R>>>,
+    /// The first panic of a task of each data slot.
+    panics: UnboundedReceiver<SlotError>,
+    /// Why the server stopped by itself, until someone hears it.
+    pub(super) stopped: Option<SlotError>,
+    public_port: u16,
+    internal_port: u16,
+    metrics: Option<PrometheusMetrics>,
+    /// Applies the changes of the options.
+    options: Option<JoinHandle<()>>,
+}
+
+impl<F, R> DataServer for Server<F, R>
+where
+    F: Fs + Clone + Send + Sync + 'static,
+    R: ReplicationRpc + 'static,
+{
+    type Config = ServerConfig<F, R>;
+
+    async fn bootstrap(config: ServerConfig<F, R>) -> Result<Self, StartError> {
+        let ServerConfig {
+            mut options,
+            fs,
+            rpc,
+            standalone,
+        } = config;
+        if let Some(shards) = &standalone {
+            tracing::info!(?options, ?shards, "Starting Oxia standalone");
+        }
+        let new_rpc = rpc(&options)?;
+        options.storage.wal.warn_ignored();
+        options.fill_defaults();
+        options.validate()?;
+        // Go configures and binds the internal port first
+        let (manifest, internal) = if standalone.is_some() {
+            (None, None)
+        } else {
+            let manifest = Manifest::open(fs.clone(), &options.storage.database.dir).await?;
+            let internal = Port::new("internal gRPC", &options.server.internal).await?;
+            (Some(manifest), Some(internal))
+        };
+        let public = Port::new("public gRPC", &options.server.public).await?;
+        let validate_authority = options.feature_flags.is_authority_validation_enabled();
+        let metric_options = options.observability.metric.clone();
+        let data_slots = options.server.cores().get();
+
+        let (panicked, mut panics) = unbounded_channel();
+        let bridge = SlotBridge::<CtlSlot<F, R>, Data<F, R>>::new();
+        let slots = SlotFactory::new(options, fs, new_rpc);
+        let mut data = Slots::new("data", data_slots)
+            .mailbox(move |slot_ctx: SlotContext| {
+                let (slot, panicked) = (format!("data-{}", slot_ctx.id()), panicked.clone());
+                slots.build(Runtime::compio_reporting(move |message| {
+                    let _ = panicked.send(SlotError::Panicked { slot, message });
+                }))
+            })
+            .bridge(&bridge)
+            // They close in this order, as Go's
+            .add_server(move |slot_ctx| {
+                let port = public.clone();
+                public_router(slot_ctx, port, validate_authority, standalone.is_some())
+            });
+        if let Some(internal) = internal {
+            data = data.add_server(move |slot_ctx| internal_router(slot_ctx, internal.clone()));
+        }
+        let data = data.serve();
+        let ctl = Slot::new("ctl")
+            .mailbox(move |_: SlotContext| CtlSlot::<F, R>::new(data_slots, manifest))
+            .bridge(&bridge)
+            .serve();
+
+        let started = wait_started(&data, &ctl, &mut panics, standalone).await;
+        let ports = data.local_addrs();
+        let port = |server: usize| ports.get(server).map_or(0, SocketAddr::port);
+        let mut server = Server {
+            public_port: port(0),
+            internal_port: port(1),
+            data: Some(data),
+            ctl: Some(ctl),
+            panics,
+            stopped: None,
+            metrics: None,
+            options: None,
+        };
+        let metrics = match started {
+            Ok(()) => start_metrics(&metric_options).await,
+            Err(error) => Err(error),
+        };
+        match metrics {
+            Ok(metrics) => server.metrics = metrics,
+            Err(error) => {
+                server.stop().await;
+                return Err(error);
+            }
+        }
+        // As Go: some tests wait for this line of a server in a container
+        for (name, address) in ["public", "internal"].iter().zip(&ports) {
+            tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
+        }
+        Ok(server)
     }
 
-    /// The port that the coordinator and the other members call, as Go's
-    /// `InternalPort`.
+    fn public_port(&self) -> u16 {
+        self.public_port
+    }
+
+    fn metrics_port(&self) -> Option<u16> {
+        self.metrics.as_ref().map(PrometheusMetrics::port)
+    }
+
+    async fn wait_failed(&mut self) -> SlotError {
+        if self.stopped.is_none() {
+            let error = poll_fn(|cx| self.poll_failed(cx)).await;
+            tracing::error!(%error, "The data server stopped");
+            self.stopped = Some(error);
+        }
+        self.stop().await;
+        self.stopped.take().expect("set above")
+    }
+
+    async fn close(mut self) -> Result<(), SlotError> {
+        // First, as Go
+        drop(self.options.take());
+        self.shut_down(None);
+        let ended = self.wait_ended().await.map_err(SlotError::from);
+        if let Some(metrics) = self.metrics.take() {
+            metrics.close().await;
+        }
+        let panicked = self.panics.try_recv().ok();
+        self.stopped.take().or(panicked).map_or(ended, Err)
+    }
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Server<F, R> {
+    /// The port that the coordinator and the other members call, as Go's `InternalPort`, or 0 for
+    /// a [standalone](ServerConfig::standalone) server, which has none.
     #[must_use]
     pub fn internal_port(&self) -> u16 {
         self.internal_port
@@ -168,7 +346,7 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     }
 
     /// Stops every slot at once, and waits for them.
-    pub(super) async fn stop(&mut self) {
+    async fn stop(&mut self) {
         self.shut_down(Some(Duration::ZERO));
         let _ = self.wait_ended().await;
         if let Some(metrics) = self.metrics.take() {
@@ -189,38 +367,79 @@ impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> Server<
     }
 }
 
-impl<F: Fs + Clone + Send + Sync + 'static, R: ReplicationRpc + 'static> DataServer
-    for Server<F, R>
-{
-    fn public_port(&self) -> u16 {
-        self.public_port
-    }
-
-    fn metrics_port(&self) -> Option<u16> {
-        self.metrics.as_ref().map(PrometheusMetrics::port)
-    }
-
-    async fn wait_failed(&mut self) -> SlotError {
-        if self.stopped.is_none() {
-            let error = poll_fn(|cx| self.poll_failed(cx)).await;
-            tracing::error!(%error, "The data server stopped");
-            self.stopped = Some(error);
+/// Waits until every slot serves, and the `standalone` shards lead, if there
+/// are any, or until a slot fails, or one of its tasks.
+async fn wait_started<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    data: &SlotsHandle<Data<F, R>>,
+    ctl: &SlotHandle<CtlSlot<F, R>>,
+    panics: &mut UnboundedReceiver<SlotError>,
+    standalone: Option<StandaloneShards>,
+) -> Result<(), StartError> {
+    let mut started = pin!(async {
+        if let Some(shards) = standalone {
+            lead_standalone(ctl, shards).await?;
         }
-        self.stop().await;
-        self.stopped.take().expect("set above")
-    }
-
-    async fn close(mut self) -> Result<(), SlotError> {
-        // First, as Go
-        drop(self.options.take());
-        self.shut_down(None);
-        let ended = self.wait_ended().await.map_err(SlotError::from);
-        if let Some(metrics) = self.metrics.take() {
-            metrics.close().await;
+        let ready = wait_ready(data, ctl).await;
+        Ok(ready.map_err(SlotError::from)?)
+    });
+    poll_fn(|cx| {
+        if let Poll::Ready(Some(panicked)) = panics.poll_recv(cx) {
+            return Poll::Ready(Err(panicked.into()));
         }
-        let panicked = self.panics.try_recv().ok();
-        self.stopped.take().or(panicked).map_or(ended, Err)
+        started.as_mut().poll(cx)
+    })
+    .await
+}
+
+/// Has the data slots of a standalone server lead `shards`, before the public
+/// port serves.
+async fn lead_standalone<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    ctl: &SlotHandle<CtlSlot<F, R>>,
+    shards: StandaloneShards,
+) -> Result<(), LeadError> {
+    let (reply, led) = oneshot::channel();
+    // Fails, as the answer then does, if the ctl slot has stopped
+    let _ = ctl.mailbox().mail(CtlMessage::Lead { shards, reply }).await;
+    match led.await {
+        Ok(Err(StandaloneError::Lead(error))) => Err(error),
+        // Of a slot that stopped, the wait for the slots says why
+        Ok(Ok(()) | Err(StandaloneError::Stopped)) | Err(_) => Ok(()),
     }
+}
+
+/// Waits until every slot serves, or one fails: either set may fail while
+/// the other waits for it.
+async fn wait_ready<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    data: &SlotsHandle<Data<F, R>>,
+    ctl: &SlotHandle<CtlSlot<F, R>>,
+) -> Result<(), transport::Error> {
+    let (mut data, mut ctl) = (pin!(data.ready()), pin!(ctl.ready()));
+    let (mut data_ready, mut ctl_ready) = (false, false);
+    poll_fn(|cx| {
+        if !data_ready && let Poll::Ready(ready) = data.as_mut().poll(cx) {
+            ready?;
+            data_ready = true;
+        }
+        if !ctl_ready && let Poll::Ready(ready) = ctl.as_mut().poll(cx) {
+            ready?;
+            ctl_ready = true;
+        }
+        if data_ready && ctl_ready {
+            return Poll::Ready(Ok(()));
+        }
+        Poll::Pending
+    })
+    .await
+}
+
+/// The server of the metrics of `options`, unless they are disabled.
+async fn start_metrics(options: &MetricOptions) -> Result<Option<PrometheusMetrics>, StartError> {
+    if !options.is_enabled() {
+        return Ok(None);
+    }
+    let tls = options.tls.try_into_server_tls_conf()?;
+    let address = resolve("metrics", &options.bind_address).await?;
+    Ok(Some(PrometheusMetrics::start(address, tls).await?))
 }
 
 /// Applies the changes of `options` that a server can while it runs, as Go's

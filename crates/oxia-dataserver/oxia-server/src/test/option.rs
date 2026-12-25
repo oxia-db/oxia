@@ -644,3 +644,32 @@ impl Drop for TempDir {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+/// The options of the log that the Rust server takes and ignores are logged
+/// when they ask for another behaviour than its own: every write waits for the
+/// disk, and a log trims a segment once it is applied. Not in Go.
+#[test]
+fn test_wal_options_warn_ignored() {
+    let captured = oxia_db::tests::Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .without_time()
+        .with_writer({
+            let captured = captured.clone();
+            move || captured.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        let mut wal = WalOptions::default();
+        wal.warn_ignored();
+        wal.sync = Some(true);
+        wal.retention = Duration::from_secs(60 * 60);
+        wal.warn_ignored();
+        wal.sync = Some(false);
+        wal.retention = Duration::from_secs(60);
+        wal.warn_ignored();
+    });
+    let text = captured.text();
+    assert!(text.contains("storage.wal.sync is ignored"), "{text}");
+    assert!(text.contains("storage.wal.retention is ignored"), "{text}");
+    assert_eq!(text.matches("is ignored").count(), 2, "{text}");
+}

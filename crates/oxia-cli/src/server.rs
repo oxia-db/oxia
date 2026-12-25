@@ -25,7 +25,7 @@ use oxia_config::Duration as DurationFlag;
 use oxia_rt::Runtime;
 use oxia_server::error::OptionsError;
 use oxia_server::option::Options;
-use oxia_server::{DataServer, Server};
+use oxia_server::{DataServer, Server, ServerConfig};
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -382,7 +382,9 @@ async fn run(
     changes: watch::Receiver<Options>,
     signals: UnboundedReceiver<()>,
 ) -> io::Result<()> {
-    let mut server = Server::start(options).await.map_err(io::Error::other)?;
+    let mut server = Server::bootstrap(ServerConfig::new(options))
+        .await
+        .map_err(io::Error::other)?;
     server.watch_options(changes);
     tracing::info!(
         public_port = server.public_port(),

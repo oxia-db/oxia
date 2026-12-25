@@ -220,7 +220,7 @@ the real compio. It appears in no test of theirs.
 ### 5.2 `oxia-integration`
 
 - **The cluster.** Each data server runs as a process of compio-sim on a machine of its
-  own, through `Server::start_on`, on roble's real filesystem over its machine's disk
+  own, whose `ServerConfig` puts roble's real filesystem over its machine's disk
   of compio-sim, which keeps what the server synced across a crash (`Cluster::disk`). A
   crash kills the process, which ends every task of the server and closes its sockets at
   once, and its disk loses power: what it didn't sync is lost, kept or torn, as the seed

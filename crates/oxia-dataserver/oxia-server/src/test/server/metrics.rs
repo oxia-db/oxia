@@ -29,7 +29,7 @@ use super::fixtures::{
     connect, coordinate, get_metrics, new_term_request, options, ports, run, seed_shard, start,
     value,
 };
-use crate::{DataServer, Server};
+use crate::{DataServer, Server, ServerConfig};
 
 const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
@@ -62,8 +62,8 @@ fn test_server_serves_the_go_metrics() {
     // The client of the test calls the authority `a:1`
     options.feature_flags.authority_validation = Some(false);
     run(async |_| {
-        let server = Server::start(options).await.unwrap();
-        let follower = Server::start(self::options(1, &follower_dir))
+        let server = Server::bootstrap(ServerConfig::new(options)).await.unwrap();
+        let follower = Server::bootstrap(ServerConfig::new(self::options(1, &follower_dir)))
             .await
             .unwrap();
         let (public, follower_port) = (server.public_port(), follower.internal_port());

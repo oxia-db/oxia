@@ -27,7 +27,7 @@ use crate::proto::replication::{
 };
 use oxia_dscp::manifest::Manifest;
 use oxia_server::option::Options;
-use oxia_server::{DataServer, Server};
+use oxia_server::{DataServer, Server, ServerConfig};
 use roble::FileFs;
 
 #[test]
@@ -170,7 +170,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     options.storage.wal.dir = dir.join("wal");
     options.observability.metric.enabled = Some(false);
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
-        let server = Server::start(options).await.unwrap();
+        let server = Server::bootstrap(ServerConfig::new(options)).await.unwrap();
         let (internal, public) = (server.internal_port(), server.public_port());
         let buffer = Buffer::default();
         let output = Arc::new(Output::new("n2", buffer.clone()));

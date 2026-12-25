@@ -23,7 +23,7 @@ use oxia_config::Duration;
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
 use oxia_server::option::Options;
-use oxia_server::{DataServer, Standalone, StandaloneShards};
+use oxia_server::{DataServer, Server, ServerConfig, StandaloneShards};
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
@@ -91,7 +91,7 @@ impl Cmd {
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
         Runtime::block_on_compio(|_| async move {
-            let started = Standalone::start(options, shards).await;
+            let started = Server::bootstrap(ServerConfig::standalone(options, shards)).await;
             let server = started.map_err(io::Error::other)?;
             tracing::info!(
                 public_port = server.public_port(),

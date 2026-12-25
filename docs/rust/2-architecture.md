@@ -430,9 +430,9 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 ## 6. Embedding
 
 The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one
-user of it (D3). It has two kinds of servers, a `Server`, which is a member of a cluster,
-and a `Standalone`: whoever runs either holds a `DataServer`, the trait that says where it
-serves, when it fails, and how it closes.
+user of it (D3). Its life is the trait `DataServer`: how it starts, where it serves, when
+it fails, and how it closes. A `Server` is one, a member of a cluster or a standalone
+server, as its `ServerConfig` says.
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
   starts its data slots and its ctl slot, and returns a handle, which is `!Send`: it stays

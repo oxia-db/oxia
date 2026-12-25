@@ -36,7 +36,7 @@ use super::fixtures::{
     start_panicking,
 };
 use crate::error::SlotError;
-use crate::{DataServer, Server};
+use crate::{DataServer, Server, ServerConfig};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server
@@ -46,7 +46,9 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-close");
     run(async |runtime| {
-        let server = Server::start(options(2, &dir)).await.unwrap();
+        let server = Server::bootstrap(ServerConfig::new(options(2, &dir)))
+            .await
+            .unwrap();
         let ports = [server.public_port(), server.internal_port()];
         let client = connect(server.internal_port());
         bind(&client).await;
@@ -67,7 +69,9 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
         closed.await.unwrap();
         assert!(are_free(ports));
 
-        let server = Server::start(options(1, &dir)).await.unwrap();
+        let server = Server::bootstrap(ServerConfig::new(options(1, &dir)))
+            .await
+            .unwrap();
         let client = connect(server.internal_port());
         for shard in [1, 2] {
             // The shard knows the term that it had
@@ -88,7 +92,9 @@ fn test_server_close_as_soon_as_it_starts() {
     let dir = DataDir::new("slots-close-at-once");
     run(async |_| {
         for _ in 0..20 {
-            let server = Server::start(options(2, &dir)).await.unwrap();
+            let server = Server::bootstrap(ServerConfig::new(options(2, &dir)))
+                .await
+                .unwrap();
             let ports = [server.public_port(), server.internal_port()];
             server.close().await.unwrap();
             assert!(are_free(ports));
@@ -102,7 +108,9 @@ fn test_server_drop_closes() {
     let _ports = ports();
     let dir = DataDir::new("slots-drop");
     run(async |_| {
-        let server = Server::start(options(1, &dir)).await.unwrap();
+        let server = Server::bootstrap(ServerConfig::new(options(1, &dir)))
+            .await
+            .unwrap();
         let ports = [server.public_port(), server.internal_port()];
         drop(server);
         while !are_free(ports) {
@@ -178,11 +186,11 @@ fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     let dir = DataDir::new("slots-close-panic");
     run(async |_| {
         let options = options(2, &dir);
-        let started = Server::start_with_rpc(options, FileFs, |_, _| {
+        let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, |_, _| {
             let rpc = FakeReplicationRpc::default();
             *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
             Rc::new(rpc)
-        });
+        }));
         let server = started.await.unwrap();
         let ports = [server.public_port(), server.internal_port()];
         let error = server.close().await.unwrap_err().to_string();
@@ -199,14 +207,18 @@ fn test_server_stops_when_a_slot_fails() {
     let _ports = ports();
     let dir = DataDir::new("slots-failed");
     run(async |_| {
-        let mut server = Server::start(options(1, &dir)).await.unwrap();
+        let mut server = Server::bootstrap(ServerConfig::new(options(1, &dir)))
+            .await
+            .unwrap();
         let ports = [server.public_port(), server.internal_port()];
         fail_ctl_slot(&server).await;
         let error = server.wait_failed().await.to_string();
         assert!(error.contains("slot ctl panicked"), "{error}");
         assert!(are_free(ports));
 
-        let server = Server::start(options(1, &dir)).await.unwrap();
+        let server = Server::bootstrap(ServerConfig::new(options(1, &dir)))
+            .await
+            .unwrap();
         fail_ctl_slot(&server).await;
         let error = server.close().await.unwrap_err().to_string();
         assert!(error.contains("slot ctl panicked"), "{error}");

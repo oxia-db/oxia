@@ -238,15 +238,19 @@ fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
     let (panic, panics) = tokio::sync::oneshot::channel::<()>();
     let panics = std::sync::Mutex::new(Some(panics));
     Runtime::block_on_compio(|_| async move {
-        let server = Server::start_with_rpc(options, FileFs, move |runtime, _| {
-            let panics = panics.lock().unwrap().take().unwrap();
-            let bug = async {
-                panics.await.unwrap();
-                panic!("a bug");
-            };
-            runtime.spawn(bug).detach();
-            ReplicationRpcProvider::new(None, String::new)
-        });
+        let server = Server::bootstrap(ServerConfig::with_rpc(
+            options,
+            FileFs,
+            move |runtime, _| {
+                let panics = panics.lock().unwrap().take().unwrap();
+                let bug = async {
+                    panics.await.unwrap();
+                    panic!("a bug");
+                };
+                runtime.spawn(bug).detach();
+                ReplicationRpcProvider::new(None, String::new)
+            },
+        ));
         let server = server.await.unwrap();
         panic.send(()).unwrap();
         serve(server, "data server", catch_signals()?).await
