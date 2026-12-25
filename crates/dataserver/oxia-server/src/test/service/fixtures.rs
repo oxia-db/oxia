@@ -42,7 +42,7 @@ use tokio::sync::oneshot;
 
 use crate::grpc::build_server;
 use crate::service::checks::CalledAuthority;
-use crate::service::method::find_method;
+use crate::service::placement::find_method;
 use crate::service::{
     AuthorityCheck, InstanceCheck, Placed, internal_routes, public_routes, route_call,
 };

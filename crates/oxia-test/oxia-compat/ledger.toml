@@ -499,9 +499,9 @@ TestGrpcServerCloseReleasesPort = { ported = "oxia_server::server::tests::close:
 TestGrpcServerStartReturnsListenError = { ported = "oxia_server::grpc::tests::test_resolve_returns_listen_error" }
 TestGrpcServerStartRejectsUnsupportedAuthProvider = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestGrpcServerServeLogsFailure = { ported = "dataserver/oxia-server tests/grpc.rs::test_build_server_fails_when_its_socket_fails" }
-TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_server::service::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
-TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_server::service::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
-TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "oxia_server::service::instance_id::tests::test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server" }
+TestNewGrpcInsIDVerifyInterceptorsUnaryChecksInstanceID = { ported = "oxia_server::service::checks::tests::test_new_grpc_ins_id_verify_interceptors_unary_checks_instance_id" }
+TestNewGrpcInsIDVerifyInterceptorsUnarySkipsWhitelistedMethods = { ported = "oxia_server::service::checks::tests::test_new_grpc_ins_id_verify_interceptors_unary_skips_whitelisted_methods" }
+TestNewGrpcInsIDVerifyInterceptorsUnaryRejectsUninitializedServer = { ported = "oxia_server::service::checks::tests::test_new_grpc_ins_id_verify_interceptors_unary_rejects_uninitialized_server" }
 
 ["oxiad/common/rpc/auth"]
 TestOptionsIsEnabled = { ported = "oxia_auth::auth::tests::test_auth_options_is_enabled" }
@@ -620,14 +620,14 @@ TestReadHeaderInt64 = { ported = "oxia_dsapi::headers::tests::test_read_header_i
 TestReadTerm = { ported = "oxia_dsapi::headers::tests::test_read_term" }
 TestReadHashRangeInvalidNumbers = { ported = "oxia_dsapi::headers::tests::test_read_hash_range_invalid_numbers" }
 TestPublicHealthCheck = { ported = "oxia_server::server::tests::standalone::test_standalone_start_leads_the_shards" }
-TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_server::service::authority::tests::test_validate_authority_rejects_wrong_authority" }
-TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_server::service::authority::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }
+TestValidateAuthorityRejectsWrongAuthority = { ported = "oxia_server::service::checks::tests::test_validate_authority_rejects_wrong_authority" }
+TestValidateAuthorityReturnsNotInitializedBeforeAssignmentsReady = { ported = "oxia_server::service::checks::tests::test_validate_authority_returns_not_initialized_before_assignments_ready" }
 TestValidateAuthoritySkippedWhenDisabled = { ported = "oxia_server::service::tests::refusals::test_public_calls_name_any_authority_when_it_is_not_checked" }
 TestGetShardAssignmentsValidatesAuthority = { ported = "oxia_server::service::tests::refusals::test_public_calls_name_an_allowed_authority" }
 TestGetShardAssignmentsSkipsAuthorityValidationWhenDisabled = { ported = "oxia_dscp::handler::cluster::tests::get_shard_assignments::test_get_shard_assignments_skips_authority_validation_when_disabled" }
 TestGetShardAssignmentsConvertsRegisterError = { ported = "oxia_dscp::handler::cluster::tests::get_shard_assignments::test_get_shard_assignments_converts_register_error" }
 TestResolveLeaderValidatesAuthorityBeforeLeaderLookup = { ported = "oxia_server::service::tests::refusals::test_public_calls_name_an_allowed_authority" }
-TestValidateAuthorityRejectsMissingAuthority = { ported = "oxia_server::service::authority::tests::test_validate_authority_rejects_missing_authority" }
+TestValidateAuthorityRejectsMissingAuthority = { ported = "oxia_server::service::checks::tests::test_validate_authority_rejects_missing_authority" }
 TestPublicRpcServerWriteStreamInvalidMetadata = { ported = "oxia_server::service::tests::client::test_client_service_serves_each_method" }
 TestNewServerClosableWithHealthWatch = { ported = "oxia_server::server::tests::close::test_server_close_ends_the_streams_and_frees_the_ports" }
 TestNewServerAuthorityValidationFeatureFlag = { ported = "oxia_server::server::tests::start::test_server_start_checks_the_authority_as_its_options_say" }

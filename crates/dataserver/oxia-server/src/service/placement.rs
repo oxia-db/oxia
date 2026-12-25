@@ -12,24 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How grpc-compio finds the slot of a call: from the shard that the call
+//! How grpc-compio finds the slot of a call
+//! ([routing](../../../../../docs/rust/3-routing.md) §3): from the shard that the call
 //! names, which this slot runs, or else the one that the ctl slot says, which
 //! the slot remembers until the shard is deleted.
 //!
-//! A call that names no shard stays on the slot that accepted it, and so does
-//! one that names none though its method needs it: its handler refuses it.
+//! The table of the [`ShardMethod`]s says where a call to each names its shard,
+//! which the slot that accepts it finds before anything decodes the call. A call
+//! that names no shard stays on that slot, and so does one that names none though
+//! its method needs it: its handler refuses it.
 
 use std::pin::Pin;
 
+use buffa::DecodeError;
+use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
+use buffa::types::decode_int64;
 use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, SlotId};
 use grpc_compio::server::SlotContext;
-use oxia_dsapi::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID};
+use http::HeaderMap;
+use oxia_dsapi::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_dsdp::slots::DataSlot;
 use roble::Fs;
-
-use super::method::{ShardIn, find_method};
 
 /// Routes a call to its shard, from its headers or from its message.
 #[must_use]
@@ -90,3 +95,131 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<SlotCont
         Box::pin(async move { DataSlot::find_slot(&slot_ctx, shard, opens, instance_id).await })
     }
 }
+
+/// Where the shard of a call to a method is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ShardIn {
+    /// In an `int64` field of the request message.
+    Field {
+        /// The number of the field.
+        number: u32,
+        /// Whether the field is `optional`, which tells a call that leaves
+        /// it out, and is refused, from one for shard 0.
+        optional: bool,
+    },
+    /// In the `shard-id` header of the stream.
+    Header,
+}
+
+/// A method that is for one shard.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) struct ShardMethod {
+    /// The full name of its service, as `io.oxia.proto.v1.OxiaClient`.
+    pub(super) service: &'static str,
+    /// Its name, as `Write`.
+    pub(super) name: &'static str,
+    /// Where the shard of a call to it is.
+    pub(super) shard: ShardIn,
+    /// Whether a call to it opens the shard, if no core runs it.
+    pub(super) opens: bool,
+}
+
+impl ShardMethod {
+    /// The shard of a call to the method, or None if the call doesn't say, and
+    /// its handler refuses it: from the call's `headers`, or from the
+    /// `message` of its request.
+    pub(super) fn find_shard(&self, headers: &HeaderMap, message: &[u8]) -> Option<i64> {
+        match self.shard {
+            ShardIn::Header => read_header_int64(headers, METADATA_SHARD_ID).ok(),
+            ShardIn::Field { number, optional } => match read_int64_field(message, number) {
+                Ok(None) if !optional => Some(0),
+                Ok(shard) => shard,
+                Err(_) => None,
+            },
+        }
+    }
+}
+
+/// The method of a shard that a call names with `path`, if it is one.
+pub(super) fn find_method(path: &str) -> Option<ShardMethod> {
+    let (service, name) = path.strip_prefix('/')?.rsplit_once('/')?;
+    // The clients that know `OxiaClient` by its former name
+    let service = match service {
+        "io.streamnative.oxia.proto.OxiaClient" => CLIENT,
+        service => service,
+    };
+    let mut methods = METHODS.iter();
+    let method = methods.find(|method| (method.0, method.1) == (service, name));
+    method.map(|&(service, name, shard, opens)| ShardMethod {
+        service,
+        name,
+        shard,
+        opens,
+    })
+}
+
+/// The value of the `int64` field `number` of `message`, or None if the
+/// message leaves it out.
+///
+/// The fields of the message are read as its decode reads them, with buffa's
+/// own functions, but for the content of the others, which are skipped: it
+/// takes the last value of the field, as the decode does, from a message that
+/// has it more than once.
+fn read_int64_field(mut message: &[u8], number: u32) -> Result<Option<i64>, DecodeError> {
+    let mut value = None;
+    while !message.is_empty() {
+        let tag = Tag::decode(&mut message)?;
+        if tag.field_number() == number {
+            check_wire_type(tag, WireType::Varint)?;
+            value = Some(decode_int64(&mut message)?);
+        } else {
+            skip_field(tag, &mut message)?;
+        }
+    }
+    Ok(value)
+}
+
+const CLIENT: &str = "io.oxia.proto.v1.OxiaClient";
+const COORDINATION: &str = "replication.OxiaCoordination";
+const REPLICATION: &str = "replication.OxiaLogReplication";
+
+const OPTIONAL_FIELD_1: ShardIn = ShardIn::Field {
+    number: 1,
+    optional: true,
+};
+const FIELD_1: ShardIn = ShardIn::Field {
+    number: 1,
+    optional: false,
+};
+const FIELD_2: ShardIn = ShardIn::Field {
+    number: 2,
+    optional: false,
+};
+
+/// The fields of each [`ShardMethod`], in their order.
+static METHODS: [(&str, &str, ShardIn, bool); 20] = [
+    (CLIENT, "Write", OPTIONAL_FIELD_1, false),
+    (CLIENT, "WriteStream", ShardIn::Header, false),
+    (CLIENT, "Read", OPTIONAL_FIELD_1, false),
+    (CLIENT, "List", OPTIONAL_FIELD_1, false),
+    (CLIENT, "RangeScan", OPTIONAL_FIELD_1, false),
+    (CLIENT, "GetSequenceUpdates", FIELD_1, false),
+    (CLIENT, "GetNotifications", FIELD_1, false),
+    (CLIENT, "CreateSession", FIELD_1, false),
+    (CLIENT, "KeepAlive", FIELD_1, false),
+    (CLIENT, "CloseSession", FIELD_1, false),
+    (COORDINATION, "NewTerm", FIELD_2, true),
+    (COORDINATION, "BecomeLeader", FIELD_2, true),
+    (COORDINATION, "DeleteShard", FIELD_2, true),
+    (COORDINATION, "AddFollower", FIELD_2, false),
+    (COORDINATION, "RemoveObserver", FIELD_2, false),
+    (COORDINATION, "FreezeShard", FIELD_2, false),
+    (COORDINATION, "GetStatus", FIELD_1, false),
+    (REPLICATION, "Truncate", FIELD_2, true),
+    (REPLICATION, "Replicate", ShardIn::Header, true),
+    (REPLICATION, "SendSnapshot", ShardIn::Header, true),
+];
+
+#[cfg(test)]
+#[path = "../test/service/placement.rs"]
+mod tests;

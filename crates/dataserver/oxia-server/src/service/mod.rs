@@ -23,23 +23,20 @@
 //! [`ReplicationService`] on the internal one) pass it to its handler.
 //! [`public_routes`] and [`internal_routes`] are the services of each port.
 
-mod authority;
-mod change;
 mod checks;
 mod client;
 mod coordination;
-mod instance_id;
-mod method;
 mod placement;
-mod ports;
 mod replication;
+mod service;
 
 pub(crate) use self::checks::{AuthorityCheck, InstanceCheck};
 pub(crate) use self::client::ClientService;
 pub(crate) use self::coordination::CoordinationService;
 pub(crate) use self::placement::{Placed, route_call};
-pub(crate) use self::ports::{internal_routes, public_routes};
 pub(crate) use self::replication::ReplicationService;
+use self::service::change;
+pub(crate) use self::service::{internal_routes, public_routes};
 
 #[cfg(test)]
 #[path = "../test/service/mod.rs"]

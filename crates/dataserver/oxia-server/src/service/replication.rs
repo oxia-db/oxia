@@ -28,7 +28,7 @@ use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
 use roble::Fs;
 
-use super::change::change;
+use super::change;
 
 /// The entries of a leader that wait for the log, besides the one that it
 /// appends.

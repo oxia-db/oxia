@@ -12,14 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services that each port serves on a data slot.
+//! The services that each port serves on a data slot, and how they run a call
+//! that changes a shard.
 
 use std::rc::Rc;
 
+use bytes::Bytes;
 use grpc_compio::server::{Routes, SlotContext};
+use grpc_compio::{Request, Response, Status};
+use oxia_dsapi::stream::run_to_end;
 use oxia_dscp::health::HealthService;
 use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::rpc_provider::ReplicationRpc;
+use oxia_dsdp::shard::director::ShardDirector;
 use oxia_metrics::grpc::register;
 use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::health::health_server::{self, HealthServer};
@@ -66,4 +71,23 @@ pub(crate) fn internal_routes<F: Fs + 'static, R: ReplicationRpc + 'static>(
     Routes::new(coordination)
         .add_service(replication)
         .add_service(HealthServer::new(health))
+}
+
+/// The answer of `handler` to `request`. The handler runs to its end, even once
+/// the client is gone: a change doesn't stop halfway.
+pub(super) async fn change<F, R, H>(
+    slot_ctx: &SlotContext<Data<F, R>>,
+    request: Request<Bytes>,
+    handler: H,
+) -> Result<Response<Bytes>, Status>
+where
+    F: Fs + 'static,
+    R: ReplicationRpc + 'static,
+    H: AsyncFnOnce(&ShardDirector<F, R>, &[u8]) -> Result<Bytes, Status> + 'static,
+{
+    let slot = slot_ctx.local();
+    let (director, message) = (Rc::clone(slot.director()), request.into_inner());
+    let handled = async move { handler(&director, &message).await };
+    let changed = run_to_end(slot.runtime(), handled).await;
+    changed.map(Response::new)
 }

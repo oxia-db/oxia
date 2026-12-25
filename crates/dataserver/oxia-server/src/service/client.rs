@@ -29,7 +29,7 @@ use oxia_dsdp::shard::director::ShardDirector;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use roble::Fs;
 
-use super::change::change;
+use super::change;
 use super::checks::{AuthorityRefusal, CalledAuthority};
 
 /// The writes of a stream that wait for the shard, besides those that it has

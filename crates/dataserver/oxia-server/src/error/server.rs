@@ -12,12 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::io;
+
 use grpc_compio::transport;
 use oxia_dsapi::error::LeadError;
 use oxia_dscp::error::ManifestError;
 use oxia_tls::TlsError;
 
-use crate::error::{BindError, OptionsError};
+use crate::error::OptionsError;
 
 /// Why a server couldn't start.
 #[derive(Debug, thiserror::Error)]
@@ -45,6 +47,15 @@ pub enum StartError {
     /// can't be configured.
     #[error(transparent)]
     Slot(#[from] SlotError),
+}
+
+/// A port that can't be bound.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to start the {name} server on {bind_address}: {source}")]
+pub struct BindError {
+    pub(crate) name: String,
+    pub(crate) bind_address: String,
+    pub(crate) source: io::Error,
 }
 
 /// Why a server that served failed: every slot has stopped then.

@@ -28,7 +28,7 @@ use oxia_dsdp::slots::DataSlot;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use roble::Fs;
 
-use super::change::change;
+use super::change;
 
 /// The service of the coordinator on a data slot.
 #[derive(Debug)]

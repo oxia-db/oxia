@@ -14,10 +14,8 @@
 
 //! The errors of the data server.
 
-mod bind;
 mod option;
 mod server;
 
-pub use self::bind::BindError;
 pub use self::option::OptionsError;
-pub use self::server::{SlotError, StartError};
+pub use self::server::{BindError, SlotError, StartError};
