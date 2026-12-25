@@ -23,7 +23,7 @@ use oxia_proto::io::oxia::proto::v1::{
     PutRequest,
 };
 
-use super::fixtures::{Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve};
+use super::fixtures::{Calls, SHARD, ToCaller, capture_logs, fence, finish, lead, message, serve};
 use crate::controller::shard_director::tests::simulate;
 use oxia_db::tests::{poll_now, put, puts};
 
@@ -54,7 +54,7 @@ fn test_public_rpc_server_get_notifications() {
         // The client goes away
         drop(caller);
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -70,14 +70,14 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
         };
         let (caller, served) = calls.stream(&led, "GetNotifications", Some(message(&request)));
         led.runtime().sleep(Duration::from_secs(1)).await;
-        led.leader().unwrap().close().await.unwrap();
+        led.close().await.unwrap();
         let (_, status) = finish(&caller).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -111,11 +111,11 @@ fn test_public_rpc_server_get_sequence_updates() {
             );
 
             // The waiter ends with the leader
-            led.leader().unwrap().close().await.unwrap();
+            led.close().await.unwrap();
             let (_, status) = finish(&caller).await;
             assert_eq!(status.code(), Code::Ok, "{}", status.message());
             served.await;
-            led.close_controller().await;
+            led.close().await.unwrap();
         })
     });
     assert!(
@@ -139,7 +139,7 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
         led.runtime().sleep(Duration::from_secs(1)).await;
         drop(caller);
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -147,7 +147,7 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
 fn test_public_rpc_server_get_sequence_updates_error() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let calls = Calls::new(&env);
         let request = GetSequenceUpdatesRequest {
             shard: SHARD,
@@ -160,7 +160,7 @@ fn test_public_rpc_server_get_sequence_updates_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -190,6 +190,6 @@ fn test_public_rpc_server_get_sequence_updates_client_gone() {
             drop(caller);
             served.await;
         }
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }

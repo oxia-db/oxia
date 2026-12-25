@@ -31,7 +31,7 @@ use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
 fn test_internal_remove_observer() {
     simulate(async |env| {
         let director = env.leader(1, 1).await;
-        let leader = director.leader().unwrap();
+        let leader = Rc::clone(&director);
         let add = NewFollower {
             term: 1,
             head: FollowerHead {
@@ -118,8 +118,8 @@ fn test_internal_add_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        follower.follower().unwrap().close().await.unwrap();
-        leader.leader().unwrap().close().await.unwrap();
+        follower.close().await.unwrap();
+        leader.close().await.unwrap();
     });
 }
 
@@ -154,6 +154,6 @@ fn test_internal_add_follower_to_the_leader() {
         let (response, status) = env.call(&director, ADD_FOLLOWER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        director.leader().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
     });
 }

@@ -42,7 +42,7 @@ use oxia_db::tests::{get_value, poll_now, put, puts};
 fn test_public_rpc_server_read_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         // Three fill a message
         let value = vec![b'v'; 700 * 1024];
@@ -78,7 +78,7 @@ fn test_public_rpc_server_read_allocations() {
         assert_eq!(messages.len(), 2);
         assert_eq!(two_n - one_n, buffer_of_last(messages));
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -89,7 +89,7 @@ fn test_public_rpc_server_read_allocations() {
 fn test_public_rpc_server_list_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         // Each key counts for 1.5 KiB, with the 2 bytes of its length. With
         // 1 KiB, the doubling of the first buffer would end at the length of a
@@ -126,7 +126,7 @@ fn test_public_rpc_server_list_allocations() {
             last_n = n;
         }
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -137,7 +137,7 @@ fn test_public_rpc_server_list_allocations() {
 fn test_public_rpc_server_range_scan_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         let key = |i: usize| format!("a-{i:04}");
         let records = (0..3 * MAX_TOTAL_SCAN_BATCH_COUNT).map(|i| put(key(i), "v"));
@@ -172,7 +172,7 @@ fn test_public_rpc_server_range_scan_allocations() {
             last_n = n;
         }
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 

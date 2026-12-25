@@ -277,7 +277,7 @@ fn test_data_slot_release_shard() {
     on_data_slot(async |slot_ctx, script| {
         let director = slot_ctx.local().director();
         let shard = director.get_or_create(1).unwrap();
-        shard.delete_shard(NAMESPACE, -1).await.unwrap();
+        shard.delete(NAMESPACE, -1).await.unwrap();
         assert!(director.get(1).is_some());
 
         Slot::release_shard(slot_ctx, 1).await;
@@ -314,7 +314,7 @@ fn test_data_slot_leads_the_shards_of_a_standalone_server() {
         assert_eq!(director.leader(1).unwrap().term(), term + 1);
 
         let last = director.leader(2).unwrap();
-        last.new_term(i64::MAX, None).await.unwrap();
+        last.new_term(NAMESPACE, i64::MAX, None).await.unwrap();
         let error = lead(slot_ctx, vec![1, 2, 3]).await.unwrap_err();
         assert_eq!(error.shard, 2);
         let protocol = ProtocolError::from_status(&error.source);
@@ -338,7 +338,7 @@ fn test_data_slot_shuts_down() {
         state.on_shutdown(slot_ctx).await;
         assert_eq!(state.status(), SlotStatus::Closing);
         assert!(state.assignments().is_closed());
-        assert!(shard.leader().is_err());
+        assert!(!shard.is_open());
         script.answers.add_permits(1);
         assert_eq!(Slot::find_slot(slot_ctx, 1, true, None).await, None);
         // The answer of the ctl slot doesn't have it serve again

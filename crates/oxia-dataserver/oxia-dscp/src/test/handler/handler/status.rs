@@ -23,7 +23,7 @@ use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
 fn test_internal_get_status_follower_error() {
     simulate(async |env| {
         let director = env.shard(1);
-        director.close_controller().await;
+        director.close().await.unwrap();
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
@@ -53,7 +53,7 @@ fn test_internal_get_status_while_the_shard_becomes_a_follower() {
             .call_while_becoming_a_follower(&director, GET_STATUS, &request)
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
-        director.close_controller().await;
+        director.close().await.unwrap();
     });
 }
 
@@ -71,7 +71,7 @@ fn test_internal_get_status_director_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotMember)
         );
-        director.close_controller().await;
+        director.close().await.unwrap();
     });
 }
 
@@ -88,7 +88,7 @@ fn test_internal_get_status_of_the_leader() {
         let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.term, 1);
         assert_eq!(response.status.as_known(), Some(ServingStatus::LEADER));
-        director.close_controller().await;
+        director.close().await.unwrap();
     });
 }
 
@@ -100,7 +100,7 @@ fn test_internal_get_status_of_a_closed_follower() {
             .get_or_create_follower(NAMESPACE, 1, None)
             .await
             .unwrap();
-        director.follower().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
@@ -111,7 +111,7 @@ fn test_internal_get_status_of_a_closed_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceConflict)
         );
-        director.close_controller().await;
+        director.close().await.unwrap();
     });
 }
 

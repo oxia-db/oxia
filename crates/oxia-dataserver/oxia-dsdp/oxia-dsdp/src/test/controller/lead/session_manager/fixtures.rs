@@ -17,7 +17,7 @@ use oxia_db as db;
 use crate::controller::lead::session_manager::sessions::Sessions;
 use crate::controller::lead::session_manager::write::on_delete;
 use crate::controller::lead::session_manager::write::on_put;
-use crate::error::LeaderError;
+use crate::error::ShardError;
 use oxia_db::Notifications;
 use oxia_db::feature::Features;
 use oxia_db::kvstore::WriteBatch;
@@ -37,9 +37,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
 use roble::sim::SimFs;
 
-use crate::controller::lead::leader_controller::tests::{
-    Env as LeaderEnv, Lc, become_leader, new_term,
-};
+use crate::shard::leader::tests::{Env as LeaderEnv, Lc, become_leader, new_term};
 use oxia_db::tests::session_of;
 use oxia_db::tests::{Logs, put, puts};
 
@@ -77,7 +75,7 @@ pub(in crate::controller::lead::session_manager) async fn reopen(
     lc
 }
 
-pub(crate) async fn create_session(lc: &Lc, timeout_ms: u32) -> Result<i64, LeaderError> {
+pub(crate) async fn create_session(lc: &Lc, timeout_ms: u32) -> Result<i64, ShardError> {
     let request = CreateSessionRequest {
         shard: 1,
         session_timeout_ms: timeout_ms,
@@ -98,22 +96,22 @@ pub(in crate::controller::lead::session_manager) fn close_request(
     }
 }
 
-pub(crate) async fn close_session(lc: &Lc, id: i64) -> Result<CloseSessionResponse, LeaderError> {
+pub(crate) async fn close_session(lc: &Lc, id: i64) -> Result<CloseSessionResponse, ShardError> {
     lc.close_session(&close_request(id)).await
 }
 
 pub(in crate::controller::lead::session_manager) async fn assert_not_leader(lc: &Lc, id: i64) {
     assert!(matches!(
         lc.keep_alive(id).await,
-        Err(LeaderError::NotLeader)
+        Err(ShardError::NotLeader { .. })
     ));
     assert!(matches!(
         close_session(lc, id).await,
-        Err(LeaderError::NotLeader)
+        Err(ShardError::NotLeader { .. })
     ));
     assert!(matches!(
         create_session(lc, 60_000).await,
-        Err(LeaderError::NotLeader)
+        Err(ShardError::NotLeader { .. })
     ));
 }
 

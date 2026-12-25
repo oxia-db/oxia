@@ -15,8 +15,8 @@
 //! The reads of the clients, and their subscriptions.
 
 use buffa::Message;
+use oxia_db::NotificationBatches;
 use oxia_db::kvstore::GetBuf;
-use oxia_db::{NotificationBatches, SequenceWaiter};
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, GetSequenceUpdatesRequestView, ListRequestView, NotificationBatch,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView,
@@ -32,24 +32,7 @@ use crate::error::ShardError;
 use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::ShardRole;
 use crate::sm::StateMachine;
-
-/// The last key of a sequence, as it changes, until the shard follows another leader, or
-/// closes.
-#[derive(Debug)]
-pub struct SequenceUpdates<F: Fs> {
-    // Dropped before the database that ends it
-    waiter: SequenceWaiter,
-    sm: StateMachine<F>,
-}
-
-impl<F: Fs + 'static> SequenceUpdates<F> {
-    /// Waits for a key that it didn't receive, and swaps it into `key`. Returns `false`,
-    /// with `key` as it was, once the updates end.
-    pub async fn receive(&mut self, key: &mut Vec<u8>) -> bool {
-        let received = self.sm.until_ended(self.waiter.receive(key));
-        received.await.unwrap_or(false)
-    }
-}
+use crate::wal::INVALID_OFFSET;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// The database of the shard that leads, for a read, which goes on past the gate: a new
@@ -184,26 +167,35 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         sm.until_ended(call).await
     }
 
-    /// The updates of the last key of the sequence of `request`, as Go's
-    /// `GetSequenceUpdates`: first the last key that the database holds, if any, then the
-    /// key of every write that commits one.
+    /// Sends the last key of the sequence of `request` to `on_next`, as Go's
+    /// `GetSequenceUpdates`: first the one that the database holds, if any, then the key of
+    /// every write that commits one, of those that came meanwhile only the last. It ends once
+    /// the shard follows another leader, or closes: the client subscribes again there.
     ///
     /// # Errors
     ///
     /// - [`ShardError::NotLeader`]: the shard doesn't lead.
-    /// - Those of the read of the last key.
+    /// - Those of the read of the last key, and those of `on_next`, which end the updates.
     pub async fn get_sequence_updates(
         &self,
         request: &GetSequenceUpdatesRequestView<'_>,
-    ) -> Result<SequenceUpdates<F>, ShardError> {
+        mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
         let sm = self.reader().await?;
         tracing::debug!(
             shard = self.shard(),
             key = %request.key.escape_ascii(),
             "Received get sequence updates request"
         );
-        let waiter = sm.get_sequence_updates(request.key.as_ref()).await?;
-        Ok(SequenceUpdates { waiter, sm })
+        let mut waiter = sm.get_sequence_updates(request.key.as_ref()).await?;
+        let updates = async {
+            let mut key = Vec::new();
+            while waiter.receive(&mut key).await {
+                on_next(&key).await?;
+            }
+            Ok(())
+        };
+        sm.until_ended(updates).await.unwrap_or(Ok(()))
     }
 
     /// Sends the notification batches of the shard to `on_next`, encoded, as Go's
@@ -234,7 +226,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
                 return Err(ShardError::NotificationsNotEnabled);
             }
             let offset = match request.start_offset_exclusive {
-                Some(offset) => offset.max(storage.sm.trimmed_notifications_offset()),
+                Some(offset) => match storage.sm.trimmed_notifications_offset() {
+                    INVALID_OFFSET => offset,
+                    trimmed => offset.max(trimmed),
+                },
                 None => storage.watches.commit_offset(),
             };
             (storage.sm.clone(), offset)

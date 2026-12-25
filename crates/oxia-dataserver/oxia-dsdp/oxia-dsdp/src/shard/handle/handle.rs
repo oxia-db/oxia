@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use oxia_async::CancellationToken;
 use oxia_key::compare::Encoder;
+use oxia_metrics::UpDownCounter;
 use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::RwLock;
@@ -146,21 +147,60 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         change: impl AsyncFnOnce(Shard<F, R>) -> Change<F, R, T>,
     ) -> Result<T, ShardError> {
         let mut place = self.place.write().await;
-        let (shard, before) = match std::mem::replace(&mut *place, Place::Unopened) {
-            Place::Unopened => (self.open_files(namespace, key_sorting).await?, None),
-            Place::Open(shard) => {
-                let role = shard.role();
-                (shard, Some(role))
+        let shard = self.take(&mut place, namespace, key_sorting).await?;
+        let before = shard.role();
+        let (shard, result) = change(shard).await;
+        self.put(
+            &mut place,
+            before,
+            shard.map_or(Place::Unopened, Place::Open),
+        );
+        result
+    }
+
+    /// Takes the shard out of `place`, for a change, or opens it: the caller
+    /// [puts](Self::put) it back.
+    async fn take(
+        &self,
+        place: &mut Place<F, R>,
+        namespace: &str,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Shard<F, R>, ShardError> {
+        if self.ctx.is_cancelled() {
+            // It closes, once this call lets the gate go
+            return Err(ShardError::Closed);
+        }
+        match std::mem::replace(place, Place::Unopened) {
+            Place::Open(shard) => Ok(shard),
+            Place::Unopened => {
+                let shard = self.open_files(namespace, key_sorting).await?;
+                self.counter(shard.role()).inc();
+                Ok(shard)
             }
             Place::Closed => {
                 *place = Place::Closed;
-                return Err(ShardError::Closed);
+                Err(ShardError::Closed)
             }
-        };
-        let (shard, result) = change(shard).await;
-        self.count(before, shard.as_ref().map(ShardRole::role));
-        *place = shard.map_or(Place::Unopened, Place::Open);
-        result
+        }
+    }
+
+    /// Puts `after` in `place`, once the shard that had the role `before` changed.
+    fn put(&self, place: &mut Place<F, R>, before: Role, after: Place<F, R>) {
+        self.counter(before).dec();
+        if let Place::Open(shard) = &after {
+            self.counter(shard.role()).inc();
+        }
+        *place = after;
+    }
+
+    /// Where a shard in `role` counts, among the leaders of the server or its followers, as
+    /// Go's director counts its controllers: one that is open and doesn't lead is a
+    /// follower.
+    fn counter(&self, role: Role) -> &UpDownCounter {
+        match role {
+            Role::Leader => &self.shared.leaders_count,
+            Role::NotMember | Role::Fenced | Role::Follower => &self.shared.followers_count,
+        }
     }
 
     async fn open_files(
@@ -186,21 +226,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         Ok(Stopped::opened(storage).into_shard())
     }
 
-    /// Counts the shard among the leaders of the server, or among its followers, as Go's
-    /// director counts its controllers: one that is open and doesn't lead is a follower.
-    fn count(&self, before: Option<Role>, after: Option<Role>) {
-        let counter = |role| match role {
-            Role::Leader => &self.shared.leaders_count,
-            Role::NotMember | Role::Fenced | Role::Follower => &self.shared.followers_count,
-        };
-        if let Some(role) = before {
-            counter(role).dec();
-        }
-        if let Some(role) = after {
-            counter(role).inc();
-        }
-    }
-
     /// Closes the shard, as the server shuts down: it refuses every call after. Closing it
     /// again does nothing.
     ///
@@ -214,8 +239,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         let Place::Open(shard) = std::mem::replace(&mut *place, Place::Closed) else {
             return Ok(());
         };
-        self.count(Some(shard.role()), None);
+        let before = shard.role();
         let closed = shard.stop().await.storage.close().await;
+        self.put(&mut place, before, Place::Closed);
         match &closed {
             Ok(()) => tracing::info!(shard = self.shard, "Closed the shard"),
             Err(error) => {
@@ -235,30 +261,32 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
     /// - Those of the log and of the database. What is left opens again for the next call.
     pub async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
-        let deleted = async |shard: Shard<F, R>| {
-            let current = shard.storage().term;
-            if term < current {
-                tracing::warn!(
-                    namespace,
-                    shard = self.shard,
-                    term = current,
-                    new_term = term,
-                    "Invalid term when deleting shard"
-                );
-                return (Some(shard), Err(ShardError::InvalidTerm { term, current }));
-            }
-            tracing::info!(
+        let mut place = self.place.write().await;
+        let shard = self.take(&mut place, namespace, None).await?;
+        let (before, current) = (shard.role(), shard.storage().term);
+        if term < current {
+            tracing::warn!(
                 namespace,
                 shard = self.shard,
                 term = current,
-                "Deleting shard"
+                new_term = term,
+                "Invalid term when deleting shard"
             );
-            let deleted = shard.stop().await.storage.delete().await;
-            let deleted = deleted.map_err(|error| error.unavailable("delete shard failed"));
-            (None, deleted)
+            self.put(&mut place, before, Place::Open(shard));
+            return Err(ShardError::InvalidTerm { term, current });
+        }
+        tracing::info!(
+            namespace,
+            shard = self.shard,
+            term = current,
+            "Deleting shard"
+        );
+        let deleted = shard.stop().await.storage.delete().await;
+        let after = match &deleted {
+            Ok(()) => Place::Closed,
+            Err(_) => Place::Unopened,
         };
-        self.change(namespace, None, deleted).await?;
-        *self.place.write().await = Place::Closed;
-        Ok(())
+        self.put(&mut place, before, after);
+        deleted.map_err(|error| error.unavailable("delete shard failed"))
     }
 }

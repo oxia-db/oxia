@@ -196,3 +196,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         snapshot::install(self, split, stream).await
     }
 }
+
+#[cfg(test)]
+#[path = "../test/shard/follower/mod.rs"]
+mod tests;

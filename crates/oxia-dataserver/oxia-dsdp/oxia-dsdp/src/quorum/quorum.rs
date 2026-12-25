@@ -133,6 +133,11 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         &self.storage
     }
 
+    /// The context of the term, cancelled once it ends.
+    pub(crate) fn ctx(&self) -> &CancellationToken {
+        self.tasks.ctx()
+    }
+
     /// Appends the entry of the value that `value` gives for its offset, and sends it to
     /// the followers once it is durable.
     ///

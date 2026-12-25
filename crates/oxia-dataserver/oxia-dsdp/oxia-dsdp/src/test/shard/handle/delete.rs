@@ -1,0 +1,158 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The tests of the deletion of a shard.
+
+use std::future::{Future, poll_fn};
+use std::pin::pin;
+use std::task::Poll;
+
+use oxia_db::tests::{put, puts};
+
+use crate::controller::shard_director::tests::{INVALID_NAMESPACE, NAMESPACE, lead, simulate};
+use crate::controller::term::Role;
+use crate::error::ShardError;
+use crate::wal::INVALID_OFFSET;
+
+#[test]
+fn test_shards_director_delete_shard_leader() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        sd.write(puts(vec![put("k1", "hello")])).await.unwrap();
+
+        sd.delete(NAMESPACE, 1).await.unwrap();
+        let err = sd.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+
+        // Reopen
+        let sd = env.shard(1);
+        assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
+        sd.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_shards_director_delete_shard_leader_error() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 2, None).await;
+        let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
+        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+
+        // The shard still leads
+        assert_eq!(sd.role(), Role::Leader);
+        sd.write(puts(vec![put("k1", "hello")])).await.unwrap();
+        sd.close().await.unwrap();
+    });
+}
+
+/// A shard that no call opened opens to be deleted, and refuses an older term. A
+/// delete after the shard left the table, on a new handle, deletes again.
+#[test]
+fn test_shards_director_delete_shard_that_no_call_opened() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 2, None).await;
+        sd.close().await.unwrap();
+
+        let sd = env.shard(1);
+        let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
+        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        assert_eq!((sd.role(), sd.term()), (Role::Fenced, 2));
+
+        sd.delete(NAMESPACE, 2).await.unwrap();
+        let sd = env.shard(1);
+        sd.delete(NAMESPACE, 2).await.unwrap();
+    });
+}
+
+/// A second deletion, which waited for the first, is refused, and leaves
+/// alone the files of the shard, opened again in between.
+#[test]
+fn test_shards_director_delete_shard_twice_at_once() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 1, None).await;
+        let mut first = pin!(sd.delete(NAMESPACE, 1));
+        let mut second = pin!(sd.delete(NAMESPACE, 1));
+        // The first passes the gate, and the second waits for it
+        poll_fn(|cx| {
+            assert!(first.as_mut().poll(cx).is_pending());
+            assert!(second.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        first.await.unwrap();
+
+        let reopened = lead(&env, 1, 1, None).await;
+        let written = reopened.write(puts(vec![put("k1", "hello")])).await;
+        written.unwrap();
+        reopened.close().await.unwrap();
+
+        let err = second.await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+
+        let reopened = env.shard(1);
+        let response = reopened.new_term(NAMESPACE, 2, None).await.unwrap();
+        assert_eq!(response.head_entry_id.offset, 0);
+        reopened.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_shards_director_delete_shard_follower_error() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.new_term(NAMESPACE, 2, None).await.unwrap();
+        let err = sd.delete(NAMESPACE, 1).await.unwrap_err();
+        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+
+        // The shard stays in place
+        assert_eq!((sd.role(), sd.term()), (Role::Fenced, 2));
+
+        // Of the right term
+        sd.delete(NAMESPACE, 2).await.unwrap();
+        let err = sd.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
+
+/// A shard that the node doesn't host is opened from its storage, to delete
+/// it.
+#[test]
+fn test_shards_director_delete_shard_not_hosted() {
+    simulate(async |env| {
+        // A previous instance of the node wrote an entry in the shard
+        let sd = lead(&env, 1, 1, None).await;
+        sd.write(puts(vec![put("k1", "hello")])).await.unwrap();
+        sd.close().await.unwrap();
+
+        let sd = env.shard(1);
+        sd.delete(NAMESPACE, 1).await.unwrap();
+
+        // The shard starts over empty
+        let sd = env.shard(1);
+        let response = sd.new_term(NAMESPACE, 2, None).await.unwrap();
+        assert_eq!(response.head_entry_id.offset, INVALID_OFFSET);
+        sd.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_shards_director_delete_shard_not_hosted_invalid_namespace() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.delete(INVALID_NAMESPACE, 1).await.unwrap_err();
+        let err = sd.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+        sd.close().await.unwrap();
+    });
+}

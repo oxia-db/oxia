@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::pin::pin;
+use std::rc::Rc;
 
 use buffa::Message;
 use http::HeaderMap;
@@ -23,7 +24,8 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 
 use super::fixtures::{
-    AHEAD, Calls, ToCaller, finish, lead, lead_with, message, serve, settle, within, write_on,
+    AHEAD, Calls, ToCaller, fence, finish, lead, lead_with, message, serve, settle, within,
+    write_on,
 };
 use crate::controller::shard_director::tests::{simulate, simulate_once};
 use crate::handler::public;
@@ -55,13 +57,13 @@ fn test_public_rpc_server_write() {
         assert_eq!(response.puts[0].status, PbStatus::OK);
 
         // A write that the leader fails
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let (_, status) = calls.call(&led, "Write", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -93,7 +95,7 @@ fn test_write_rejects_key_that_is_not_valid_utf8() {
             let (_, status) = calls.call(&led, "Write", &request).await;
             assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
         }
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -117,7 +119,7 @@ fn test_write_client_close() {
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -166,7 +168,7 @@ fn test_write_stream_rejects_key_that_is_not_valid_utf8() {
         let (_, status) = finish(&caller).await;
         assert_eq!(status.code(), Code::InvalidArgument, "{}", status.message());
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -184,12 +186,12 @@ fn test_write_stream_leader_controller_closed() {
         let ToCaller::Message(_) = caller.next().await else {
             panic!("the write got no response")
         };
-        led.leader().unwrap().close().await.unwrap();
+        led.close().await.unwrap();
         let (_, status) = finish(&caller).await;
         let error = ProtocolError::from_status(&status);
         assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status:?}");
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -203,7 +205,7 @@ fn test_write_stream_ends_when_the_client_cancels() {
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         drop(caller);
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -224,7 +226,7 @@ fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
             drop(caller);
             served.await;
         }
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -232,7 +234,7 @@ fn test_write_stream_ends_when_the_client_cancels_after_its_close() {
 fn test_write_stream_slow_client_does_not_block_write_callbacks() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         let total = MAX_WRITE_STREAM_PENDING_WRITES + 100;
@@ -250,7 +252,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         // The last ones still wait for the shard
         let written = i64::try_from(sent - AHEAD).unwrap();
-        assert_eq!(leader.commit_offset(), written);
+        assert_eq!(leader.applied_offset(), written);
 
         let mut versions = Vec::new();
         for i in 0..total {
@@ -272,7 +274,7 @@ fn test_write_stream_slow_client_does_not_block_write_callbacks() {
         assert!(responses.is_empty());
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -302,10 +304,10 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
             served.await;
             let (_, status) = calls.call(&led, "Write", &puts(vec![put("b", "v")])).await;
             assert_eq!(status.code(), Code::Ok, "{n}: {}", status.message());
-            if led.leader().unwrap().commit_offset() == 2 {
+            if led.applied_offset() == 2 {
                 both_written += 1;
             }
-            led.close_controller().await;
+            led.close().await.unwrap();
         });
     }
     assert!(both_written > 0);
@@ -315,7 +317,7 @@ fn test_write_stream_sends_no_response_after_a_failed_write() {
 fn test_write_stream_ends_at_once_when_a_write_fails() {
     simulate(async |env| {
         let led = lead_with(&env, &[], 2).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
@@ -331,9 +333,9 @@ fn test_write_stream_ends_at_once_when_a_write_fails() {
             "{status}"
         );
         served.await;
-        let pending = leader.get_status().await;
+        let pending = leader.get_status().await.unwrap();
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -345,12 +347,12 @@ fn test_write_stream_ends_while_waiting_for_a_response() {
         let (caller, served) = calls.stream(&led, "WriteStream", None);
         write_on(&caller, &puts(vec![put("a", "v")])).await;
         settle(&led).await;
-        let pending = led.leader().unwrap().get_status().await;
+        let pending = led.get_status().await.unwrap();
         assert_eq!((pending.head_offset, pending.commit_offset), (0, -1));
 
         drop(caller);
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -369,7 +371,7 @@ fn test_write_stream_ends_when_cancelled_while_waiting_for_a_pending_write() {
 
         drop(caller);
         assert!(within(&led, served).await);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -387,7 +389,7 @@ fn test_write_stream_ends_when_cancelled_after_the_client_closed_its_side() {
 
         drop(caller);
         assert!(within(&led, served).await);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -413,6 +415,6 @@ fn test_write_stream_client_closes_while_waiting_for_a_pending_write() {
         assert_eq!(received + responses.len(), sent);
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }

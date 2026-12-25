@@ -121,9 +121,12 @@ pub async fn write_stream<F: Fs + 'static, R: ReplicationRpc + 'static>(
     // As Go's, a stream ends once the leader closes, with a status that the
     // client retries on the shard's next leader
     let ended = called.shard.until_closed(streaming).await;
-    let ended = ended.map_err(|error| match error {
-        ShardError::Closed => Status::from(ShardError::NotLeader { role: Role::Leader }),
-        error => called.complain("Failed to perform write operation", error),
+    let ended = ended.map_err(|error| {
+        let error = match error {
+            ShardError::Closed => ShardError::NotLeader { role: Role::Leader },
+            error => error,
+        };
+        called.complain("Failed to perform write operation", error)
     })?;
     ended.map_err(|error| complain("Failed to perform write operation", error))
 }

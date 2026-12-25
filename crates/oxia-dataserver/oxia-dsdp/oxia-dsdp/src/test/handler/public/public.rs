@@ -13,16 +13,22 @@
 // limitations under the License.
 
 use super::complain;
-use crate::error::LeaderError;
+use crate::controller::term::Role;
+use crate::error::ShardError;
 use crate::handler::public::tests::capture_logs;
 
 #[test]
 fn test_log_failure() {
     let logs = capture_logs(|| {
-        complain("Failed", LeaderError::DatabaseReplaced);
-        complain("Redirected", LeaderError::NotLeader);
-        complain("Unavailable", LeaderError::Closed);
-        complain("Cancelled", LeaderError::Cancelled);
+        complain("Failed", ShardError::DatabaseReplaced);
+        complain(
+            "Redirected",
+            ShardError::NotLeader {
+                role: Role::Follower,
+            },
+        );
+        complain("Unavailable", ShardError::Closed);
+        complain("Cancelled", ShardError::Cancelled);
     });
     assert_eq!(logs.len(), 3, "{logs:?}");
     assert!(logs[0].contains("WARN"), "{logs:?}");

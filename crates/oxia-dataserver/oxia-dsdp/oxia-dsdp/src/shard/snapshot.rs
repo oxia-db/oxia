@@ -60,7 +60,7 @@ pub(super) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         term = role.storage().term,
         "Installing snapshot..."
     );
-    let first = match first_chunk(role.storage().term, &mut requests).await {
+    let first = match first_chunk(role.storage(), &mut requests).await {
         Ok(Some(first)) => first,
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
@@ -70,7 +70,7 @@ pub(super) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let storage = match replaced {
         Ok(storage) => storage,
         Err(error) => {
-            let (storage, error) = Storage::recover(env, error).await;
+            let storage = Storage::recover(env).await;
             let shard = storage.map(|storage| Stopped::opened(storage).into_shard());
             return (shard, Err(error));
         }
@@ -85,10 +85,15 @@ pub(super) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
     (Some(follower.into()), Ok(()))
 }
 
-/// The first chunk of a snapshot, if the leader sends one: the shard in `term` stays as it
-/// is until then.
-async fn first_chunk(term: i64, requests: &mut Requests) -> Result<Option<Bytes>, ShardError> {
-    let Some(first) = next_chunk(requests, "failed to read first snapshot chunk").await? else {
+/// The first chunk of a snapshot, if the leader sends one: the shard of `storage` stays as
+/// it is until then.
+async fn first_chunk<F: Fs, R>(
+    storage: &Storage<F, R>,
+    requests: &mut Requests,
+) -> Result<Option<Bytes>, ShardError> {
+    let (env, term) = (&storage.env, storage.term);
+    let first = next_chunk(env, requests, "failed to read first snapshot chunk");
+    let Some(first) = first.await? else {
         return Ok(None);
     };
     let sent = decode_chunk(&first)?.term;
@@ -166,7 +171,7 @@ async fn load_chunks<F: Fs, R>(
     requests: &mut Requests,
 ) -> Result<usize, ShardError> {
     let mut size = load_chunk(env, loader, first).await?;
-    while let Some(chunk) = next_chunk(requests, "failed to read snapshot chunk").await? {
+    while let Some(chunk) = next_chunk(env, requests, "failed to read snapshot chunk").await? {
         size += load_chunk(env, loader, &chunk).await?;
     }
     Ok(size)
@@ -223,12 +228,17 @@ async fn filter_split_snapshot<F: Fs, R>(
     db.set_split_filter(filter, now).await
 }
 
-async fn next_chunk(
+/// The next chunk of a snapshot, or none once the leader has sent them all. The shard may
+/// close before it comes.
+async fn next_chunk<F: Fs, R>(
+    env: &ShardEnv<F, R>,
     requests: &mut Requests,
     context: &'static str,
 ) -> Result<Option<Bytes>, ShardError> {
-    let next = requests.next().await;
-    next.map_err(|_| ShardError::StreamEnded.unavailable(context))
+    match env.ctx.run_until_cancelled(requests.next()).await {
+        Some(Ok(next)) => Ok(next),
+        Some(Err(_)) | None => Err(ShardError::StreamEnded.unavailable(context)),
+    }
 }
 
 fn decode_chunk(chunk: &Bytes) -> Result<SnapshotChunkView<'_>, ShardError> {

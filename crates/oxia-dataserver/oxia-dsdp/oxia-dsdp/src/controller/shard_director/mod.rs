@@ -30,3 +30,7 @@ pub trait LeaderLookup: std::fmt::Debug {
     /// The address of the leader of `shard`, if the assignments name one.
     fn leader(&self, shard: i64) -> Option<Vec<u8>>;
 }
+
+// The tests of the director, whose core the tests of other modules run on
+#[cfg(any(test, feature = "test-util"))]
+pub use self::shard_director::tests;

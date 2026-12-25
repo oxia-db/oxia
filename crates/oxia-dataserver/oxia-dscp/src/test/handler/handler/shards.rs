@@ -45,7 +45,7 @@ fn test_internal_freeze_shard_error() {
         assert_eq!(status.code(), Code::Ok, "{status}");
         let response = FreezeShardResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.head_offset, -1);
-        director.leader().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
     });
 }
 
@@ -68,7 +68,7 @@ fn test_internal_freeze_shard_not_leader() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        director.follower().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
     });
 }
 
@@ -105,6 +105,6 @@ fn test_internal_delete_shard_invalid_term() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.close_controller().await;
+        director.close().await.unwrap();
     });
 }

@@ -286,3 +286,7 @@ async fn next_settled(in_flight: &mut VecDeque<InFlight>) -> Result<i64, WalErro
     appended?;
     Ok(offset)
 }
+
+#[cfg(test)]
+#[path = "../test/replica/upstream.rs"]
+mod tests;

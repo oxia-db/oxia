@@ -33,10 +33,6 @@ use crate::rpc::rpc_provider::ReplicationRpc;
 use crate::shard::{ShardEnv, ShardHandle, ShardMetrics};
 use crate::wal::WalOptions;
 
-#[cfg(test)]
-#[path = "../../test/controller/shard_director/shard_director.rs"]
-mod tests;
-
 /// The shards of a core, by their id, as Go's director keeps those of the
 /// server.
 ///
@@ -239,3 +235,20 @@ impl LeaderLookup for ShardAssignmentsDispatcher {
         ShardAssignmentsDispatcher::leader(self, shard)
     }
 }
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "../../test/controller/shard_director/shard_director/mod.rs"]
+pub mod tests;

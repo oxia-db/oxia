@@ -37,10 +37,10 @@ use oxia_db::tests::{get, index, poll_now, put, put_statuses, puts, simulate, wr
 
 #[test]
 fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child() {
-    use crate::controller::lead::leader_controller::split_deferred_filter::tests::{
+    use crate::shard::leader::split_filter::tests::{
         index, index_get, new_split_child_db, split_keys_with,
     };
-    crate::controller::lead::leader_controller::tests::simulate(async move |env| {
+    crate::shard::leader::tests::simulate(async move |env| {
         let (left, right) = split_keys_with("key-{}", 1);
         let write = WriteRequest {
             puts: [(&left[0], "a"), (&right[0], "b")]

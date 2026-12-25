@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::rc::Rc;
+
 use buffa::{Message, MessageView};
 use oxia_dsapi::stream::LocalClient;
 use oxia_error::Code;
@@ -24,7 +26,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_proto::replication::Feature;
 
-use super::fixtures::{Calls, SHARD, ToCaller, expected_keys, lead, many_keys, message};
+use super::fixtures::{Calls, SHARD, ToCaller, expected_keys, fence, lead, many_keys, message};
 use crate::controller::shard_director::tests::simulate;
 use crate::handler::public;
 use crate::handler::public::reads::{
@@ -72,13 +74,13 @@ fn test_public_rpc_server_read() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert!(responses.is_empty());
 
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let (_, status) = calls.call(&led, "Read", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -106,13 +108,13 @@ fn test_public_rpc_server_list() {
             .collect();
         assert_eq!(listed, keys);
 
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let (_, status) = calls.call(&led, "List", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -147,13 +149,13 @@ fn test_public_rpc_server_range_scan() {
             [MAX_TOTAL_SCAN_BATCH_COUNT, MAX_TOTAL_SCAN_BATCH_COUNT, 100]
         );
 
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let (_, status) = calls.call(&led, "RangeScan", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -270,7 +272,7 @@ fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
                 );
             }
             assert_eq!(scanned, expected_keys(case.responses));
-            led.close_controller().await;
+            led.close().await.unwrap();
         });
     }
 }
@@ -282,7 +284,7 @@ fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
 fn test_public_rpc_server_read_and_range_scan_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         let half = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE / 2];
         // A Read counts the 3 bytes of the length of a value too
@@ -380,7 +382,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
             assert!(responses == expected, "{start} to {end}");
         }
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -390,7 +392,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
 fn test_public_rpc_server_list_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         // Each key counts for 1 KiB, with the 2 bytes of its length, and the
         // first one for a byte less
@@ -448,7 +450,7 @@ fn test_public_rpc_server_list_messages() {
             assert!(responses == expected, "{counts:?}");
         }
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -524,7 +526,7 @@ fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
         let (responses, status) = calls.call(&led, "List", &list(&keys[1])).await;
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert_eq!(responses.len(), 1);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -556,6 +558,6 @@ fn test_public_rpc_server_read_client_gone() {
         });
         let sent = public::get_notifications(&env.director, &request, &replies).await;
         assert_eq!(sent.unwrap_err().code(), Code::Cancelled);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }

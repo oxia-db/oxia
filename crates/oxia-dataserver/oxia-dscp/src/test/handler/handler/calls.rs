@@ -46,7 +46,7 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
                 "{path}: {status}"
             );
         }
-        director.close_controller().await;
+        director.close().await.unwrap();
     });
 }
 
@@ -71,7 +71,7 @@ fn test_internal_calls_log_their_requests() {
                 ..FreezeShardRequest::default()
             };
             env.call(&director, FREEZE_SHARD, &request).await;
-            director.leader().unwrap().close().await.unwrap();
+            director.close().await.unwrap();
         });
     });
     for message in [

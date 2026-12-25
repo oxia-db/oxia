@@ -62,7 +62,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
     /// Opens the database of the shard, with the key sorting `key_sorting`, or with
     /// its own without one, then its log, whose recovery discards only the entries
     /// past those that the database applied.
-    pub(super) async fn open(
+    pub(crate) async fn open(
         env: Rc<ShardEnv<F, R>>,
         key_sorting: Option<Encoder>,
     ) -> Result<Self, ShardError> {
@@ -106,32 +106,22 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         }
     }
 
-    /// Opens the log and the database as they are on disk, after `error` closed them:
-    /// the shard goes on with them, and the next call opens them if this one can't.
-    /// Returns the error to answer.
-    pub(super) async fn recover(
-        env: Rc<ShardEnv<F, R>>,
-        error: ShardError,
-    ) -> (Option<Self>, ShardError) {
-        tracing::warn!(
-            namespace = env.namespace,
-            shard = env.shard,
-            %error,
-            "Recovering database after a failure"
-        );
-        match Storage::open(Rc::clone(&env), None).await {
-            Ok(storage) => (Some(storage), error),
-            Err(recovery) => {
-                tracing::error!(
-                    namespace = env.namespace,
-                    shard = env.shard,
-                    error = %recovery,
-                    "Failed to recover database, the shard is closed until its next call"
-                );
-                let (error, recovery) = (Box::new(error), Box::new(recovery));
-                (None, ShardError::FailedRecovery { error, recovery })
-            }
-        }
+    /// Opens the log and the database as they are on disk, after a failure closed them: the
+    /// shard goes on with them. None if they don't open: the next call that opens the shard
+    /// tries again.
+    pub(super) async fn recover(env: Rc<ShardEnv<F, R>>) -> Option<Self> {
+        let (namespace, shard) = (env.namespace.clone(), env.shard);
+        tracing::warn!(namespace, shard, "Recovering database after a failure");
+        let opened = Storage::open(env, None).await;
+        let opened = opened.inspect_err(|error| {
+            tracing::error!(
+                namespace,
+                shard,
+                %error,
+                "Failed to recover database, the shard is closed until its next call"
+            );
+        });
+        opened.ok()
     }
 
     /// Records `term`, with the options of `config`: every member keeps its term
@@ -191,7 +181,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
 
     /// Closes the log, then the database, once every other handle on it is dropped.
     /// Both close even when one fails to.
-    pub(super) async fn close(self) -> Result<(), ShardError> {
+    pub(crate) async fn close(self) -> Result<(), ShardError> {
         let log = self.log.close().await;
         self.sm.close().await?;
         Ok(log.map_err(WalError::from)?)

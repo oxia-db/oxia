@@ -144,3 +144,7 @@ impl Voter {
         self.tally.count();
     }
 }
+
+#[cfg(test)]
+#[path = "../test/quorum/tally.rs"]
+pub(crate) mod tests;

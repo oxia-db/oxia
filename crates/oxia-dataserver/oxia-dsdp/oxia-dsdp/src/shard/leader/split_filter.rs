@@ -20,7 +20,6 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
 use oxia_proto::proto::{ControlRequest, SplitFilterRequest};
 use oxia_proto::replication::Feature;
@@ -43,7 +42,6 @@ const SPLIT_FILTER_STEP_BYTES: u32 = 4 * 1024 * 1024;
 /// while `quorum` leads. It first waits for a majority of the shard to hold the entries up
 /// to `offset`, the last one applied when the leader was elected.
 pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    ctx: CancellationToken,
     quorum: Rc<Quorum<F, R>>,
     offset: i64,
 ) {
@@ -67,7 +65,7 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
     }
     while !quorum.majority_holds(offset) {
         let sleep = env.runtime.sleep(SPLIT_FILTER_QUORUM_CHECK_INTERVAL);
-        if ctx.run_until_cancelled(sleep).await.is_none() {
+        if quorum.ctx().run_until_cancelled(sleep).await.is_none() {
             tracing::info!(
                 namespace = env.namespace,
                 shard = env.shard,
@@ -77,7 +75,7 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return;
         }
     }
-    delete_records(&ctx, &quorum).await;
+    delete_records(&quorum).await;
 }
 
 /// Deletes the records, as Go's `applyDeferredSplitFilter`: each step goes through a batch
@@ -85,7 +83,6 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// applied, until one reaches the last record. It stops with the term: the leader of a
 /// later one goes on from there. A step that fails is retried, with a backoff.
 pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    ctx: &CancellationToken,
     quorum: &Quorum<F, R>,
 ) {
     let storage = quorum.storage();
@@ -103,7 +100,7 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>
             continue;
         };
         let retry_after = back_off.next().unwrap_or_default();
-        if !ctx.is_cancelled() {
+        if !quorum.ctx().is_cancelled() {
             tracing::warn!(
                 namespace = env.namespace,
                 shard = env.shard,
@@ -114,7 +111,7 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>
             );
         }
         let sleep = env.runtime.sleep(retry_after);
-        if ctx.run_until_cancelled(sleep).await.is_none() {
+        if quorum.ctx().run_until_cancelled(sleep).await.is_none() {
             tracing::info!(
                 namespace = env.namespace,
                 shard = env.shard,
@@ -148,3 +145,7 @@ pub(super) async fn delete_next_records<F: Fs + 'static, R: ReplicationRpc + 'st
     let proposed = quorum.propose(|_| control_entry_value(request))?;
     proposed.await.map(drop)
 }
+
+#[cfg(test)]
+#[path = "../../test/shard/leader/split_filter/mod.rs"]
+pub(crate) mod tests;

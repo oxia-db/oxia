@@ -65,16 +65,16 @@ pub async fn get_sequence_updates<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let request = GetSequenceUpdatesRequestView::decode_view(message).map_err(decode_error)?;
     let called = Called::find(director, Some(request.shard))?;
     tracing::debug!(shard = request.shard, "Get sequence update request");
-    let updates = called.shard.get_sequence_updates(&request).await;
-    let mut updates = updates
-        .map_err(|error| called.complain("Failed to handle sequence updates request", error))?;
-    let mut key = Vec::new();
-    while updates.receive(&mut key).await {
-        let response = GetSequenceUpdatesResponse {
-            highest_sequence_key: key.clone(),
-            ..GetSequenceUpdatesResponse::default()
-        };
-        replies.send(response.encode_to_vec()).await?;
-    }
-    Ok(())
+    let updates = called
+        .shard
+        .get_sequence_updates(&request, async |key: &[u8]| {
+            let response = GetSequenceUpdatesResponse {
+                highest_sequence_key: key.to_vec(),
+                ..GetSequenceUpdatesResponse::default()
+            };
+            Ok(replies.send(response.encode_to_vec()).await?)
+        });
+    updates
+        .await
+        .map_err(|error| called.complain("Failed to handle sequence updates request", error))
 }

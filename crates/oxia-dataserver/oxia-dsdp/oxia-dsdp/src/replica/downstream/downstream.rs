@@ -147,3 +147,7 @@ pub(crate) fn split_metadata(
     }
     metadata
 }
+
+#[cfg(test)]
+#[path = "../../test/replica/downstream/downstream.rs"]
+mod tests;

@@ -20,7 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, SessionHeartbeat,
 };
 
-use super::fixtures::{Calls, SHARD, capture_logs, lead};
+use super::fixtures::{Calls, SHARD, capture_logs, fence, lead};
 use crate::controller::shard_director::tests::simulate;
 
 #[test]
@@ -28,7 +28,7 @@ fn test_public_rpc_server_sessions_not_leader() {
     let logs = capture_logs(|| {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
-            led.leader().unwrap().close().await.unwrap();
+            fence(&led).await;
             let calls = Calls::new(&env);
             let create = CreateSessionRequest {
                 shard: SHARD,
@@ -58,7 +58,7 @@ fn test_public_rpc_server_sessions_not_leader() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::NodeIsNotLeader)
             );
-            led.close_controller().await;
+            led.close().await.unwrap();
         })
     });
     assert!(
@@ -110,7 +110,7 @@ fn test_public_rpc_server_sessions() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::SessionNotFound)
             );
-            led.close_controller().await;
+            led.close().await.unwrap();
         })
     });
     // The heartbeats are logged at debug level
@@ -137,7 +137,7 @@ fn test_public_rpc_server_close_session_error() {
                 Some(ProtocolError::SessionNotFound)
             );
 
-            led.leader().unwrap().close().await.unwrap();
+            fence(&led).await;
             let (_, status) = calls.call(&led, "CloseSession", &close).await;
             assert_eq!(
                 ProtocolError::from_status(&status),
@@ -153,7 +153,7 @@ fn test_public_rpc_server_close_session_error() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::NodeIsNotLeader)
             );
-            led.close_controller().await;
+            led.close().await.unwrap();
         })
     });
     // A session that is already gone is not worth a warning

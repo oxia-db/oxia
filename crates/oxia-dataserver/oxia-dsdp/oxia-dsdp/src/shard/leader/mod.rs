@@ -18,6 +18,10 @@
 
 mod election;
 mod leader;
-mod split_filter;
+pub(crate) mod split_filter;
 
 pub(super) use self::leader::Leader;
+
+#[cfg(test)]
+#[path = "../../test/shard/leader/mod.rs"]
+pub(crate) mod tests;

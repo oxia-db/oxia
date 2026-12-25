@@ -39,7 +39,7 @@ use crate::wal::ShardLog;
 
 /// The value of a log entry with no operation: a write request without any, which only
 /// advances the commit offset, as Go's `NoOpValue`.
-pub(super) const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
+pub(in crate::shard) const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -120,8 +120,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         let expiry = Rc::clone(&self.sessions).expiry_loop(Rc::clone(&self.quorum));
         self.tasks.spawn(expiry);
-        let ctx = self.tasks.ctx().clone();
-        let filter = split_filter::run(ctx, Rc::clone(&self.quorum), applied_offset);
+        let filter = split_filter::run(Rc::clone(&self.quorum), applied_offset);
         self.tasks.spawn(filter);
         Ok(())
     }
@@ -271,3 +270,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Election<'_, F, R> {
         Err(ShardError::MissingFeatures { term, features })
     }
 }
+
+#[cfg(test)]
+#[path = "../../test/shard/leader/election.rs"]
+mod tests;

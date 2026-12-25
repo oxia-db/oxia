@@ -36,10 +36,7 @@ fn test_leader_hint_without_client() {
     simulate(async |env| {
         env.assignments.set(2, b"leader:6648");
         let followed = env.shard(2);
-        followed
-            .get_or_create_follower(DEFAULT_NAMESPACE, 1, None)
-            .await
-            .unwrap();
+        followed.open(DEFAULT_NAMESPACE, None).await.unwrap();
 
         let request = Some(Bytes::from_static(b"\x08\x02"));
         let (caller, end) = Calls::new(&env).open(&followed, "Read", request);
@@ -60,7 +57,7 @@ fn test_leader_hint_without_client() {
         let expected = [("shard", "2"), ("leader", "leader:6648")]
             .map(|(key, value)| (key.to_owned(), value.to_owned()));
         assert_eq!(hint, HashMap::from(expected));
-        followed.close_controller().await;
+        followed.close().await.unwrap();
     });
 }
 
@@ -81,7 +78,7 @@ fn test_public_rpc_server_call_cancelled_after_its_request() {
             drop(caller);
             served.await;
         }
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -118,7 +115,7 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
                 "{method}: {status}"
             );
         }
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -126,7 +123,7 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
 fn test_public_rpc_server_closed_director() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        led.close_controller().await;
+        led.close().await.unwrap();
         let (_, status) = Calls::new(&env).call(&led, "Write", &puts(vec![])).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -145,10 +142,10 @@ fn test_public_rpc_server_logs_the_failed_calls() {
             let led = lead(&env, &[]).await;
             let calls = Calls::new(&env);
             let write = puts(vec![put("a", "v")]);
-            led.leader().unwrap().close_log().await;
+            led.close_log().await;
             calls.call(&led, "Write", &write).await;
 
-            let _ = led.leader().unwrap().close().await;
+            let _ = led.close().await;
             calls.call(&led, "Write", &write).await;
             let (caller, served) = calls.stream(&led, "WriteStream", None);
             write_on(&caller, &write).await;
@@ -158,7 +155,7 @@ fn test_public_rpc_server_logs_the_failed_calls() {
             calls.call(&led, "List", &ListRequest::default()).await;
             let scan = RangeScanRequest::default();
             calls.call(&led, "RangeScan", &scan).await;
-            led.close_controller().await;
+            led.close().await.unwrap();
         });
     });
     let expected = [

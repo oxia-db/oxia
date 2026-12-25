@@ -20,18 +20,19 @@ use std::future::pending;
 use std::path::Path;
 
 use super::*;
-use crate::controller::lead::leader_controller::LeaderController;
 use crate::controller::shard_director::tests::Leaders;
 use crate::controller::term::{Leadership, TermConfig};
 use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use crate::shard::ShardHandle;
 use crate::wal::tests::TempDir;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
+use oxia_proto::replication::Feature;
 
 const NAMESPACE: &str = "default";
 const INTERVAL: Duration = Duration::from_millis(20);
 
 type Director = ShardDirector<SimFs, ReplicationRpcProvider>;
-type Leader = LeaderController<SimFs, ReplicationRpcProvider>;
+type Leader = ShardHandle<SimFs, ReplicationRpcProvider>;
 
 /// Each tick proposes a record of the checksum to the leaders whose database
 /// has `FEATURE_DB_CHECKSUM` enabled, and to no other.
@@ -55,16 +56,15 @@ fn test_checksum_scheduler_record_checksums() {
     });
 }
 
-/// A leader that closed is no longer one of the director's.
+/// A shard that closed has nothing to record.
 #[test]
 fn test_checksum_scheduler_skips_closed_leaders() {
     simulate(async |runtime, director| {
         lead(&director, 1, &[Feature::FEATURE_DB_CHECKSUM]).await;
-        assert_eq!(director.all_leaders().len(), 1);
         close(&director, &[1]).await;
-        assert!(director.all_leaders().is_empty());
         let scheduler = ChecksumScheduler::new(runtime.clone(), INTERVAL, &director);
         scheduler.record_checksums(&director);
+        runtime.sleep(INTERVAL).await;
     });
 }
 
@@ -139,34 +139,31 @@ fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Director> {
 }
 
 async fn lead(director: &Director, shard: i64, features: &[Feature]) -> Rc<Leader> {
-    let leader = director
-        .get_or_create(shard)
-        .unwrap()
-        .get_or_create_leader(NAMESPACE, None)
-        .await
-        .unwrap();
+    let leader = director.get_or_create(shard).unwrap();
     let features: Vec<_> = features.iter().map(|f| (*f).into()).collect();
     let config = TermConfig {
         features: features.clone(),
         ..TermConfig::default()
     };
-    leader.new_term(1, Some(&config)).await.unwrap();
+    let fenced = leader.new_term(NAMESPACE, 1, Some(&config)).await;
+    fenced.unwrap();
     let leadership = Leadership {
         term: 1,
         replication_factor: 1,
         features_supported: features,
         ..Leadership::default()
     };
-    leader.become_leader(&leadership, pending()).await.unwrap();
+    let led = leader.become_leader(NAMESPACE, &leadership, pending());
+    led.await.unwrap();
     leader
 }
 
 async fn head(leader: &Leader) -> i64 {
-    leader.get_status().await.head_offset
+    leader.get_status().await.unwrap().head_offset
 }
 
 async fn close(director: &Director, ids: &[i64]) {
     for id in ids {
-        director.get(*id).unwrap().close_controller().await;
+        director.get(*id).unwrap().close().await.unwrap();
     }
 }

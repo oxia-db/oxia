@@ -226,3 +226,7 @@ fn ack_offset_gauge(name: &'static str, shard: i64, follower: String) -> SyncGau
     ];
     new_sync_gauge(name, "", Unit::NONE, &labels)
 }
+
+#[cfg(test)]
+#[path = "../test/quorum/members.rs"]
+mod tests;

@@ -13,13 +13,11 @@
 // limitations under the License.
 
 use crate::controller::term::Role;
-use crate::error::LeaderError;
+use crate::error::ShardError;
 use oxia_proto::replication::Feature;
 use std::cell::Cell;
 use std::rc::Rc;
 use std::time::Duration;
-
-use std::rc::Weak;
 
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
@@ -27,11 +25,12 @@ use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, CreateSessionRequestView, DeleteRequest, Status, WriteRequest,
 };
 
-use crate::controller::lead::leader_controller::tests::{
-    Lc, become_leader, capture_logs as leader_capture_logs, new_term, simulate as leader_simulate,
-};
 use crate::controller::lead::session_manager::tests::*;
 use crate::error::SessionError;
+use crate::shard::leader::tests::{
+    NAMESPACE, become_leader, capture_logs as leader_capture_logs, new_term,
+    simulate as leader_simulate,
+};
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{index, put, puts};
 use oxia_db::tests::{index_key_of, session_of, shadow_of};
@@ -45,7 +44,7 @@ fn test_session_manager_through_the_leader() {
             assert!(
                 matches!(
                     err,
-                    LeaderError::Session(SessionError::InvalidSessionTimeout { .. })
+                    ShardError::Session(SessionError::InvalidSessionTimeout { .. })
                 ),
                 "{err}"
             );
@@ -173,7 +172,7 @@ fn test_session_manager_stop_during_expiry_proposal() {
                 }
                 "close" => lc.close().await.unwrap(),
                 _ => {
-                    lc.delete_shard(1).await.unwrap();
+                    lc.delete(NAMESPACE, 1).await.unwrap();
                 }
             }
             assert!(sessions.is_stopped(), "{stop}");
@@ -274,13 +273,13 @@ fn test_session_manager_session_calls_during_new_terms() {
     });
 }
 
-fn check_session_call_error(err: LeaderError) {
+fn check_session_call_error(err: ShardError) {
     assert!(
         matches!(
             err,
-            LeaderError::NotLeader
-                | LeaderError::Session(SessionError::NodeIsNotLeader)
-                | LeaderError::NotApplied { .. }
+            ShardError::NotLeader { .. }
+                | ShardError::Session(SessionError::NodeIsNotLeader)
+                | ShardError::NotApplied { .. }
         ),
         "{err}"
     );
@@ -291,7 +290,7 @@ fn test_session_manager_session_calls_on_node_not_leading() {
     leader_simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
-        let term_one = lc.leading_sessions();
+        let (term_one, quorum) = (lc.leading_sessions(), lc.quorum());
 
         new_term(&lc, 2).await.unwrap();
         assert_not_leader(&lc, id).await;
@@ -300,11 +299,12 @@ fn test_session_manager_session_calls_on_node_not_leading() {
             SessionError::NodeIsNotLeader
         );
         let err = term_one
-            .close_session(&lc, &close_request(id))
+            .close_session(&quorum, &close_request(id))
             .await
             .unwrap_err();
+        drop(quorum);
         assert!(
-            matches!(err, LeaderError::Session(SessionError::NodeIsNotLeader)),
+            matches!(err, ShardError::Session(SessionError::NodeIsNotLeader)),
             "{err}"
         );
 
@@ -396,7 +396,7 @@ fn test_session_manager_initialize_skips_malformed_sessions() {
         lc.keep_alive(id).await.unwrap();
         let err = lc.keep_alive(malformed_metadata).await.unwrap_err();
         assert!(
-            matches!(err, LeaderError::Session(SessionError::SessionNotFound)),
+            matches!(err, ShardError::Session(SessionError::SessionNotFound)),
             "{err}"
         );
         assert_eq!(lc.leading_sessions().manager.borrow().sessions.len(), 1);
@@ -477,7 +477,7 @@ fn test_session_manager_close_deletes_ephemeral_records() {
                 let closed = create_session(&lc, 60_000).await.unwrap();
                 let other = create_session(&lc, 60_000).await.unwrap();
                 assert_eq!(
-                    lc.is_feature_enabled(Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING),
+                    lc.has_feature(Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING),
                     feature_enabled
                 );
                 let mut request = puts(vec![ephemeral("other", other), put("regular", "regular")]);
@@ -615,7 +615,7 @@ fn test_session_manager_expire_sessions_skips_refreshed_batch() {
         assert_eq!(due.len(), 1);
 
         lc.keep_alive(id).await.unwrap();
-        sessions.expire_sessions(&Rc::downgrade(&lc), &due).await;
+        sessions.expire_sessions(&lc.quorum(), &due).await;
         assert!(sessions.manager.borrow().sessions.contains_key(&id));
         assert_eq!(sessions.manager.borrow().queue.len(), 1);
         assert!(session_metadata(&lc, id).await.is_some());
@@ -623,44 +623,26 @@ fn test_session_manager_expire_sessions_skips_refreshed_batch() {
     });
 }
 
-/// A manager stopped while its expiry waits for the gate deletes nothing: the
-/// next leader restores the session.
+/// The expiry of a term that ended deletes nothing: the next leader restores the
+/// session.
 #[test]
 fn test_session_manager_expire_sessions_of_a_stopped_manager() {
     leader_simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
         let id = create_session(&lc, 60_000).await.unwrap();
-        let sessions = lc.leading_sessions();
+        let (sessions, quorum) = (lc.leading_sessions(), lc.quorum());
         expire_now(&sessions, id);
         let (due, _) = sessions
             .manager
             .borrow_mut()
             .collect_due_sessions(env.runtime.now());
-        sessions.stop();
+        new_term(&lc, 2).await.unwrap();
 
-        sessions.expire_sessions(&Rc::downgrade(&lc), &due).await;
-        let err = sessions.delete_sessions(&lc, &[id]).await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
-        assert!(session_metadata(&lc, id).await.is_some());
-        lc.close().await.unwrap();
-    });
-}
-
-/// The expiry of a leader that is gone deletes nothing.
-#[test]
-fn test_session_manager_expire_sessions_of_a_leader_that_is_gone() {
-    leader_simulate(async |env| {
-        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
-        let id = create_session(&lc, 60_000).await.unwrap();
-        let sessions = lc.leading_sessions();
-        expire_now(&sessions, id);
-        let (due, _) = sessions
-            .manager
-            .borrow_mut()
-            .collect_due_sessions(env.runtime.now());
-
-        sessions.expire_sessions(&Weak::<Lc>::new(), &due).await;
-        assert!(sessions.manager.borrow().sessions.contains_key(&id));
+        sessions.expire_sessions(&quorum, &due).await;
+        let deleted = sessions.delete_sessions(&quorum, &[id]).await;
+        let err = deleted.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        drop(quorum);
         assert!(session_metadata(&lc, id).await.is_some());
         lc.close().await.unwrap();
     });
@@ -683,7 +665,7 @@ fn test_session_manager_expire_sessions_logs_a_failed_delete() {
 
             // The write of the deletion fails
             lc.close_log().await;
-            sessions.expire_sessions(&Rc::downgrade(&lc), &due).await;
+            sessions.expire_sessions(&lc.quorum(), &due).await;
             assert!(!sessions.manager.borrow().sessions.contains_key(&id));
             let _ = lc.close().await;
         });

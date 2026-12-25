@@ -58,7 +58,7 @@ fn test_internal_replication_invalid_split_metadata() {
                     status.message().contains(message),
                     "{path} {name}: {status}"
                 );
-                director.follower().unwrap().close().await.unwrap();
+                director.close().await.unwrap();
             });
         }
     }
@@ -96,7 +96,7 @@ fn test_internal_truncate() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidStatus)
         );
-        director.follower().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
 
         // The leader of another term can't become the follower
         let leader = env.leader(3, 1).await;
@@ -109,7 +109,7 @@ fn test_internal_truncate() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        leader.leader().unwrap().close().await.unwrap();
+        leader.close().await.unwrap();
     });
 }
 
@@ -125,7 +125,7 @@ fn test_internal_replicate_follower_error() {
                 Some(ProtocolError::InvalidTerm),
                 "{path}"
             );
-            director.leader().unwrap().close().await.unwrap();
+            director.close().await.unwrap();
         });
     }
 }
@@ -146,7 +146,7 @@ fn test_internal_replicate_fails_in_the_follower() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.follower().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
     });
 }
 
@@ -206,7 +206,7 @@ fn test_internal_replication_streams_that_the_leader_ends() {
             env.call(&director, NEW_TERM, &new_term(1, 1)).await;
             let status = env.stream(&director, path, &[]).await;
             assert_eq!(status.code(), Code::Ok, "{path}: {status}");
-            director.follower().unwrap().close().await.unwrap();
+            director.close().await.unwrap();
         });
     }
 }

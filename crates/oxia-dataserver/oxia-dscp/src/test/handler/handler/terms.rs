@@ -47,7 +47,7 @@ fn test_internal_new_term_follower_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.follower().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
     });
 }
 
@@ -60,7 +60,7 @@ fn test_internal_new_term_leader_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.leader().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
     });
 }
 
@@ -84,7 +84,7 @@ fn test_internal_become_leader_error() {
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        director.leader().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
     });
 }
 
@@ -92,7 +92,7 @@ fn test_internal_become_leader_error() {
 fn test_internal_new_term_get_or_create_leader_error() {
     simulate(async |env| {
         let director = env.shard(1);
-        director.close_controller().await;
+        director.close().await.unwrap();
         let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -148,12 +148,9 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let status = served.await.unwrap_err();
         assert_eq!(status.code(), Code::Cancelled, "{status}");
 
-        assert_eq!(
-            director.leader().unwrap().role(),
-            oxia_dsdp::controller::term::Role::Fenced
-        );
+        assert_eq!(director.role(), oxia_dsdp::controller::term::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
-        director.leader().unwrap().close().await.unwrap();
+        director.close().await.unwrap();
     });
 }
 
@@ -161,7 +158,7 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
 fn test_internal_become_leader_get_or_create_leader_error() {
     simulate(async |env| {
         let director = env.shard(1);
-        director.close_controller().await;
+        director.close().await.unwrap();
         let (_, status) = env
             .call(&director, BECOME_LEADER, &become_leader(1, 1))
             .await;
@@ -184,9 +181,9 @@ fn test_internal_new_term_while_the_shard_becomes_a_follower() {
             .call_while_becoming_a_follower(&director, NEW_TERM, &new_term(1, 2))
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
-        let follower = director.follower().unwrap();
+        let follower = Rc::clone(&director);
         assert_eq!(follower.term(), 2);
-        director.close_controller().await;
+        director.close().await.unwrap();
     });
 }
 
@@ -201,6 +198,6 @@ fn test_internal_new_term_leader_open_error() {
         assert!(response.is_none());
         assert_ne!(status.code(), Code::Ok, "{status}");
         assert!(director.leader().is_err());
-        director.close_controller().await;
+        director.close().await.unwrap();
     });
 }

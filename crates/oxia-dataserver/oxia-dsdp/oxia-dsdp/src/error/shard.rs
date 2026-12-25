@@ -228,15 +228,6 @@ pub enum ShardError {
         /// Why.
         source: Box<ShardError>,
     },
-    /// The database failed, and so did opening it again as it was, as Go's
-    /// combined errors: the shard is closed until a call opens it again.
-    #[error("{error}; {recovery}")]
-    FailedRecovery {
-        /// Why the database failed.
-        error: Box<ShardError>,
-        /// Why it couldn't be opened again.
-        recovery: Box<ShardError>,
-    },
     /// The snapshots that a previous run left of the shard couldn't be removed.
     #[error("failed to delete the database snapshots: {0}")]
     Snapshots(roble::Error),
@@ -298,7 +289,6 @@ impl ShardError {
             | ShardError::StreamEnded
             | ShardError::EntryTooLarge { .. }
             | ShardError::DatabaseReplaced
-            | ShardError::FailedRecovery { .. }
             | ShardError::Snapshots(_)
             | ShardError::Wal(_)
             | ShardError::Db(_)

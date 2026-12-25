@@ -21,7 +21,7 @@
 //! term, [`session_manager::SessionManager`]. The leader itself is in
 //! [`shard`](crate::shard).
 
-mod secondary_indexes;
+pub(crate) mod secondary_indexes;
 pub mod session;
 pub mod session_manager;
 

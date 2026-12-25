@@ -107,7 +107,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Stopped<F, R> {
         match converted.await {
             Ok(storage) => Ok(stopped(storage)),
             Err(error) => {
-                let (storage, error) = Storage::recover(env, error).await;
+                let storage = Storage::recover(env).await;
                 Err((storage.map(stopped), error))
             }
         }
