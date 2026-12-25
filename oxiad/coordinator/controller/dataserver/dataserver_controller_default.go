@@ -378,7 +378,7 @@ func (n *controller) healthPingWithRetries() {
 			slog.Duration("retry-after", duration),
 			slog.Any("error", err),
 		)
-		n.becomeUnavailable(failureEpoch, false)
+		n.becomeUnavailable(failureEpoch)
 	})
 }
 
@@ -408,7 +408,7 @@ func (n *controller) healthWatchWithRetries() {
 					// The data server deliberately reported NOT_SERVING: fail
 					// it right away, and keep watching for it to come back.
 					n.logger.Warn("Data server reported it is not serving")
-					n.becomeUnavailable(epoch, false)
+					n.becomeUnavailable(epoch)
 				default:
 					// A broken watch stream is an ambiguous signal: it breaks
 					// right away when the process dies (the fast-detection
@@ -452,7 +452,7 @@ func (n *controller) verifyAfterWatchFailure() {
 		// The node is alive: the watch stream reset was transient
 	case errors.Is(err, errNotServing):
 		n.logger.Warn("Data server reported it is not serving")
-		n.becomeUnavailable(epoch, false)
+		n.becomeUnavailable(epoch)
 	case errors.Is(err, context.Canceled) || grpcstatus.Code(err) == codes.Canceled || isTransportClosing(err):
 		// The controller is shutting down, or the probe rode a connection
 		// that was itself being torn down: neither proves anything about the
@@ -464,7 +464,7 @@ func (n *controller) verifyAfterWatchFailure() {
 	default:
 		n.logger.Warn("Data server is gone after its health watch failed",
 			slog.Any("error", err))
-		n.becomeUnavailable(epoch, true)
+		n.processExited(epoch)
 	}
 }
 
@@ -476,30 +476,40 @@ func isTransportClosing(err error) bool {
 	return err != nil && strings.Contains(grpcstatus.Convert(err).Message(), "transport is closing")
 }
 
-func (n *controller) becomeUnavailable(observedEpoch int64, exited bool) {
+func (n *controller) becomeUnavailable(observedEpoch int64) {
+	if _, fenced := n.fence(observedEpoch); fenced {
+		n.failedHealthChecksCounter.Inc()
+		n.listener.BecameUnavailable(n.dataServer.GetIdentity())
+	}
+}
+
+func (n *controller) processExited(observedEpoch int64) {
+	current, fenced := n.fence(observedEpoch)
+	if fenced {
+		n.failedHealthChecksCounter.Inc()
+	}
+	if current {
+		n.listener.BecameUnavailable(n.dataServer.GetIdentity())
+	}
+}
+
+func (n *controller) fence(observedEpoch int64) (current bool, fenced bool) {
 	n.mu.Lock()
+	defer n.mu.Unlock()
 	status := n.status.Load()
 	if status.epoch != observedEpoch {
 		// The status changed since the failing observation was made (e.g.
 		// the node already recovered through the watch path): the failure is
 		// stale and must not fence the node again. The next probe evaluates
 		// the fresh state.
-		n.mu.Unlock()
-		return
+		return false, false
 	}
 	if !status.IsAvailable() {
-		n.mu.Unlock()
-		if exited {
-			n.listener.BecameUnavailable(n.dataServer.GetIdentity())
-		}
-		return
+		return true, false
 	}
 	status.SetAvailable(false)
 	n.status.Publish(status)
-	n.mu.Unlock()
-
-	n.failedHealthChecksCounter.Inc()
-	n.listener.BecameUnavailable(n.dataServer.GetIdentity())
+	return true, true
 }
 
 func (n *controller) becomeAvailable(observedEpoch int64) {
