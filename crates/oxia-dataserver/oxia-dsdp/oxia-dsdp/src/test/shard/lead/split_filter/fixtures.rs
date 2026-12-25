@@ -230,7 +230,7 @@ pub(super) async fn index_range_scan(db: &Db<SimFs>, start: &str, end: &str) -> 
     let mut keys = Vec::new();
     while it.is_valid() {
         assert_eq!(it.record().status.as_known(), Some(Status::OK));
-        keys.push(text(it.key()));
+        keys.push(text(it.record().key.as_deref().unwrap()));
         it.next().await.unwrap();
     }
     keys

@@ -130,7 +130,6 @@ pub(in crate::shard::lead::secondary_indexes) async fn try_scan_index(
         .map_err(|err| (FailedAt::Start, err))?;
     let mut records = Vec::new();
     while it.is_valid() {
-        assert_eq!(it.key(), it.record().key.as_deref().unwrap());
         records.push(it.record().clone());
         if let Err(err) = it.next().await {
             assert!(!it.is_valid());

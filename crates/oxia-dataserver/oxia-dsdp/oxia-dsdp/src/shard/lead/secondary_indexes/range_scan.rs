@@ -68,12 +68,6 @@ impl<F: Fs> IndexRangeScanIter<F> {
         self.list.is_valid()
     }
 
-    /// The key of the record it is on.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
-        self.list.key()
-    }
-
     /// The record it is on, with its key and the secondary key of its entry:
     /// the records come in the order of their secondary keys, which the
     /// clients need to merge those of several shards in that order.

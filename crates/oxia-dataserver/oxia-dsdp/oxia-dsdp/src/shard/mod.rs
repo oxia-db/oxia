@@ -27,7 +27,7 @@ mod env;
 mod fenced;
 mod follow;
 mod handle;
-pub mod lead;
+pub(crate) mod lead;
 mod not_member;
 mod shard;
 mod stopped;

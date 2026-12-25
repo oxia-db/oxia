@@ -25,13 +25,13 @@
 
 mod election;
 mod leader;
-pub(crate) mod secondary_indexes;
-pub mod session;
-pub mod session_manager;
-pub(crate) mod split_filter;
+mod secondary_indexes;
+mod session;
+pub(crate) mod session_manager;
+mod split_filter;
 
 pub(super) use self::leader::Leader;
-pub use self::secondary_indexes::{
+pub(crate) use self::secondary_indexes::{
     IndexGetBuf, WrapperUpdateCallback, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };

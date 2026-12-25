@@ -145,14 +145,10 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
         let mut keys = Vec::new();
         while it.is_valid() {
             let record = it.record();
-            assert_eq!(status(record.status), Status::OK, "{}", text(it.key()));
-            assert_eq!(
-                record.value,
-                record.secondary_index_key,
-                "{}",
-                text(it.key())
-            );
-            keys.push(text(it.key()));
+            let key = text(record.key.as_deref().unwrap());
+            assert_eq!(status(record.status), Status::OK, "{key}");
+            assert_eq!(record.value, record.secondary_index_key, "{key}");
+            keys.push(key);
             it.next().await.unwrap();
         }
         assert_eq!(keys, ["/a", "/b", "/c", "/d", "/e"]);
@@ -220,7 +216,7 @@ fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
         let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
         assert!(it.is_valid());
-        assert_eq!(it.key(), b"/a");
+        assert_eq!(it.record().key.as_deref(), Some(&b"/a"[..]));
         assert!(!it.next().await.unwrap());
         assert!(!it.is_valid());
         drop(it);
