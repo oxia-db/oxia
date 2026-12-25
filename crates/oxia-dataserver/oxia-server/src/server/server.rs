@@ -22,13 +22,14 @@ use std::rc::Rc;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use crate::slot::{CtlSlot, Data};
 use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::transport;
 use oxia_config::MetricOptions;
-use oxia_dsapi::error::LeadError;
-use oxia_dscp::error::StandaloneError;
-use oxia_dscp::manifest::Manifest;
-use oxia_dscp::slots::{CtlMessage, CtlSlot, Data, StandaloneShards};
+use oxia_ctl::error::LeadError;
+use oxia_ctl::error::StandaloneError;
+use oxia_ctl::manifest::Manifest;
+use oxia_ctl::{StandaloneShards, ToCtl};
 use oxia_dsdp::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_logging::reconfigure_logger;
 use oxia_metrics::PrometheusMetrics;
@@ -399,7 +400,7 @@ async fn lead_standalone<F: Fs + 'static, R: ReplicationRpc + 'static>(
 ) -> Result<(), LeadError> {
     let (reply, led) = oneshot::channel();
     // Fails, as the answer then does, if the ctl slot has stopped
-    let _ = ctl.mailbox().mail(CtlMessage::Lead { shards, reply }).await;
+    let _ = ctl.mailbox().mail(ToCtl::Lead { shards, reply }).await;
     match led.await {
         Ok(Err(StandaloneError::Lead(error))) => Err(error),
         // Of a slot that stopped, the wait for the slots says why

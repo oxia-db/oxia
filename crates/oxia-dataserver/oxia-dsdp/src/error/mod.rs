@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The errors of the data plane.
+//! The errors of the shards.
 
 mod downstream;
 mod session_manager;

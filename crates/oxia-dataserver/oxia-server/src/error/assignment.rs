@@ -21,7 +21,7 @@ use oxia_rpc::error::AuthorityError;
 
 /// Why the dispatcher refuses the stream of a client.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum AssignmentError {
+pub(crate) enum AssignmentError {
     /// The assignments haven't arrived yet, as Go's `ErrNotInitialized`:
     /// `UNAVAILABLE`, which the clients retry.
     #[error("{}", ProtocolError::NotInitialized)]

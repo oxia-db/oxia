@@ -19,11 +19,11 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::Logs;
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_dsdp::shard::director::tests::{Env, Sd};
 use oxia_dsdp::shard::term::Leadership;

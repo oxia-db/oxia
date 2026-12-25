@@ -99,7 +99,7 @@ jobs:
       # (CLAUDE.md, "Files and tests"); rust-lint runs it too, this step names
       # the failure
       - run: just rust-source-files
-      # The data plane names no message of the coordinator
+      # The shards name no message of the coordinator
       # (docs/rust/2-architecture.md §1); rust-lint runs it too, this step names
       # the failure
       - run: just rust-dsdp-boundary

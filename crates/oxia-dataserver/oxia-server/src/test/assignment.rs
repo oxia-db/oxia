@@ -19,34 +19,16 @@ use std::task::Context;
 use buffa::Message;
 use oxia_error::{Code, Status};
 use oxia_metrics::gather;
-use oxia_proto::io::oxia::proto::v1::KeySorting;
+use oxia_proto::io::oxia::proto::v1::{
+    Int32HashRange, KeySorting, NamespaceShardsAssignment, ShardAssignment, ShardKeyRouter,
+};
+use oxia_proto::replication::KeySortingType;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use oxia_db::tests::{WakeCounter, poll_now};
 use oxia_rpc::error::{AuthorityError, Problem};
-
-/// The log of a new version shows the leaders of the shards, and the
-/// authorities, in order and as text.
-#[test]
-fn test_assignments_debug() {
-    let mut message = assignments(vec![
-        (
-            "ns",
-            namespace(vec![
-                shard_assignment(3, "s3:1", 0, 100),
-                shard_assignment(2, "", 100, u32::MAX),
-            ]),
-        ),
-        (DEFAULT_NAMESPACE, namespace(vec![])),
-    ]);
-    message.allowed_authorities = vec![b"b:1".to_vec(), b"a\xff:1".to_vec()];
-    assert_eq!(
-        format!("{:?}", Assignments::from(message)),
-        r#"Assignments { leaders: {"default": {}, "ns": {2: "", 3: "s3:1"}}, allowed_authorities: {"a\\xff:1", "b:1"}, .. }"#
-    );
-}
 
 #[test]
 fn test_uninitialized_assignment_dispatcher() {
@@ -61,7 +43,7 @@ fn test_uninitialized_assignment_dispatcher() {
 
 #[test]
 fn test_shard_assignment_dispatcher_standalone_register_without_authority() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(1, KeySortingType::UNKNOWN);
 
     // The standalone dispatcher sends the client's own authority as the leader,
     // so it rejects a client stream that carries no authority
@@ -242,7 +224,7 @@ fn test_shard_assignment_dispatcher_has_authority() {
 /// A standalone server takes any authority: its assignments allow none.
 #[test]
 fn test_shard_assignment_dispatcher_has_authority_standalone() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(1, KeySortingType::UNKNOWN);
     assert!(dispatcher.has_authority("other:6648"));
 }
 
@@ -311,7 +293,7 @@ fn test_shard_assignment_dispatcher_busy_client_gets_latest_assignments() {
 
 #[test]
 fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(1, KeySortingType::UNKNOWN);
 
     let err = dispatcher
         .register_for_updates(b"", Some("http://server1:6648"))
@@ -334,7 +316,7 @@ fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
 /// authority, as in Go.
 #[test]
 fn test_shard_assignment_dispatcher_register_for_updates_checks_the_namespace_first() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(1, KeySortingType::UNKNOWN);
     let err = dispatcher.register_for_updates(b"other", None).unwrap_err();
     assert_eq!(err, AssignmentError::NamespaceNotFound);
 }
@@ -556,7 +538,7 @@ fn test_client_updates_next_keeps_the_unknown_fields_of_the_namespace() {
 /// leader for: each client gets as the leader the authority it connected to.
 #[test]
 fn test_shard_assignment_dispatcher_standalone() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(2, KeySortingType::NATURAL);
+    let dispatcher = standalone(2, KeySortingType::NATURAL);
     assert!(dispatcher.initialized());
     assert_eq!(dispatcher.leader(0), None);
     assert_eq!(dispatcher.leader(1), None);
@@ -603,6 +585,14 @@ fn assignments_with_authorities(leader: &str, allowed: &[&str]) -> ShardAssignme
         allowed_authorities: allowed.iter().map(|a| a.as_bytes().to_vec()).collect(),
         ..single_shard_assignments(leader)
     }
+}
+
+/// The copy of a data slot of a standalone server, whose namespace has `num_shards` shards.
+fn standalone(num_shards: u32, key_sorting: KeySortingType) -> ShardAssignmentsDispatcher {
+    let dispatcher = ShardAssignmentsDispatcher::new();
+    let assignments = Assignments::standalone(num_shards, key_sorting);
+    dispatcher.update(Rc::new(assignments));
+    dispatcher
 }
 
 /// Applies `assignments` to `dispatcher`, as the version that the control

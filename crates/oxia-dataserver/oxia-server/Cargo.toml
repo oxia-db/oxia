@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-server"
-description = "The Oxia data server, as oxiad/dataserver is in Go: the gRPC servers of its ports, with the calls of the clients and of the leaders, and the assembly of its control plane (oxia-dscp) and its data plane (oxia-dsdp)"
+description = "The Oxia data server, as oxiad/dataserver is in Go: its life, its slots, the routing of the calls and their services, on the gRPC servers of its ports"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -32,10 +32,10 @@ num_cpus.workspace = true
 oxia-auth.workspace = true
 oxia-config.workspace = true
 oxia-db.workspace = true
-oxia-dsapi.workspace = true
-oxia-dscp.workspace = true
+oxia-ctl.workspace = true
 oxia-dsdp.workspace = true
 oxia-error.workspace = true
+oxia-key.workspace = true
 oxia-logging.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
@@ -54,7 +54,6 @@ tracing.workspace = true
 [dev-dependencies]
 futures-util.workspace = true
 oxia-dsdp = { workspace = true, features = ["test-util"] }
-oxia-key.workspace = true
 serde_json.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 jsonwebtoken.workspace = true

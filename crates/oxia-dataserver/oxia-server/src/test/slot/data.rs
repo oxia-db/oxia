@@ -22,16 +22,17 @@ use std::sync::Arc;
 use grpc_compio::BoxError;
 use grpc_compio::server::{Routes, Server, Slot as SingleSlot, SlotBridge, Slots};
 use oxia_db::tests::poll_now;
-use oxia_dsapi::error::LeadError;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
+use roble::FileFs;
 use roble::sim::SimFs;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 
 use super::*;
-use crate::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
-use crate::shard::director::tests::{Env, NAMESPACE, simulate};
+use oxia_dsdp::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
+use oxia_dsdp::shard::director::tests::{Env, NAMESPACE, simulate};
 
 /// A shard on the data slot 1.
 const FAR: i64 = 8;
@@ -63,6 +64,7 @@ impl Mailbox for Ctl {
         let (shard, reply) = match message {
             ToCtl::Find { shard, reply, .. } => (shard, reply),
             ToCtl::Left { shard } => return self.left.send(shard).unwrap(),
+            message => unreachable!("no call of a data slot sends {message:?}"),
         };
         let found = match shard {
             LOST => return,
@@ -144,7 +146,7 @@ async fn lead(slot_ctx: &SlotContext<Slot>, shards: Vec<i64>) -> Result<(), Lead
     let (reply, led) = oneshot::channel();
     let message = ToData::Lead {
         shards,
-        key_sorting: None,
+        key_sorting: KeySortingType::HIERARCHICAL,
         notifications_enabled: true,
         reply,
     };
@@ -356,4 +358,24 @@ fn test_data_slot_shuts_down() {
         state.stop(slot_ctx).await;
         assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
     });
+}
+
+/// The logs cache their entries in the memory of `storage.wal.cacheSizeMB`,
+/// of which each core keeps a part, or none when there is too little. Not in
+/// Go.
+#[test]
+fn test_slot_factory_sizes_the_cache_of_the_logs() {
+    let mut options = Options::default();
+    options.storage.wal.cache_size_mb = 3;
+    let new_rpc = |_: &Runtime, _| ReplicationRpcProvider::new(None, String::new);
+    let factory = SlotFactory::new(options, FileFs, Box::new(new_rpc));
+    let permits = &factory.permits;
+    assert_eq!(permits.memory_limit(), 3 << 20);
+    let buffer = slot_buffer(permits);
+    assert!(permits.used() > 0);
+    drop(buffer);
+
+    let tiny = Permits::new(1024);
+    let _buffer = slot_buffer(&tiny);
+    assert_eq!(tiny.used(), 0);
 }

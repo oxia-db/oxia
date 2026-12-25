@@ -20,13 +20,13 @@
 
 use std::rc::Rc;
 
+use crate::assignment::ShardAssignmentsDispatcher;
+use crate::slot::Data;
+use crate::slot::DataSlot;
 use grpc_compio::server::{Call, SlotContext};
 use grpc_compio::service::{Layer, Next};
 use http::HeaderMap;
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::ReplicationRpc;
-use oxia_dsdp::slots::DataSlot;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::authority::from_header;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;

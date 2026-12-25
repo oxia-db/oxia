@@ -41,7 +41,7 @@ clap_complete.workspace = true
 http.workspace = true
 # The logger, whose level follows the options of --sconfig, and the metrics
 oxia-server.workspace = true
-oxia-dscp.workspace = true
+oxia-ctl.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
 oxia-rt.workspace = true

@@ -14,8 +14,8 @@
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
+use oxia_ctl::Assignments;
 use oxia_db::tests::{put, puts};
-use oxia_dsapi::assignment::Assignments;
 use oxia_dsdp::shard::director::tests::NAMESPACE;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{

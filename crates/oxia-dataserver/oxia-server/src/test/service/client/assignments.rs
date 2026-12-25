@@ -19,10 +19,10 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::Poll;
 
+use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_db::tests::poll_now;
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::stream::LocalClient;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};

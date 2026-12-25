@@ -12,46 +12,65 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The state of a data slot, and its mailbox.
+//! A data slot: its state, what makes it from the options, and its mailbox.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
+use std::future::pending;
 use std::marker::PhantomData;
 use std::rc::Rc;
+use std::sync::Arc;
 
+use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
+use oxia_ctl::error::LeadError;
+use oxia_ctl::{Found, ToCtl, ToData};
+use oxia_db::kvstore::{self, StoreEnv};
+use oxia_dsdp::ChecksumScheduler;
+use oxia_dsdp::error::ShardError;
+use oxia_dsdp::rpc::ReplicationRpc;
+use oxia_dsdp::shard::ShardHandle;
+use oxia_dsdp::shard::director::ShardDirector;
+use oxia_dsdp::shard::term::{Leadership, TermConfig};
+use oxia_dsdp::wal::WalOptions;
+use oxia_metrics as metric;
+use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 use roble::Fs;
 use tokio::sync::oneshot;
 
-use super::standalone;
-use crate::rpc::ReplicationRpc;
-use crate::shard::director::ShardDirector;
-use crate::shard::term::TermConfig;
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::messages::{Found, SlotStatus, ToCtl, ToData};
+use super::Data;
+use crate::assignment::ShardAssignmentsDispatcher;
+use crate::option::Options;
+use crate::service::key_encoder;
 
 #[cfg(test)]
-#[path = "../test/slots/data.rs"]
+#[path = "../test/slot/data.rs"]
 mod tests;
 
-/// The ctl slot at the other side of the bridge of a [`DataSlot`]. It is in
-/// the control plane, which this crate doesn't know.
-pub trait CtlPeer: Mailbox<Message: From<ToCtl>> {}
-
-impl<C: Mailbox<Message: From<ToCtl>>> CtlPeer for C {}
+/// What a data slot does with the calls that it gets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SlotStatus {
+    /// It knows no instance that the server is bound to: it asks the ctl slot,
+    /// which waits for a handshake.
+    Pending,
+    /// It serves every call.
+    Serving,
+    /// The server closes: it refuses the calls.
+    Closing,
+}
 
 /// A shard that no server has.
 const NO_SHARD: i64 = i64::MIN;
 
 /// The id of the instance that the server is bound to, as a data slot knows
 /// it, once it does.
-pub type InstanceId = Rc<OnceCell<String>>;
+pub(crate) type InstanceId = Rc<OnceCell<String>>;
 
 /// A data slot: the shards that run there, and what their calls need.
-pub struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
+pub(crate) struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
     /// Runs the tasks of the slot: those of its shards, and of their handlers.
     runtime: Runtime,
     status: Cell<SlotStatus>,
@@ -75,11 +94,11 @@ impl<F, R, C> DataSlot<F, R, C>
 where
     F: Fs + 'static,
     R: ReplicationRpc + 'static,
-    C: CtlPeer + Bridged<Peer = Self>,
+    C: Mailbox<Message = ToCtl> + Bridged<Peer = Self>,
 {
     /// The data slot of `runtime`, whose shards `director` runs. The slot keeps
     /// the `assignments` and the `instance_id` that they read up to date.
-    pub fn new(
+    pub(crate) fn new(
         runtime: Runtime,
         director: Rc<ShardDirector<F, R>>,
         assignments: Rc<ShardAssignmentsDispatcher>,
@@ -98,32 +117,32 @@ where
     }
 
     /// What runs the tasks of the slot.
-    pub fn runtime(&self) -> &Runtime {
+    pub(crate) fn runtime(&self) -> &Runtime {
         &self.runtime
     }
 
     /// The shards that the slot runs.
-    pub fn director(&self) -> &Rc<ShardDirector<F, R>> {
+    pub(crate) fn director(&self) -> &Rc<ShardDirector<F, R>> {
         &self.director
     }
 
     /// The slot's copy of the assignments.
-    pub fn assignments(&self) -> &Rc<ShardAssignmentsDispatcher> {
+    pub(crate) fn assignments(&self) -> &Rc<ShardAssignmentsDispatcher> {
         &self.assignments
     }
 
     /// The instance that the server is bound to, if the slot knows it.
-    pub fn instance_id(&self) -> Option<&str> {
+    pub(crate) fn instance_id(&self) -> Option<&str> {
         self.instance_id.get().map(String::as_str)
     }
 
     /// What the slot does with its calls.
-    pub fn status(&self) -> SlotStatus {
+    pub(crate) fn status(&self) -> SlotStatus {
         self.status.get()
     }
 
     /// The other slot that has `shard`, if the slot has asked for it already.
-    pub fn recall_slot(&self, shard: i64) -> Option<SlotId> {
+    pub(crate) fn recall_slot(&self, shard: i64) -> Option<SlotId> {
         self.others.borrow().get(&shard).copied()
     }
 
@@ -134,7 +153,7 @@ where
     ///
     /// None if no slot has the shard, or if nothing can say, as the server
     /// closes or isn't bound yet: the slot then refuses the call.
-    pub async fn find_slot(
+    pub(crate) async fn find_slot(
         slot_ctx: &SlotContext<Self>,
         shard: i64,
         may_open: bool,
@@ -169,7 +188,7 @@ where
 
     /// The instance that the server is bound to, if it is: asked of the ctl slot
     /// by the first call that needs it.
-    pub async fn fetch_instance_id(slot_ctx: &SlotContext<Self>) -> Option<&str> {
+    pub(crate) async fn fetch_instance_id(slot_ctx: &SlotContext<Self>) -> Option<&str> {
         let state = slot_ctx.local();
         if state.status() == SlotStatus::Pending {
             // The answer comes with it, whatever the shard
@@ -193,7 +212,7 @@ where
         };
         let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
         // Fails, as the answer then does, if the ctl slot has stopped
-        let _ = ctl.mail(question.into()).await;
+        let _ = ctl.mail(question).await;
         let state = slot_ctx.local();
         let Ok(found) = answer.await else {
             // The ctl slot has stopped, and so the server stops
@@ -221,10 +240,10 @@ where
     /// The other way round, a call in between would ask the ctl slot,
     /// hear that the shard is here, and make it again, while the ctl slot
     /// then gives it to another slot too.
-    pub async fn release_shard(slot_ctx: &SlotContext<Self>, shard: i64) {
+    pub(crate) async fn release_shard(slot_ctx: &SlotContext<Self>, shard: i64) {
         let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
         // Fails only once the ctl slot has stopped, and so the server
-        let _ = ctl.mail(ToCtl::Left { shard }.into()).await;
+        let _ = ctl.mail(ToCtl::Left { shard }).await;
         slot_ctx.local().director.remove(shard);
     }
 
@@ -244,7 +263,7 @@ impl<F, R, C> Mailbox for DataSlot<F, R, C>
 where
     F: Fs + 'static,
     R: ReplicationRpc + 'static,
-    C: CtlPeer + Bridged<Peer = Self>,
+    C: Mailbox<Message = ToCtl> + Bridged<Peer = Self>,
 {
     type Message = ToData;
 
@@ -263,10 +282,10 @@ where
             } => {
                 let config = TermConfig {
                     notifications_enabled,
-                    key_sorting,
+                    key_sorting: key_encoder(key_sorting.into()),
                     features: Vec::new(),
                 };
-                let led = standalone::lead_shards(&self.director, shards, &config).await;
+                let led = lead_shards(&self.director, shards, &config).await;
                 // The ctl slot may have stopped
                 let _ = reply.send(led);
             }
@@ -295,7 +314,7 @@ impl<F, R, C> Bridged for DataSlot<F, R, C>
 where
     F: Fs + 'static,
     R: ReplicationRpc + 'static,
-    C: CtlPeer + Bridged<Peer = Self>,
+    C: Mailbox<Message = ToCtl> + Bridged<Peer = Self>,
 {
     type Peer = C;
 }
@@ -306,4 +325,153 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static, C> fmt::Debug for DataSlot<F,
             .field("status", &self.status.get())
             .finish_non_exhaustive()
     }
+}
+
+/// Makes on a data slot the provider through which its leaders call their followers: from
+/// the slot's runtime, and a function that gives the id of the instance that the server is
+/// bound to, empty until the slot knows it.
+pub(crate) type NewRpc<R> = Box<dyn Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync>;
+
+/// Makes the state of each data slot of a server.
+pub(crate) struct SlotFactory<F, R> {
+    options: Options,
+    /// Where the databases and the logs are.
+    fs: F,
+    new_rpc: NewRpc<R>,
+    /// The memory that the logs of the server cache their entries in, which the slots share.
+    permits: Permits,
+}
+
+impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
+    pub(crate) fn new(options: Options, fs: F, new_rpc: NewRpc<R>) -> Self {
+        let cache_size_mb = usize::try_from(options.storage.wal.cache_size_mb).unwrap_or(0);
+        SlotFactory {
+            permits: Permits::new(cache_size_mb.saturating_mul(1024 * 1024)),
+            options,
+            fs,
+            new_rpc,
+        }
+    }
+
+    /// The state of the data slot of `runtime`.
+    pub(crate) fn build(&self, runtime: Runtime) -> Data<F, R> {
+        let instance_id = InstanceId::default();
+        let known = Rc::clone(&instance_id);
+        let rpc = (self.new_rpc)(
+            &runtime,
+            Box::new(move || known.get().cloned().unwrap_or_default()),
+        );
+        let assignments = Rc::new(ShardAssignmentsDispatcher::new());
+        let director = self.new_director(&runtime, rpc);
+        let interval = self.options.scheduler.checksum.interval.to_duration();
+        if !interval.is_zero() {
+            let scheduler = ChecksumScheduler::new(interval, &director);
+            runtime.spawn(scheduler.run()).detach();
+        }
+        DataSlot::new(runtime, director, assignments, instance_id)
+    }
+
+    /// The director of the shards of the data slot of `runtime`, whose leaders call their
+    /// followers through `rpc`.
+    fn new_director(&self, runtime: &Runtime, rpc: Rc<R>) -> Rc<ShardDirector<F, R>> {
+        let storage = &self.options.storage;
+        let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
+        let kv_factory = kvstore::Factory::new(
+            StoreEnv::new(self.fs.clone(), runtime.clone()),
+            kvstore::FactoryOptions {
+                data_dir: storage.database.dir.clone(),
+                cache_size_mb: (cache_size_mb / self.options.server.cores()).max(1),
+                // The log of the shard holds the writes
+                use_wal: false,
+                sync_data: false,
+            },
+        )
+        .notifications_retention(storage.notification.retention.to_duration())
+        .meter_provider(Arc::new(metric::meter_provider().clone()));
+        let wal_options = WalOptions {
+            base_dir: storage.wal.dir.clone(),
+            ..WalOptions::default()
+        };
+        ShardDirector::new(
+            runtime.clone(),
+            Rc::new(kv_factory),
+            wal_options,
+            slot_buffer(&self.permits),
+            rpc,
+        )
+    }
+}
+
+/// The buffer of the logs of a data slot, over the server's `permits`: with
+/// the minimum that fanwal reserves for it when the permits have room, and
+/// none otherwise.
+fn slot_buffer(permits: &Permits) -> Buffer {
+    match Buffer::new(permits) {
+        Ok(buffer) => buffer,
+        Err(error) => {
+            tracing::warn!(%error, "The wal cache is too small to reserve memory for each core");
+            Buffer::builder(permits)
+                .min(0)
+                .build()
+                .expect("a buffer without a minimum takes nothing from its permits")
+        }
+    }
+}
+
+/// The namespace of the shards of a standalone server.
+const NAMESPACE: &str = "default";
+
+/// The features that a standalone server enables on its shards, as Go's: those
+/// that are safe on one node, without those of a cluster, such as the
+/// checksums of the databases.
+const FEATURES: [Feature; 10] = [
+    Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION,
+    Feature::FEATURE_ORDERED_WRITES,
+    Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP,
+    Feature::FEATURE_SEQUENCE_LAST_KEY_SEPARATOR,
+    Feature::FEATURE_EPHEMERAL_CLEANUP_NATURAL_SORTING,
+    Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS,
+    Feature::FEATURE_SEQUENCE_KEY_VALIDATION,
+    Feature::FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED,
+    Feature::FEATURE_RANGE_END_INCLUSIVE,
+    Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
+];
+
+/// Leads `shards` on the slot of `director`, in their order, each in a new
+/// term with `config`, as Go's `initializeShards`, until one fails.
+async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    director: &Rc<ShardDirector<F, R>>,
+    shards: Vec<i64>,
+    config: &TermConfig,
+) -> Result<(), LeadError> {
+    for shard in shards {
+        let led = async {
+            let shard = director.get_or_create(shard).ok_or(ShardError::Closed)?;
+            lead_shard(&shard, config).await
+        };
+        led.await.map_err(|error| LeadError {
+            shard,
+            source: error.into(),
+        })?;
+    }
+    Ok(())
+}
+
+/// The term is the one after the shard's, with a replication factor of one and
+/// the features of [`FEATURES`].
+async fn lead_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    shard: &ShardHandle<F, R>,
+    config: &TermConfig,
+) -> Result<(), ShardError> {
+    let term = shard.open(NAMESPACE, config.key_sorting).await?;
+    let term = term.wrapping_add(1);
+    shard.new_term(NAMESPACE, term, Some(config)).await?;
+    let leadership = Leadership {
+        term,
+        replication_factor: 1,
+        followers: Vec::new(),
+        features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
+    };
+    let led = shard.become_leader(NAMESPACE, &leadership, pending());
+    led.await
 }

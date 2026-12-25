@@ -16,9 +16,8 @@
 [workspace]
 members = [
     "crates/oxia-dataserver/oxia-checksum",
+    "crates/oxia-dataserver/oxia-ctl",
     "crates/oxia-dataserver/oxia-db",
-    "crates/oxia-dataserver/oxia-dsapi",
-    "crates/oxia-dataserver/oxia-dscp",
     "crates/oxia-dataserver/oxia-dsdp",
     "crates/oxia-dataserver/oxia-key",
     "crates/oxia-dataserver/oxia-server",
@@ -142,8 +141,7 @@ oxia-async = { path = "crates/oxia-share/oxia-async" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-checksum = { path = "crates/oxia-dataserver/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
-oxia-dsapi = { path = "crates/oxia-dataserver/oxia-dsapi" }
-oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
+oxia-ctl = { path = "crates/oxia-dataserver/oxia-ctl" }
 oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }

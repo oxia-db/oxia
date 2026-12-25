@@ -18,13 +18,13 @@
 
 use std::rc::Rc;
 
+use crate::slot::Data;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use http::HeaderMap;
-use oxia_dscp::slots::Data;
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::director::ShardDirector;

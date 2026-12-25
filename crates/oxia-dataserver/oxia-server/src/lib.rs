@@ -12,14 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The Oxia data server, as `oxiad/dataserver` is in Go: the gRPC servers of its
-//! ports, and the assembly of its control plane (`oxia-dscp`) and its data plane
-//! (`oxia-dsdp`). It owns the options and the services of the ports, and it
-//! starts and closes the slots.
+//! The Oxia data server, as `oxiad/dataserver` is in Go: its life, from its options to its
+//! close, its slots, the routing of the calls and their services, and the gRPC servers of its
+//! ports. Its shards are in `oxia-dsdp`, and what the coordinator changes in the whole server
+//! in `oxia-ctl`.
 //!
 //! A [`DataServer`] is a [`Server`]: a member of a cluster, whose coordinator gives it its
 //! shards, or a [standalone](ServerConfig::standalone) one, which leads every shard itself.
 
+mod assignment;
 pub mod error;
 pub mod grpc;
 pub mod option;

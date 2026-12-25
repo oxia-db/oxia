@@ -16,11 +16,11 @@ use std::collections::HashMap;
 use std::pin::pin;
 use std::rc::Rc;
 
+use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{poll_now, put, puts};
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_dsdp::shard::director::tests::{simulate, simulate_once};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};

@@ -19,15 +19,15 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::rc::Rc;
 
+use crate::slot::{CtlSlot, Data};
 use buffa::Message;
 use bytes::Bytes;
 use futures_util::stream::poll_fn;
 use grpc_compio::client::{Channel, Endpoint, Grpc};
 use grpc_compio::server::{Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::{BoxError, Request};
+use oxia_ctl::manifest::Manifest;
 use oxia_db::tests::Logs;
-use oxia_dscp::manifest::Manifest;
-use oxia_dscp::slots::{CtlSlot, Data};
 use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_dsdp::shard::director::tests::Env;
 use oxia_error::Status;

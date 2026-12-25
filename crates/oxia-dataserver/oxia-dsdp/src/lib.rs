@@ -12,29 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The data plane of the Oxia data server, as the shards of
-//! `oxiad/dataserver` are in Go: the shards of a data slot
-//! ([`shard::director`]), each of which leads its term or follows its leader
+//! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go: their
+//! director ([`shard::director`]) keeps them, and each leads its term or follows its leader
 //! ([`shard`]), with its log ([`wal`]) and its database, the state machine that the log is
-//! applied to ([`sm`]); the calls of a leader to its followers ([`rpc`]); and the data slot
-//! that runs shards ([`slots`]).
+//! applied to ([`sm`]), and its calls to its followers ([`rpc`]).
 //!
-//! It knows nothing of the coordinator and of the cores: the control plane
-//! (`oxia-dscp`) places the shards on the slots and moves them between terms and
-//! roles, and the data server (`oxia-server`) serves on them the calls of the clients and
-//! of the leaders of other servers.
+//! It knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
+//! (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders of
+//! other servers on the shards.
 
 mod checksum_scheduler;
 pub mod error;
 pub mod rpc;
 pub mod shard;
-pub mod slots;
 pub mod sm;
 pub mod stream;
 pub mod wal;
 
 pub use self::checksum_scheduler::ChecksumScheduler;
-/// The features that the data plane supports, which the server announces to
+/// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;
 

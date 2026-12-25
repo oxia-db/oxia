@@ -23,7 +23,7 @@ mod health;
 mod replication;
 
 pub(crate) use self::client::ClientService;
-pub(crate) use self::coordination::CoordinationService;
+pub(crate) use self::coordination::{CoordinationService, key_encoder};
 pub(crate) use self::health::HealthService;
 pub(crate) use self::replication::ReplicationService;
 

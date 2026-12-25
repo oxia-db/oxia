@@ -2464,7 +2464,7 @@ dependencies = [
  "grpc-compio",
  "http",
  "oxia-config",
- "oxia-dscp",
+ "oxia-ctl",
  "oxia-dsdp",
  "oxia-error",
  "oxia-logging",
@@ -2507,6 +2507,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-ctl"
+version = "0.0.0-dev"
+dependencies = [
+ "grpc-compio",
+ "oxia-config",
+ "oxia-db",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rt",
+ "roble",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
 name = "oxia-db"
 version = "0.0.0-dev"
 dependencies = [
@@ -2533,48 +2552,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-dsapi"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "grpc-compio",
- "oxia-config",
- "oxia-db",
- "oxia-error",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rpc",
- "oxia-rt",
- "thiserror",
- "tokio",
-]
-
-[[package]]
-name = "oxia-dscp"
-version = "0.0.0-dev"
-dependencies = [
- "buffa",
- "compio",
- "compio-dst",
- "grpc-compio",
- "oxia-db",
- "oxia-dsapi",
- "oxia-dsdp",
- "oxia-error",
- "oxia-key",
- "oxia-proto",
- "oxia-rt",
- "roble",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "oxia-dsdp"
 version = "0.0.0-dev"
 dependencies = [
@@ -2588,7 +2565,6 @@ dependencies = [
  "oxia-checksum",
  "oxia-config",
  "oxia-db",
- "oxia-dsapi",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",
@@ -2672,7 +2648,7 @@ dependencies = [
  "grpc-compio",
  "http",
  "oxia-config",
- "oxia-dscp",
+ "oxia-ctl",
  "oxia-dsdp",
  "oxia-error",
  "oxia-proto",
@@ -2780,9 +2756,8 @@ dependencies = [
  "num_cpus",
  "oxia-auth",
  "oxia-config",
+ "oxia-ctl",
  "oxia-db",
- "oxia-dsapi",
- "oxia-dscp",
  "oxia-dsdp",
  "oxia-error",
  "oxia-key",

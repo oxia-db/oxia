@@ -12,14 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data slot of the server: a thread with a runtime of its own, which runs
-//! shards
-//! ([`DataSlot`]), and what it and the ctl slot tell each other
-//! ([`ToCtl`](oxia_dsapi::messages::ToCtl),
-//! [`ToData`](oxia_dsapi::messages::ToData)), over a bridge of
-//! grpc-compio. Slots share nothing.
+//! The errors of the changes of the whole server.
 
-mod data;
+mod lead;
+mod manifest;
 mod standalone;
 
-pub use self::data::{CtlPeer, DataSlot, InstanceId};
+pub use self::lead::LeadError;
+pub use self::manifest::ManifestError;
+pub use self::standalone::StandaloneError;

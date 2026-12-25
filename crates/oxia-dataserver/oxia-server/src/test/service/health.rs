@@ -17,12 +17,12 @@ use std::pin::Pin;
 use std::rc::Rc;
 use std::task::{Context, Poll, Waker};
 
+use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use futures_util::Stream;
 use grpc_compio::{Code, Request, Response, Status};
 use oxia_db::tests::poll_now;
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus::{
     NOT_SERVING, SERVICE_UNKNOWN, SERVING,

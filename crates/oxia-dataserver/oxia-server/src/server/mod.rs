@@ -16,12 +16,12 @@
 //! bootstrap to its close: a [`DataServer`], which a [`Server`] is.
 //!
 //! It starts two sets of slots, threads of grpc-compio's, joined by a bridge: the data slots
-//! ([`DataSlot`](oxia_dsdp::slots::DataSlot)), which run the shards and serve the ports, and
-//! the ctl slot ([`CtlSlot`](oxia_dscp::slots::CtlSlot)).
+//! ([`DataSlot`](crate::slot::DataSlot)), which run the shards and serve the ports, and
+//! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)).
 
 mod server;
 
-pub use oxia_dscp::slots::StandaloneShards;
+pub use oxia_ctl::StandaloneShards;
 
 pub use self::server::{Server, ServerConfig};
 use crate::error::{SlotError, StartError};

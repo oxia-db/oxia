@@ -13,8 +13,8 @@
 # limitations under the License.
 
 [package]
-name = "oxia-dsapi"
-description = "What the planes of an Oxia data server and their assembly share: the assignments of the shards, the headers of a call, how its handler runs, and the messages of the slots"
+name = "oxia-ctl"
+description = "What changes the whole Oxia data server, one change at a time: the instance that it is bound to, the assignments, and which slot has each shard"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -23,21 +23,24 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The ids of the slots
 grpc-compio.workspace = true
 oxia-config.workspace = true
 oxia-error.workspace = true
-oxia-key.workspace = true
-oxia-metrics.workspace = true
 oxia-proto.workspace = true
-oxia-rpc.workspace = true
 oxia-rt.workspace = true
+roble.workspace = true
+serde.workspace = true
+serde_json.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
 
 [dev-dependencies]
-buffa.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
+roble = { workspace = true, features = ["sim"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true

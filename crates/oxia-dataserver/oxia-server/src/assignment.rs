@@ -12,133 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shard assignments, as `oxiad/dataserver/assignment` is in Go: the
-//! namespaces, their shards and the leader of each, as the coordinator sends
-//! them. Each core keeps a copy of the latest, which it sends to the clients
-//! that ask for them, checks the authority of the requests against, and names
-//! the leader of a shard from (`docs/rust/3-routing.md` §9). The calls that
-//! push them and ask for them are in the services of `oxia-server`, whose
-//! health is told from them too.
+//! A data slot's copy of the shard assignments, as `oxiad/dataserver/assignment` is in Go: the
+//! slot sends them to the clients that ask for them, checks the authority of the requests
+//! against them, and names the leader of a shard from them (`docs/rust/3-routing.md` §9). The
+//! health of the server is told from them too.
 
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fmt;
 use std::future::poll_fn;
 use std::rc::Rc;
 use std::task::{Poll, Waker};
 
-use crate::error::AssignmentError;
-use crate::sharding::generate_shards;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_ctl::Assignments;
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
-use oxia_proto::io::oxia::proto::v1::{
-    Int32HashRange, NamespaceShardsAssignment, ShardAssignment, ShardAssignments, ShardKeyRouter,
-};
-use oxia_proto::replication::KeySortingType;
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::authority;
 use tokio::sync::Notify;
 
-/// A version of the assignments: the message that the coordinator sent, and
-/// what the requests look up in it.
-///
-/// The ctl slot makes it, and sends each data slot a copy of its own.
-/// Nothing changes it from then on.
-#[derive(Clone, Default)]
-pub struct Assignments {
-    message: ShardAssignments,
-    /// The leader of each shard, as the message names it: empty when it names
-    /// none.
-    leaders: HashMap<i64, Vec<u8>>,
-    /// The authorities that the requests may name.
-    allowed_authorities: HashSet<Vec<u8>>,
-    /// Whether the server runs standalone: it leads every shard, and the
-    /// assignments name as their leader the authority that each client
-    /// connected to.
-    standalone: bool,
-}
-
-impl From<ShardAssignments> for Assignments {
-    fn from(message: ShardAssignments) -> Self {
-        let leaders = message
-            .namespaces
-            .values()
-            .flat_map(|namespace| &namespace.assignments)
-            .map(|assignment| (assignment.shard, assignment.leader.clone()))
-            .collect();
-        let allowed_authorities = message.allowed_authorities.iter().cloned().collect();
-        Assignments {
-            message,
-            leaders,
-            allowed_authorities,
-            standalone: false,
-        }
-    }
-}
-
-impl Assignments {
-    /// The assignments of a standalone server, as Go's
-    /// `NewStandaloneShardAssignmentDispatcher`: the namespace `default`, with
-    /// `num_shards` shards, whose keys follow `key_sorting`. They name no
-    /// leader: each client gets as the leader of every shard the authority
-    /// that it connected to.
-    ///
-    /// # Panics
-    ///
-    /// If `num_shards` is 0, as Go's.
-    #[must_use]
-    pub fn standalone(num_shards: u32, key_sorting: KeySortingType) -> Self {
-        let assignments = generate_shards(0, num_shards)
-            .into_iter()
-            .map(|shard| ShardAssignment {
-                shard: shard.id,
-                shard_boundaries: Some(
-                    Int32HashRange {
-                        min_hash_inclusive: shard.min,
-                        max_hash_inclusive: shard.max,
-                        ..Default::default()
-                    }
-                    .into(),
-                ),
-                ..Default::default()
-            })
-            .collect();
-        let namespace = NamespaceShardsAssignment {
-            assignments,
-            shard_key_router: ShardKeyRouter::XXHASH3.into(),
-            key_sorting: key_sorting.to_key_sorting().into(),
-            ..Default::default()
-        };
-        let message = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
-        Assignments {
-            standalone: true,
-            ..message.into()
-        }
-    }
-}
-
-/// What the log of a new version is read for, in order and as text: the leader
-/// of each shard of each namespace, and the authorities.
-impl fmt::Debug for Assignments {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let text = |bytes: &Vec<u8>| bytes.escape_ascii().to_string();
-        let leaders = |namespace: &NamespaceShardsAssignment| -> BTreeMap<_, _> {
-            let shards = namespace.assignments.iter();
-            shards.map(|s| (s.shard, text(&s.leader))).collect()
-        };
-        let namespaces = self.message.namespaces.iter();
-        let namespaces: BTreeMap<_, _> = namespaces.map(|(name, n)| (name, leaders(n))).collect();
-        let authorities: BTreeSet<_> = self.allowed_authorities.iter().map(text).collect();
-        f.debug_struct("Assignments")
-            .field("leaders", &namespaces)
-            .field("allowed_authorities", &authorities)
-            .finish_non_exhaustive()
-    }
-}
+use crate::error::AssignmentError;
 
 /// A core's copy of the shard assignments, as Go's `shardAssignmentDispatcher`.
 ///
@@ -148,7 +39,7 @@ impl fmt::Debug for Assignments {
 /// [`ClientUpdates`]. The tasks of a core run one at a time, and none of them
 /// holds a borrow across a wait: they need no lock.
 #[derive(Debug, Default)]
-pub struct ShardAssignmentsDispatcher {
+pub(crate) struct ShardAssignmentsDispatcher {
     shared: Rc<Shared>,
 }
 
@@ -210,27 +101,13 @@ impl ShardAssignmentsDispatcher {
     /// `NewShardAssignmentDispatcher`: it refuses the clients until the first
     /// arrive.
     #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
-    }
-
-    /// A copy that has the [assignments](Assignments::standalone) of a
-    /// standalone server, whose namespace has `num_shards` shards.
-    ///
-    /// # Panics
-    ///
-    /// If `num_shards` is 0, as Go's.
-    #[must_use]
-    pub fn standalone(num_shards: u32, key_sorting: KeySortingType) -> Self {
-        let dispatcher = Self::new();
-        let assignments = Assignments::standalone(num_shards, key_sorting);
-        dispatcher.update(Rc::new(assignments));
-        dispatcher
     }
 
     /// Applies a new version of the assignments, and wakes the streams of the
     /// clients to send it, as Go's `updateShardAssignment`.
-    pub fn update(&self, assignments: Rc<Assignments>) {
+    pub(crate) fn update(&self, assignments: Rc<Assignments>) {
         let mut current = self.shared.current.borrow_mut();
         current.version += 1;
         current.assignments = assignments;
@@ -242,7 +119,7 @@ impl ShardAssignmentsDispatcher {
     /// Whether the assignments arrived, as Go's `Initialized`: a standalone
     /// server has them from the start.
     #[must_use]
-    pub fn initialized(&self) -> bool {
+    pub(crate) fn initialized(&self) -> bool {
         self.shared.current.borrow().version > 0
     }
 
@@ -250,28 +127,23 @@ impl ShardAssignmentsDispatcher {
     /// `None` for a shard that they don't have, or that they name no leader
     /// for, where Go's is empty, which its leader hint leaves out.
     #[must_use]
-    pub fn leader(&self, shard: i64) -> Option<Vec<u8>> {
+    pub(crate) fn leader(&self, shard: i64) -> Option<Vec<u8>> {
         let current = self.shared.current.borrow();
-        let leader = current.assignments.leaders.get(&shard)?;
-        (!leader.is_empty()).then(|| leader.clone())
+        current.assignments.leader(shard).map(<[u8]>::to_vec)
     }
 
     /// Whether a request may name `authority`, as Go's `HasAuthority`: any in
     /// a standalone server, else one that the assignments allow.
     #[must_use]
-    pub fn has_authority(&self, authority: &str) -> bool {
-        let assignments = &self.shared.current.borrow().assignments;
-        assignments.standalone
-            || assignments
-                .allowed_authorities
-                .contains(authority.as_bytes())
+    pub(crate) fn has_authority(&self, authority: &str) -> bool {
+        self.shared.current.borrow().assignments.allows(authority)
     }
 
     /// Registers the stream of a client that asks for the assignments of
     /// `namespace`, the default one if empty, as Go's `RegisterForUpdates`.
     /// In a standalone server, `authority` is the `:authority` of the request,
     /// which the client gets as the leader of every shard.
-    pub fn register_for_updates(
+    pub(crate) fn register_for_updates(
         &self,
         namespace: &[u8],
         authority: Option<&str>,
@@ -286,11 +158,10 @@ impl ShardAssignmentsDispatcher {
             // No namespace of the assignments is anything but UTF-8
             _ => str::from_utf8(namespace).map_err(|_| AssignmentError::NamespaceNotFound)?,
         };
-        let namespaces = &current.assignments.message.namespaces;
-        if !namespaces.contains_key(namespace) {
+        if current.assignments.namespace(namespace).is_none() {
             return Err(AssignmentError::NamespaceNotFound);
         }
-        let leader = if current.assignments.standalone {
+        let leader = if current.assignments.is_standalone() {
             Some(authority::from_header(authority).map_err(AssignmentError::Authority)?)
         } else {
             None
@@ -310,19 +181,19 @@ impl ShardAssignmentsDispatcher {
     /// Waits for the next version of the assignments, or for the dispatcher to
     /// close. The tasks of a core run one at a time, so a caller that reads
     /// what the dispatcher has, then waits, misses nothing in between.
-    pub async fn changed(&self) {
+    pub(crate) async fn changed(&self) {
         self.shared.changed.notified().await;
     }
 
     /// Whether the dispatcher is closed.
     #[must_use]
-    pub fn is_closed(&self) -> bool {
+    pub(crate) fn is_closed(&self) -> bool {
         self.shared.closed.get()
     }
 
     /// Waits for the dispatcher to close: the streams of the coordinator,
     /// which keeps them open, end then.
-    pub async fn closed(&self) {
+    pub(crate) async fn closed(&self) {
         while !self.is_closed() {
             self.changed().await;
         }
@@ -330,7 +201,7 @@ impl ShardAssignmentsDispatcher {
 
     /// Closes the dispatcher, as Go's `Close`: the streams of the clients end,
     /// and those of the coordinator.
-    pub fn close(&self) {
+    pub(crate) fn close(&self) {
         self.shared.closed.set(true);
         self.shared.changed.notify_waiters();
         self.shared.wake_clients();
@@ -352,7 +223,7 @@ impl Drop for ShardAssignmentsDispatcher {
 ///
 /// Dropping it removes it from the clients.
 #[derive(Debug)]
-pub struct ClientUpdates {
+pub(crate) struct ClientUpdates {
     shared: Rc<Shared>,
     /// The task of the stream, while it waits.
     slot: Rc<RefCell<Option<Waker>>>,
@@ -374,7 +245,7 @@ impl ClientUpdates {
     /// The first are the latest, at once, even once the dispatcher is closed,
     /// as Go sends them before it waits. The next ones wait for a new version,
     /// or for the dispatcher to close, and are then `None`: the stream ends.
-    pub async fn next(&mut self) -> Option<ShardAssignments> {
+    pub(crate) async fn next(&mut self) -> Option<ShardAssignments> {
         poll_fn(|cx| {
             let shared = &*self.shared;
             if self.sent > 0 && shared.closed.get() {
@@ -383,7 +254,7 @@ impl ClientUpdates {
             let current = shared.current.borrow();
             if current.version > self.sent {
                 self.sent = current.version;
-                return Poll::Ready(Some(self.filter(&current.assignments.message)));
+                return Poll::Ready(Some(self.filter(&current.assignments)));
             }
             *self.slot.borrow_mut() = Some(cx.waker().clone());
             Poll::Pending
@@ -393,11 +264,10 @@ impl ClientUpdates {
 
     /// The assignments of the namespace of the client in `assignments`, as
     /// the client gets them.
-    fn filter(&self, assignments: &ShardAssignments) -> ShardAssignments {
+    fn filter(&self, assignments: &Assignments) -> ShardAssignments {
         let mut filtered = ShardAssignments {
             namespaces: assignments
-                .namespaces
-                .get(&self.namespace)
+                .namespace(&self.namespace)
                 .map(|namespace| (self.namespace.clone(), namespace.clone()))
                 .into_iter()
                 .collect(),

@@ -248,11 +248,11 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
-# The data plane, oxia-dsdp and the crates of its storage, sees no message of the
-# coordinator (docs/rust/2-architecture.md §1): oxia-dscp decodes them. No build
+# The shards, oxia-dsdp and the crates of its storage, see no message of the
+# coordinator (docs/rust/2-architecture.md §1): oxia-server decodes them. No build
 # needed.
 
-# Check that the data plane names no message of the coordinator
+# Check that the shards name no message of the coordinator
 rust-dsdp-boundary:
     .github/scripts/rust/dsdp-boundary.sh
 

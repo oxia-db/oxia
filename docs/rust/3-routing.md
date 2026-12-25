@@ -8,13 +8,11 @@ back. Everything here is a proposal except what D2, D6, D9, D10, D11, D44 and D4
 What a hop costs was measured on two cores of a virtual machine, by a spike of phase 0
 (§13).
 
-The crates ([implementation plan](implementation-plan.md) §2): the gRPC servers of the two
-ports, with their services, the routing (§2, §3, §7) and the checks of their calls, and the
-start of the slots are in `oxia-server`, the state of a data slot in `oxia-dsdp`, and the
-ctl slot, with the table of shards (§6), in `oxia-dscp`. What they share is in
-`oxia-dsapi`: the headers of the calls, the messages between the slots (§5), how a handler
-runs (§8), and the assignments. The services have the handlers of their calls, which run
-them on the shards of `oxia-dsdp`, the data plane, and serve the requests with no shard (§9).
+The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2): the routing
+and the checks of the calls (`route`: §2, §3, §7), the services, which run each call on the
+shards of `oxia-dsdp` and serve the requests with no shard (`service`: §9), and the slots
+(`slot`). The table of the shards (§6) and the messages between the slots (§5) are in
+`oxia-ctl`.
 
 ## 1. The problem
 
@@ -207,7 +205,7 @@ They must be the ones the Go server gives, with the same codes and details
 
 ## 8. Flow control and the end of a stream
 
-**How a handler runs** (`oxia_dsapi::stream`). One that only reads runs on the task of its
+**How a handler runs** (`stream`, in `oxia-server`). One that only reads runs on the task of its
 call, and stops with it. One that changes the shard runs on a task of its own, to its end:
 a client that goes away doesn't stop a change halfway. A stream that changes the shard,
 such as `WriteStream`, runs apart too, and two channels join it to its call.

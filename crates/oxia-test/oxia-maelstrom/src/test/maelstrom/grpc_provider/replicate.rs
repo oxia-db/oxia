@@ -25,7 +25,7 @@ use crate::proto::replication::Ack;
 use crate::proto::replication::{
     BecomeLeaderRequest, GetStatusRequest, NewTermRequest, ServingStatus,
 };
-use oxia_dscp::manifest::Manifest;
+use oxia_ctl::manifest::Manifest;
 use oxia_server::option::Options;
 use oxia_server::{DataServer, Server, ServerConfig};
 use roble::FileFs;

@@ -21,9 +21,8 @@ use std::time::Duration;
 
 use buffa::Message;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_ctl::ToCtl;
 use oxia_db::tests::poll_now;
-use oxia_dsapi::messages::ToCtl;
-use oxia_dscp::slots::CtlMessage;
 use oxia_dsdp::rpc::tests::FakeReplicationRpc;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
@@ -249,7 +248,7 @@ pub(super) async fn fail_ctl_slot(server: &Server) {
         reply,
     };
     let ctl = server.ctl.as_ref().unwrap().mailbox();
-    ctl.mail(CtlMessage::Data(find)).await.unwrap();
+    ctl.mail(find).await.unwrap();
     panicking.recv().unwrap();
 }
 

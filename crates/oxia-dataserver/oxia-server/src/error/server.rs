@@ -15,8 +15,8 @@
 use std::io;
 
 use grpc_compio::transport;
-use oxia_dsapi::error::LeadError;
-use oxia_dscp::error::ManifestError;
+use oxia_ctl::error::LeadError;
+use oxia_ctl::error::ManifestError;
 use oxia_tls::TlsError;
 
 use crate::error::OptionsError;

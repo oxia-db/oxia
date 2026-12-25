@@ -31,9 +31,8 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_dsapi::assignment::Assignments;
-use oxia_dscp::error::ManifestError;
-use oxia_dscp::slots::{CtlMessage, Data, key_sorting};
+use oxia_ctl::error::ManifestError;
+use oxia_ctl::{Assignments, ToCtl};
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::feature;
 use oxia_dsdp::rpc::ReplicationRpc;
@@ -42,8 +41,8 @@ use oxia_dsdp::shard::term::{
     FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardStatus, Stats,
     TermConfig,
 };
-use oxia_dsdp::slots::DataSlot;
 use oxia_error::{Code, ProtocolError};
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::{Int32HashRange, ShardAssignments};
 use oxia_proto::replication::__buffa::view::EntryIdView;
@@ -52,14 +51,15 @@ use oxia_proto::replication::{
     CoordinationShardAssignmentsResponse, DeleteShardRequestView, DeleteShardResponse, EntryId,
     Feature, FreezeShardRequestView, FreezeShardResponse, GetInfoRequest, GetInfoResponse,
     GetStatusRequestView, GetStatusResponse, HandshakeRequest, HandshakeResponse, HandshakeStatus,
-    NewTermOptionsView, NewTermRequestView, NewTermResponse, RemoveObserverRequestView,
-    RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
+    KeySortingType, NewTermOptionsView, NewTermRequestView, NewTermResponse,
+    RemoveObserverRequestView, RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
 };
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use roble::Fs;
 use tokio::sync::oneshot;
 
 use crate::error::decode_error;
+use crate::slot::{Data, DataSlot};
 use crate::stream::{change, run_to_end, run_to_end_with};
 
 /// The service of the coordinator on a data slot.
@@ -91,7 +91,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
     /// Asks the ctl slot for a change of the server.
     async fn ask_ctl<T>(
         &self,
-        change: impl FnOnce(oneshot::Sender<Result<T, ProtocolError>>) -> CtlMessage,
+        change: impl FnOnce(oneshot::Sender<Result<T, ProtocolError>>) -> ToCtl,
     ) -> Result<T, ProtocolError> {
         let (reply, answer) = oneshot::channel();
         let ctl = self.slot_ctx.bridge().mailbox(SlotId::new(0));
@@ -115,7 +115,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
         tracing::info!(instance_id = %instance_id.escape_ascii(), "Received Handshake request");
         let instance_id = String::from_utf8(instance_id)
             .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
-        let bound = self.ask_ctl(|reply| CtlMessage::Bind { instance_id, reply });
+        let bound = self.ask_ctl(|reply| ToCtl::Bind { instance_id, reply });
         let status = match bound.await? {
             Ok(true) => HandshakeStatus::HANDSHAKE_STATUS_BOUND,
             Ok(false) => HandshakeStatus::HANDSHAKE_STATUS_ALREADY_BOUND,
@@ -170,7 +170,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
                 let message =
                     ShardAssignments::decode_from_slice(&message).map_err(decode_error)?;
                 let assignments = Box::new(Assignments::from(message));
-                let assigned = self.ask_ctl(|reply| CtlMessage::Assign { assignments, reply });
+                let assigned = self.ask_ctl(|reply| ToCtl::Assign { assignments, reply });
                 assigned.await?;
             }
             Ok(())
@@ -361,10 +361,20 @@ async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
     Ok(get_status_response(status).encode_to_bytes())
 }
 
+/// The encoder of the keys of `key_sorting`, or none for one that the data
+/// server doesn't know, which leaves a database in its own.
+pub(crate) fn key_encoder(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
+    match key_sorting.as_known() {
+        Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
+        Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
+        _ => None,
+    }
+}
+
 fn term_config(options: &NewTermOptionsView<'_>) -> TermConfig {
     TermConfig {
         notifications_enabled: options.enable_notifications,
-        key_sorting: key_sorting(options.key_sorting),
+        key_sorting: key_encoder(options.key_sorting),
         features: options.features.iter().copied().collect(),
     }
 }

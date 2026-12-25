@@ -24,27 +24,28 @@ use std::time::Duration;
 use grpc_compio::BoxError;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Routes, Server, Slot, SlotBridge, SlotHandle, Slots};
-use oxia_db::tests::Logs;
-use oxia_dsapi::messages::SlotStatus;
+use oxia_ctl::error::{ManifestError, StandaloneError};
+use oxia_ctl::{Assignments, Found, StandaloneShards};
 use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_dsdp::shard::director::tests::Env;
-use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
+use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
 use super::*;
-use crate::error::ManifestError;
+use crate::slot::SlotStatus;
 
 const INSTANCE: &str = "cluster-a";
 
-pub(in crate::slots) type Ctl = CtlSlot<SimFs, ReplicationRpcProvider>;
+type Ctl = CtlSlot<SimFs, ReplicationRpcProvider>;
 
-pub(in crate::slots) type TestData = Data<SimFs, ReplicationRpcProvider>;
+type TestData = Data<SimFs, ReplicationRpcProvider>;
 
 /// What a ctl slot starts with.
 #[derive(Debug, Clone, Copy)]
-pub(in crate::slots) enum Start {
+enum Start {
     /// A standalone server.
     Standalone,
     /// No handshake has bound the server yet.
@@ -74,7 +75,7 @@ fn no_routes() -> Result<grpc_compio::server::Router, BoxError> {
 
 /// Runs `check` on two data slots at once, with a barrier for their steps, and
 /// then `after`, once they have stopped, with the ctl slot.
-pub(in crate::slots) fn on_data_slots(
+fn on_data_slots(
     start: Start,
     check: impl AsyncFn(&SlotContext<TestData>, &Barrier) + Send + Sync + 'static,
     after: impl AsyncFnOnce(&SlotHandle<Ctl>),
@@ -112,27 +113,10 @@ pub(in crate::slots) fn on_data_slots(
     .unwrap();
 }
 
-/// Runs `check` on a ctl slot whose data slots are gone.
-fn on_ctl_slot(start: Start, check: impl AsyncFnOnce(&SlotContext<Ctl>) + Send + 'static) {
-    Runtime::block_on_compio(|_| async {
-        let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| new_ctl(start))
-            .add_server(move |slot_ctx: SlotContext<Ctl>| async move {
-                check(&slot_ctx).await;
-                no_routes()
-            })
-            .serve();
-        ctl.ready().await.unwrap();
-        ctl.shutdown();
-        ctl.await.unwrap();
-    })
-    .unwrap();
-}
-
 /// The answer of the ctl slot to a message that a data slot sends.
-pub(in crate::slots) async fn ask<T>(
+async fn ask<T>(
     slot_ctx: &SlotContext<TestData>,
-    message: impl FnOnce(oneshot::Sender<T>) -> CtlMessage,
+    message: impl FnOnce(oneshot::Sender<T>) -> ToCtl,
 ) -> T {
     let (reply, answer) = oneshot::channel();
     let ctl = slot_ctx.bridge().mailbox(SlotId::new(0));
@@ -258,7 +242,7 @@ fn test_ctl_slot_bind() {
         Start::Unbound,
         async |slot_ctx, steps| {
             let bind = |instance_id: &'static str| {
-                ask(slot_ctx, move |reply| CtlMessage::Bind {
+                ask(slot_ctx, move |reply| ToCtl::Bind {
                     instance_id: instance_id.to_owned(),
                     reply,
                 })
@@ -292,7 +276,7 @@ fn test_ctl_slot_assign() {
         Start::Unbound,
         async |slot_ctx, _| {
             if slot_ctx.id() == SlotId::new(1) {
-                let assigned = ask(slot_ctx, |reply| CtlMessage::Assign {
+                let assigned = ask(slot_ctx, |reply| ToCtl::Assign {
                     assignments: assignments(),
                     reply,
                 });
@@ -324,15 +308,15 @@ fn test_ctl_slot_without_its_data_slots() {
                 reply,
             };
             let (gone, _) = oneshot::channel();
-            ctl.mail(find(gone).into()).await.unwrap();
-            ctl.mail(ToCtl::Left { shard: 1 }.into()).await.unwrap();
+            ctl.mail(find(gone)).await.unwrap();
+            ctl.mail(ToCtl::Left { shard: 1 }).await.unwrap();
             let (reply, assigned) = oneshot::channel();
             let assignments = assignments();
-            let assign = CtlMessage::Assign { assignments, reply };
+            let assign = ToCtl::Assign { assignments, reply };
             ctl.mail(assign).await.unwrap();
             assert_eq!(assigned.await.unwrap(), Ok(()));
             let (reply, found) = oneshot::channel();
-            ctl.mail(find(reply).into()).await.unwrap();
+            ctl.mail(find(reply)).await.unwrap();
             let expected = Found::Slot {
                 slot: SlotId::new(0),
                 instance_id: Some(INSTANCE.to_owned()),
@@ -342,67 +326,88 @@ fn test_ctl_slot_without_its_data_slots() {
     );
 }
 
-/// A ctl slot that closes answers, but places no shard and changes nothing.
-#[test]
-fn test_ctl_slot_shuts_down() {
-    on_ctl_slot(Start::Bound, async |slot_ctx| {
-        let ctl = slot_ctx.local();
-        let bound = Some(INSTANCE.to_owned());
-        let here = Found::Slot {
-            slot: SlotId::new(0),
-            instance_id: bound.clone(),
-        };
-        assert_eq!(ctl.find_shard(1, true, Some(INSTANCE)), here);
-        ctl.on_shutdown(slot_ctx).await;
-        assert_eq!(ctl.find_shard(1, true, Some(INSTANCE)), here);
-        let none = Found::None { instance_id: bound };
-        assert_eq!(ctl.find_shard(2, true, Some(INSTANCE)), none);
-        let refused = ctl.assign(slot_ctx, *assignments()).await;
-        assert_eq!(refused, Err(ProtocolError::ResourceUnavailable));
-        let refused = ctl.bind(INSTANCE).await.unwrap_err();
-        assert_eq!(refused, ProtocolError::ResourceUnavailable);
-        let debug = format!("{ctl:?}");
-        assert!(debug.starts_with("CtlSlot { closing: true, routes: "));
-    });
-    // A data slot must not take this server for a standalone one
-    on_ctl_slot(Start::Unbound, async |slot_ctx| {
-        let ctl = slot_ctx.local();
-        ctl.on_shutdown(slot_ctx).await;
-        assert_eq!(ctl.find_shard(1, false, None), Found::NotInitialized);
-    });
+fn shards(count: u32) -> StandaloneShards {
+    StandaloneShards {
+        count,
+        key_sorting: KeySortingType::NATURAL,
+        notifications_enabled: true,
+    }
 }
 
-/// As Go, which logs the assignments only at the debug level.
+async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), StandaloneError> {
+    let shards = shards(count);
+    ask(slot_ctx, |reply| ToCtl::Lead { shards, reply }).await
+}
+
+/// The data slots lead the shards, and then have their assignments, which name
+/// as the leader the authority that each client connected to.
 #[test]
-fn test_ctl_slot_assign_logs() {
-    on_ctl_slot(Start::Bound, async |slot_ctx| {
-        // With a second subscriber, each log asks the subscriber of its thread
-        let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-        for (level, expected) in [
-            (tracing::Level::INFO, " INFO Update shard assignments."),
-            (
-                tracing::Level::DEBUG,
-                "DEBUG Update shard assignments. assignments=Assignments { leaders: {}, \
-                 allowed_authorities: {\"oxia:6648\"}, .. }",
-            ),
-        ] {
-            let logs = Logs::default();
-            let writer = logs.clone();
-            let subscriber = tracing_subscriber::fmt()
-                .with_max_level(level)
-                .with_target(false)
-                .without_time()
-                .with_ansi(false)
-                .with_writer(move || writer.clone())
-                .finish();
-            let _logged = tracing::subscriber::set_default(subscriber);
-            slot_ctx
-                .local()
-                .assign(slot_ctx, *assignments())
-                .await
-                .unwrap();
-            let text = logs.text();
-            assert!(text.lines().any(|line| line == expected), "{text}");
-        }
-    });
+fn test_ctl_slot_lead_standalone() {
+    on_data_slots(
+        Start::Standalone,
+        async |slot_ctx, steps| {
+            let state = slot_ctx.local();
+            let id = slot_ctx.id().index() as i64;
+            if id == 0 {
+                lead(slot_ctx, 3).await.unwrap();
+            }
+            while !state.assignments().initialized() {
+                state.assignments().changed().await;
+            }
+            for shard in 0..3 {
+                let leads = state.director().leader(shard).is_ok();
+                assert_eq!(leads, shard % 2 == id);
+                let slot = TestData::find_slot(slot_ctx, shard, false, None).await;
+                assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
+            }
+            assert_eq!(state.status(), SlotStatus::Serving);
+            assert_eq!(TestData::fetch_instance_id(slot_ctx).await, None);
+            assert_eq!(TestData::find_slot(slot_ctx, 3, false, None).await, None);
+
+            let updates = state.assignments();
+            let updates = updates.register_for_updates(b"", Some("localhost:6648"));
+            let assignments = updates.unwrap().next().await.unwrap();
+            let namespace = &assignments.namespaces["default"];
+            assert_eq!(namespace.key_sorting, KeySorting::KEY_SORTING_NATURAL);
+            let leaders = namespace.assignments.iter();
+            let leaders: Vec<_> = leaders.map(|s| (s.shard, s.leader.as_slice())).collect();
+            let leader = b"localhost:6648".as_slice();
+            assert_eq!(leaders, [(0, leader), (1, leader), (2, leader)]);
+
+            // A shard at the last term can't lead again
+            steps.wait().await;
+            if id == 1 {
+                let leader = state.director().leader(1).unwrap();
+                leader.new_term("default", i64::MAX, None).await.unwrap();
+                let error = lead(slot_ctx, 3).await.unwrap_err();
+                assert!(error.to_string().starts_with("failed to lead shard 1: "));
+            }
+        },
+        async |_| {},
+    );
+}
+
+/// No shards are one, as in Go.
+#[test]
+fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
+    on_data_slots(
+        Start::Standalone,
+        async |slot_ctx, _| {
+            if slot_ctx.id() == SlotId::new(0) {
+                lead(slot_ctx, 0).await.unwrap();
+                let director = slot_ctx.local().director();
+                assert!(director.leader(0).is_ok());
+                assert!(director.leader(1).is_err());
+            }
+        },
+        async |ctl| {
+            // The data slots have stopped
+            let (reply, led) = oneshot::channel();
+            let shards = shards(2);
+            let message = ToCtl::Lead { shards, reply };
+            ctl.mailbox().mail(message).await.unwrap();
+            let error = led.await.unwrap().unwrap_err();
+            assert_eq!(error.to_string(), "a data slot stopped");
+        },
+    );
 }

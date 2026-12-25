@@ -12,15 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the control plane, the data plane and the server that joins them
-//! share: the assignments of the shards ([`assignment`]), the ranges of the
-//! hashes that the shards hold ([`sharding`]), how the handler of a call runs ([`stream`]), and what the ctl slot and the data slots
-//! tell each other ([`messages`]).
+//! Why the shards of a standalone server don't lead.
 
-pub mod assignment;
-pub mod error;
-pub mod messages;
-pub mod sharding;
+use super::LeadError;
 
-// The allocator of the tests, whose counters `allocated_bytes` reads (D39)
-oxia_rt::test_global_allocator!();
+/// Why the shards of a standalone server don't lead.
+#[derive(Debug, thiserror::Error)]
+pub enum StandaloneError {
+    /// One of them failed to.
+    #[error(transparent)]
+    Lead(#[from] LeadError),
+    /// A data slot stopped.
+    #[error("a data slot stopped")]
+    Stopped,
+}

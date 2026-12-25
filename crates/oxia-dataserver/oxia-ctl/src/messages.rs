@@ -14,25 +14,17 @@
 
 //! What the ctl slot and the data slots tell each other.
 
-use crate::assignment::Assignments;
-use crate::error::LeadError;
 use grpc_compio::routing::SlotId;
-use oxia_key::compare::Encoder;
+use oxia_error::ProtocolError;
+use oxia_proto::replication::KeySortingType;
 use tokio::sync::oneshot;
 
-/// What a data slot does with the calls that it gets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlotStatus {
-    /// It knows no instance that the server is bound to: it asks the ctl slot,
-    /// which waits for a handshake.
-    Pending,
-    /// It serves every call.
-    Serving,
-    /// The server closes: it refuses the calls.
-    Closing,
-}
+use crate::Assignments;
+use crate::error::{LeadError, ManifestError, StandaloneError};
 
-/// What a data slot tells the ctl slot.
+/// What the ctl slot is told, by a data slot or for a call that the slot serves. The mailbox of
+/// the ctl slot gives the changes of the server one order: two coordinators may call at once, as
+/// one takes over from the other.
 #[derive(Debug)]
 pub enum ToCtl {
     /// Where is `shard`?
@@ -54,7 +46,35 @@ pub enum ToCtl {
         /// The shard.
         shard: i64,
     },
+    /// Give `assignments` to every data slot, from `PushShardAssignments`.
+    Assign {
+        /// A new version, whole.
+        assignments: Box<Assignments>,
+        /// Told once every data slot has them in its mailbox.
+        reply: oneshot::Sender<Result<(), ProtocolError>>,
+    },
+    /// Have the data slots lead `shards`. Only in a standalone server, until
+    /// its coordinator is embedded in it.
+    Lead {
+        /// All the shards of the server.
+        shards: StandaloneShards,
+        /// Told once they lead, and every data slot has their assignments.
+        reply: oneshot::Sender<Result<(), StandaloneError>>,
+    },
+    /// Bind the server to `instance_id`, from `Handshake`. Never in a
+    /// standalone server, which has no `MANIFEST`.
+    Bind {
+        /// The instance.
+        instance_id: String,
+        /// Gets what the `MANIFEST` says.
+        reply: oneshot::Sender<Result<Bound, ProtocolError>>,
+    },
 }
+
+/// Whether a handshake bound the server, as
+/// [`Manifest::set_instance_id`](crate::manifest::Manifest::set_instance_id)
+/// says.
+pub type Bound = Result<bool, ManifestError>;
 
 /// Where a shard is, and the instance that the server is bound to, which the
 /// data slot keeps.
@@ -76,7 +96,7 @@ pub enum Found {
     NotInitialized,
 }
 
-/// What the ctl slot tells a data slot.
+/// What a data slot is told by the ctl slot.
 #[derive(Debug)]
 pub enum ToData {
     /// A new version of the assignments, whole, and the slot's own.
@@ -92,11 +112,22 @@ pub enum ToData {
     Lead {
         /// The shards, which the ctl slot assigned to the slot.
         shards: Vec<i64>,
-        /// How their keys sort: as they do already, if None.
-        key_sorting: Option<Encoder>,
+        /// How their keys sort.
+        key_sorting: KeySortingType,
         /// Whether they keep the notifications of their changes.
         notifications_enabled: bool,
         /// Gets the first failure, or that all of them lead.
         reply: oneshot::Sender<Result<(), LeadError>>,
     },
+}
+
+/// The shards of a standalone server, which leads them from the start.
+#[derive(Debug, Clone, Copy)]
+pub struct StandaloneShards {
+    /// How many shards, from shard 0: 0 is taken as 1, as Go does.
+    pub count: u32,
+    /// How their keys sort. The shards created before keep their own.
+    pub key_sorting: KeySortingType,
+    /// Whether they keep the notifications of their changes for the clients.
+    pub notifications_enabled: bool,
 }

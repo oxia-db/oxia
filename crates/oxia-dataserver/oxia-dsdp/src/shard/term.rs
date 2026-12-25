@@ -13,10 +13,9 @@
 // limitations under the License.
 
 //! What moves a shard between terms and roles, and what the shard reports
-//! back: the arguments and the results of the calls of the control plane to
-//! a [`ShardHandle`](crate::shard::ShardHandle), in the data plane's
-//! own types. The control plane decodes the calls of the coordinator into
-//! them, and encodes the results into its responses.
+//! back: the arguments and the results of the coordinator's calls to a shard, in the
+//! crate's own types. The data server decodes the calls into them, and encodes the
+//! results into the responses.
 
 use buffa::EnumValue;
 use oxia_proto::io::oxia::proto::v1::{HashRange, Int32HashRange};

@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-dsdp"
-description = "The data plane of the Oxia data server: its shards, as leaders and followers, with their logs and their databases"
+description = "The shards of an Oxia data server, as leaders and followers, with their logs and their databases"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,14 +26,11 @@ publish.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 fanwal.workspace = true
-# The mailbox of a data slot
-grpc-compio.workspace = true
 http.workspace = true
 oxia-async.workspace = true
 oxia-backoff.workspace = true
 oxia-checksum.workspace = true
 oxia-db.workspace = true
-oxia-dsapi.workspace = true
 oxia-error.workspace = true
 oxia-key.workspace = true
 oxia-metrics.workspace = true
@@ -46,10 +43,12 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "sync"] }
 tokio-util.workspace = true
 tracing.workspace = true
+grpc-compio = { workspace = true, optional = true }
 oxia-config = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
+grpc-compio.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-config.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
@@ -64,4 +63,4 @@ workspace = true
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["dep:oxia-config", "oxia-rpc/test-util", "dep:tracing-subscriber", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]
+test-util = ["dep:grpc-compio", "dep:oxia-config", "oxia-rpc/test-util", "dep:tracing-subscriber", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]

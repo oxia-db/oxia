@@ -14,6 +14,37 @@
 
 use super::*;
 
+/// The log of a new version shows the leaders of the shards, and the
+/// authorities, in order and as text.
+#[test]
+fn test_assignments_debug() {
+    let shard = |shard, leader: &str| ShardAssignment {
+        shard,
+        leader: leader.into(),
+        ..ShardAssignment::default()
+    };
+    let namespace = |assignments| NamespaceShardsAssignment {
+        assignments,
+        ..NamespaceShardsAssignment::default()
+    };
+    let namespaces = [
+        (
+            "ns".to_owned(),
+            namespace(vec![shard(3, "s3:1"), shard(2, "")]),
+        ),
+        (DEFAULT_NAMESPACE.to_owned(), namespace(vec![])),
+    ];
+    let message = ShardAssignments {
+        namespaces: namespaces.into_iter().collect(),
+        allowed_authorities: vec![b"b:1".to_vec(), b"a\xff:1".to_vec()],
+        ..ShardAssignments::default()
+    };
+    assert_eq!(
+        format!("{:?}", Assignments::from(message)),
+        r#"Assignments { leaders: {"default": {}, "ns": {2: "", 3: "s3:1"}}, allowed_authorities: {"a\\xff:1", "b:1"}, .. }"#
+    );
+}
+
 const fn shard(id: i64, min: u32, max: u32) -> Shard {
     Shard { id, min, max }
 }

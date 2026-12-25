@@ -19,7 +19,7 @@ use std::collections::HashMap;
 use grpc_compio::routing::SlotId;
 
 #[cfg(test)]
-#[path = "../test/slots/route_table.rs"]
+#[path = "test/route_table.rs"]
 mod tests;
 
 /// Which data slot has each shard. The ctl slot owns it.

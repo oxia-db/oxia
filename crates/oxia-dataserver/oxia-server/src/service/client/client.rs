@@ -16,13 +16,13 @@
 
 use std::rc::Rc;
 
+use crate::assignment::ShardAssignmentsDispatcher;
+use crate::slot::Data;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dscp::slots::Data;
 use oxia_dsdp::error::ShardError;
 use oxia_dsdp::rpc::ReplicationRpc;
 use oxia_dsdp::shard::ShardHandle;

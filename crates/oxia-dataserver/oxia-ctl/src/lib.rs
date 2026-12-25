@@ -12,17 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The control plane of the Oxia data server: what the coordinator changes in
-//! the whole server. The ctl slot makes the changes, one at a time, and has the
-//! table of the shards ([`slots`]): the `MANIFEST` that a `Handshake` binds to an
-//! instance ([`manifest`]), and the assignments of the shards that
-//! `PushShardAssignments` gives every data slot ([`oxia_dsapi::assignment`]).
+//! What changes the whole data server, whose calls the coordinator makes: the
+//! [`MANIFEST`](manifest) that a `Handshake` binds to an instance, the
+//! [`Assignments`] that every data slot gets, and the table of the shards, which says
+//! which data slot has each. [`Ctl`] owns them, and makes one change at a time.
 //!
-//! The services of the data server (`oxia-server`) ask it for them.
+//! It knows nothing of the shards, of the slots' threads and of gRPC. The server
+//! (`oxia-server`) runs it on a slot of its own, and passes the messages between it and
+//! the data slots: [`ToCtl`] and [`ToData`].
 
+mod assignments;
+mod ctl;
 pub mod error;
 pub mod manifest;
-pub mod slots;
+mod messages;
+mod route_table;
+
+pub use self::assignments::Assignments;
+pub use self::ctl::Ctl;
+pub use self::messages::{Bound, Found, StandaloneShards, ToCtl, ToData};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();

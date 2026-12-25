@@ -20,6 +20,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Wake, Waker};
 
+use crate::slot::{CtlSlot, Data};
 use bytes::Bytes;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
@@ -27,10 +28,9 @@ use grpc_compio::server::{
     Slots, SlotsHandle,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_dsapi::assignment::Assignments;
-use oxia_dsapi::messages::{Found, ToCtl};
-use oxia_dscp::manifest::Manifest;
-use oxia_dscp::slots::{CtlMessage, CtlSlot, Data};
+use oxia_ctl::Assignments;
+use oxia_ctl::manifest::Manifest;
+use oxia_ctl::{Found, ToCtl};
 use oxia_dsdp::rpc::ReplicationRpcProvider;
 use oxia_dsdp::shard::director::tests::{Env, NAMESPACE};
 use oxia_error::{Code, Status};
@@ -211,7 +211,7 @@ impl TestServer {
         let assignments = Box::new(assignments);
         let (reply, assigned) = oneshot::channel();
         let ctl = self.ctl.as_ref().unwrap().mailbox();
-        let message = CtlMessage::Assign { assignments, reply };
+        let message = ToCtl::Assign { assignments, reply };
         ctl.mail(message).await.unwrap();
         assigned.await.unwrap().unwrap();
     }
@@ -220,13 +220,11 @@ impl TestServer {
     /// next one that a data slot sends waits until the [`HeldCtl`] is dropped.
     pub(crate) async fn hold_ctl_slot(&self) -> HeldCtl {
         let ctl = self.ctl.as_ref().unwrap().mailbox();
-        let find = |reply| {
-            CtlMessage::Data(ToCtl::Find {
-                shard: 0,
-                may_open: false,
-                instance_id: None,
-                reply,
-            })
+        let find = |reply| ToCtl::Find {
+            shard: 0,
+            may_open: false,
+            instance_id: None,
+            reply,
         };
         let (reached, held) = channel();
         let (release, released) = channel();

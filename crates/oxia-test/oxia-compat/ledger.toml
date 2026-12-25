@@ -109,14 +109,14 @@ TestConfigurableOptions_Interface = { not_applicable = "Go reads the options of 
 TestReadConf_NilConfig = { not_applicable = "Go's TryReadAndInitConf takes a pointer to the options, which can be nil, and refuses one that is. read_yaml returns the options: there are none that can be missing." }
 
 ["common/commonio"]
-TestReadJSONFromFile = { ported = "oxia_dscp::manifest::tests::test_read_json_from_file" }
-TestWriteJSONAtomicallyCreatesParentDirectoryAndFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_creates_directory_and_file" }
-TestWriteJSONToFileParentIsFile = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_create_the_directory" }
+TestReadJSONFromFile = { ported = "oxia_ctl::manifest::tests::test_read_json_from_file" }
+TestWriteJSONAtomicallyCreatesParentDirectoryAndFile = { ported = "oxia_ctl::manifest::tests::test_manifest_open_creates_directory_and_file" }
+TestWriteJSONToFileParentIsFile = { ported = "oxia_ctl::manifest::tests::test_write_fails_to_create_the_directory" }
 TestWriteJSONToFileUnsupportedValue = { not_applicable = "Go's WriteJSONToFile takes any value, and json.Marshal refuses some. The JSON files of the Rust server are the MANIFESTs, whose only field is a string, which always encodes." }
-TestWriteJSONToFileReadOnlyDirectory = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_create_the_temporary_file" }
-TestWriteJSONToFileUnreadableDirectory = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_sync_the_directory" }
-TestWriteJSONToFileTargetIsDirectory = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_rename" }
-TestWriteJSONToFileTempFileFailures = { ported = "oxia_dscp::manifest::tests::test_write_fails_to_write_sync_or_close" }
+TestWriteJSONToFileReadOnlyDirectory = { ported = "oxia_ctl::manifest::tests::test_write_fails_to_create_the_temporary_file" }
+TestWriteJSONToFileUnreadableDirectory = { ported = "oxia_ctl::manifest::tests::test_write_fails_to_sync_the_directory" }
+TestWriteJSONToFileTargetIsDirectory = { ported = "oxia_ctl::manifest::tests::test_write_fails_to_rename" }
+TestWriteJSONToFileTempFileFailures = { ported = "oxia_ctl::manifest::tests::test_write_fails_to_write_sync_or_close" }
 TestNopCloserClose = { not_applicable = "Go's NopCloser, an io.Closer that does nothing, which no Go code uses outside its test." }
 
 ["common/compare"]
@@ -538,7 +538,7 @@ TestLoadPublicKeysFromFile = { ported = "oxia_auth::oidc::oidc::tests::test_load
 TestSetupPerIssuerProvidersDefaultsUserNameClaim = { ported = "oxia_auth::oidc::oidc::tests::test_new_oidc_provider_new_configuration" }
 
 ["oxiad/common/sharding"]
-TestGenerateShards = { ported = "oxia_dsapi::sharding::tests::test_generate_shards" }
+TestGenerateShards = { ported = "oxia_ctl::assignments::tests::test_generate_shards" }
 TestCandidatesLogValueGroupsByName = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
 TestCandidatesMoveMovesCandidate = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the candidates are the heads that the coordinator's election collects from the data servers that it fences; the data server never uses Candidates." }
 
@@ -656,21 +656,21 @@ TestNewStandaloneFailsWhenMetricsPortIsInUse = { ported = "oxia_server::server::
 TestNoOpReplicationRpcProvider = { not_applicable = "Go's standalone server gives its shards a replication provider whose calls panic. The Rust one gives them the provider of the data server, which a leader with a replication factor of one never calls: test_standalone_leads_every_shard_on_every_core leads every shard with it." }
 
 ["oxiad/dataserver/assignment"]
-TestUninitializedAssignmentDispatcher = { ported = "oxia_dsapi::assignment::tests::test_uninitialized_assignment_dispatcher" }
-TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
-TestShardAssignmentDispatcher_Initialized = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_initialized" }
+TestUninitializedAssignmentDispatcher = { ported = "oxia_server::assignment::tests::test_uninitialized_assignment_dispatcher" }
+TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
+TestShardAssignmentDispatcher_Initialized = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_initialized" }
 TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_server::service::health::tests::test_shard_assignment_dispatcher_readiness_probe" }
 TestShardAssignmentDispatcher_AddClient = { ported = "oxia_server::service::client::tests::assignments::test_get_shard_assignments_sends_each_version" }
 TestShardAssignmentDispatcher_MultipleNamespaces = { ported = "oxia_server::service::client::tests::assignments::test_get_shard_assignments_of_a_namespace" }
-TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_get_leader" }
-TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_has_authority" }
+TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_get_leader" }
+TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_has_authority" }
 TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities = { ported = "oxia_server::service::client::tests::assignments::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments = { ported = "oxia_server::service::client::tests::assignments::test_get_shard_assignments_busy_client_gets_latest_assignments" }
-TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
+TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
 TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { not_applicable = "Go's send to a client that is gone fails, and its error ends the stream, which leaves the clients. The Rust transport drops the call of such a client, so there is no error to return. test_client_updates_dropped_leaves_the_clients checks that the stream leaves the clients." }
 TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicable = "As for the first assignments, the Rust transport drops the call of a client that is gone, so there is no error to return, or to warn about. test_get_shard_assignments_client_gone has a client go away while the server sends it an update, and checks that the others get theirs." }
-TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_dsapi::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
-TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_dscp::slots::ctl::tests::test_ctl_slot_assign_logs" }
+TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
+TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_ctl::ctl::tests::test_ctl_assign_logs" }
 TestValidateAuthorityAddress = { ported = "oxia_rpc::authority::tests::test_validate_authority_address" }
 TestStripAuthorityScheme = { ported = "oxia_rpc::authority::tests::test_strip_authority_scheme" }
 TestStreamReaderRunHandlesMessagesUntilEOF = { ported = "oxia_server::service::coordination::tests::server_calls::test_push_shard_assignments" }
@@ -681,7 +681,7 @@ TestProcessStreamSendsResponses = { not_applicable = "Go's ProcessStream can sen
 TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can send a response to each message. Only ReadStream calls it, which sends none, for PushShardAssignments." }
 
 ["oxiad/dataserver/controller"]
-TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_dsdp::slots::data::tests::test_data_slot_shuts_down" }
+TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_server::slot::data::tests::test_data_slot_shuts_down" }
 TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_dsdp::shard::handle::tests::close::test_shards_director_get_or_create_follower_after_close" }
 TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_dsdp::shard::handle::tests::close::test_shards_director_commit_offset_fails_when_closed" }
 TestShardsDirector_DeleteShardLeader = { ported = "oxia_dsdp::shard::handle::tests::delete::test_shards_director_delete_shard_leader" }
@@ -1399,18 +1399,18 @@ TestPebbleReadWriteOpsMetrics = { ported = "oxia_db::kvstore::kvstore::tests::kv
 TestPebbleWriteStallMetrics = { not_applicable = "Pebble's write stalls, its stall time and its L0 sublevels, oxia_server_kv_pebble_*, which the Rust store doesn't export: its metrics are roble's own (D21), whose write stalls roble's list of metrics still owes (docs/rust/2-architecture.md §5)." }
 
 ["oxiad/dataserver/manifest"]
-TestNewManifestCreatesDirectoryAndFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_creates_directory_and_file" }
-TestNewManifestCorruptedFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_corrupted_file" }
-TestNewManifestUnreadableFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_unreadable_file" }
-TestNewManifestFailsToCreateFile = { ported = "oxia_dscp::manifest::tests::test_manifest_open_fails_to_create_file" }
-TestManifestSetInstanceID = { ported = "oxia_dscp::manifest::tests::test_manifest_set_instance_id" }
-TestManifestSetInstanceIDEmpty = { ported = "oxia_dscp::manifest::tests::test_manifest_set_instance_id_empty" }
-TestManifestSetInstanceIDMismatch = { ported = "oxia_dscp::manifest::tests::test_manifest_set_instance_id_mismatch" }
-TestManifestSetInstanceIDWriteError = { ported = "oxia_dscp::manifest::tests::test_manifest_set_instance_id_write_error" }
-TestReadInstanceID = { ported = "oxia_dscp::manifest::tests::test_read_instance_id" }
-TestReadInstanceIDMissingManifest = { ported = "oxia_dscp::manifest::tests::test_read_instance_id_missing_manifest" }
-TestReadInstanceIDCorruptedFile = { ported = "oxia_dscp::manifest::tests::test_read_instance_id_corrupted_file" }
-TestManifestGolden = { ported = "oxia_dscp::manifest::tests::test_manifest_golden" }
+TestNewManifestCreatesDirectoryAndFile = { ported = "oxia_ctl::manifest::tests::test_manifest_open_creates_directory_and_file" }
+TestNewManifestCorruptedFile = { ported = "oxia_ctl::manifest::tests::test_manifest_open_corrupted_file" }
+TestNewManifestUnreadableFile = { ported = "oxia_ctl::manifest::tests::test_manifest_open_unreadable_file" }
+TestNewManifestFailsToCreateFile = { ported = "oxia_ctl::manifest::tests::test_manifest_open_fails_to_create_file" }
+TestManifestSetInstanceID = { ported = "oxia_ctl::manifest::tests::test_manifest_set_instance_id" }
+TestManifestSetInstanceIDEmpty = { ported = "oxia_ctl::manifest::tests::test_manifest_set_instance_id_empty" }
+TestManifestSetInstanceIDMismatch = { ported = "oxia_ctl::manifest::tests::test_manifest_set_instance_id_mismatch" }
+TestManifestSetInstanceIDWriteError = { ported = "oxia_ctl::manifest::tests::test_manifest_set_instance_id_write_error" }
+TestReadInstanceID = { ported = "oxia_ctl::manifest::tests::test_read_instance_id" }
+TestReadInstanceIDMissingManifest = { ported = "oxia_ctl::manifest::tests::test_read_instance_id_missing_manifest" }
+TestReadInstanceIDCorruptedFile = { ported = "oxia_ctl::manifest::tests::test_read_instance_id_corrupted_file" }
+TestManifestGolden = { ported = "oxia_ctl::manifest::tests::test_manifest_golden" }
 
 ["oxiad/dataserver/option"]
 TestWALOptionsIsSyncEnabled = { ported = "oxia_server::option::tests::test_wal_options_is_sync_enabled" }

@@ -13,28 +13,28 @@ it is in `main` at `a804a440`.
 | Component | What it does | Crate, module |
 |---|---|---|
 | Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-server`, `oxia-auth` and `oxia-tls` |
-| Services | Find the shard of a call and its core, check the call, and run its handler, which decodes the request, runs it on the shard and encodes the answer ([routing](3-routing.md)). | `oxia-server`, with the headers and the messages of `oxia-dsapi` |
-| Ctl slot | Owns what belongs to the server and not to a shard (§2). | `oxia-dscp` |
-| Control plane | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, and the assignments that every slot gets. | `oxia-dscp`, with the assignments of `oxia-dsapi` |
-| Shard | A leader or a follower of one shard: its log, its database, its sessions and its streams (§3). | `oxia-dsdp`, the data plane |
+| Route | Finds the shard of a call and the core that runs it, and checks the call there ([routing](3-routing.md)). | `oxia-server`, `route` |
+| Services | Decode a request, run it on the shard, and encode the answer: a file per service of the protocol. | `oxia-server`, `service` |
+| Slots | The data slots, each with its shards and its copy of the assignments, and the ctl slot, which owns what belongs to the server and not to a shard (§2). | `oxia-server`, `slot` |
+| Ctl | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, the assignments that every slot gets, and which slot has each shard. | `oxia-ctl` |
+| Shard | A leader or a follower of one shard: its log, its database, its sessions and its streams (§3). | `oxia-dsdp` |
 | Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-dsdp` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | The tasks of a core, whose panics stop it. The clock, the timers and the random numbers are std's and compio's. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
-The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-server` is the
-assembly of the two planes: `oxia-dscp` uses `oxia-dsdp`, which uses neither. Only
-`oxia-server` knows the ports and how many cores and threads there are, and starts the
-slots. The state of each slot is its plane's: the data slot's in `oxia-dsdp`, and the ctl
-slot's, with the table of shards and their slots, in `oxia-dscp` ([routing](3-routing.md)
-§1). What the three share, the assignments of the shards, the headers of a call, and how
-its handler runs, is in `oxia-dsapi`, which uses none of them. The four are in
-`crates/oxia-dataserver/`, with the crates of the data plane's storage.
-The data plane never sees a message of the coordinator: the service of `OxiaCoordination`
-decodes its calls and moves a shard between terms and roles with plain arguments and the data
-plane's types (`oxia_dsdp::shard::term`), whose results it encodes in the responses. The
-shard keeps the checks of Go's controllers, such as the fencing of the terms, in their order.
-`just rust-dsdp-boundary` (in `just rust-lint` and CI) fails on the name of a coordinator's
-message in the data plane's crates.
+The crates are in the [implementation plan](implementation-plan.md) §2. `oxia-server` uses
+the other two, which know neither each other nor it. It alone knows the ports and how many
+cores and threads there are, and starts the slots.
+
+- `oxia-dsdp` knows shards: what each is on this server, and the director that keeps those of
+  a slot. It never sees a message of the coordinator: the service of `OxiaCoordination`
+  decodes its calls and moves a shard between terms and roles with plain arguments and the
+  crate's own types (`oxia_dsdp::shard::term`), whose results it encodes in the responses. The
+  shard keeps the checks of Go's controllers, such as the fencing of the terms, in their
+  order. `just rust-dsdp-boundary` (in `just rust-lint` and CI) fails on the name of a
+  coordinator's message in the crate, or in those of its storage.
+- `oxia-ctl` knows no shard. The ctl slot gives it the messages of the data slots, and it
+  gives back those for them ([routing](3-routing.md) §5).
 
 ## 2. Threads
 

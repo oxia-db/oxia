@@ -24,6 +24,8 @@
 use std::pin::Pin;
 use std::rc::Rc;
 
+use crate::slot::Data;
+use crate::slot::DataSlot;
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
 use buffa::types::decode_int64;
@@ -31,9 +33,7 @@ use grpc_compio::BoxError;
 use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, SlotId};
 use grpc_compio::server::{Router, Routes, SlotContext};
 use http::HeaderMap;
-use oxia_dscp::slots::Data;
 use oxia_dsdp::rpc::ReplicationRpc;
-use oxia_dsdp::slots::DataSlot;
 use oxia_metrics::grpc::register;
 use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::health::health_server::{self, HealthServer};

@@ -37,7 +37,7 @@ Each document ends with its open questions.
 
 D1 to D47 were made by Matteo Merli from 2026-12-01 to 2026-12-18, D48 and D49 on
 2026-12-20, when the simulation moved out of the unit tests, and D50 on 2026-12-25, in
-the review of the data plane. The other documents refer to them as D1 to D50.
+the review of the data server. The other documents refer to them as D1 to D50.
 D1 to D7 were stated as decisions. D8 to D11 were said more loosely, as answers to a
 proposal, and are recorded with the words used: they are the direction, and still open
 to change. D12 to D14, D17 and D18 came from the review of the [goals](1-goals.md), D15
