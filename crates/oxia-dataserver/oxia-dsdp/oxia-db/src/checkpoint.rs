@@ -22,10 +22,9 @@ use super::kvstore::{GetBuf, Snapshot, StoreEnv, open_snapshot_reader};
 use super::term::TERM_KEY;
 use super::{COMMIT_OFFSET_KEY, DbError, INVALID_OFFSET, INVALID_TERM, read_number};
 
-/// A snapshot of the files of a database, taken by the controller of its
-/// shard, as Go's `Checkpoint`. [`Snapshot::close`] removes the files. The
-/// commit offset and the term are in the files: [`read_checkpoint`] reads
-/// them.
+/// A snapshot of the files of a database, taken by its shard, as Go's
+/// `Checkpoint`. [`Snapshot::close`] removes the files. The commit offset and
+/// the term are in the files: [`read_checkpoint`] reads them.
 #[derive(Debug)]
 pub struct Checkpoint<F: Fs = FileFs> {
     /// The files.

@@ -139,15 +139,15 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         served.err().unwrap_or_else(|| Status::ok(""))
     }
 
-    /// As [`stream_with`](Self::stream_with), to the shard of `controller`, of
+    /// As [`stream_with`](Self::stream_with), to the shard of `handle`, of
     /// term 1 in the default namespace, with `headers` too.
     pub(super) async fn stream(
         &self,
-        controller: &Rc<Sd<R>>,
+        handle: &Rc<Sd<R>>,
         path: &str,
         headers: &[(&'static str, &str)],
     ) -> Status {
-        let shard = controller.shard().to_string();
+        let shard = handle.shard().to_string();
         let head = [
             (METADATA_NAMESPACE, NAMESPACE),
             (METADATA_SHARD_ID, &shard),

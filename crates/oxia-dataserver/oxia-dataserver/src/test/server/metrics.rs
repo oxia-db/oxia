@@ -40,7 +40,8 @@ const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssign
 /// metrics of it all on `/metrics`: those of the gRPC calls, of the log, of
 /// the database and of its store, roble's, of the leader, of its follower and
 /// of the snapshot it sends it, of the checksums, of the sessions, of the
-/// controllers and of the clients of the assignments, and the target's.
+/// shards that lead and follow, and of the clients of the assignments, and the
+/// target's.
 #[test]
 fn test_server_serves_the_go_metrics() {
     // The leader's database holds the entries up to 9, and its log the
