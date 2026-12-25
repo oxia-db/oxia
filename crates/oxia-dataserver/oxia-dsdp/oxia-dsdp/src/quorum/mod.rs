@@ -12,8 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The quorums of an ensemble: how many of its members make a [`majority`].
+//! The quorums of an ensemble: how many of its members make a [`majority`], and
+//! which entries of the log a majority holds, by their [`Votes`].
 
 mod majority;
+mod votes;
 
 pub use self::majority::majority;
+pub use self::votes::Votes;
