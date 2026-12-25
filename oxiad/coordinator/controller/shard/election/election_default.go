@@ -599,7 +599,6 @@ func (e *election) newTerm() (*proto.NewTermOptions, error) {
 
 	e.meta.Status = proto.ShardStatusElection
 	e.meta.Leader = nil
-	e.meta.Term++
 	e.meta.EnsembleCaughtUp = false
 	e.meta.Ensemble = refreshedEnsemble
 	e.meta.EnsembleChange = refreshedChange
@@ -614,6 +613,7 @@ func (e *election) newTerm() (*proto.NewTermOptions, error) {
 		case e.changeEnsemble != nil && current.Split != nil:
 			return false, fmt.Errorf("%w: the shard is part of a split", errs.ErrShardNotElectable)
 		}
+		e.meta.Term = current.Term + 1
 		current.Status = e.meta.Status
 		current.Term = e.meta.Term
 		current.EnsembleCaughtUp = e.meta.EnsembleCaughtUp
@@ -676,6 +676,9 @@ func (e *election) Start() (candidateLeader *proto.DataServerIdentity, err error
 	e.meta.Leader = candidateLeader
 
 	if err = e.metadataStore.PatchShardStatus(e.namespace, e.shard, func(current *proto.ShardMetadata) (bool, error) {
+		if current.Term != e.meta.Term {
+			return false, fmt.Errorf("%w: the shard moved to term %d", errs.ErrConflict, current.Term)
+		}
 		if current.GetStatusOrDefault() != proto.ShardStatusDeleting {
 			current.Status = e.meta.Status
 		}

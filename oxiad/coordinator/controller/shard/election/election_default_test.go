@@ -780,6 +780,60 @@ func TestElectionStartPersistsLeaderBeforeBecomeLeader(t *testing.T) {
 	assert.Equal(t, s1.GetPublic(), stored.GetLeader().GetPublic())
 }
 
+func TestElectionStartTakesTheTermAfterTheStoredOne(t *testing.T) {
+	var shard int64 = 5
+	s1 := testDataServer("s1")
+	metadata := newTestMetadata(t, memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""),
+		&proto.ClusterConfiguration{})
+	storeTestShardMetadata(t, metadata, constant.DefaultNamespace, shard, namespaceConfig,
+		&proto.ShardMetadata{Status: proto.ShardStatusElection, Term: 3, Ensemble: []*proto.DataServerIdentity{s1}})
+	stale := &proto.ShardMetadata{Status: proto.ShardStatusSteadyState, Term: 2, Leader: s1,
+		Ensemble: []*proto.DataServerIdentity{s1}}
+	rpc := rpctest.NewRpcProvider()
+	rpc.GetNode(s1).NewTermResponse(3, 0, nil)
+	rpc.GetNode(s1).BecomeLeaderResponse(nil)
+	e := newTestElection(t, metadata, rpc, shard, stale)
+
+	_, err := e.Start()
+	require.NoError(t, err)
+	rpc.GetNode(s1).ExpectNewTermRequest(t, shard, 4, true)
+	stored := requireShardMetadata(t, metadata, constant.DefaultNamespace, shard)
+	assert.EqualValues(t, 4, stored.GetTerm())
+	assert.Equal(t, s1.GetPublic(), stored.GetLeader().GetPublic())
+}
+
+func TestElectionStartFailsWhenAnotherElectionMovedTheTerm(t *testing.T) {
+	var shard int64 = 5
+	s1 := testDataServer("s1")
+	base := newTestMetadata(t, memory.NewProvider(metadatacodec.ClusterStatusCodec, metadatacommon.WatchDisabled, ""),
+		&proto.ClusterConfiguration{})
+	shardMeta := &proto.ShardMetadata{Status: proto.ShardStatusSteadyState, Term: 2, Leader: s1,
+		Ensemble: []*proto.DataServerIdentity{s1}}
+	storeTestShardMetadata(t, base, constant.DefaultNamespace, shard, namespaceConfig, shardMeta)
+	metadata := &hookedMetadata{Metadata: base}
+	writes := 0
+	metadata.patchShardStatus = func(namespace string, shard int64, modify func(*proto.ShardMetadata) (bool, error)) error {
+		if writes++; writes == 2 {
+			require.NoError(t, base.PatchShardStatus(namespace, shard, func(current *proto.ShardMetadata) (bool, error) {
+				current.Term++
+				return true, nil
+			}))
+		}
+		return base.PatchShardStatus(namespace, shard, modify)
+	}
+	rpc := rpctest.NewRpcProvider()
+	rpc.GetNode(s1).NewTermResponse(2, 0, nil)
+	rpc.GetNode(s1).BecomeLeaderResponse(nil)
+	e := newTestElection(t, metadata, rpc, shard, shardMeta)
+
+	_, err := e.Start()
+	require.ErrorIs(t, err, errs.ErrConflict)
+	rpc.GetNode(s1).ExpectNoBecomeLeaderRequest(t)
+	stored := requireShardMetadata(t, base, constant.DefaultNamespace, shard)
+	assert.EqualValues(t, 4, stored.GetTerm())
+	assert.Nil(t, stored.GetLeader())
+}
+
 // The new term resets ensemble_caught_up; the ensemble is caught up once every
 // follower is, not at the majority, and Tick persists it, on a mail.
 func TestElectionStartResetsEnsembleCaughtUp(t *testing.T) {
