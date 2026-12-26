@@ -17,6 +17,7 @@
 members = [
     "crates/oxia-cli",
     "crates/oxia-dataserver/oxia-checksum",
+    "crates/oxia-dataserver/oxia-ctl",
     "crates/oxia-dataserver/oxia-dataserver",
     "crates/oxia-dataserver/oxia-dsapi",
     "crates/oxia-dataserver/oxia-dscp",
@@ -137,6 +138,7 @@ oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-checksum = { path = "crates/oxia-dataserver/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
+oxia-ctl = { path = "crates/oxia-dataserver/oxia-ctl" }
 oxia-dataserver = { path = "crates/oxia-dataserver/oxia-dataserver" }
 oxia-dsapi = { path = "crates/oxia-dataserver/oxia-dsapi" }
 oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }

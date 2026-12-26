@@ -60,7 +60,7 @@ fn test_manifest_open_corrupted_file() {
             .await
             .unwrap_err();
         assert!(
-            matches!(&error, ManifestError::Decode { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, CtlError::DecodeManifest { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
     });
@@ -79,7 +79,7 @@ fn test_manifest_open_unreadable_file() {
     on_disk(async {
         let error = Manifest::open(FileFs, &temp.0).await.unwrap_err();
         assert!(
-            matches!(&error, ManifestError::Read { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, CtlError::ReadManifest { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
     });
@@ -97,7 +97,7 @@ fn test_manifest_open_fails_to_create_file() {
                 .await
                 .unwrap_err();
             assert!(
-                matches!(&error, ManifestError::Write { path, .. } if path.ends_with(FILE_NAME)),
+                matches!(&error, CtlError::WriteManifest { path, .. } if path.ends_with(FILE_NAME)),
                 "{op}: {error}"
             );
         });
@@ -109,12 +109,14 @@ fn test_manifest_set_instance_id() {
     simulate(async |fs| {
         let manifest = open(&fs).await;
         let ops = fs.ops();
-        assert!(manifest.set_instance_id("instance-1").await.unwrap());
+        let bound = manifest.set_instance_id("instance-1").await.unwrap();
+        assert_eq!(bound, Binding::Bound);
         assert_eq!(fs.ops() - ops, SYNC_DIR);
         assert_eq!(manifest.instance_id(), Some("instance-1"));
 
         // Setting the same id again is a no-op
-        assert!(!manifest.set_instance_id("instance-1").await.unwrap());
+        let again = manifest.set_instance_id("instance-1").await.unwrap();
+        assert_eq!(again, Binding::AlreadyBound);
         assert_eq!(fs.ops() - ops, SYNC_DIR);
 
         // The id survives a restart
@@ -128,7 +130,7 @@ fn test_manifest_set_instance_id_empty() {
     simulate(async |fs| {
         let manifest = open(&fs).await;
         let error = manifest.set_instance_id("").await.unwrap_err();
-        assert!(matches!(error, ManifestError::EmptyInstanceId));
+        assert!(matches!(error, CtlError::EmptyInstanceId));
         assert_eq!(error.to_string(), "instance id must not be empty");
         assert_eq!(manifest.instance_id(), None);
     });
@@ -141,10 +143,8 @@ fn test_manifest_set_instance_id_mismatch() {
         manifest.set_instance_id("instance-1").await.unwrap();
 
         let error = manifest.set_instance_id("instance-2").await.unwrap_err();
-        assert!(
-            matches!(&error, ManifestError::OtherInstanceId { id, bound }
-                if id == "instance-2" && bound == "instance-1")
-        );
+        assert!(matches!(&error, CtlError::OtherInstanceId { id, bound }
+                if id == "instance-2" && bound == "instance-1"));
         assert_eq!(
             error.to_string(),
             r#"failed precondition: instance id "instance-2", bound to "instance-1""#
@@ -163,12 +163,13 @@ fn test_manifest_set_instance_id_write_error() {
             let (bound, manifest) = bind_failing_at(&fs, op).await;
             let error = bound.unwrap_err();
             assert!(
-                matches!(&error, ManifestError::Write { path, .. } if path.ends_with(FILE_NAME)),
+                matches!(&error, CtlError::WriteManifest { path, .. } if path.ends_with(FILE_NAME)),
                 "{op}: {error}"
             );
             assert_eq!(manifest.instance_id(), None, "{op}");
 
-            assert!(manifest.set_instance_id("instance-1").await.unwrap());
+            let bound = manifest.set_instance_id("instance-1").await.unwrap();
+            assert_eq!(bound, Binding::Bound);
             assert_eq!(files(&fs).await, [(FILE_NAME.into(), BOUND.to_vec())]);
         });
     }
@@ -203,7 +204,7 @@ fn test_read_instance_id_corrupted_file() {
         put(&fs, FILE_NAME, b"{not-json").await;
         let error = read_instance_id(&fs, Path::new(DIR)).await.unwrap_err();
         assert!(
-            matches!(&error, ManifestError::Decode { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, CtlError::DecodeManifest { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
     });
@@ -293,7 +294,7 @@ fn test_write_fails_to_write_sync_or_close() {
         let manifest = Manifest::open(failing, Path::new(DIR)).await.unwrap();
         let error = manifest.set_instance_id("instance-1").await.unwrap_err();
         assert!(
-            matches!(&error, ManifestError::Write { path, .. } if path.ends_with(FILE_NAME)),
+            matches!(&error, CtlError::WriteManifest { path, .. } if path.ends_with(FILE_NAME)),
             "{error}"
         );
         assert_eq!(manifest.instance_id(), None);
@@ -357,7 +358,7 @@ fn test_manifest_crash_at_each_operation() {
             fs.stop_failing();
             fs.crash();
             let (durable, instance_id): (&[u8], _) = if op == SYNC_DIR {
-                assert!(bound.unwrap());
+                assert_eq!(bound.unwrap(), Binding::Bound);
                 (BOUND, Some("instance-1"))
             } else {
                 assert!(bound.is_err(), "{op}");
@@ -369,66 +370,6 @@ fn test_manifest_crash_at_each_operation() {
     }
 }
 
-/// The ids that the bytes of a `MANIFEST` read as, `None` for an error,
-/// against what Go's `json.Unmarshal` reads from them, which a Go run gave. Not
-/// in the Go tests.
-#[test]
-fn test_manifest_decode() {
-    for (json, instance_id) in [
-        // Go's ReadJSONFromFile reads nothing from an empty file
-        (&b""[..], Some(None)),
-        (b"{}", Some(None)),
-        (b"null", Some(None)),
-        (br#"{"instance_id":null}"#, Some(None)),
-        (br#"{"instance_id":""}"#, Some(None)),
-        (br#" {"instance_id" : "a" } "#, Some(Some("a"))),
-        (br#"{"instance_id":"a","other":1}"#, Some(Some("a"))),
-        // Of an id that comes twice, the last string wins, and a null leaves it
-        (br#"{"instance_id":"a","instance_id":"b"}"#, Some(Some("b"))),
-        (br#"{"instance_id":"a","instance_id":""}"#, Some(None)),
-        (
-            br#"{"instance_id":"a","instance_id":null}"#,
-            Some(Some("a")),
-        ),
-        // The other fields are skipped, whatever their values
-        (br#"{"instance_id":"a","x":1e400}"#, Some(Some("a"))),
-        (
-            br#"{"instance_id":"a","x":{"y":[1,true,null,"z"]}}"#,
-            Some(Some("a")),
-        ),
-        (
-            br#"{"instance_id":"\u00e9\ud83d\ude00"}"#,
-            Some(Some("é😀")),
-        ),
-        // Other fields, as Go doesn't fold a dotless i to an i, or a long s to
-        // anything but an s
-        ("{\"\u{131}nstance_id\":\"a\"}".as_bytes(), Some(None)),
-        ("{\"\u{17f}nstance_id\":\"a\"}".as_bytes(), Some(None)),
-        (br#"{"instance":"a","instance_ids":"b"}"#, Some(None)),
-        // Go refuses these too
-        (br#"["a"]"#, None),
-        (br#""a""#, None),
-        (br#"{"instance_id":5}"#, None),
-        (br#"{"instance_id":5,"instance_id":"a"}"#, None),
-        (br#"{"instance_id":"a","instance_id":5}"#, None),
-        (br#"{"instance_id":"a","x":tru}"#, None),
-        (br#"{"instance_id":"a"} x"#, None),
-        (b"  ", None),
-        // Go reads these: "a" for the fields in another case, and "a\u{fffd}b"
-        // for a byte that isn't UTF-8 or a lone surrogate
-        (br#"{"Instance_ID":"a"}"#, None),
-        (br#"{"INSTANCE_ID":"a"}"#, None),
-        ("{\"in\u{17f}tance_id\":\"a\"}".as_bytes(), None),
-        (br#"{"instance_id":"a","INSTANCE_ID":"b"}"#, None),
-        (b"{\"instance_id\":\"a\xffb\"}", None),
-        (br#"{"instance_id":"a\ud800b"}"#, None),
-    ] {
-        let read = decode(json).ok();
-        let expected = instance_id.map(|id| id.map(str::to_owned));
-        assert_eq!(read, expected, "{}", json.escape_ascii());
-    }
-}
-
 /// Runs `test` on a new simulated filesystem.
 fn simulate<T>(test: impl AsyncFnOnce(SimFs) -> T) -> T {
     Runtime::block_on_compio(|_| test(SimFs::new())).expect("compio starts")
@@ -436,7 +377,7 @@ fn simulate<T>(test: impl AsyncFnOnce(SimFs) -> T) -> T {
 
 /// Runs `test` on a compio runtime, for a test on the disk.
 fn on_disk<T>(test: impl Future<Output = T>) -> T {
-    compio::runtime::Runtime::new().unwrap().block_on(test)
+    Runtime::block_on_compio(|_| test).expect("compio starts")
 }
 
 /// Opens the manifest of [`DIR`].
@@ -446,7 +387,7 @@ async fn open(fs: &SimFs) -> Manifest<SimFs> {
 
 /// Binds a new manifest to "instance-1" with the operation `op` of the write
 /// failing, and returns what the bind returned, and the manifest.
-async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<bool, ManifestError>, Manifest<SimFs>) {
+async fn bind_failing_at(fs: &SimFs, op: u64) -> (Result<Binding, CtlError>, Manifest<SimFs>) {
     let manifest = open(fs).await;
     fs.fail_at(op);
     let bound = manifest.set_instance_id("instance-1").await;

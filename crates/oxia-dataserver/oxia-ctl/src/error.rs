@@ -12,17 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Why the `MANIFEST` couldn't be read or written.
+//! The error of the changes of the whole server.
 
 use std::path::PathBuf;
 
-/// Why the `MANIFEST` couldn't be read or written, or the server couldn't be
-/// bound.
+use oxia_error::{Code, Status};
+
+/// Why a change of the whole server fails.
 #[derive(Debug, thiserror::Error)]
-pub enum ManifestError {
+pub enum CtlError {
     /// The `MANIFEST` couldn't be read.
     #[error("failed to read {}: {source}", path.display())]
-    Read {
+    ReadManifest {
         /// The `MANIFEST`.
         path: PathBuf,
         /// Why.
@@ -30,7 +31,7 @@ pub enum ManifestError {
     },
     /// The `MANIFEST` isn't the JSON of its document.
     #[error("failed to decode {}: {source}", path.display())]
-    Decode {
+    DecodeManifest {
         /// The `MANIFEST`.
         path: PathBuf,
         /// Why.
@@ -38,7 +39,7 @@ pub enum ManifestError {
     },
     /// The `MANIFEST` couldn't be written.
     #[error("failed to write {}: {source}", path.display())]
-    Write {
+    WriteManifest {
         /// The `MANIFEST`.
         path: PathBuf,
         /// Why.
@@ -58,6 +59,16 @@ pub enum ManifestError {
     },
 }
 
+impl From<CtlError> for Status {
+    fn from(error: CtlError) -> Self {
+        match error {
+            CtlError::EmptyInstanceId => Status::invalid_argument(error.to_string()),
+            // As grpc-go answers an error that is no status
+            _ => Status::new(Code::Unknown, error.to_string()),
+        }
+    }
+}
+
 #[cfg(test)]
-#[path = "../test/error/manifest.rs"]
+#[path = "test/error.rs"]
 mod tests;
