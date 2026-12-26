@@ -27,7 +27,6 @@ use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
     counter, join, join_all, wait_caught_up,
 };
-use oxia_rt::Runtime;
 
 const CATCH_UP: Duration = Duration::from_secs(120);
 
@@ -45,9 +44,9 @@ const PADS: usize = 5;
 fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
     costly_scenario(
         "test_leader_retries_the_apply_whose_wal_read_fails_past_retention",
-        |runtime| async move {
+        |_| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::with_options(3, cores, short_retention);
+            let cluster = Cluster::with_config(3, cores, short_retention);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -74,9 +73,9 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
             let mut writes: Vec<Pin<Box<dyn Future<Output = _>>>> =
                 vec![Box::pin(client.write(leader, "k", b"v1"))];
             for n in 0..PADS {
-                let (runtime, client) = (&runtime, &client);
+                let client = &client;
                 writes.push(Box::pin(async move {
-                    wait_for(runtime, || counter(KV_READ_ERRORS) > kv_errors).await;
+                    wait_for(|| counter(KV_READ_ERRORS) > kv_errors).await;
                     client
                         .write(leader, &format!("pad-{n}"), &vec![b'p'; MIB])
                         .await
@@ -88,11 +87,11 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
                     status.is_ok_and(|status| status.commit_offset > PADS as i64)
                 };
                 while !appended().await {
-                    runtime.sleep(Duration::from_millis(100)).await;
+                    oxia_rt::sleep(Duration::from_millis(100)).await;
                 }
                 disk.fail_at(1, libc::EIO, wal_reads.clone());
-                wait_for(&runtime, || counter(WAL_READ_ERRORS) > wal_errors).await;
-                runtime.sleep(RETENTION * 12).await;
+                wait_for(|| counter(WAL_READ_ERRORS) > wal_errors).await;
+                oxia_rt::sleep(RETENTION * 12).await;
                 disk.stop_failing();
             };
             let (written, ()) = join(join_all(writes), faults).await;
@@ -106,10 +105,10 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
                 history.record(&key, &value, written);
                 let applied = async {
                     while client.get(leader, &key).await.ok().flatten().as_ref() != Some(&value) {
-                        runtime.sleep(Duration::from_millis(100)).await;
+                        oxia_rt::sleep(Duration::from_millis(100)).await;
                     }
                 };
-                if runtime.timeout(CATCH_UP, applied).await.is_err() {
+                if oxia_rt::timeout(CATCH_UP, applied).await.is_err() {
                     failures.push(format!(
                         "{key} isn't applied {CATCH_UP:?} after the disk heals"
                     ));
@@ -132,12 +131,12 @@ fn test_leader_retries_the_apply_whose_wal_read_fails_past_retention() {
     );
 }
 
-fn short_retention(options: &mut Options) {
-    options.storage.wal.retention = oxia_config::Duration::from_secs(60);
+fn short_retention(config: &mut Options) {
+    config.storage.wal.retention = oxia_config::Duration::from_secs(60);
 }
 
-async fn wait_for(runtime: &Runtime, done: impl Fn() -> bool) {
+async fn wait_for(done: impl Fn() -> bool) {
     while !done() {
-        runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
     }
 }

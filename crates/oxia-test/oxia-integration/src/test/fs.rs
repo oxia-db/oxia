@@ -15,7 +15,6 @@
 use std::time::Duration;
 
 use compio_sim::fs::{Disk as SimDisk, DiskOp, OpFilter};
-use oxia_rt::Runtime;
 
 use super::*;
 
@@ -56,21 +55,21 @@ fn test_sim_file_fs_leaves_out_what_is_removed_while_it_lists() {
             write("/d/a", b"abc").await;
             write("/d/b", b"de").await;
             let stat = || OpFilter::any().under("/d/a").kinds([DiskOp::Stat]);
-            let removed = async |runtime: &Runtime| {
-                runtime.sleep(Duration::from_millis(1)).await;
+            let removed = async || {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
                 SimFileFs.remove(Path::new("/d/a")).await.unwrap();
             };
 
             SimDisk::current().pause_at(1, Duration::from_millis(10), stat());
             let listing = runtime.spawn(SimFileFs.list(Path::new("/d")));
-            removed(&runtime).await;
+            removed().await;
             let entries = listing.await.unwrap();
             assert_eq!(entries, [DirEntry::new("b", 2, false)]);
 
             write("/d/a", b"abc").await;
             SimDisk::current().pause_at(1, Duration::from_millis(10), stat());
             let usage = runtime.spawn(SimFileFs.disk_usage(Path::new("/d")));
-            removed(&runtime).await;
+            removed().await;
             assert_eq!(usage.await.unwrap(), DiskUsage::new(2));
         },
     );

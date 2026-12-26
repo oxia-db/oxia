@@ -18,9 +18,26 @@
 
 #![cfg(compio_sim)]
 
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
-use oxia_rt::{Instant, Runtime};
+use oxia_rt::Runtime;
+
+/// In a simulation, the clocks of std are those of the run, which its sleeps
+/// move: the servers read them as they do in production.
+#[test]
+fn test_the_clocks_of_std_follow_the_simulation() {
+    oxia_integration::test("test_the_clocks_of_std_follow_the_simulation", |_| async {
+        let hour = Duration::from_secs(3600);
+        let (instant, wall) = (Instant::now(), SystemTime::now());
+        oxia_rt::sleep(hour).await;
+        for elapsed in [instant.elapsed(), wall.elapsed().expect("it moves forward")] {
+            assert!(
+                elapsed >= hour && elapsed < hour + Duration::from_secs(1),
+                "{elapsed:?}"
+            );
+        }
+    });
+}
 
 /// In a simulation, an instant of std is the instant of the run that it is,
 /// by its distance from now, before now or after.
@@ -30,10 +47,10 @@ fn test_instant_from_std_in_a_simulation_counts_from_its_start() {
         "test_instant_from_std_in_a_simulation_counts_from_its_start",
         |runtime| async move {
             runtime.sleep(Duration::from_secs(10)).await;
-            let now = std::time::Instant::now();
-            let past = Instant::from_std(now - Duration::from_secs(3));
+            let now = Instant::now();
+            let past = oxia_rt::Instant::from_std(now - Duration::from_secs(3));
             assert_eq!(runtime.now() - past, Duration::from_secs(3));
-            let ahead = Instant::from_std(now + Duration::from_secs(2));
+            let ahead = oxia_rt::Instant::from_std(now + Duration::from_secs(2));
             assert_eq!(ahead - runtime.now(), Duration::from_secs(2));
         },
     );
@@ -44,7 +61,7 @@ fn test_instant_from_std_in_a_simulation_counts_from_its_start() {
 #[test]
 fn test_runtime_outside_a_simulation_reads_the_system_clocks() {
     let runtime = Runtime::compio();
-    let before = Instant::from_std(std::time::Instant::now());
+    let before = oxia_rt::Instant::from_std(Instant::now());
     assert!(runtime.now() >= before);
     assert!(runtime.system_time() > std::time::UNIX_EPOCH);
 }

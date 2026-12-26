@@ -31,7 +31,7 @@ mod tests;
 pub const ENV_PREFIX: &str = "OXIA_SIM";
 
 /// The calls of the real machine that a server makes as it starts, which a
-/// simulated test lets it make: the validation of its options stats its
+/// simulated test lets it make: the validation of its configuration stats its
 /// directories, as Go's does, through std, which compio-sim doesn't simulate.
 /// Any other call that goes around the simulation fails the seed.
 pub const REAL_CALLS: &[&str] = &["stat"];
