@@ -531,13 +531,12 @@ fn test_kv_snapshot_installs_through_the_loader() {
         let mut snapshot = kv.snapshot().await.unwrap();
         let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         for chunk in read_snapshot(&mut snapshot).await {
+            // As a leader sends it: the message takes the bytes of the chunk
+            let name = chunk.name().to_owned();
+            let (index, total_count) = (chunk.index(), chunk.total_count());
+            let content = chunk.into_content();
             loader
-                .add_chunk(
-                    chunk.name(),
-                    chunk.index(),
-                    chunk.total_count(),
-                    chunk.content(),
-                )
+                .add_chunk(&name, index, total_count, &content)
                 .await
                 .unwrap();
         }
