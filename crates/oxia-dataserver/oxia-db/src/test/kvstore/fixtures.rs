@@ -30,6 +30,7 @@ use roble::sim::SimFs;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
 use super::super::*;
+use crate::kvstore::Comparison::Equal;
 use crate::tests::OnDisk;
 use crate::{DbError, Factory, FactoryConfig};
 
@@ -51,7 +52,14 @@ pub(crate) const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
 /// Runs `test` in a simulation, with a factory of stores on a simulated
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
 pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
-    let fs = SimFs::new();
+    simulate_on(SimFs::new(), test)
+}
+
+/// As [`simulate`], on `fs`.
+pub(crate) fn simulate_on<F: Fs + 'static, T>(
+    fs: F,
+    test: impl AsyncFnOnce(Factory<F>, F) -> T,
+) -> T {
     crate::tests::logged(|| {
         Runtime::block_on_compio(async move |runtime| {
             let config = FactoryConfig {
@@ -77,6 +85,98 @@ pub(crate) async fn put_all<F: Fs>(kv: &Kv<F>, keys: &[&[u8]]) {
         batch.put(key, &[b"v-", *key].concat()).unwrap();
     }
     batch.commit().await.unwrap();
+}
+
+/// The files of a closed store of `count` keys, with the natural encoding, as
+/// the chunks of a snapshot name them.
+pub(crate) async fn snapshot_files<F: Fs>(
+    factory: &Factory<F>,
+    fs: &F,
+    count: usize,
+) -> Vec<(String, Vec<u8>)> {
+    let kv = factory
+        .new_kv(NAMESPACE, 99, Some(Encoder::Natural))
+        .await
+        .unwrap();
+    let keys: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
+    let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
+    put_all(&kv, &keys).await;
+    kv.close().await.unwrap();
+    files_in(fs, &factory.dir(NAMESPACE, 99)).await
+}
+
+/// The files of the closed store in `dir`, as the chunks of a snapshot name them.
+pub(crate) async fn files_in<F: Fs>(fs: &F, dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut files = Vec::new();
+    for entry in fs.list(dir).await.unwrap() {
+        if entry.name == Path::new("LOCK") {
+            continue;
+        }
+        let disk = fs
+            .open(&dir.join(&entry.name), roble::Access::ReadOnly)
+            .await
+            .unwrap();
+        let len = disk.len().await.unwrap();
+        let (read, buf) = disk
+            .read(
+                roble::ReadBuf::with_len(len as usize),
+                0,
+                Default::default(),
+            )
+            .await;
+        read.unwrap();
+        disk.close().await.unwrap();
+        files.push((entry.name.to_string_lossy().into_owned(), buf.into_vec()));
+    }
+    files
+}
+
+/// Finishes the install of a snapshot as the store of shard 1, as the shard does before it opens
+/// it. Returns whether there was one to finish, whose log had to go.
+pub(crate) async fn finish_install<F: Fs>(factory: &Factory<F>) -> bool {
+    let mut removed = false;
+    let remove_log = async || {
+        removed = true;
+        Ok::<_, DbError>(())
+    };
+    let finished = factory.finish_install(NAMESPACE, 1, remove_log).await;
+    finished.unwrap();
+    removed
+}
+
+/// Checks that the store holds the `count` keys of [`put_keys`].
+pub(crate) async fn assert_keys<F: Fs>(kv: &Kv<F>, count: usize) {
+    let mut buf = GetBuf::new();
+    for i in 0..count {
+        let key = format!("key-{i}");
+        let found = kv
+            .get(
+                key.as_bytes(),
+                Equal,
+                IteratorConfig::NO_INTERNAL_KEYS,
+                &mut buf,
+            )
+            .await
+            .unwrap();
+        assert!(found, "{key}");
+        assert_eq!(buf.value(), format!("v-{key}").as_bytes());
+    }
+}
+
+/// Puts the keys `key-0` to `key-<count - 1>`, which [`assert_keys`] checks.
+pub(crate) async fn put_keys<F: Fs>(kv: &Kv<F>, count: usize) {
+    let keys: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
+    let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
+    put_all(kv, &keys).await;
+}
+
+/// Reads every chunk of `snapshot`, in order.
+pub(crate) async fn read_snapshot<F: Fs>(snapshot: &mut Snapshot<F>) -> Vec<SnapshotChunk> {
+    let mut chunks = Vec::new();
+    while let Some(chunk) = snapshot.next().await.unwrap() {
+        chunks.push(chunk);
+    }
+    chunks
 }
 
 /// Puts `entry`, encoded into the batch.

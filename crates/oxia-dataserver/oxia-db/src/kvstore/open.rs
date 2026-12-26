@@ -14,10 +14,13 @@
 
 //! What the stores run on, and how one opens.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::future::Future;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
 use oxia_key::validation::validate_namespace;
@@ -29,6 +32,7 @@ use oxia_rt::Runtime;
 use roble::{Fs, Options};
 
 use super::formats::{self, DbConversion};
+use super::has_install_mark;
 use super::kv::Kv;
 use crate::{DbError, Factory};
 
@@ -58,7 +62,8 @@ impl<F: Fs> Factory<F> {
     /// Opens the store of a shard, which it creates if there is none, with the
     /// key encoding `key_sorting`, or with its own when that is `None`, as
     /// Go's `NewKV`. A store in another encoding is converted to it, and a
-    /// conversion that stopped before it did is finished or undone (`formats`).
+    /// conversion, or the installation of a snapshot, that stopped before it
+    /// did is finished or undone (`formats`).
     ///
     /// # Errors
     ///
@@ -69,6 +74,8 @@ impl<F: Fs> Factory<F> {
     /// - [`DbError::Conversion`]: the conversion failed. The store is left as
     ///   it was, or converted with its backup left for the next open to
     ///   remove.
+    /// - [`DbError::UnfinishedInstall`]: the store is a snapshot whose install
+    ///   isn't [finished](Factory::finish_install).
     /// - [`DbError::Open`]: the marker or the store couldn't be opened.
     pub(crate) async fn new_kv(
         &self,
@@ -77,13 +84,17 @@ impl<F: Fs> Factory<F> {
         key_sorting: Option<Encoder>,
     ) -> Result<Kv<F>, DbError> {
         validate_namespace(namespace)?;
-        let dir = self.dir(namespace, shard);
-        let conversion = DbConversion::new(&self.env, &self.caches, &dir);
+        let (dir, staged_dir) = (self.dir(namespace, shard), self.staged_dir(shard));
+        let conversion = DbConversion::new(&self.env, &self.caches, &dir, &staged_dir);
         conversion.restore_backup().await?;
         let failed = |source| DbError::Open {
             dir: dir.clone(),
             source,
         };
+        // Before a conversion, whose copy doesn't have the mark
+        if has_install_mark(&self.env.fs, &dir).await.map_err(failed)? {
+            return Err(DbError::UnfinishedInstall { dir });
+        }
         let encoder = formats::key_encoder(&self.env.fs, &dir, key_sorting).await?;
         conversion.check_convert_db(encoder).await?;
         let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
@@ -111,6 +122,12 @@ impl<F: Fs> Factory<F> {
             Ok(db) => Ok(Kv {
                 db,
                 encoder,
+                fs: self.env.fs.clone(),
+                snapshots_dir: self.snapshots_dir(shard),
+                snapshot_counter: Rc::clone(&self.snapshot_counter),
+                generations: Rc::clone(&self.generations),
+                generation_key: generation_key(namespace, shard),
+                dir,
                 batch_commit_latency: new_latency_histogram(
                     "oxia_server_kv_batch_commit_latency",
                     "The latency for committing a batch into the database",
@@ -173,10 +190,20 @@ impl<F: Fs> Factory<F> {
     }
 }
 
+/// Records that the store of the shard of `key` is being replaced or deleted.
+pub(crate) fn database_replaced(generations: &RefCell<HashMap<String, u64>>, key: &str) {
+    *generations.borrow_mut().entry(key.to_owned()).or_default() += 1;
+}
+
+/// The key of the generations of the store of `shard` of `namespace`.
+pub(crate) fn generation_key(namespace: &str, shard: i64) -> String {
+    format!("{namespace}/{shard}")
+}
+
 /// Removes the files in `dir` and in the directories under it, as Go's
 /// `RemoveAll` does with the directory: roble's filesystem removes no
 /// directory, and those left are empty.
-pub(super) fn remove_all<'a, F: Fs>(
+pub(crate) fn remove_all<'a, F: Fs>(
     fs: &'a F,
     dir: &'a Path,
 ) -> Pin<Box<dyn Future<Output = roble::Result<()>> + 'a>> {

@@ -23,7 +23,8 @@
 //! the other left (`docs/rust/4-compatibility.md` §2.1). Unlike Go's, each
 //! rename is made durable before the next step relies on it. The next open
 //! puts a backup back when the store is missing, and removes it when the store
-//! is there.
+//! is there. The installation of a snapshot replaces the store through the
+//! same backup (§2.3).
 //!
 //! The directories are renamed as a whole, which a filesystem on disk does and
 //! roble's simulated one doesn't. roble's filesystem removes no directory: a
@@ -43,8 +44,7 @@ use std::time::Instant;
 use oxia_key::compare::Encoder;
 use roble::{Access, Caches, Db, Disk, Fs, Options, ReadBuf, Wal, WriteBuf};
 
-use super::StoreEnv;
-use super::open::remove_all;
+use super::{StoreEnv, remove_all};
 use crate::DbError;
 
 /// The file of the marker, in the store's directory.
@@ -53,7 +53,7 @@ pub(super) const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";
 /// The records that a conversion copies in one batch.
 const MAX_BATCH_COUNT: u32 = 1000;
 
-fn make_db_backup_path(path: &Path) -> PathBuf {
+pub(super) fn make_db_backup_path(path: &Path) -> PathBuf {
     let mut backup = path.as_os_str().to_owned();
     backup.push("-backup");
     PathBuf::from(backup)
@@ -72,14 +72,22 @@ pub(super) struct DbConversion<'a, F: Fs> {
     env: &'a StoreEnv<F>,
     caches: &'a Caches<F>,
     db_path: &'a Path,
+    /// Where the snapshots of the shard wait to be its store.
+    staged_dir: &'a Path,
 }
 
 impl<'a, F: Fs> DbConversion<'a, F> {
-    pub(super) fn new(env: &'a StoreEnv<F>, caches: &'a Caches<F>, db_path: &'a Path) -> Self {
+    pub(super) fn new(
+        env: &'a StoreEnv<F>,
+        caches: &'a Caches<F>,
+        db_path: &'a Path,
+        staged_dir: &'a Path,
+    ) -> Self {
         DbConversion {
             env,
             caches,
             db_path,
+            staged_dir,
         }
     }
 
@@ -101,9 +109,9 @@ impl<'a, F: Fs> DbConversion<'a, F> {
     }
 
     /// Puts the backup of the store back in its place when the store is
-    /// missing, which is how a conversion that stopped between its two renames
-    /// leaves it. It runs before [`key_encoder`], which reads the marker of the
-    /// store.
+    /// missing, which is how a conversion, or the installation of a snapshot,
+    /// that stopped between its two renames leaves it. It runs before
+    /// [`key_encoder`], which reads the marker of the store.
     pub(super) async fn restore_backup(&self) -> Result<(), DbError> {
         let backup = make_db_backup_path(self.db_path);
         let look = async {
@@ -130,7 +138,8 @@ impl<'a, F: Fs> DbConversion<'a, F> {
 
     /// Converts the store to `desired_encoding`, unless it has no files, or
     /// its marker already names it, or names no encoding. It removes the
-    /// backup of a conversion that stopped before it did.
+    /// backup of a conversion, or of the installation of a snapshot, that
+    /// stopped before it did.
     pub(super) async fn check_convert_db(&self, desired_encoding: Encoder) -> Result<(), DbError> {
         let fs = self.fs();
         if !holds_files(fs, self.db_path)
@@ -150,7 +159,7 @@ impl<'a, F: Fs> DbConversion<'a, F> {
                 "Database backup found alongside primary database, indicating incomplete cleanup \
                  after it was replaced"
             );
-            remove_stale_backup(fs, self.db_path)
+            remove_stale_backup(fs, self.staged_dir, self.db_path)
                 .await
                 .map_err(self.failed("failed to remove the backup"))?;
         }
@@ -268,17 +277,42 @@ impl<'a, F: Fs> DbConversion<'a, F> {
     }
 }
 
-/// Renames the directory `from` to `to`, beside it, and syncs the directory that
-/// holds them, which makes the rename durable before the next step relies on it.
-async fn rename_durably<F: Fs>(fs: &F, from: &Path, to: &Path) -> roble::Result<()> {
+/// Renames the directory `from` to `to`, and syncs the directories that hold
+/// them, which makes the rename durable before the next step relies on it.
+pub(super) async fn rename_durably<F: Fs>(fs: &F, from: &Path, to: &Path) -> roble::Result<()> {
     fs.rename(from, to).await?;
-    fs.sync_dir(parent(to)).await
+    fs.sync_dir(parent(to)).await?;
+    if parent(from) != parent(to) {
+        fs.sync_dir(parent(from)).await?;
+    }
+    Ok(())
 }
 
-/// Removes the backup that a conversion of the store `db_path` left beside it when it stopped.
-async fn remove_stale_backup<F: Fs>(fs: &F, db_path: &Path) -> roble::Result<()> {
-    // It can have died between the rename of the store and the sync of that
+/// Makes sure that the store `db_path` is there for good. What replaced the one
+/// before can have died between its rename and the syncs of that: the install of a
+/// snapshot, from `staged_dir`, or a conversion, from beside the store.
+pub(crate) async fn sync_replacement<F: Fs>(
+    fs: &F,
+    staged_dir: &Path,
+    db_path: &Path,
+) -> roble::Result<()> {
     fs.sync_dir(parent(db_path)).await?;
+    match fs.sync_dir(parent(staged_dir)).await {
+        // The shard had no snapshot, or a Go server that ran since removed their
+        // directory
+        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        synced => synced,
+    }
+}
+
+/// Removes the backup that a replacement of the store `db_path` left beside it
+/// when it stopped, once the store is [there for good](sync_replacement).
+pub(super) async fn remove_stale_backup<F: Fs>(
+    fs: &F,
+    staged_dir: &Path,
+    db_path: &Path,
+) -> roble::Result<()> {
+    sync_replacement(fs, staged_dir, db_path).await?;
     remove_all(fs, &make_db_backup_path(db_path)).await
 }
 

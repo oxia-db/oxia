@@ -22,7 +22,12 @@ use std::path::{Path, PathBuf};
 
 use roble::{Access, Disk, FileFs, Fs, ReadBuf};
 
-use super::{DbError, Kv, MAX_SNAPSHOT_CHUNK_SIZE, formats, remove_all};
+use super::{Kv, formats, remove_all};
+use crate::DbError;
+
+/// The largest chunk of a file of a [`Snapshot`], in bytes, as Go's
+/// `MaxSnapshotChunkSize`.
+pub(super) const MAX_SNAPSHOT_CHUNK_SIZE: u64 = 1024 * 1024;
 
 /// Takes a snapshot of `kv`, as Go's `newPebbleSnapshot`: see
 /// [`Kv::snapshot`].
@@ -53,25 +58,15 @@ pub(super) async fn new_snapshot<F: Fs>(kv: &Kv<F>) -> Result<Snapshot<F>, DbErr
         fs: kv.fs.clone(),
         path,
         files: files.into(),
-        chunk_count: 0,
-        chunk_index: 0,
+        next_index: 0,
         file: None,
     })
 }
 
-/// A checkpoint of a store, which [`Kv::snapshot`] takes, read chunk by chunk,
-/// as Go's `pebbleSnapshot`: the files of the checkpoint in the order of their
-/// names, each in chunks of at most [`MAX_SNAPSHOT_CHUNK_SIZE`] bytes, and one
+/// The files of a database as they were when it was taken, read chunk by chunk,
+/// as Go's `pebbleSnapshot`: in the order of their
+/// names, each in chunks of at most 1 MiB, and one
 /// chunk for an empty file.
-///
-/// ```ignore
-/// while snapshot.valid() {
-///     let chunk = snapshot.chunk().await?;
-///     // send the chunk
-///     snapshot.next();
-/// }
-/// snapshot.close().await?;
-/// ```
 ///
 /// A snapshot dropped without [`close`](Self::close) leaves its files behind
 /// until the server starts again.
@@ -81,8 +76,8 @@ pub struct Snapshot<F: Fs = FileFs> {
     /// The names of the files left to read, and their sizes, which a
     /// checkpoint never changes.
     files: VecDeque<(String, u64)>,
-    chunk_count: i32,
-    chunk_index: i32,
+    /// The index of the next chunk, in the first of `files`.
+    next_index: i32,
     /// The file being read.
     file: Option<F::Disk>,
 }
@@ -92,8 +87,7 @@ impl<F: Fs> fmt::Debug for Snapshot<F> {
         f.debug_struct("Snapshot")
             .field("path", &self.path)
             .field("files", &self.files)
-            .field("chunk_count", &self.chunk_count)
-            .field("chunk_index", &self.chunk_index)
+            .field("next_index", &self.next_index)
             .field("reading", &self.file.is_some())
             .finish()
     }
@@ -109,7 +103,7 @@ pub struct SnapshotChunk {
 }
 
 impl SnapshotChunk {
-    /// The name of the file, in the directory of the store.
+    /// The name of the file, in the directory of the database.
     #[must_use]
     pub fn name(&self) -> &str {
         &self.name
@@ -146,43 +140,25 @@ impl<F: Fs> Snapshot<F> {
         &self.path
     }
 
-    /// Whether there is a chunk to read, as Go's `Valid`.
-    pub fn valid(&self) -> bool {
-        !self.files.is_empty()
-    }
-
-    /// Moves to the next chunk, once the current one is read, and returns
-    /// whether there is one, as Go's `Next`.
-    #[allow(clippy::should_implement_trait)] // Go's Next, of a cursor, not an iterator
-    pub fn next(&mut self) -> bool {
-        self.chunk_index += 1;
-        if self.chunk_index == self.chunk_count {
-            self.chunk_index = 0;
-            self.files.pop_front();
-        }
-        self.valid()
-    }
-
-    /// Reads the current chunk, as Go's `Chunk`. The first chunk of a file
-    /// opens it, and the last closes it. The snapshot must be
-    /// [`valid`](Self::valid).
+    /// Reads the next chunk, or none after the last one, as Go's `Chunk`, `Next` and `Valid`. The
+    /// first chunk of a file opens it, and the last closes it.
     ///
     /// # Errors
     ///
-    /// [`DbError::Store`]: the file couldn't be opened, read or closed.
-    pub async fn chunk(&mut self) -> Result<SnapshotChunk, DbError> {
-        let (name, size) = self.files.front().expect("a valid snapshot").clone();
-        if self.chunk_index == 0 {
-            let disk = self
-                .fs
-                .open(&self.path.join(&name), Access::ReadOnly)
-                .await?;
-            self.chunk_count = i32::try_from(size.div_ceil(MAX_SNAPSHOT_CHUNK_SIZE).max(1))
-                .expect("a file of less than 2 PiB");
-            self.file = Some(disk);
-        }
-        let disk = self.file.as_ref().expect("the file of the chunk is open");
-        let offset = self.chunk_index as u64 * MAX_SNAPSHOT_CHUNK_SIZE;
+    /// [`DbError::Store`]: the file couldn't be opened, read or closed. The chunk is the next one
+    /// again.
+    pub async fn next(&mut self) -> Result<Option<SnapshotChunk>, DbError> {
+        let Some((name, size)) = self.files.front() else {
+            return Ok(None);
+        };
+        let disk = match &mut self.file {
+            Some(disk) => disk,
+            file => {
+                let path = self.path.join(name);
+                file.insert(self.fs.open(&path, Access::ReadOnly).await?)
+            }
+        };
+        let offset = self.next_index as u64 * MAX_SNAPSHOT_CHUNK_SIZE;
         let len = size.saturating_sub(offset).min(MAX_SNAPSHOT_CHUNK_SIZE) as usize;
         let mut content = Vec::new();
         if len > 0 {
@@ -192,16 +168,22 @@ impl<F: Fs> Snapshot<F> {
             read?;
             content = buf.into_vec();
         }
-        if self.chunk_index == self.chunk_count - 1 {
+        let chunk = SnapshotChunk {
+            name: name.clone(),
+            index: self.next_index,
+            total_count: i32::try_from(size.div_ceil(MAX_SNAPSHOT_CHUNK_SIZE).max(1))
+                .expect("a file of less than 2 PiB"),
+            content,
+        };
+        if chunk.index + 1 < chunk.total_count {
+            self.next_index += 1;
+        } else {
             let disk = self.file.take().expect("the file of the chunk is open");
             disk.close().await?;
+            self.files.pop_front();
+            self.next_index = 0;
         }
-        Ok(SnapshotChunk {
-            name,
-            index: self.chunk_index,
-            total_count: self.chunk_count,
-            content,
-        })
+        Ok(Some(chunk))
     }
 
     /// Closes the file being read, and removes the files of the snapshot, as

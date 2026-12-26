@@ -24,7 +24,7 @@ use roble::Fs;
 
 use super::inner::INVALID_OFFSET;
 use crate::DbError;
-use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, WriteBatch};
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, SnapshotReader, WriteBatch};
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
 /// the version of the entry, its value if `include_value`, and the `key` that
@@ -117,9 +117,15 @@ pub(crate) fn put_number<F: Fs>(
     put_internal(batch, sizes, key, &ascii[..len], timestamp)
 }
 
-impl<F: Fs> Kv<F> {
+/// What a number is read from, as Go's `pointReader`: the store of a shard,
+/// or the files of a checkpoint.
+pub(crate) trait PointReader {
     /// Reads the value of `key` into `buf`, and returns whether there is one.
-    pub(crate) async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
+    async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError>;
+}
+
+impl<F: Fs> PointReader for Kv<F> {
+    async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
         self.get(
             key,
             Comparison::Equal,
@@ -130,12 +136,18 @@ impl<F: Fs> Kv<F> {
     }
 }
 
+impl<F: Fs> PointReader for SnapshotReader<F> {
+    async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
+        self.get(key, Comparison::Equal, buf).await
+    }
+}
+
 /// The number that the database recorded in `key`, in ASCII, or `None` if it
 /// recorded none. Go reads it with `Sscanf`, which also takes the spaces
 /// before it and ignores what follows it, neither of which the database
 /// writes.
-pub(crate) async fn read_number<F: Fs>(
-    kv: &Kv<F>,
+pub(crate) async fn read_number(
+    kv: &impl PointReader,
     key: &'static [u8],
     buf: &mut GetBuf,
 ) -> Result<Option<i64>, DbError> {

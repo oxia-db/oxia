@@ -15,28 +15,34 @@
 use oxia_key::compare::Encoder;
 
 use super::*;
-use crate::TermOptions;
-use crate::tests::{put, puts, simulate, write};
+use crate::tests::{put, puts, record_term, simulate, write};
+use crate::{Database, DatabaseReader, TermConfig};
 
 /// As Go's `TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles`.
 #[test]
 fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        db.update_term(3, &TermOptions::default(), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        record_term(&mut db, 3, &TermConfig::default(), 0)
+            .await
+            .unwrap();
         for offset in 0..5 {
-            write(&db, &puts(vec![put("k", "v")]), offset)
+            write(&mut db, &puts(vec![put("k", "v")]), offset)
                 .await
                 .unwrap();
         }
 
-        let snapshot = db.snapshot().await.unwrap();
+        let snapshot = db.reader().snapshot().await.unwrap();
         // The files are what the checkpoint is: a later write doesn't change
         // them
-        write(&db, &puts(vec![put("k", "w")]), 5).await.unwrap();
+        write(&mut db, &puts(vec![put("k", "w")]), 5).await.unwrap();
 
-        let read = read_checkpoint(&stores.env, snapshot.base_path()).await;
-        assert_eq!(read.unwrap(), (4, 3));
+        let read = stores.factory.read_checkpoint(snapshot.base_path()).await;
+        let state = CheckpointState {
+            applied_offset: 4,
+            term: 3,
+        };
+        assert_eq!(read.unwrap(), state);
         let path = snapshot.base_path().to_owned();
         snapshot.close().await.unwrap();
         assert!(stores.fs.list(&path).await.unwrap().is_empty());
@@ -48,9 +54,8 @@ fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
 #[test]
 fn test_read_checkpoint_fails_without_database() {
     simulate(async move |stores| {
-        let err = read_checkpoint(&stores.env, Path::new("empty"))
-            .await
-            .unwrap_err();
+        let read = stores.factory.read_checkpoint(Path::new("empty")).await;
+        let err = read.unwrap_err();
         assert!(
             err.to_string().starts_with("failed to open the checkpoint"),
             "{err}"
@@ -79,9 +84,8 @@ fn test_read_checkpoint_fails_on_corrupt_state() {
             batch.commit().await.unwrap();
             let snapshot = kv.snapshot().await.unwrap();
 
-            let err = read_checkpoint(&stores.env, snapshot.base_path())
-                .await
-                .unwrap_err();
+            let read = stores.factory.read_checkpoint(snapshot.base_path()).await;
+            let err = read.unwrap_err();
             assert!(err.to_string().starts_with(message), "{err}");
             snapshot.close().await.unwrap();
             kv.close().await.unwrap();

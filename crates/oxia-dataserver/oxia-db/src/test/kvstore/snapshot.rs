@@ -20,7 +20,6 @@ use roble::{Fs, WriteBuf};
 
 use super::*;
 use crate::kvstore::tests::{NAMESPACE, new_kv, put_keys, read_snapshot, simulate};
-use crate::kvstore::{MAX_SNAPSHOT_CHUNK_SIZE, formats};
 
 /// As Go's `TestPebbleSnapshotNewFailsWhenCheckpointDirectoryExists`.
 #[test]
@@ -44,13 +43,9 @@ fn test_snapshot_new_fails_when_checkpoint_directory_exists() {
 fn test_snapshot_new_fails_when_marker_is_missing() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
-        fs.remove(
-            &factory
-                .database_dir(NAMESPACE, 1)
-                .join(formats::MARKER_FILE_NAME),
-        )
-        .await
-        .unwrap();
+        fs.remove(&factory.dir(NAMESPACE, 1).join(formats::MARKER_FILE_NAME))
+            .await
+            .unwrap();
         let err = kv.snapshot().await.unwrap_err();
         assert!(
             matches!(&err, DbError::Store(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound),
@@ -117,11 +112,10 @@ fn test_snapshot_close_closes_partially_read_file() {
 
         let mut snapshot = kv.snapshot().await.unwrap();
         loop {
-            assert!(snapshot.valid(), "no file spans several chunks");
-            if snapshot.chunk().await.unwrap().total_count() > 1 {
+            let chunk = snapshot.next().await.unwrap();
+            if chunk.expect("a file of several chunks").total_count() > 1 {
                 break;
             }
-            snapshot.next();
         }
         assert!(snapshot.file.is_some());
         let debug = format!("{snapshot:?}");
@@ -139,10 +133,9 @@ fn test_snapshot_chunk_fails_when_file_is_missing() {
     simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut snapshot = kv.snapshot().await.unwrap();
-        assert!(snapshot.valid());
         let first = snapshot.base_path().join(&snapshot.files[0].0);
         fs.remove(&first).await.unwrap();
-        let err = snapshot.chunk().await.unwrap_err();
+        let err = snapshot.next().await.unwrap_err();
         assert!(
             matches!(&err, DbError::Store(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound),
             "{err}"
@@ -155,14 +148,14 @@ fn test_snapshot_chunk_fails_when_file_is_missing() {
 /// As Go's `TestPebbleSnapshotChunkFailsOnFilesystemErrors`, and
 /// `TestPebbleSnapshotChunkFailsWhenFileCannotBeOpened`, whose open fails
 /// here as the filesystem fails it: each operation of the read of a chunk
-/// fails it when it fails.
+/// fails it when it fails, and the chunk is then the next one again.
 #[test]
 fn test_snapshot_chunk_fails_on_filesystem_errors() {
     let ops = simulate(async |factory, fs| {
         let kv = new_kv(&factory, Encoder::Natural).await;
         let mut snapshot = kv.snapshot().await.unwrap();
         let before = fs.ops();
-        snapshot.chunk().await.unwrap();
+        snapshot.next().await.unwrap();
         let ops = fs.ops() - before;
         snapshot.close().await.unwrap();
         kv.close().await.unwrap();
@@ -173,9 +166,12 @@ fn test_snapshot_chunk_fails_on_filesystem_errors() {
         simulate(async |factory, fs| {
             let kv = new_kv(&factory, Encoder::Natural).await;
             let mut snapshot = kv.snapshot().await.unwrap();
+            let first = snapshot.files[0].0.clone();
             fs.fail_at(n);
-            snapshot.chunk().await.unwrap_err();
+            snapshot.next().await.unwrap_err();
             fs.stop_failing();
+            let chunk = snapshot.next().await.unwrap().unwrap();
+            assert_eq!((chunk.name(), chunk.index()), (first.as_str(), 0), "{n}");
             snapshot.close().await.unwrap();
             kv.close().await.unwrap();
         });
@@ -206,8 +202,7 @@ fn test_snapshot_chunk_closes_file_of_chunk_multiple_size() {
                 .iter()
                 .map(|(name, size)| (name.to_string(), *size as u64))
                 .collect(),
-            chunk_count: 0,
-            chunk_index: 0,
+            next_index: 0,
             file: None,
         };
 

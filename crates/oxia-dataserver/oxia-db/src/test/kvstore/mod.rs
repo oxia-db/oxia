@@ -17,12 +17,18 @@
 
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
+mod dir_fs;
 mod fixtures;
 mod iterators;
 mod kv;
 mod range_scan;
 mod read_errors;
+mod snapshots;
 mod write_batch;
 
+pub use self::dir_fs::DirFs;
 pub use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric};
-pub(crate) use self::fixtures::{NAMESPACE, cold, found, get, on_disk, put_all, simulate};
+pub(crate) use self::fixtures::{
+    NAMESPACE, cold, finish_install, found, get, new_kv, on_disk, put_all, put_keys, read_snapshot,
+    simulate, simulate_on,
+};

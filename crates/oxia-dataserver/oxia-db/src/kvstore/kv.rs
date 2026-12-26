@@ -14,16 +14,21 @@
 
 //! The store itself, as Go's `KV`.
 
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::ops::Bound;
+use std::path::PathBuf;
+use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
 use oxia_metrics::{Counter, Histogram, LatencyHistogram};
 use roble::{Db, Fs, Scan};
 
 use super::iterators::{KeyIter, PrefixIter};
+use super::open::database_replaced;
 use super::write_batch::WriteBatch;
 use crate::DbError;
-use crate::kvstore::Comparison;
+use crate::kvstore::{Comparison, Snapshot, snapshot};
 
 /// Which keys a read returns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -87,6 +92,12 @@ impl GetBuf {
 pub(crate) struct Kv<F: Fs> {
     pub(super) db: Db<F>,
     pub(super) encoder: Encoder,
+    pub(super) fs: F,
+    pub(super) dir: PathBuf,
+    pub(super) snapshots_dir: PathBuf,
+    pub(super) snapshot_counter: Rc<Cell<i64>>,
+    pub(super) generations: Rc<RefCell<HashMap<String, u64>>>,
+    pub(super) generation_key: String,
     pub(super) batch_commit_latency: LatencyHistogram,
     pub(super) read_latency: LatencyHistogram,
     pub(super) write_bytes: Counter,
@@ -413,6 +424,7 @@ impl<F: Fs> Kv<F> {
     /// Closes the store and removes its files. Its directory is left behind,
     /// empty: roble's filesystem doesn't remove one.
     pub(crate) async fn delete(self) -> Result<(), DbError> {
+        database_replaced(&self.generations, &self.generation_key);
         self.db.destroy().await?;
         Ok(())
     }
@@ -420,6 +432,23 @@ impl<F: Fs> Kv<F> {
     /// The bytes that the files of the store take.
     pub(crate) async fn disk_usage(&self) -> Result<u64, DbError> {
         Ok(self.db.disk_usage().await?)
+    }
+
+    /// Takes a snapshot of the store, as Go's `Snapshot`: a checkpoint of its
+    /// files, with the marker of its key encoding, in a directory of its own
+    /// under the snapshots of the data directory, while the store takes writes
+    /// meanwhile. It flushes the store first, so that the snapshot holds every
+    /// write committed before it. [`Snapshot::close`] removes its files.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::SnapshotExists`]: the directory of the snapshot holds
+    ///   files already.
+    /// - [`DbError::Store`]: the flush, the checkpoint or the filesystem
+    ///   failed, which can leave a part of the snapshot behind, as Go does,
+    ///   until the server starts again.
+    pub(crate) async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
+        snapshot::new_snapshot(self).await
     }
 
     /// A scan of the encoded keys from `lower` up to `upper`. Unless `config`

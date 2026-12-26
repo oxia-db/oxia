@@ -47,6 +47,14 @@ pub enum DbError {
         /// The directory of the store.
         dir: PathBuf,
     },
+    /// The store is a snapshot whose install isn't
+    /// [finished](crate::Factory::finish_install): the log beside it is still the
+    /// one of the store that it replaced.
+    #[error("the install of the snapshot in {} isn't finished", dir.display())]
+    UnfinishedInstall {
+        /// The directory of the store.
+        dir: PathBuf,
+    },
     /// The conversion of the store to another key encoding failed at `step`.
     #[error("failed to convert the store in {}: {step}: {source}", dir.display())]
     Conversion {
@@ -124,4 +132,51 @@ pub enum DbError {
     // Go's message
     #[error("unknown proposal type")]
     UnknownEntryType,
+    /// A file of a snapshot isn't named as a file in the directory of the
+    /// store.
+    #[error("invalid snapshot chunk file name: {name:?}")]
+    InvalidSnapshotFile {
+        /// The name.
+        name: String,
+    },
+    /// The chunks of a snapshot don't follow each other.
+    #[error("Inconsistent snapshot: {reason}")]
+    InconsistentSnapshot {
+        /// What doesn't follow.
+        reason: &'static str,
+    },
+    /// The key encoding of a snapshot that a reader opens can't be read.
+    #[error("failed to read the key encoding of the snapshot at {}: {source}", path.display())]
+    SnapshotKeyEncoding {
+        /// The directory of the snapshot.
+        path: PathBuf,
+        /// Why.
+        source: Box<DbError>,
+    },
+    /// The files of a snapshot that a reader opens hold no store.
+    #[error("failed to open the snapshot at {}: {source}", path.display())]
+    OpenSnapshot {
+        /// The directory of the snapshot.
+        path: PathBuf,
+        /// Why.
+        source: roble::Error,
+    },
+    /// A read of a snapshot reader with another comparison than `Equal`.
+    #[error("a snapshot reader only supports point reads, got comparison {0:?}")]
+    PointReadsOnly(Comparison),
+    /// A checkpoint couldn't be read: `step` names what failed.
+    #[error("failed to {step}: {source}")]
+    ReadCheckpoint {
+        /// What failed, such as "open the checkpoint".
+        step: &'static str,
+        /// Why.
+        source: Box<DbError>,
+    },
+    /// The directory of a new snapshot holds files already, as Pebble refuses
+    /// a checkpoint into a directory that exists.
+    #[error("checkpoint dir {} already exists", dir.display())]
+    SnapshotExists {
+        /// The directory of the snapshot.
+        dir: PathBuf,
+    },
 }
