@@ -27,6 +27,7 @@ name = "oxia-rs"
 path = "src/main.rs"
 
 [dependencies]
+oxia-banner.workspace = true
 oxia-tls.workspace = true
 oxia-rpc.workspace = true
 oxia-metrics.workspace = true

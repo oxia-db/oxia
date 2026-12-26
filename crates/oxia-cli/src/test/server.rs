@@ -19,6 +19,7 @@ use buffa::Message;
 use bytes::Bytes;
 use clap::Parser;
 use http::{HeaderMap, HeaderName};
+use oxia_ctl::manifest::Manifest;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, HandshakeRequest, NewTermRequest};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
@@ -200,6 +201,28 @@ observability:
     ]);
 
     assert_eq!(Config::read(&path, cmd.flags()).unwrap(), expected);
+}
+
+#[compio::test]
+async fn test_instance_id_of_the_manifest() {
+    let dir = TempDir::new("instance-id");
+    let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+    manifest.set_instance_id("instance-1").await.unwrap();
+
+    assert_eq!(instance_id(&dir.0).await, "instance-1");
+}
+
+#[compio::test]
+async fn test_instance_id_unassigned() {
+    let dir = TempDir::new("unassigned");
+    assert_eq!(instance_id(&dir.0).await, "unassigned");
+}
+
+#[compio::test]
+async fn test_instance_id_unknown() {
+    let dir = TempDir::new("unknown");
+    fs::write(dir.0.join("MANIFEST"), "{not-json").unwrap();
+    assert_eq!(instance_id(&dir.0).await, "unknown");
 }
 
 /// The changes that a data server gets, from the flags and the file that it started with.

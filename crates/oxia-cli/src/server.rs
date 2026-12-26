@@ -17,15 +17,17 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use clap::{ArgAction, Args};
+use oxia_banner::Banner;
 use oxia_config::Duration as DurationFlag;
+use oxia_ctl::manifest::read_instance_id;
 use oxia_file::watch_file;
 use oxia_server::config::Config;
 use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
+use roble::FileFs;
 use tokio::sync::watch;
 
-use crate::common::banner::{self, Field};
 use crate::common::tls_version::parse_tls_version;
 use crate::common::version::{self, Info};
 
@@ -149,11 +151,8 @@ pub(crate) struct Cmd {
 
 impl Cmd {
     /// Runs the data server until SIGINT or SIGTERM, once it has printed its
-    /// banner to the output that `banner` opens, if any.
-    pub(crate) async fn exec<W: Write>(
-        &self,
-        banner: Option<impl FnOnce() -> W>,
-    ) -> io::Result<()> {
+    /// banner to the output that `out` opens, if any.
+    pub(crate) async fn exec<W: Write>(&self, out: Option<impl FnOnce() -> W>) -> io::Result<()> {
         // Before the configuration, for the changes that come once it is read
         let content = self.sconfig.as_ref().and_then(|path| fs::read(path).ok());
         // Checked before the banner, as Go does
@@ -163,10 +162,11 @@ impl Cmd {
             None => flags.clone().complete(),
         };
         let config = config.map_err(io::Error::other)?;
-        if let Some(out) = banner {
+        if let Some(out) = out {
             // Before the output is opened: a lock of stdout is not held across an await
-            let instance_id = banner::get_instance_id_field(&config.storage.database.dir).await;
-            print_banner(&mut out(), instance_id, &config);
+            let banner = banner(&config).await;
+            // As in Go, a banner that can't be written doesn't stop the server
+            let _ = write!(out(), "{banner}");
         }
         let (publish, config_watch) = watch::channel(config.clone());
         let signalled = notify_context()?;
@@ -254,21 +254,26 @@ impl Cmd {
     }
 }
 
-fn print_banner(out: &mut impl Write, instance_id: Field, config: &Config) {
-    let fields = vec![
-        Field::new("Component", "DATASERVER"),
-        instance_id,
-        Field::new("Public Endpoint", &config.server.public.bind_address),
-        Field::new("Internal Endpoint", &config.server.internal.bind_address),
-        banner::get_metrics_field(&config.observability.metric),
-        banner::get_pprof_field(),
-        Field::new("WAL Dir", config.storage.wal.dir.display().to_string()),
-        Field::new(
-            "Data Dir",
-            config.storage.database.dir.display().to_string(),
-        ),
-    ];
-    banner::print(out, Info::current().version, fields);
+async fn banner(config: &Config) -> Banner {
+    let (server, storage) = (&config.server, &config.storage);
+    Banner::new("DATASERVER", Info::current().version)
+        .field("InstanceID", instance_id(&storage.database.dir).await)
+        .field("Public Endpoint", &server.public.bind_address)
+        .field("Internal Endpoint", &server.internal.bind_address)
+        .metrics(&config.observability.metric)
+        .pprof()
+        .field("WAL Dir", storage.wal.dir.display())
+        .field("Data Dir", storage.database.dir.display())
+}
+
+/// The instance of the cluster that the data server in `data_dir` is bound to, as
+/// the banner shows it.
+async fn instance_id(data_dir: &Path) -> String {
+    match read_instance_id(&FileFs, data_dir).await {
+        Ok(Some(instance_id)) => instance_id,
+        Ok(None) => "unassigned".to_owned(),
+        Err(_) => "unknown".to_owned(),
+    }
 }
 
 /// Publishes the configuration of the file at `path`, over the `flags`, each

@@ -19,13 +19,13 @@ use std::path::PathBuf;
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
+use oxia_banner::Banner;
 use oxia_config::Duration;
 use oxia_proto::replication::KeySortingType;
 use oxia_server::config::Config;
 use oxia_server::{DataServer, Server, ServerConfig, StandaloneShards};
 use oxia_signal::notify_context;
 
-use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
 
 #[derive(Debug, Args)]
@@ -81,14 +81,13 @@ pub(crate) struct Cmd {
 
 impl Cmd {
     /// Runs the standalone server until SIGINT or SIGTERM, once it has printed
-    /// its banner to the output that `banner` opens, if any.
-    pub(crate) async fn exec<W: Write>(
-        &self,
-        banner: Option<impl FnOnce() -> W>,
-    ) -> io::Result<()> {
+    /// its banner to the output that `out` opens, if any.
+    pub(crate) async fn exec<W: Write>(&self, out: Option<impl FnOnce() -> W>) -> io::Result<()> {
         let (config, shards) = (self.config(), self.shards());
-        if let Some(out) = banner {
-            print_banner(&mut out(), &config);
+        if let Some(out) = out {
+            let banner = banner(&config);
+            // As in Go, a banner that can't be written doesn't stop the server
+            let _ = write!(out(), "{banner}");
         }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
@@ -141,19 +140,14 @@ impl Cmd {
     }
 }
 
-fn print_banner(out: &mut impl Write, config: &Config) {
-    let fields = vec![
-        Field::new("Component", "STANDALONE"),
-        Field::new("Public Endpoint", &config.server.public.bind_address),
-        banner::get_metrics_field(&config.observability.metric),
-        banner::get_pprof_field(),
-        Field::new("WAL Dir", config.storage.wal.dir.display().to_string()),
-        Field::new(
-            "Data Dir",
-            config.storage.database.dir.display().to_string(),
-        ),
-    ];
-    banner::print(out, Info::current().version, fields);
+fn banner(config: &Config) -> Banner {
+    let storage = &config.storage;
+    Banner::new("STANDALONE", Info::current().version)
+        .field("Public Endpoint", &config.server.public.bind_address)
+        .metrics(&config.observability.metric)
+        .pprof()
+        .field("WAL Dir", storage.wal.dir.display())
+        .field("Data Dir", storage.database.dir.display())
 }
 
 /// The error of a key sorting that isn't one, as Go's `ParseKeySortingType`.

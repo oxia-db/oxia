@@ -2408,6 +2408,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-banner"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-config",
+ "oxia-tls",
+]
+
+[[package]]
 name = "oxia-cli"
 version = "0.0.0-dev"
 dependencies = [
@@ -2419,6 +2427,7 @@ dependencies = [
  "compio-dst",
  "grpc-compio",
  "http",
+ "oxia-banner",
  "oxia-config",
  "oxia-ctl",
  "oxia-error",
