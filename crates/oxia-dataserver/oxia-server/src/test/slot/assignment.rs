@@ -13,40 +13,21 @@
 // limitations under the License.
 
 use std::pin::pin;
-use std::sync::Arc;
 use std::task::Context;
 
 use buffa::Message;
-use oxia_error::{Code, Status};
+use oxia_ctl::generate_assignments;
+use oxia_error::Code;
 use oxia_metrics::gather;
-use oxia_proto::io::oxia::proto::v1::KeySorting;
+use oxia_proto::io::oxia::proto::v1::{
+    Int32HashRange, KeySorting, NamespaceShardsAssignment, ShardAssignment, ShardKeyRouter,
+};
+use oxia_proto::replication::KeySortingType;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
-use crate::error::{AuthorityError, Problem};
 use oxia_db::tests::{WakeCounter, poll_now};
-
-/// The log of a new version shows the leaders of the shards, and the
-/// authorities, in order and as text.
-#[test]
-fn test_assignments_debug() {
-    let mut message = assignments(vec![
-        (
-            "ns",
-            namespace(vec![
-                shard_assignment(3, "s3:1", 0, 100),
-                shard_assignment(2, "", 100, u32::MAX),
-            ]),
-        ),
-        (DEFAULT_NAMESPACE, namespace(vec![])),
-    ]);
-    message.allowed_authorities = vec![b"b:1".to_vec(), b"a\xff:1".to_vec()];
-    assert_eq!(
-        format!("{:?}", Assignments::from(message)),
-        r#"Assignments { leaders: {"default": {}, "ns": {2: "", 3: "s3:1"}}, allowed_authorities: {"a\\xff:1", "b:1"}, .. }"#
-    );
-}
 
 #[test]
 fn test_uninitialized_assignment_dispatcher() {
@@ -55,23 +36,23 @@ fn test_uninitialized_assignment_dispatcher() {
     let err = dispatcher
         .register_for_updates(DEFAULT_NAMESPACE.as_bytes(), None)
         .unwrap_err();
-    assert_eq!(err, AssignmentError::NotInitialized);
-    assert_eq!(err.to_string(), "oxia: server not initialized yet");
+    assert_eq!(
+        ProtocolError::from_status(&err),
+        Some(ProtocolError::NotInitialized)
+    );
+    assert_eq!(err.message(), "oxia: server not initialized yet");
 }
 
 #[test]
 fn test_shard_assignment_dispatcher_standalone_register_without_authority() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(1, KeySortingType::UNKNOWN);
 
     // The standalone dispatcher sends the client's own authority as the leader,
     // so it rejects a client stream that carries no authority
     let err = dispatcher.register_for_updates(b"", None).unwrap_err();
-    assert_eq!(
-        err,
-        AssignmentError::Authority(AuthorityError::NotIdentified)
-    );
-    assert_eq!(err.to_string(), "oxia: authority not identified");
-    assert_eq!(Status::from(err).code(), Code::Internal);
+    assert_eq!(err.code(), Code::Internal);
+    assert_eq!(err.message(), "oxia: authority not identified");
+    assert_eq!(ProtocolError::from_status(&err), None);
 
     // The rejected client must not stay registered
     assert!(dispatcher.shared.clients.borrow().is_empty());
@@ -178,11 +159,12 @@ fn test_shard_assignment_dispatcher_multiple_namespaces() {
     let err = dispatcher
         .register_for_updates(b"non-valid-namespace", None)
         .unwrap_err();
-    assert_eq!(err, AssignmentError::NamespaceNotFound);
-    assert_eq!(err.to_string(), "oxia: namespace not found");
+    let not_found = Some(ProtocolError::NamespaceNotFound);
+    assert_eq!(ProtocolError::from_status(&err), not_found);
+    assert_eq!(err.message(), "oxia: namespace not found");
     // As for one that is not UTF-8, which Go doesn't find either
     let err = dispatcher.register_for_updates(b"\xff", None).unwrap_err();
-    assert_eq!(err, AssignmentError::NamespaceNotFound);
+    assert_eq!(ProtocolError::from_status(&err), not_found);
 }
 
 #[test]
@@ -242,7 +224,7 @@ fn test_shard_assignment_dispatcher_has_authority() {
 /// A standalone server takes any authority: its assignments allow none.
 #[test]
 fn test_shard_assignment_dispatcher_has_authority_standalone() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(1, KeySortingType::UNKNOWN);
     assert!(dispatcher.has_authority("other:6648"));
 }
 
@@ -311,22 +293,17 @@ fn test_shard_assignment_dispatcher_busy_client_gets_latest_assignments() {
 
 #[test]
 fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(1, KeySortingType::UNKNOWN);
 
     let err = dispatcher
         .register_for_updates(b"", Some("http://server1:6648"))
         .unwrap_err();
-    let address = "http://server1:6648".to_owned();
-    let problem = Problem::Scheme;
+    assert_eq!(err.code(), Code::InvalidArgument);
     assert_eq!(
-        err,
-        AssignmentError::Authority(AuthorityError::Invalid { address, problem })
-    );
-    assert_eq!(
-        err.to_string(),
+        err.message(),
         r#"oxia: invalid authority address: authority address "http://server1:6648" must not contain a scheme"#
     );
-    assert_eq!(Status::from(err).code(), Code::InvalidArgument);
+    assert_eq!(ProtocolError::from_status(&err), None);
     assert!(dispatcher.shared.clients.borrow().is_empty());
 }
 
@@ -334,9 +311,12 @@ fn test_shard_assignment_dispatcher_register_for_updates_invalid_authority() {
 /// authority, as in Go.
 #[test]
 fn test_shard_assignment_dispatcher_register_for_updates_checks_the_namespace_first() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(1, KeySortingType::UNKNOWN);
+    let dispatcher = standalone(1, KeySortingType::UNKNOWN);
     let err = dispatcher.register_for_updates(b"other", None).unwrap_err();
-    assert_eq!(err, AssignmentError::NamespaceNotFound);
+    assert_eq!(
+        ProtocolError::from_status(&err),
+        Some(ProtocolError::NamespaceNotFound)
+    );
 }
 
 #[test]
@@ -556,7 +536,7 @@ fn test_client_updates_next_keeps_the_unknown_fields_of_the_namespace() {
 /// leader for: each client gets as the leader the authority it connected to.
 #[test]
 fn test_shard_assignment_dispatcher_standalone() {
-    let dispatcher = ShardAssignmentsDispatcher::standalone(2, KeySortingType::NATURAL);
+    let dispatcher = standalone(2, KeySortingType::NATURAL);
     assert!(dispatcher.initialized());
     assert_eq!(dispatcher.leader(0), None);
     assert_eq!(dispatcher.leader(1), None);
@@ -605,10 +585,18 @@ fn assignments_with_authorities(leader: &str, allowed: &[&str]) -> ShardAssignme
     }
 }
 
-/// Applies `assignments` to `dispatcher`, as the version that the control
-/// thread makes of them.
+/// The assignments of a standalone server, whose namespace has `num_shards` shards.
+fn standalone(num_shards: u32, key_sorting: KeySortingType) -> ShardAssignmentsDispatcher {
+    let dispatcher = ShardAssignmentsDispatcher::new();
+    let assignments = generate_assignments(num_shards, key_sorting);
+    dispatcher.update(Arc::new(Assignments::standalone(assignments)));
+    dispatcher
+}
+
+/// Applies `assignments` to `dispatcher`, as the version that the ctl makes of
+/// them.
 fn update(dispatcher: &ShardAssignmentsDispatcher, assignments: ShardAssignments) {
-    dispatcher.update(Rc::new(assignments.into()));
+    dispatcher.update(Arc::new(assignments.into()));
 }
 
 /// The assignments of `namespaces`, by name.
