@@ -164,11 +164,10 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         }
     }
 
-    /// Closes the log, then the database, once the streams of the clients ended, and every other
-    /// handle on it is dropped. Both close even when one fails to.
+    /// Closes the log, then the database, once every other handle on it is dropped, such as those
+    /// of the reads in progress. Both close even when one fails to.
     pub(crate) async fn close(self) -> Result<(), ShardError> {
         let log = self.log.close().await;
-        self.env.end_streams();
         self.db.close().await?;
         Ok(log?)
     }
@@ -176,7 +175,6 @@ impl<F: Fs + 'static, R> Storage<F, R> {
     /// Closes the log and the database, and removes their files.
     pub(crate) async fn delete(self) -> Result<(), ShardError> {
         let log = delete_log(&self.env, self.log).await;
-        self.env.end_streams();
         self.db.delete().await?;
         log
     }

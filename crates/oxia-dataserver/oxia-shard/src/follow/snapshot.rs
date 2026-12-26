@@ -110,7 +110,6 @@ async fn replace<F: Fs + 'static, R>(
     let Storage { env, log, db, .. } = storage;
     let deleted = delete_log(&env, log).await;
     // Closed in any case: what is on disk opens again
-    env.end_streams();
     let closed = db.close().await;
     deleted.map_err(|error| error.unavailable("failed to delete WAL"))?;
     closed.map_err(failed("failed to close Database"))?;

@@ -20,8 +20,8 @@ use std::rc::Rc;
 use buffa::Message;
 use oxia_async::CancellationToken;
 use oxia_db::{
-    Database, Db, Gets, INVALID_OFFSET, Keys, NotificationBatches, NotificationsReader, Records,
-    SequenceUpdates,
+    Database, Db, DbError, Gets, INVALID_OFFSET, Keys, NotificationBatches, NotificationsReader,
+    Records, SequenceUpdates,
 };
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
@@ -159,11 +159,16 @@ impl<F: Fs> Reader<F> {
     /// Runs `stream`, of a client, until it ends, or the shard follows another leader, or
     /// closes, as Go's calls that monitor the context of the leader.
     ///
+    /// The reader goes first. Nothing runs the stream of a client that stops reading it, not even to
+    /// end it: the shard would wait for it to close its database.
+    ///
     /// # Errors
     ///
     /// [`ShardError::Closed`]: the shard ended the stream.
-    pub async fn until_ended<T>(&self, stream: impl Future<Output = T>) -> Result<T, ShardError> {
-        let ended = self.streams.run_until_cancelled(stream).await;
+    pub async fn until_ended<T>(self, stream: impl Future<Output = T>) -> Result<T, ShardError> {
+        let Reader { db, streams, .. } = self;
+        drop(db);
+        let ended = streams.run_until_cancelled(stream).await;
         ended.ok_or(ShardError::Closed)
     }
 }
@@ -185,12 +190,16 @@ impl<F: Fs> Subscription<F> {
     ///
     /// # Errors
     ///
-    /// Those of the database, as when a term disables the notifications.
+    /// - [`ShardError::Closed`]: the shard closed the database.
+    /// - Those of the database, as when a term disables the notifications.
     pub async fn next(&mut self) -> Result<&NotificationBatches, ShardError> {
         if !mem::replace(&mut self.confirmed, true) {
             return Ok(&self.first);
         }
-        let batches = self.reader.next().await?;
+        let batches = self.reader.next().await.map_err(|error| match error {
+            DbError::Closed => ShardError::Closed,
+            error => error.into(),
+        })?;
         tracing::debug!(
             shard = self.shard,
             list_size = batches.len(),

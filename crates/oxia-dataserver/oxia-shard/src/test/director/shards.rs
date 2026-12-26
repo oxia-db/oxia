@@ -145,7 +145,7 @@ fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
         ] {
             assert!(matches!(err, ShardError::Closed), "{err}");
         }
-        drop((reading, streaming));
+        drop(reading);
         closing.await;
     });
 }

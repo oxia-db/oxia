@@ -39,8 +39,8 @@ pub(crate) struct ShardEnv<F: Fs, R> {
     pub(crate) ctx: CancellationToken,
     /// The context of the streams of the clients, as the one of Go's leader controller, in that
     /// of the shard: the streams go on across the terms that this member leads. Once the shard
-    /// follows another leader, or its database closes, [`end_streams`](Self::end_streams) has
-    /// another take its place, for the streams of the next time that it leads.
+    /// follows another leader, [`end_streams`](Self::end_streams) has another take its place, for
+    /// the streams of the next time that it leads.
     streams: RefCell<Rc<CancellationToken>>,
     pub(crate) metrics: ShardMetrics,
 }
@@ -70,8 +70,7 @@ impl<F: Fs, R> ShardEnv<F, R> {
         Rc::clone(&self.streams.borrow())
     }
 
-    /// Ends the streams that the clients opened. Those of the database hold it open: they end
-    /// before it closes.
+    /// Ends the streams that the clients opened: another member leads from now on.
     pub(crate) fn end_streams(&self) {
         let next = Rc::new(self.ctx.child_token());
         self.streams.replace(next).cancel();

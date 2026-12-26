@@ -173,8 +173,9 @@ fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes()
     simulate(async |env| {
         for (id, is_deleted) in [(1, false), (2, true)] {
             let sd = lead(&env, id, 1, None).await;
-            let before = sd.reader().await.unwrap();
-            assert_eq!(before.until_ended(async { 7 }).await.unwrap(), 7);
+            let reader = sd.reader().await.unwrap();
+            assert_eq!(reader.until_ended(async { 7 }).await.unwrap(), 7);
+            let [before, late] = [sd.reader().await.unwrap(), sd.reader().await.unwrap()];
             let mut stream = Box::pin(before.until_ended(pending::<()>()));
             assert!(poll_now(stream.as_mut()).is_pending());
             sd.new_term(NAMESPACE, 2, None).await.unwrap();
@@ -185,14 +186,13 @@ fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes()
             let ended = poll_now(stream);
             assert!(matches!(ended, Poll::Ready(Err(ShardError::Closed))));
             lead_again(&sd, 2).await.unwrap();
-            let late = poll_now(before.until_ended(pending::<()>()));
+            let late = poll_now(late.until_ended(pending::<()>()));
             assert!(matches!(late, Poll::Ready(Err(ShardError::Closed))));
-            drop(before);
 
-            // Those of a reader that comes now go on, until the database closes, which waits for
-            // the reader
+            // Those of a reader that comes now go on, until the shard closes. It doesn't wait for
+            // the stream of a client that stops reading, which nothing runs
             let after = sd.reader().await.unwrap();
-            let mut stream = Box::pin(async move { after.until_ended(pending::<()>()).await });
+            let mut stream = Box::pin(after.until_ended(pending::<()>()));
             assert!(poll_now(stream.as_mut()).is_pending());
             let closing = async {
                 if is_deleted {
@@ -201,11 +201,10 @@ fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes()
                     sd.close().await
                 }
             };
-            let both = async { tokio::join!(stream, closing) };
-            let both = oxia_rt::timeout(Duration::from_secs(10), both).await;
-            let (ended, closed) = both.expect("the stream went on");
-            assert!(matches!(ended, Err(ShardError::Closed)));
-            closed.unwrap();
+            let closed = oxia_rt::timeout(Duration::from_secs(10), closing).await;
+            closed.expect("the stream holds the shard").unwrap();
+            let ended = poll_now(stream);
+            assert!(matches!(ended, Poll::Ready(Err(ShardError::Closed))));
         }
     });
 }
