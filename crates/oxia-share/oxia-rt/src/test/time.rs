@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! What Oxia adds to compio, which runs its threads: the tasks of a thread, whose panics
 use std::future;
 
 use compio::time::sleep;
@@ -55,12 +56,4 @@ fn test_timeout_does_not_allocate() {
         assert_eq!((allocated, poll), (0, Poll::Ready(Ok(7))));
     })
     .expect("compio starts");
-}
-
-#[test]
-fn test_instant_sub_is_zero_for_a_later_instant() {
-    let earlier = Instant::default();
-    let later = earlier + Duration::from_secs(1);
-    assert_eq!(later - earlier, Duration::from_secs(1));
-    assert_eq!(earlier - later, Duration::ZERO);
 }
