@@ -85,6 +85,7 @@ pub(crate) struct Kv<F: Fs> {
     pub(super) write_count: Counter,
     pub(super) read_bytes: Counter,
     pub(super) read_count: Counter,
+    pub(super) write_errors: Counter,
     pub(super) read_errors: Counter,
     pub(super) batch_size_histo: Histogram,
     pub(super) batch_count_histo: Histogram,

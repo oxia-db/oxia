@@ -1,0 +1,283 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+
+/// The puts and the deletions of a write check the versions they expect, and
+/// see the operations before them in the write.
+#[test]
+fn test_db_simple() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = WriteRequest {
+            puts: vec![
+                // Succeeds: no version check
+                put("a", "0"),
+                // Succeeds: asserting that the key does not exist
+                PutRequest {
+                    expected_version_id: Some(-1),
+                    ..put("b", "1")
+                },
+                // Fails: the version would mean that the key exists
+                PutRequest {
+                    expected_version_id: Some(0),
+                    ..put("c", "2")
+                },
+                PutRequest {
+                    expected_version_id: Some(0),
+                    ..put("d", "3")
+                },
+                // Succeeds: asserting that the key does not exist
+                PutRequest {
+                    expected_version_id: Some(-1),
+                    ..put("c", "1")
+                },
+            ],
+            deletes: vec![
+                // Fails: the key doesn't exist
+                DeleteRequest {
+                    expected_version_id: Some(-1),
+                    ..delete("non-existing")
+                },
+                // Fails: the version doesn't match
+                DeleteRequest {
+                    expected_version_id: Some(1),
+                    ..delete("c")
+                },
+                // Succeeds: the key was put in the write
+                DeleteRequest {
+                    expected_version_id: Some(2),
+                    ..delete("c")
+                },
+                // Fails: the key was just deleted
+                delete("c"),
+            ],
+            ..Default::default()
+        };
+        let response = write(&mut db, &request, 0).await.unwrap();
+        let unexpected = Status::UNEXPECTED_VERSION_ID;
+        assert_eq!(
+            put_results(&response),
+            [
+                (Status::OK, Some((0, 0))),
+                (Status::OK, Some((1, 0))),
+                (unexpected, None),
+                (unexpected, None),
+                (Status::OK, Some((2, 0))),
+            ]
+        );
+        assert_eq!(
+            delete_statuses(&response),
+            [
+                Status::KEY_NOT_FOUND,
+                unexpected,
+                Status::OK,
+                Status::KEY_NOT_FOUND
+            ]
+        );
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_same_key_mutations() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let (t0, t1) = (1000, 2000);
+        let request = puts(vec![put("k1", "v0")]);
+        let response = write_at(&mut db, &request, 0, t0).await.unwrap();
+        assert_eq!(status(response.puts[0].status), Status::OK);
+        let version = response.puts[0].version.as_option().unwrap();
+        assert_eq!(version.version_id, 0);
+        assert_eq!(
+            (version.created_timestamp, version.modified_timestamp),
+            (t0, t0)
+        );
+
+        let request = WriteRequest {
+            puts: vec![
+                // Succeeds: the version is right
+                PutRequest {
+                    expected_version_id: Some(0),
+                    ..put("k1", "v1")
+                },
+                // Fails: the version is now 1
+                PutRequest {
+                    expected_version_id: Some(0),
+                    ..put("k1", "v2")
+                },
+            ],
+            // Fails: the version is now 1
+            deletes: vec![DeleteRequest {
+                expected_version_id: Some(0),
+                ..delete("k1")
+            }],
+            ..Default::default()
+        };
+        let response = write_at(&mut db, &request, 1, t1).await.unwrap();
+        assert_eq!(status(response.puts[0].status), Status::OK);
+        let version = response.puts[0].version.as_option().unwrap();
+        let version_id = version.version_id;
+        assert_eq!(version.modifications_count, 1);
+        assert_eq!(
+            (version.created_timestamp, version.modified_timestamp),
+            (t0, t1)
+        );
+        assert_eq!(
+            status(response.puts[1].status),
+            Status::UNEXPECTED_VERSION_ID
+        );
+        assert!(response.puts[1].version.is_unset());
+        assert_eq!(delete_statuses(&response), [Status::UNEXPECTED_VERSION_ID]);
+
+        // The record of v1, with its value, and without
+        for request in [get_value("k1"), get_by("k1", KeyComparisonType::EQUAL)] {
+            let found = get(&db, &request).await.unwrap();
+            assert_eq!(status(found.status), Status::OK);
+            let version = found.version.as_option().unwrap();
+            assert_eq!(version.version_id, version_id);
+            assert_eq!(
+                (version.created_timestamp, version.modified_timestamp),
+                (t0, t1)
+            );
+            let value = request.include_value.then(|| b"v1".to_vec());
+            assert_eq!(found.value, value);
+        }
+
+        // A key that is not there
+        let found = get(&db, &get_value("non-existing")).await.unwrap();
+        assert_eq!(status(found.status), Status::KEY_NOT_FOUND);
+        assert!(found.version.is_unset());
+        assert_eq!(found.value, None);
+        db.close().await.unwrap();
+    });
+}
+
+/// Each put of a key takes the next version id, and counts one more
+/// modification.
+#[test]
+fn test_db_version_id() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = puts(vec![put("a", "0"), put("a", "1"), put("a", "2")]);
+        let response = write(&mut db, &request, 0).await.unwrap();
+        assert_eq!(
+            put_results(&response),
+            [
+                (Status::OK, Some((0, 0))),
+                (Status::OK, Some((1, 1))),
+                (Status::OK, Some((2, 2))),
+            ]
+        );
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_get_while_write_waits() {
+    simulate_with_wal(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let reader = db.reader().clone();
+        stores.fs.pause_at(1);
+        let request = puts(vec![put("a", "1")]);
+        let response = {
+            let mut waiting = pin!(write(&mut db, &request, 1));
+            assert!(poll_now(waiting.as_mut()).is_pending());
+
+            assert_eq!(value_of(&get(&reader, &get_value("a")).await.unwrap()), "0");
+            assert_eq!(commit_offset(&reader).await, 0);
+
+            waiting.await.unwrap()
+        };
+        drop(reader);
+        assert_eq!(put_results(&response), [(Status::OK, Some((1, 1)))]);
+        assert_eq!(value_of(&get(&db, &get_value("a")).await.unwrap()), "1");
+        db.close().await.unwrap();
+    });
+}
+
+/// A write that fails takes no version id: the next one takes them from where
+/// the last write committed left them.
+#[test]
+fn test_db_version_id_with_error() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        // A record that doesn't decode fails the write of a put over it
+        put_raw(&db, b"damaged", &[0xff]).await;
+        let request = puts(vec![
+            put("/version-id/success", "3"),
+            put("damaged", "0"),
+            put("damaged", "2"),
+        ]);
+        write(&mut db, &request, 0).await.unwrap_err();
+
+        let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
+        let response = write(&mut db, &request, 0).await.unwrap();
+        assert_eq!(
+            put_results(&response),
+            [
+                (Status::OK, Some((0, 0))),
+                (Status::OK, Some((1, 0))),
+                (Status::OK, Some((2, 0))),
+            ]
+        );
+        db.close().await.unwrap();
+    });
+}
+
+/// A put can set its version id and its modifications count. The version id
+/// it sets takes none from the sequence of the others.
+#[test]
+fn test_db_override_version_id() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = puts(vec![PutRequest {
+            override_version_id: Some(100),
+            override_modifications_count: Some(5),
+            ..put("a", "v0")
+        }]);
+        let response = write(&mut db, &request, 0).await.unwrap();
+        assert_eq!(put_results(&response), [(Status::OK, Some((100, 5)))]);
+        let found = get(&db, &get_value("a")).await.unwrap();
+        assert_eq!(status(found.status), Status::OK);
+        let version = found.version.as_option().unwrap();
+        assert_eq!((version.version_id, version.modifications_count), (100, 5));
+        assert_eq!(found.value.as_deref(), Some(&b"v0"[..]));
+
+        // The next version id is the first
+        let response = write(&mut db, &puts(vec![put("b", "v1")]), 1)
+            .await
+            .unwrap();
+        assert_eq!(put_results(&response), [(Status::OK, Some((0, 0)))]);
+
+        // A put can expect the version id that was set, and counts one more
+        // modification than the count that was set
+        let request = puts(vec![PutRequest {
+            expected_version_id: Some(100),
+            ..put("a", "v2")
+        }]);
+        let response = write(&mut db, &request, 2).await.unwrap();
+        assert_eq!(put_results(&response), [(Status::OK, Some((1, 6)))]);
+
+        // The version id alone: a new key, with no modification
+        let request = puts(vec![PutRequest {
+            override_version_id: Some(200),
+            ..put("c", "v3")
+        }]);
+        let response = write(&mut db, &request, 3).await.unwrap();
+        assert_eq!(put_results(&response), [(Status::OK, Some((200, 0)))]);
+        db.close().await.unwrap();
+    });
+}

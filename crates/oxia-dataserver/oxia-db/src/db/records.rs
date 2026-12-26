@@ -1,0 +1,161 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The records as the store holds them: an entry for each key, also for those that the database keeps
+//! for itself.
+
+use std::io::Write as _;
+
+use buffa::{MessageField, MessageView, SizeCache, ViewEncode};
+use oxia_proto::io::oxia::proto::v1::{GetResponse, Status};
+use oxia_proto::proto::StorageEntryView;
+use roble::Fs;
+
+use super::inner::INVALID_OFFSET;
+use crate::DbError;
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, WriteBatch};
+
+/// Writes to `response` that a read found the record whose entry is `entry`:
+/// the version of the entry, its value if `include_value`, and the `key` that
+/// the response returns, if any. An empty value is left out, as Go leaves it:
+/// its stored entry doesn't encode it, and reads back as none.
+pub(crate) fn set_found(
+    response: &mut GetResponse,
+    key: Option<&[u8]>,
+    entry: &StorageEntryView<'_>,
+    include_value: bool,
+) {
+    response.status = Status::OK.into();
+    let version = response.version.get_or_insert_default();
+    version.version_id = entry.version_id;
+    version.modifications_count = entry.modifications_count;
+    version.created_timestamp = entry.creation_timestamp;
+    version.modified_timestamp = entry.modification_timestamp;
+    version.session_id = entry.session_id;
+    set_bytes(&mut version.client_identity, entry.client_identity);
+    let value = include_value.then_some(entry.value);
+    set_bytes(&mut response.value, value.filter(|value| !value.is_empty()));
+    set_bytes(&mut response.key, key);
+}
+
+/// Writes to `response` that a read found no record.
+pub(crate) fn set_not_found(response: &mut GetResponse) {
+    response.status = Status::KEY_NOT_FOUND.into();
+    response.version = MessageField::none();
+    response.value = None;
+    response.key = None;
+}
+
+/// Sets `field` to a copy of `value`, in the room that it has.
+pub(super) fn set_bytes(field: &mut Option<Vec<u8>>, value: Option<&[u8]>) {
+    match value {
+        Some(value) => {
+            let field = field.get_or_insert_default();
+            field.clear();
+            field.extend_from_slice(value);
+        }
+        None => *field = None,
+    }
+}
+
+/// Puts `entry` in `key`, encoded into the batch.
+pub(super) fn put_entry<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    sizes: &mut SizeCache,
+    key: &[u8],
+    entry: &StorageEntryView<'_>,
+) -> Result<(), DbError> {
+    sizes.clear();
+    let len = entry.compute_size(sizes) as usize;
+    batch.put_with(key, len, |mut buf| entry.write_to(sizes, &mut buf))
+}
+
+/// Puts in `key` the record of `value`, as the database records its own: with
+/// the version id of no put, and created at `timestamp`.
+pub(crate) fn put_internal<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    sizes: &mut SizeCache,
+    key: &[u8],
+    value: &[u8],
+    timestamp: u64,
+) -> Result<(), DbError> {
+    let entry = StorageEntryView {
+        value,
+        version_id: INVALID_OFFSET,
+        creation_timestamp: timestamp,
+        modification_timestamp: timestamp,
+        ..Default::default()
+    };
+    put_entry(batch, sizes, key, &entry)
+}
+
+/// Puts in `key` the record of `number`, in ASCII, as the database records its
+/// own numbers.
+pub(crate) fn put_number<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    sizes: &mut SizeCache,
+    key: &[u8],
+    number: i64,
+    timestamp: u64,
+) -> Result<(), DbError> {
+    // The longest is i64::MIN, of 20 bytes
+    let mut ascii = [0; 20];
+    let mut rest = &mut ascii[..];
+    write!(rest, "{number}").expect("20 bytes take any i64");
+    let len = 20 - rest.len();
+    put_internal(batch, sizes, key, &ascii[..len], timestamp)
+}
+
+impl<F: Fs> Kv<F> {
+    /// Reads the value of `key` into `buf`, and returns whether there is one.
+    async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
+        self.get(
+            key,
+            Comparison::Equal,
+            IteratorConfig::NO_INTERNAL_KEYS,
+            buf,
+        )
+        .await
+    }
+}
+
+/// The number that the database recorded in `key`, in ASCII, or `None` if it
+/// recorded none. Go reads it with `Sscanf`, which also takes the spaces
+/// before it and ignores what follows it, neither of which the database
+/// writes.
+pub(crate) async fn read_number<F: Fs>(
+    kv: &Kv<F>,
+    key: &'static [u8],
+    buf: &mut GetBuf,
+) -> Result<Option<i64>, DbError> {
+    if !kv.get_equal(key, buf).await? {
+        return Ok(None);
+    }
+    let entry = decode_entry(key, buf.value())?;
+    let number = std::str::from_utf8(entry.value)
+        .ok()
+        .and_then(|number| number.parse().ok());
+    number.map(Some).ok_or(DbError::InvalidNumber { key })
+}
+
+/// The entry of the record at `key`, which `value` holds.
+pub(crate) fn decode_entry<'a>(
+    key: &[u8],
+    value: &'a [u8],
+) -> Result<StorageEntryView<'a>, DbError> {
+    StorageEntryView::decode_view(value).map_err(|source| DbError::CorruptedRecord {
+        key: key.to_vec(),
+        source,
+    })
+}

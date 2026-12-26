@@ -1,0 +1,53 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The tests of `db`, by behavior, with their fixtures, which the tests of
+//! other modules use as well.
+
+mod fixtures;
+mod get;
+mod harness;
+mod process_write;
+mod rejections;
+mod requests;
+mod state;
+mod writes;
+
+use std::io;
+use std::pin::pin;
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll, Waker};
+
+use buffa::{EnumValue, Message, MessageView};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::{
+    DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, PutRequest,
+    PutResponse, SecondaryIndex, Status, WriteRequest, WriteRequestView, WriteResponse,
+};
+use oxia_proto::proto::{LogEntryValue, StorageEntry};
+use oxia_proto::replication::LogEntry;
+use oxia_rt::Runtime;
+use roble::sim::SimFs;
+use roble::{Fs, Wal};
+
+use super::inner::{COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY};
+use super::records::read_number;
+use super::*;
+use crate::kvstore::tests::cold;
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
+use crate::{Database, DbError, Factory, FactoryConfig};
+
+pub use self::fixtures::*;
+pub use self::harness::logged;
+pub use self::requests::*;

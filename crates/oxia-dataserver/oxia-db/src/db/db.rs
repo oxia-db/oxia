@@ -1,0 +1,125 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The database: what it keeps from one change to the next, its open and its close.
+
+use std::cell::Cell;
+use std::fmt;
+
+use buffa::SizeCache;
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::replication::LogEntryView;
+use roble::{FileFs, Fs};
+
+use super::DbReader;
+use super::inner::{COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY};
+use super::records::read_number;
+use crate::kvstore::{GetBuf, Kv};
+use crate::{Database, DbError, Factory};
+
+/// The [`Database`] of a shard, on roble. A [`Factory`] opens it.
+///
+/// It has what only the changes need, and shares the rest with its readers.
+pub struct Db<F: Fs = FileFs> {
+    /// Its first reader, which has what it shares with the others.
+    pub(crate) reader: DbReader<F>,
+    /// The version id of the last put committed: the next put has the one after it.
+    pub(super) version_id: i64,
+    /// What the changes work with. It is boxed for the database to be small, as it moves from one
+    /// owner to the next.
+    pub(crate) scratch: Box<Scratch>,
+}
+
+/// The buffers of the changes, kept from one to the next (D39).
+#[derive(Debug, Default)]
+pub(crate) struct Scratch {
+    /// The response of an entry that nobody waits for.
+    pub(super) response: WriteResponse,
+    /// The sizes of the messages of an entry, as it is encoded.
+    pub(crate) sizes: SizeCache,
+}
+
+impl<F: Fs> Db<F> {
+    /// Opens the database of `shard` of `namespace`: see [`Factory::open`]. It reads what the
+    /// changes chain from one to the next.
+    pub(crate) async fn open(
+        factory: &Factory<F>,
+        namespace: &str,
+        shard: i64,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Self, DbError> {
+        let kv = factory.new_kv(namespace, shard, key_sorting).await?;
+        // On a failure, dropping the store releases its lock, as the Go
+        // database closes it: nothing is flushed or merged in it yet
+        let mut buf = GetBuf::new();
+        let applied_offset = read_number(&kv, COMMIT_OFFSET_KEY, &mut buf)
+            .await?
+            .unwrap_or(INVALID_OFFSET);
+        let version_id = read_number(&kv, LAST_VERSION_ID_KEY, &mut buf)
+            .await?
+            .unwrap_or(INVALID_OFFSET);
+        let inner = Inner {
+            kv,
+            applied_offset: Cell::new(applied_offset),
+        };
+        Ok(Db {
+            reader: DbReader::new(inner),
+            version_id,
+            scratch: Box::default(),
+        })
+    }
+
+    /// Its store, once every other reader is dropped.
+    async fn into_kv(self) -> Kv<F> {
+        self.reader.into_inner().await.into_kv()
+    }
+}
+
+impl<F: Fs> fmt::Debug for Db<F> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Db")
+            .field("reader", &self.reader)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<F: Fs> Database for Db<F> {
+    type Fs = F;
+    type Reader = DbReader<F>;
+
+    fn reader(&self) -> &DbReader<F> {
+        &self.reader
+    }
+
+    async fn apply(
+        &mut self,
+        entry: &LogEntryView<'_>,
+        response: Option<&mut WriteResponse>,
+    ) -> Result<(), DbError> {
+        self.apply_in_order(entry, response).await
+    }
+
+    async fn close(self) -> Result<(), DbError> {
+        self.into_kv().await.close().await
+    }
+
+    async fn delete(self) -> Result<(), DbError> {
+        self.into_kv().await.delete().await
+    }
+}
+
+#[cfg(test)]
+#[path = "../test/db/db.rs"]
+mod tests;

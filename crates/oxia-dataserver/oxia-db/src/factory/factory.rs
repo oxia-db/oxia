@@ -16,11 +16,13 @@
 
 use std::path::PathBuf;
 
+use oxia_key::compare::Encoder;
 use oxia_rt::Runtime;
 use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
 
 use super::FactoryConfig;
 use crate::kvstore::StoreEnv;
+use crate::{Db, DbError};
 
 /// Opens the databases of the shards of a data slot, which share one block cache, and has their
 /// files.
@@ -48,6 +50,25 @@ impl<F: Fs> Factory<F> {
             caches,
             wal: Wal::Off,
         }
+    }
+
+    /// Opens the database of `shard` of `namespace`, which it creates if there is none, with the
+    /// key sorting `key_sorting`, or the hierarchical one without one. A database that exists keeps
+    /// its own.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
+    /// - [`DbError::UnknownKeyEncoding`], [`DbError::LegacyEncoding`]: the key sorting of the
+    ///   database isn't known.
+    /// - Those of the store, and those of a record that is damaged.
+    pub async fn open(
+        &self,
+        namespace: &str,
+        shard: i64,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Db<F>, DbError> {
+        Db::open(self, namespace, shard, key_sorting).await
     }
 
     /// The directory of the database of `shard` of `namespace`, which must name one: the open

@@ -1,0 +1,143 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use super::*;
+
+#[test]
+fn test_new_db_fails_on_invalid_namespace() {
+    simulate(async move |stores| {
+        let err = Db::open(&stores.factory, "../escape", 1, Some(Encoder::Natural))
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("path traversal"), "{err}");
+    });
+}
+
+/// The database refuses to open on an internal record that it can't read
+/// back, rather than serve the shard from a wrong state, and the failed open
+/// releases the store.
+#[test]
+fn test_new_db_fails_on_corrupted_internal_record() {
+    let cases: [(&str, &[u8], Vec<u8>, &str); 2] = [
+        (
+            "commit-offset",
+            COMMIT_OFFSET_KEY,
+            entry_of("abc"),
+            "holds no number",
+        ),
+        (
+            "last-version-id",
+            LAST_VERSION_ID_KEY,
+            vec![0xff],
+            "doesn't decode",
+        ),
+    ];
+    for (name, key, value, message) in cases {
+        simulate(async move |stores| {
+            let db = stores.open(Encoder::Natural).await;
+            put_raw(&db, key, &value).await;
+            db.close().await.unwrap();
+
+            let err = Db::open(&stores.factory, NAMESPACE, 1, Some(Encoder::Natural))
+                .await
+                .unwrap_err();
+            assert!(err.to_string().contains(message), "{name}: {err}");
+
+            // The failed open released the store
+            let kv = stores
+                .factory
+                .new_kv(NAMESPACE, 1, Some(Encoder::Natural))
+                .await
+                .unwrap();
+            kv.close().await.unwrap();
+        });
+    }
+}
+
+/// Opening a database releases its store when it fails to read the state of the
+/// shard: the next open gets it. The simulated filesystem fails each of the
+/// operations of an open in turn, from a cache that is empty. The open of the
+/// store ignores a failure to remove the files that it no longer needs: a
+/// failure after its operations fails the open.
+#[test]
+fn test_new_db_fails_when_read_fails() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "a")]), 1).await.unwrap();
+        db.close().await.unwrap();
+
+        let ops = stores.fs.ops();
+        let factory = stores.cold_factory();
+        let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
+        let store_ops = stores.fs.ops() - ops;
+        kv.close().await.unwrap();
+
+        let mut failures = 0;
+        for n in 1.. {
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let opened = Db::open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+            stores.fs.stop_failing();
+            let failed = stores.fs.ops() - ops >= n;
+            match opened {
+                Ok(db) => {
+                    assert!(!failed || n <= store_ops, "{n}: the failure is ignored");
+                    db.close().await.unwrap();
+                }
+                Err(err) => {
+                    assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                    failures += 1;
+                }
+            }
+            // The next open gets the store, and removes the files that a
+            // failure left
+            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+            db.unwrap().close().await.unwrap();
+            if !failed {
+                break;
+            }
+        }
+        assert!(failures > 0);
+    });
+}
+
+#[test]
+fn test_db_delete() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "a")]), 13)
+            .await
+            .unwrap();
+        db.delete().await.unwrap();
+
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(status_of(&db, "a").await, Status::KEY_NOT_FOUND);
+        db.close().await.unwrap();
+    });
+}
+
+/// The commit offset is the offset of the last write applied, or none before
+/// the first.
+#[test]
+fn test_db_read_commit_offset() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
+        write(&mut db, &puts(vec![put("a", "a")]), 13)
+            .await
+            .unwrap();
+        assert_eq!(commit_offset(&db).await, 13);
+        db.close().await.unwrap();
+    });
+}

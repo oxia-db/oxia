@@ -14,14 +14,13 @@
 
 use std::path::Path;
 
-use oxia_key::compare::Encoder;
-
 use super::*;
 use crate::kvstore::Comparison::Equal;
 use crate::kvstore::tests::{NAMESPACE, found, get, put_all, simulate};
 
 /// The fields that are not set take their defaults, which put the stores in
-/// `data`. From `TestNewPebbleKVFactoryUsesDefaultOptions`.
+/// `data`. From `TestNewPebbleKVFactoryUsesDefaultOptions`, without the removal
+/// of the snapshots, which are not ported yet.
 #[test]
 fn test_factory_uses_default_options() {
     simulate(async |factory, fs| {

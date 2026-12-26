@@ -39,6 +39,19 @@ pub(crate) use self::kv::{GetBuf, IteratorConfig, Kv};
 pub(crate) use self::open::StoreEnv;
 pub(crate) use self::write_batch::WriteBatch;
 
-#[cfg(test)]
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
 #[path = "../test/kvstore/mod.rs"]
-pub(crate) mod tests;
+pub mod tests;
