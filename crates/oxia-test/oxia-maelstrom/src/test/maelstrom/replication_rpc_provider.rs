@@ -14,6 +14,7 @@
 
 use std::future::Future;
 
+use oxia_rt::Runtime;
 use serde_json::{Value, json};
 
 use super::*;
@@ -84,7 +85,7 @@ fn test_maelstrom_replication_rpc_provider_handle_stream_error_fails_stream() {
 #[test]
 fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower() {
     run(|env| async move {
-        let rpc = env.provider.for_core(&env.runtime);
+        let rpc = env.provider.for_core();
         let request = pb::TruncateRequest {
             term: 3,
             ..pb::TruncateRequest::default()
@@ -133,7 +134,7 @@ fn test_maelstrom_replication_rpc_provider_truncate_forwards_to_follower() {
 #[test]
 fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error() {
     run(|env| async move {
-        let rpc = env.provider.for_core(&env.runtime);
+        let rpc = env.provider.for_core();
         let provider = Arc::clone(&env.provider);
         let answer = move |line: String| {
             let msg_id = serde_json::from_str::<Value>(&line).unwrap()["body"]["msg_id"].as_i64();
@@ -159,7 +160,7 @@ fn test_maelstrom_replication_rpc_provider_truncate_returns_follower_error() {
 #[test]
 fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected_answer() {
     run(|env| async move {
-        let rpc = env.provider.for_core(&env.runtime);
+        let rpc = env.provider.for_core();
         let provider = Arc::clone(&env.provider);
         let answer = move |line: String| {
             let msg_id = serde_json::from_str::<Value>(&line).unwrap()["body"]["msg_id"].as_i64();
@@ -182,7 +183,7 @@ fn test_maelstrom_replication_rpc_provider_truncate_fails_on_an_unexpected_answe
 #[test]
 fn test_maelstrom_replication_rpc_provider_send_snapshot_is_not_implemented() {
     run(|env| async move {
-        let rpc = env.provider.for_core(&env.runtime);
+        let rpc = env.provider.for_core();
 
         let status = rpc
             .send_snapshot("n3", "default", 0, 1, &[])
@@ -198,12 +199,7 @@ fn test_maelstrom_replication_rpc_provider_rpc_request_fails_on_closed_stdout() 
     run_with(Closed, |env| async move {
         let error = env
             .provider
-            .rpc_request(
-                &env.runtime,
-                "n3",
-                MsgType::TruncateRequest,
-                &TruncateRequest::default(),
-            )
+            .rpc_request("n3", MsgType::TruncateRequest, &TruncateRequest::default())
             .await
             .unwrap_err();
 
@@ -217,12 +213,7 @@ fn test_maelstrom_replication_rpc_provider_rpc_request_times_out_without_respons
     run(|env| async move {
         let error = env
             .provider
-            .rpc_request(
-                &env.runtime,
-                "n3",
-                MsgType::TruncateRequest,
-                &TruncateRequest::default(),
-            )
+            .rpc_request("n3", MsgType::TruncateRequest, &TruncateRequest::default())
             .await
             .unwrap_err();
 
@@ -289,7 +280,7 @@ struct Env<W: io::Write> {
 
 impl<W: io::Write + Send + 'static> Env<W> {
     async fn open(&self, follower: &str) -> MaelstromReplicateClient<W> {
-        let rpc = self.provider.for_core(&self.runtime);
+        let rpc = self.provider.for_core();
         rpc.get_replicate_stream(follower, "default", 0, 1, &[])
             .await
             .unwrap()
@@ -313,7 +304,7 @@ fn run_env<W: io::Write + Send + 'static, F: Future<Output = ()>>(
     buffer: Buffer,
     test: impl FnOnce(Rc<Env<W>>) -> F,
 ) {
-    oxia_rt::Runtime::block_on_compio(|runtime| async move {
+    Runtime::block_on_compio(|runtime| async move {
         let provider = ReplicationRpcProvider::new(Arc::new(Output::new("n2", writer)));
         test(Rc::new(Env {
             runtime,
@@ -332,14 +323,11 @@ async fn answered<A>(
     call: impl Future<Output = A>,
     answer: impl FnOnce(String) + 'static,
 ) -> A {
-    let answering = runtime.spawn({
-        let runtime = runtime.clone();
-        async move {
-            while buffer.lines().is_empty() {
-                runtime.sleep(Duration::from_millis(1)).await;
-            }
-            answer(buffer.lines().remove(0));
+    let answering = runtime.spawn(async move {
+        while buffer.lines().is_empty() {
+            oxia_rt::sleep(Duration::from_millis(1)).await;
         }
+        answer(buffer.lines().remove(0));
     });
     let response = call.await;
     answering.await;

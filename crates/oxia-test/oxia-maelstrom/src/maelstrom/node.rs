@@ -17,19 +17,16 @@
 //! coordinator yet (docs/rust/5-testing.md §3): the others each run a Rust
 //! data server.
 
-use std::future::poll_fn;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::pin::pin;
 use std::process::{Command, Stdio};
 use std::sync::Arc;
-use std::task::Poll;
 use std::thread;
 
-use oxia_dataserver::option::Options;
-use oxia_dataserver::server::Server;
-use oxia_dscp::manifest::Manifest;
+use oxia_ctl::manifest::Manifest;
 use oxia_rt::Runtime;
+use oxia_server::config::Config;
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use roble::FileFs;
 use tokio::sync::mpsc;
 
@@ -39,7 +36,7 @@ use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::messages::{
     BaseMessageBody, EmptyResponse, Message, MsgType, Output, Parsed, parse_request,
 };
-use crate::maelstrom::replication_rpc_provider::{CoreReplicationRpc, ReplicationRpcProvider};
+use crate::maelstrom::replication_rpc_provider::ReplicationRpcProvider;
 
 #[cfg(test)]
 #[path = "../test/maelstrom/node.rs"]
@@ -102,7 +99,8 @@ pub fn run<W: Write + Send + 'static>(
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
     Runtime::block_on_compio(|runtime| async move {
-        let mut server = start_data_server(&dir, &replication).await?;
+        let ctx = CancellationToken::new();
+        let server = start_data_server(&dir, &replication, ctx.clone()).await?;
         let internal = format!("127.0.0.1:{}", server.internal_port());
         let public = format!("127.0.0.1:{}", server.public_port());
         let grpc_provider = GrpcProvider::new(
@@ -113,50 +111,43 @@ pub fn run<W: Write + Send + 'static>(
             INSTANCE_ID,
         );
         let dispatcher = Dispatcher::new(&runtime, output, grpc_provider, replication);
-        let served = {
-            let mut dispatching = pin!(async {
-                while let Some(line) = received.recv().await {
-                    let (msg_type, msg, proto) = parse_request(&line?)?;
-                    dispatcher.received_message(msg_type, msg, proto)?;
-                }
-                Ok(())
-            });
-            let mut failing = pin!(server.wait_failed());
-            poll_fn(|cx| {
-                if let Poll::Ready(error) = failing.as_mut().poll(cx) {
-                    return Poll::Ready(Err(NodeError::from(error)));
-                }
-                dispatching.as_mut().poll(cx)
-            })
-            .await
+        let dispatching = async {
+            while let Some(line) = received.recv().await {
+                let (msg_type, msg, proto) = parse_request(&line?)?;
+                dispatcher.received_message(msg_type, msg, proto)?;
+            }
+            Ok(())
         };
+        // A data server that fails cancels its context, and its close says why
+        let served = ctx.run_until_cancelled(dispatching).await;
+        let served = served.unwrap_or(Ok(()));
         let closed = server.close().await;
-        served.and(closed.map_err(NodeError::from))
+        served.and(closed.map_err(NodeError::Close))
     })?
 }
 
-/// Starts the data server of a node, with its data in `dir`, bound to
-/// [`INSTANCE_ID`], whose leaders reach their followers through
+/// Starts the data server of a node, in the context `ctx`, with its data in
+/// `dir`, bound to [`INSTANCE_ID`], whose leaders reach their followers through
 /// `replication`.
 async fn start_data_server<W: Write + Send + 'static>(
     dir: &Path,
     replication: &Arc<ReplicationRpcProvider<W>>,
-) -> Result<Server<FileFs, CoreReplicationRpc<W>>, NodeError> {
-    let mut options = Options::default();
-    options.server.cores = 1;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir = dir.join("db");
-    options.storage.wal.dir = dir.join("wal");
-    options.feature_flags.authority_validation = Some(false);
-    options.observability.metric.enabled = Some(false);
-    let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
+    ctx: CancellationToken,
+) -> Result<Server, NodeError> {
+    let mut config = Config::default();
+    config.server.cores = 1;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.storage.database.dir = dir.join("db");
+    config.storage.wal.dir = dir.join("wal");
+    config.feature_flags.authority_validation = Some(false);
+    config.observability.metric.enabled = Some(false);
+    let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let started = Server::start_with_rpc(options, FileFs, move |runtime, _| {
-        replication.for_core(runtime)
-    });
-    Ok(started.await?)
+    let config = ServerConfig::with_rpc(config, FileFs, move |_| replication.for_core());
+    let started = Server::bootstrap(config, ctx).await;
+    started.map_err(NodeError::Start)
 }
 
 /// Runs `coordinator`, Go's node, on `init` and the rest of the input, and

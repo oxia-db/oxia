@@ -36,10 +36,9 @@ buffa = { workspace = true, features = ["json"] }
 buffa-types = { workspace = true, features = ["json"] }
 bytes.workspace = true
 http.workspace = true
-oxia-dataserver.workspace = true
-oxia-dscp.workspace = true
-oxia-dsdp.workspace = true
-oxia-dsapi.workspace = true
+oxia-server.workspace = true
+oxia-ctl.workspace = true
+oxia-shard.workspace = true
 oxia-proto.workspace = true
 oxia-rt.workspace = true
 roble.workspace = true

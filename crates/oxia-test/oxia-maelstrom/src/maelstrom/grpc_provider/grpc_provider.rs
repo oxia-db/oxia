@@ -22,9 +22,9 @@ use std::sync::Arc;
 use std::task::Poll;
 
 use buffa_types::google::protobuf::Int64Value;
-use oxia_dsapi::headers::METADATA_INSTANCE_ID;
 use oxia_error::{Status, code_name};
 use oxia_rpc::client::ClientPool;
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_rt::Runtime;
 use serde::Serialize;
 

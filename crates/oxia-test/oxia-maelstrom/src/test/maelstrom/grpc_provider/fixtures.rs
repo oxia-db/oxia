@@ -103,15 +103,12 @@ pub(in crate::maelstrom::grpc_provider) fn run_env<
     .expect("compio starts");
 }
 
-pub(in crate::maelstrom::grpc_provider) async fn wait_for(
-    runtime: &Runtime,
-    done: impl Fn() -> bool,
-) {
+pub(in crate::maelstrom::grpc_provider) async fn wait_for(done: impl Fn() -> bool) {
     for _ in 0..500 {
         if done() {
             return;
         }
-        runtime.sleep(Duration::from_millis(10)).await;
+        oxia_rt::sleep(Duration::from_millis(10)).await;
     }
     panic!("timed out");
 }
