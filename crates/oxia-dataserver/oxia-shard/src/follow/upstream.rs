@@ -44,14 +44,14 @@ pub(crate) struct Stream {
 /// It is the only writer of the log of a follower. Closed, it ends the stream, and
 /// waits for the entries in flight: the log then ends where the member says it does.
 #[derive(Debug)]
-pub(crate) struct Upstream {
+pub(super) struct Upstream {
     tasks: Tasks,
 }
 
 impl Upstream {
     /// Serves `stream`, into `storage`, and sets `joined` at its first entry. The promise is
     /// kept once it ends, with how it does, for the leader.
-    pub(crate) fn new<F: Fs + 'static, R: 'static>(
+    pub(super) fn new<F: Fs + 'static, R: 'static>(
         ctx: CancellationToken,
         storage: Storage<F, R>,
         joined: Rc<Cell<bool>>,
@@ -76,12 +76,12 @@ impl Upstream {
     }
 
     /// Whether the stream ended.
-    pub(crate) fn has_ended(&self) -> bool {
+    pub(super) fn has_ended(&self) -> bool {
         self.tasks.is_empty()
     }
 
     /// Ends the stream, and waits for the entries in flight.
-    pub(crate) async fn close(self) {
+    pub(super) async fn close(self) {
         self.tasks.close().await;
     }
 }
@@ -262,5 +262,5 @@ async fn next_settled(in_flight: &mut VecDeque<InFlight>) -> Result<i64, ShardEr
 }
 
 #[cfg(test)]
-#[path = "../test/replica/upstream.rs"]
+#[path = "../test/follow/upstream.rs"]
 mod tests;

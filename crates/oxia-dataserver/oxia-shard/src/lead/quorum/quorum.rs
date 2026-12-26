@@ -30,10 +30,11 @@ use oxia_proto::replication::{EntryId, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
 
+use super::downstream::Downstream;
 use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
-use crate::replica::{Answer, Answers, Downstream};
+use crate::replica::{Answer, Answers};
 use crate::wal::{ShardLog, max_entry_size};
 use crate::{Role, ShardEnv, Storage};
 

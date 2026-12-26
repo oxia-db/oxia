@@ -30,7 +30,7 @@ use crate::rpc::ReplicateStreamProvider;
 
 /// What a leader sends the entries for.
 #[derive(Debug)]
-pub(crate) enum Target {
+pub(in crate::lead::quorum) enum Target {
     /// A follower of the shard: its acks are votes.
     Follower {
         voter: Voter,
@@ -85,14 +85,14 @@ impl Target {
 ///
 /// Closed, it cancels the stream, and removes the files of a snapshot that it sends.
 #[derive(Debug)]
-pub(crate) struct Downstream {
+pub(in crate::lead::quorum) struct Downstream {
     tasks: Tasks,
 }
 
 impl Downstream {
     /// Sends the entries of `storage` to `member`, which holds those up to
     /// `ack_offset`. Reports its acks to `ack_offset_gauge`.
-    pub(crate) fn new<F: Fs + 'static, R: ReplicateStreamProvider + 'static>(
+    pub(in crate::lead::quorum) fn new<F: Fs + 'static, R: ReplicateStreamProvider + 'static>(
         ctx: CancellationToken,
         storage: Storage<F, R>,
         member: String,
@@ -115,7 +115,7 @@ impl Downstream {
     }
 
     /// Ends the stream, and waits until the files of a snapshot that it sends are gone.
-    pub(crate) async fn close(self) {
+    pub(in crate::lead::quorum) async fn close(self) {
         self.tasks.close().await;
     }
 }
@@ -123,7 +123,7 @@ impl Downstream {
 /// The headers of the streams of a split observer, as Go's `withSplitMetadata`:
 /// the hash range of the child, and the one of the parent if known. None for
 /// any other observer.
-pub(crate) fn split_metadata(
+pub(in crate::lead::quorum) fn split_metadata(
     split_hash_range: Option<&Int32HashRange>,
     split_parent_hash_range: Option<&Int32HashRange>,
 ) -> Vec<(&'static str, String)> {
@@ -154,5 +154,5 @@ pub(crate) fn split_metadata(
 }
 
 #[cfg(test)]
-#[path = "../../test/replica/downstream/downstream.rs"]
+#[path = "../../../test/lead/quorum/downstream/downstream.rs"]
 mod tests;

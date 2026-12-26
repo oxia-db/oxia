@@ -24,9 +24,8 @@ use oxia_db::{Db, DbError, DeferredSplitFilter, INVALID_TERM, SplitFilter, filte
 use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
-use super::Follower;
+use super::{Follower, Stream};
 use crate::error::ShardError;
-use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::storage::delete_log;
 use crate::{Change, ShardEnv, ShardRole, ShardState, SplitRange, Storage};

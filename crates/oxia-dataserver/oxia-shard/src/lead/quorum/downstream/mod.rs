@@ -20,8 +20,8 @@ mod downstream;
 mod sending;
 mod snapshot_metrics;
 
-pub(crate) use self::downstream::{Downstream, Target, split_metadata};
+pub(super) use self::downstream::{Downstream, Target, split_metadata};
 
 #[cfg(test)]
-#[path = "../../test/replica/downstream/mod.rs"]
+#[path = "../../../test/lead/quorum/downstream/mod.rs"]
 mod tests;

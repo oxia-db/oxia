@@ -225,7 +225,7 @@ fn test_upstream_logs_requests_at_debug_level() {
         env.eventually(|| env.storage.offsets.heard_offset() == 0)
             .await;
         upstream.close().await;
-        let logs = logs.lines("oxia_shard::replica::upstream");
+        let logs = logs.lines("oxia_shard::follow::upstream");
         for message in [
             "Add entry",
             "Ignoring duplicated entry",

@@ -22,7 +22,7 @@ use roble::Fs;
 
 use super::{Shard, ShardRole, ShardState};
 use crate::error::ShardError;
-use crate::replica::Stream;
+use crate::follow::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::stream::{Replies, Requests};
 use crate::{FencedHead, Leader, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig};

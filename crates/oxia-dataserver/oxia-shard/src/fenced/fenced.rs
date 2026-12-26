@@ -23,9 +23,9 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::follow::snapshot;
+use crate::follow::{Stream, snapshot};
 use crate::lead;
-use crate::replica::{Applying, Replica, Stream};
+use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
 use crate::wal::ShardLog;
 use crate::{

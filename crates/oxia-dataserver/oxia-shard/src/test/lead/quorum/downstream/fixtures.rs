@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::lead::quorum::Votes;
-use crate::replica::{Downstream, Target, split_metadata};
+use crate::lead::quorum::downstream::{Downstream, Target, split_metadata};
+use crate::lead::quorum::votes::{Votes, tests::votes};
 use crate::sm::StateMachine;
 use crate::wal::ShardLog;
 use crate::wal::tests::{TempDir, append_all, wal_buffer, wal_options_with};
@@ -91,7 +91,7 @@ impl Env {
     ) -> Rc<Votes> {
         let offsets = &self.storage.offsets;
         offsets.set_commit(commit_offset);
-        crate::lead::quorum::tests::votes(replication_factor, durable_offset, offsets)
+        votes(replication_factor, durable_offset, offsets)
     }
 
     pub(super) fn commit_offset(&self) -> i64 {

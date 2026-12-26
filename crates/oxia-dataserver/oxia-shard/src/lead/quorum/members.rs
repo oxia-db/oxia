@@ -22,8 +22,8 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use super::Quorum;
+use super::downstream::{Downstream, Target, split_metadata};
 use crate::error::ShardError;
-use crate::replica::{Downstream, Target, split_metadata};
 use crate::rpc::ReplicationRpc;
 
 /// A follower of a new leader, with the head of its log when it was fenced.

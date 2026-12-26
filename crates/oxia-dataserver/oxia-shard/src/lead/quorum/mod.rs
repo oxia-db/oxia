@@ -14,9 +14,11 @@
 
 //! The quorums of an ensemble: how many of its members make a [`majority`], which
 //! entries of the log a majority holds, by their [`Votes`], and the [`Quorum`] of the
-//! term that this member leads, which takes its [`Proposal`]s.
+//! term that this member leads, which takes its [`Proposal`]s, and has a
+//! [`Downstream`](downstream::Downstream) send their entries to each other member.
 
 mod agree;
+mod downstream;
 mod majority;
 mod members;
 mod proposal;
@@ -27,11 +29,8 @@ use self::majority::majority;
 pub use self::members::{FollowerHead, NewFollower, Observer};
 pub(crate) use self::proposal::Proposal;
 pub(crate) use self::quorum::{Proposed, Quorum};
-pub(crate) use self::votes::{Voter, Votes};
+use self::votes::{Voter, Votes};
 
-// The tests of the votes, whose helpers the tests of the replicas use, and what the tests of the
-// leader look for in its log, or append to it
-#[cfg(test)]
-pub(crate) use self::votes::tests;
+// What the tests of the leader look for in its log, or append to it
 #[cfg(test)]
 pub(in crate::lead) use self::{proposal::NO_OP_VALUE, quorum::tests::append_value};

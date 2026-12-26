@@ -34,7 +34,7 @@ pub use self::shard::Shard;
 pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
 use crate::error::ShardError;
-use crate::replica::Stream;
+use crate::follow::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::{FencedHead, Leader, Leadership, SplitRange, Storage, TermConfig};
 

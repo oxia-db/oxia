@@ -341,11 +341,11 @@ fn test_follower_cursor_does_not_send_an_entry_that_does_not_decode() {
         env.no_append().await;
         fc.close().await;
     });
-    let logs = logs.lines("oxia_shard::replica::downstream");
+    let logs = logs.lines("oxia_shard::lead::quorum::downstream");
     let message = "the entry at offset 0 of the log doesn't decode: ";
     let failed = logs.iter().find(|line| line.contains(message));
     let failed = failed.unwrap_or_else(|| panic!("{logs:#?}"));
-    let pushing = "WARN oxia_shard::replica::downstream::sending: Error while pushing entries";
+    let pushing = "WARN oxia_shard::lead::quorum::downstream::sending: Error while pushing entries";
     assert!(failed.contains(pushing), "{failed}");
 }
 

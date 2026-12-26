@@ -19,8 +19,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
-use crate::follow::snapshot;
-use crate::replica::Stream;
+use crate::follow::{Stream, snapshot};
 use crate::rpc::ReplicationRpc;
 use crate::{
     Change, FencedHead, Leadership, Role, ShardRole, ShardStatus, SplitRange, Storage, TermConfig,

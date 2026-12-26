@@ -23,9 +23,10 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 use roble::Fs;
 
 use super::snapshot;
+use super::upstream::{Stream, Upstream};
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence, truncate_log};
-use crate::replica::{Applying, Replica, Stream, Upstream};
+use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
 use crate::{
     Change, Fenced, FencedHead, Leadership, Role, ShardRole, ShardStatus, Storage, TermConfig,

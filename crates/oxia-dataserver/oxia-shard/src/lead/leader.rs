@@ -26,8 +26,9 @@ use roble::Fs;
 use super::session_manager::Sessions;
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
+use crate::follow::Stream;
 use crate::lead::quorum::{Proposal, Proposed, Quorum};
-use crate::replica::{Replica, Stream};
+use crate::replica::Replica;
 use crate::rpc::ReplicationRpc;
 use crate::{
     Change, Fenced, FencedHead, Leadership, NewFollower, Role, ShardRole, ShardStatus, SplitRange,

@@ -20,7 +20,7 @@ use roble::Fs;
 
 use super::{Change, ShardRole};
 use crate::error::ShardError;
-use crate::replica::Stream;
+use crate::follow::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::{
     Fenced, FencedHead, Follower, Leader, Leadership, NotMember, Role, ShardStatus, SplitRange,

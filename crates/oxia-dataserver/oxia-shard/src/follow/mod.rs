@@ -18,9 +18,11 @@
 
 mod follower;
 pub(crate) mod snapshot;
+mod upstream;
 
 pub(crate) use self::follower::Follower;
 pub use self::follower::SplitRange;
+pub(crate) use self::upstream::Stream;
 
 #[cfg(test)]
 #[path = "../test/follow/mod.rs"]
