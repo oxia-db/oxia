@@ -17,7 +17,7 @@
 
 use std::path::Path;
 
-use crate::stream::LocalClient;
+use crate::rpc::LocalClient;
 use oxia_db::tests::{put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM, read_checkpoint};
 use oxia_error::ProtocolError;

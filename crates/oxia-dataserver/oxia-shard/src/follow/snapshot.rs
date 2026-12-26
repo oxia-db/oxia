@@ -16,7 +16,6 @@
 
 use std::rc::Rc;
 
-use crate::stream::{Replies, Requests};
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use oxia_db::kvstore::SnapshotLoader;
@@ -27,7 +26,7 @@ use roble::Fs;
 use super::{Follower, Stream};
 use crate::error::ShardError;
 use crate::replica::storage::delete_log;
-use crate::rpc::ReplicationRpc;
+use crate::rpc::{ReplicationRpc, Replies, Requests};
 use crate::{Change, ShardEnv, ShardRole, ShardState, SplitRange, Storage};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`,

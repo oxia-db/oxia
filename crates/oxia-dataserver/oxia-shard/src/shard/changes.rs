@@ -23,8 +23,7 @@ use roble::Fs;
 use super::{Shard, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::follow::Stream;
-use crate::rpc::ReplicationRpc;
-use crate::stream::{Replies, Requests};
+use crate::rpc::{ReplicationRpc, Replies, Requests};
 use crate::{FencedHead, Leader, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {

@@ -19,7 +19,7 @@ use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::rc::Rc;
 
-use crate::stream::{Replies, Requests};
+use crate::rpc::{Replies, Requests};
 use buffa::{Message, MessageView};
 use fanwal::Append;
 use oxia_async::{CancellationToken, Promise, Tasks, promise};

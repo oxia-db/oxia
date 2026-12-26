@@ -34,6 +34,7 @@ use oxia_rpc::tests::TestServer;
 use oxia_rt::Runtime;
 use tokio::sync::Notify;
 
+use crate::rpc::provider::{REPLICATE, SEND_SNAPSHOT, TRUNCATE};
 use crate::rpc::*;
 
 pub(super) const FOLLOWER: &str = "follower-1:6649";

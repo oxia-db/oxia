@@ -32,8 +32,8 @@ use roble::Fs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
+use crate::rpc::LocalClient;
 use crate::sm::tests::{control_entry, write_entry};
-use crate::stream::LocalClient;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};

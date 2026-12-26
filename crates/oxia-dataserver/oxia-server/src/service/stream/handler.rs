@@ -30,7 +30,7 @@ use grpc_compio::{Request, Response};
 use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
-use oxia_shard::stream::{Replies, Requests};
+use oxia_shard::rpc::{Replies, Requests};
 use tokio::sync::{mpsc, oneshot};
 
 use super::ReplySink;

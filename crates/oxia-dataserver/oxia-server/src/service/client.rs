@@ -39,7 +39,7 @@ use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
-use oxia_shard::stream::{Replies, Requests};
+use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::{Role, ShardDirector};
 use tokio::sync::mpsc;
 

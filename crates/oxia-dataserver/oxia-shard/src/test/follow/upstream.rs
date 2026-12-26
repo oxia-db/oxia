@@ -19,7 +19,7 @@ use std::future::poll_fn;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
-use crate::stream::LocalClient;
+use crate::rpc::LocalClient;
 use oxia_db::tests::{CapturedLogs, logged_test};
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;

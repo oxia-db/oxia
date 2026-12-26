@@ -34,7 +34,7 @@ pub(crate) use self::handler::{
 };
 
 /// Where a handler sends its replies: [`TaskReplies`] on the task of its call,
-/// or [`Replies`](oxia_shard::stream::Replies) on a task of its own.
+/// or [`Replies`](oxia_shard::rpc::Replies) on a task of its own.
 pub(crate) trait ReplySink {
     /// Sends `message`, once there is room for it.
     ///

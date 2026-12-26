@@ -24,7 +24,7 @@ use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequest, GetSequenceUpdatesResponse, NotificationBatch, NotificationsRequest,
     PutRequest,
 };
-use oxia_shard::stream::LocalClient;
+use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{simulate, simulate_once};
 use oxia_shard::{Leadership, TermConfig};
 

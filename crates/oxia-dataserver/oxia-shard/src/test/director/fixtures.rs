@@ -19,7 +19,6 @@ use std::future::pending;
 use std::path::Path;
 use std::rc::Rc;
 
-use crate::stream::LocalClient;
 use buffa::Message;
 use oxia_db::kvstore;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
@@ -30,7 +29,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::rpc::{ReplicationRpc, ReplicationRpcProvider};
+use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
 use crate::sm::tests::write_entry;
 use crate::{Director, DirectorConfig, Leadership, Shard, ShardDirector, TermConfig};
 

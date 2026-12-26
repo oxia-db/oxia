@@ -27,7 +27,7 @@ use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
 use oxia_shard::error::ShardError;
-use oxia_shard::stream::LocalClient;
+use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{simulate, simulate_once};
 use oxia_shard::{Role, ShardDirector};
 

@@ -41,7 +41,6 @@ mod replica;
 pub mod rpc;
 mod shard;
 mod sm;
-pub mod stream;
 
 use std::rc::Rc;
 

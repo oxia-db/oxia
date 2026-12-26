@@ -39,9 +39,9 @@ use crate::replica::storage::tests::{
     TempDir as WalDir, append_all, log_buffer, log_options_with, open_watched,
 };
 use crate::rpc::tests::FakeReplicationRpc;
+use crate::rpc::{LocalClient, Replies, Requests};
 use crate::sm::apply_log_entry;
 use crate::sm::tests::write_entry;
-use crate::stream::{LocalClient, Replies, Requests};
 use crate::{
     Director, DirectorConfig, FencedHead, Shard, ShardDirector, ShardState, ShardStatus,
     SplitRange, TermConfig,

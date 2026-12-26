@@ -25,7 +25,7 @@ use oxia_error::Code;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::replica::storage::tests::{assert_v1, copy_go_wal, shard_dir};
-use crate::stream::LocalClient;
+use crate::rpc::LocalClient;
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 
