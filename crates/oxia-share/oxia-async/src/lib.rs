@@ -13,15 +13,17 @@
 // limitations under the License.
 
 //! What the components of the servers are made of, beyond the runtime of their
-//! core: the [`Promise`] of a value that another task will give, and the
-//! [`Tasks`] of a component, which share a context and end together.
+//! core: the [`Promise`] of a value that another task will give, the [`Watch`] of a value
+//! that changes, and the [`Tasks`] of a component, which share a context and end together.
 //!
 //! A context is a [`CancellationToken`], as Go's `context.Context`: a component
 //! gets a child of the context of whoever starts it.
 
 mod promise;
 mod tasks;
+mod watch;
 
 pub use self::promise::{Broken, Promise, Resolver, promise};
 pub use self::tasks::Tasks;
+pub use self::watch::{Publisher, Watch, watch};
 pub use tokio_util::sync::CancellationToken;

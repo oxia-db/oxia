@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-async"
-description = "The building blocks of the tasks of a component: the promise of a value, and the tasks that end together"
+description = "The building blocks of the tasks of a component: the promise of a value, the watch of one that changes, and the tasks that end together"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
