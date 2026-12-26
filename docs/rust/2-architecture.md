@@ -560,9 +560,10 @@ truncates nothing that is committed.
 - **Failure.** fanwal recovers from a failed write by itself (`WriteFailed`, above).
   A log that stops for good (`Error::Failed`: a writer panic, or corruption found
   while writing) fails the shard's writes until the server restarts.
-- **Memory.** The logs cache their entries in `storage.wal.cacheSizeMB` (256 MiB by
-  default), one budget for the process, which each core takes from as it needs: each
-  core has a buffer that the logs of its shards share.
+- **Memory.** `storage.wal.cacheSizeBytes` (268435456 by default, 256 MiB) is the limit
+  of the memory that all the logs of the server cache their entries in, fanwal's
+  `Permits`. Each core takes from it as it needs: it has a buffer that the logs of its
+  shards share.
 - **One log per shard, as today.**
 
 **Measured** (fanwal 0.6): the append p99 goes from 2.7 ms to 4.2 ms while a trim

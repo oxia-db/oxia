@@ -59,7 +59,7 @@ fn test_standalone_pre_run_e_applies_flags() {
         "/tmp/db",
         "--db-cache-size-mb",
         "7",
-        "--wal-cache-size-mb",
+        "--wal-cache-size-bytes",
         "9",
     ])
     .unwrap();
@@ -76,7 +76,7 @@ fn test_standalone_pre_run_e_applies_flags() {
     assert_eq!(config.storage.wal.dir, PathBuf::from("/tmp/wal"));
     assert_eq!(config.storage.database.dir, PathBuf::from("/tmp/db"));
     assert_eq!(config.storage.database.read_cache_size_mb, 7);
-    assert_eq!(config.storage.wal.cache_size_mb, 9);
+    assert_eq!(config.storage.wal.cache_size_bytes, 9);
 }
 
 #[test]
@@ -97,9 +97,20 @@ fn test_standalone_defaults() {
     assert_eq!(config.storage.wal.dir, PathBuf::from("./data/wal"));
     assert_eq!(config.storage.database.dir, PathBuf::from("./data/db"));
     assert_eq!(config.storage.database.read_cache_size_mb, 100);
-    assert_eq!(config.storage.wal.cache_size_mb, 256);
+    assert_eq!(config.storage.wal.cache_size_bytes, 268_435_456);
     let cmd = parse(&["--notifications-enabled", "--wal-sync-data"]).unwrap();
     assert!(cmd.notifications_enabled && cmd.wal_sync_data);
+}
+
+#[test]
+fn test_standalone_rejects_a_negative_wal_cache_size() {
+    let error = parse(&["--wal-cache-size-bytes=-1"]).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::ValueValidation);
+    assert!(
+        error.to_string().contains("--wal-cache-size-bytes"),
+        "{error}"
+    );
+    parse(&["--wal-cache-size-bytes", "-1"]).unwrap_err();
 }
 
 #[test]

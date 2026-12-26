@@ -44,4 +44,4 @@ pub use self::scheduler::SchedulerConfig;
 pub use self::server::ServerConfig;
 pub use self::standalone_shards::StandaloneShards;
 pub use self::storage::StorageConfig;
-pub use self::wal::{DEFAULT_WAL_CACHE_SIZE_MB, WalConfig};
+pub use self::wal::{DEFAULT_WAL_CACHE_SIZE_BYTES, WalConfig};

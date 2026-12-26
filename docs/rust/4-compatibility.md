@@ -371,11 +371,11 @@ integers are 32 bits, big-endian.
 and syncs the mapping; fanwal doesn't map files, which would stop the shard's thread
 on a page fault, and writes with direct I/O where the file system supports it.
 
-**Memory.** The logs cache their entries in `storage.wal.cacheSizeMB`, 256 MiB by
-default, one budget for the process. The key is the Rust server's only: the Go
-server's YAML parser ignores a key it doesn't know, so a file that sets it still
-loads there, but `conf/schema/dataserver.json`, which the Go options generate,
-doesn't list it, and an editor that checks the file against it flags it.
+**Memory.** `storage.wal.cacheSizeBytes`, 268435456 (256 MiB) by default, is the limit
+of the memory that all the logs of the server cache their entries in. The key is the
+Rust server's only: the Go server's YAML parser ignores a key it doesn't know, so a file
+that sets it still loads there, but `conf/schema/dataserver.json`, which the Go options
+generate, doesn't list it, and an editor that checks the file against it flags it.
 
 ### 2.3 Snapshots
 

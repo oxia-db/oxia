@@ -16,20 +16,13 @@ use std::path::PathBuf;
 
 use super::*;
 
-/// The logs are checked first, then that their directory isn't the one of the databases.
+/// The directory of the logs isn't the one of the databases.
 #[test]
 fn test_storage_config_validate() {
     let mut config = StorageConfig::default();
     config.wal.dir = PathBuf::from("/tmp/shared");
     config.database.dir = PathBuf::from("/tmp/shared");
-    config.wal.cache_size_mb = -1;
 
-    let err = config.validate().unwrap_err();
-    assert!(
-        matches!(err, DataServerError::InvalidWalCacheSize { .. }),
-        "{err}"
-    );
-    config.wal.cache_size_mb = 0;
     let err = config.validate().unwrap_err();
     assert!(matches!(err, DataServerError::SameDir { .. }), "{err}");
     config.database.dir = PathBuf::from("/tmp/other");

@@ -20,14 +20,12 @@ use oxia_config::Duration;
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
-use crate::error::DataServerError;
-
 #[cfg(test)]
 #[path = "../test/config/wal.rs"]
 mod tests;
 
-/// The memory, in MiB, that the logs cache their entries in by default.
-pub const DEFAULT_WAL_CACHE_SIZE_MB: i64 = 256;
+/// The default of [`WalConfig::cache_size_bytes`].
+pub const DEFAULT_WAL_CACHE_SIZE_BYTES: usize = 256 * 1024 * 1024;
 
 /// How long a log keeps its entries by default, as in Go.
 const DEFAULT_RETENTION: Duration = Duration::from_secs(60 * 60);
@@ -47,10 +45,11 @@ pub struct WalConfig {
     /// follower further behind gets a snapshot.
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
-    /// The memory, in MiB, that the logs of the server cache their entries in,
-    /// which the data slots share. Not in Go.
-    #[serde(rename = "cacheSizeMB", deserialize_with = "null_as_default")]
-    pub cache_size_mb: i64,
+    /// The limit, in bytes, of the memory that all the logs of the server cache
+    /// their entries in, whatever the data slots: that of fanwal's `Permits`.
+    /// Not in Go.
+    #[serde(rename = "cacheSizeBytes", deserialize_with = "null_as_default")]
+    pub cache_size_bytes: usize,
 }
 
 impl WalConfig {
@@ -59,12 +58,12 @@ impl WalConfig {
             dir,
             sync,
             retention,
-            cache_size_mb,
+            cache_size_bytes,
         } = other;
         fill_unset(&mut self.dir, dir);
         fill_unset(&mut self.sync, sync);
         fill_unset(&mut self.retention, retention);
-        fill_unset(&mut self.cache_size_mb, cache_size_mb);
+        fill_unset(&mut self.cache_size_bytes, cache_size_bytes);
     }
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`.
@@ -76,19 +75,9 @@ impl WalConfig {
         if self.retention == Duration::ZERO {
             self.retention = DEFAULT_RETENTION;
         }
-        if self.cache_size_mb == 0 {
-            self.cache_size_mb = DEFAULT_WAL_CACHE_SIZE_MB;
+        if self.cache_size_bytes == 0 {
+            self.cache_size_bytes = DEFAULT_WAL_CACHE_SIZE_BYTES;
         }
-    }
-
-    /// Checks that the cache doesn't have a negative size.
-    pub(super) fn validate(&self) -> Result<(), DataServerError> {
-        if self.cache_size_mb < 0 {
-            return Err(DataServerError::InvalidWalCacheSize {
-                cache_size_mb: self.cache_size_mb,
-            });
-        }
-        Ok(())
     }
 
     /// Whether a write waits for the disk, as Go's `IsSyncEnabled`.

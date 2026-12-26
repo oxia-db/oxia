@@ -59,12 +59,11 @@ impl StorageConfig {
         self.notification.fill_defaults();
     }
 
-    /// Checks the logs, then that they don't share their directory with the databases. Both keep
-    /// each shard in `<dir>/<namespace>/shard-<id>`, and manage it as their own: they would delete
-    /// each other's files.
+    /// Checks that the logs don't share their directory with the databases. Both keep each shard in
+    /// `<dir>/<namespace>/shard-<id>`, and manage it as their own: they would delete each other's
+    /// files.
     pub(super) fn validate(&self) -> Result<(), DataServerError> {
         let Self { wal, database, .. } = self;
-        wal.validate()?;
         if is_same_dir(&wal.dir, &database.dir)? {
             return Err(DataServerError::SameDir {
                 wal_dir: wal.dir.clone(),

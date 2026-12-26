@@ -20,12 +20,12 @@ use roble::FileFs;
 
 use super::*;
 
-/// The logs of a server cache their entries in the memory of `storage.wal.cacheSizeMB`, which the
-/// slots share. Not in Go.
+/// The logs of a server cache their entries in the memory of `storage.wal.cacheSizeBytes`, which
+/// the slots share. Not in Go.
 #[test]
 fn test_slot_config_sizes_the_cache_of_the_logs() {
     let mut config = Config::default();
-    config.storage.wal.cache_size_mb = 3;
+    config.storage.wal.cache_size_bytes = 3 << 20;
     let replication_provider_factory =
         ReplicationProviderFactory::new(GrpcReplicationProvider::new);
     let slot_config = SlotConfig::new(config, FileFs, replication_provider_factory, watch().1);

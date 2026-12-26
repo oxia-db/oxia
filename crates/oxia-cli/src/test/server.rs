@@ -50,7 +50,7 @@ replication:
   tls: { certFile: "peer-cert", keyFile: "peer-key", minVersion: 0x0303, maxVersion: 0x0304,
     trustedCaFile: "peer-ca", insecureSkipVerify: true, serverName: "peer" }
 storage:
-  wal: { dir: "logs", sync: false, retention: 5m, cacheSizeMB: 9 }
+  wal: { dir: "logs", sync: false, retention: 5m, cacheSizeBytes: 9 }
   database: { dir: "databases", readCacheSizeMB: 7 }
   notification: { retention: 7m }
 observability:
@@ -65,7 +65,7 @@ const FLAGS: &[&str] = &[
     "--wal-dir=logs",
     "--wal-sync-data=false",
     "--wal-retention-time=5m",
-    "--wal-cache-size-mb=9",
+    "--wal-cache-size-bytes=9",
     "--notifications-retention-time=7m",
     "--data-dir=databases",
     "--db-cache-size-mb=7",
@@ -435,4 +435,15 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+#[test]
+fn test_server_rejects_a_negative_wal_cache_size() {
+    let args = ["oxia-rs", "server", "--wal-cache-size-bytes=-1"];
+    let error = Root::try_parse_from(args).unwrap_err();
+    assert_eq!(error.kind(), clap::error::ErrorKind::ValueValidation);
+    assert!(
+        error.to_string().contains("--wal-cache-size-bytes"),
+        "{error}"
+    );
 }

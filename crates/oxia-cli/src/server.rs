@@ -19,7 +19,7 @@ use clap::{ArgAction, Args};
 use oxia_banner::Banner;
 use oxia_config::Duration as DurationFlag;
 use oxia_ctl::manifest::read_instance_id;
-use oxia_server::config::Config;
+use oxia_server::config::{Config, DEFAULT_WAL_CACHE_SIZE_BYTES};
 use oxia_server::error::DataServerError;
 use oxia_server::{DataServer, DataServerConfig, Lifecycle};
 use oxia_signal::notify_context;
@@ -57,9 +57,9 @@ pub(crate) struct Cmd {
     /// Retention time for the entries in the write-ahead-log
     #[arg(long, default_value = "1h")]
     wal_retention_time: DurationFlag,
-    /// Memory in MB that the write-ahead-logs cache their entries in
-    #[arg(long, default_value_t = 256)]
-    wal_cache_size_mb: i64,
+    /// Limit in bytes of the memory that all the write-ahead-logs of the server cache their entries in
+    #[arg(long, default_value_t = DEFAULT_WAL_CACHE_SIZE_BYTES)]
+    wal_cache_size_bytes: usize,
     /// Retention time for the db notifications to clients
     #[arg(long, default_value = "1h")]
     notifications_retention_time: DurationFlag,
@@ -219,7 +219,7 @@ impl Cmd {
         config.storage.wal.dir.clone_from(&self.wal_dir);
         config.storage.wal.sync = Some(self.wal_sync_data);
         config.storage.wal.retention = self.wal_retention_time;
-        config.storage.wal.cache_size_mb = self.wal_cache_size_mb;
+        config.storage.wal.cache_size_bytes = self.wal_cache_size_bytes;
         config.storage.notification.retention = self.notifications_retention_time;
         config.storage.database.dir.clone_from(&self.data_dir);
         config.storage.database.read_cache_size_mb = self.db_cache_size_mb;

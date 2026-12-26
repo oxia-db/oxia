@@ -44,7 +44,7 @@ pub(crate) struct SlotConfig<F, R> {
     /// Makes what the leaders of a slot reach their followers with: each slot has its own.
     pub(crate) replication_provider_factory: ReplicationProviderFactory<R>,
     /// The memory that the log buffers of all the slots may take together, from
-    /// `storage.wal.cacheSizeMB`: each slot makes its own `Buffer` from it.
+    /// `storage.wal.cacheSizeBytes`: each slot makes its own `Buffer` from it.
     pub(crate) log_buffer_permits: Permits,
     /// The assignments that the ctl slot gives, which each data slot follows.
     pub(crate) assignments: Watch<Arc<Assignments>>,
@@ -52,7 +52,7 @@ pub(crate) struct SlotConfig<F, R> {
 
 impl<F, R> SlotConfig<F, R> {
     /// What the data slots of a server with `config` start from: its logs have the memory of
-    /// `storage.wal.cacheSizeMB`.
+    /// `storage.wal.cacheSizeBytes`.
     pub(crate) fn new(
         config: Config,
         fs: F,
@@ -66,14 +66,13 @@ impl<F, R> SlotConfig<F, R> {
             ..
         } = config;
         let checksum_interval = scheduler.checksum.interval.to_duration();
-        let cache_size_mb = usize::try_from(storage.wal.cache_size_mb).unwrap_or(0);
         SlotConfig {
-            storage,
             data_slots: server.cores(),
             checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
             fs,
             replication_provider_factory,
-            log_buffer_permits: Permits::new(cache_size_mb.saturating_mul(1024 * 1024)),
+            log_buffer_permits: Permits::new(storage.wal.cache_size_bytes),
+            storage,
             assignments,
         }
     }

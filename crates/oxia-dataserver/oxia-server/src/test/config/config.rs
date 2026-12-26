@@ -23,7 +23,7 @@ use oxia_yaml::CodecError;
 
 use super::*;
 use crate::config::{
-    ChecksumSchedulerConfig, DEFAULT_WAL_CACHE_SIZE_MB, DatabaseConfig, GrpcPortConfig,
+    ChecksumSchedulerConfig, DEFAULT_WAL_CACHE_SIZE_BYTES, DatabaseConfig, GrpcPortConfig,
     NotificationConfig, WalConfig,
 };
 
@@ -57,7 +57,7 @@ storage:
     dir: "/tmp/wal"
     sync: true
     retention: "2h"
-    cacheSizeMB: 64
+    cacheSizeBytes: 64
   database:
     dir: "/tmp/db"
     readCacheSizeMB: 512
@@ -107,7 +107,7 @@ observability:
                 dir: PathBuf::from("/tmp/wal"),
                 sync: Some(true),
                 retention: Duration::from_secs(2 * 60 * 60),
-                cache_size_mb: 64,
+                cache_size_bytes: 64,
             },
             database: DatabaseConfig {
                 dir: PathBuf::from("/tmp/db"),
@@ -256,6 +256,30 @@ fn test_config_read_cores() {
     }
 }
 
+/// The cache of the logs, which Go's file doesn't have: a number, and 0 for the default.
+#[test]
+fn test_config_read_wal_cache_size() {
+    let dir = TempDir::new("wal-cache-size");
+    let read = |size: &str| {
+        let path = dir.write(&format!("storage:\n  wal:\n    cacheSizeBytes: {size}\n"));
+        Config::read(&path, Config::default())
+    };
+
+    assert_eq!(read("9").unwrap().storage.wal.cache_size_bytes, 9);
+    let config = read("0").unwrap();
+    assert_eq!(
+        config.storage.wal.cache_size_bytes,
+        DEFAULT_WAL_CACHE_SIZE_BYTES
+    );
+    let error = read("-1").unwrap_err();
+    assert!(
+        matches!(error, DataServerError::ReadConfig(CodecError::Parse { .. })),
+        "{error:?}"
+    );
+    // The parser names the line of the key, not the key
+    assert!(error.to_string().contains("line 3"), "{error}");
+}
+
 /// The durations, as Go reads them: a number needs its unit, and 0 is the
 /// default.
 #[test]
@@ -308,7 +332,7 @@ fn test_config_fill_defaults() {
                 dir: PathBuf::from("./data/wal"),
                 sync: Some(true),
                 retention: Duration::from_secs(60 * 60),
-                cache_size_mb: DEFAULT_WAL_CACHE_SIZE_MB,
+                cache_size_bytes: DEFAULT_WAL_CACHE_SIZE_BYTES,
             },
             database: DatabaseConfig {
                 dir: PathBuf::from("./data/db"),
@@ -348,7 +372,7 @@ fn test_config_fill_defaults_keeps_what_is_set() {
     config.storage.wal.dir = PathBuf::from("wal");
     config.storage.wal.sync = Some(false);
     config.storage.wal.retention = Duration::from_secs(1);
-    config.storage.wal.cache_size_mb = 9;
+    config.storage.wal.cache_size_bytes = 9;
     config.storage.database.dir = PathBuf::from("db");
     config.storage.database.read_cache_size_mb = 7;
     config.storage.notification.retention = Duration::from_secs(2);
@@ -448,7 +472,7 @@ fn every_key(name: &str, set: bool) -> Config {
                 dir: PathBuf::from(format!("{name}-wal")),
                 sync: Some(set),
                 retention: duration(1),
-                cache_size_mb: number(1),
+                cache_size_bytes: if set { 1 } else { 2 },
             },
             database: DatabaseConfig {
                 dir: PathBuf::from(format!("{name}-db")),

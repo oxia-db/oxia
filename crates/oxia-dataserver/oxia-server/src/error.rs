@@ -50,12 +50,6 @@ pub enum DataServerError {
         /// The directory of the database, as the configuration gives it.
         data_dir: PathBuf,
     },
-    /// The cache of the WAL has a negative size.
-    #[error("wal cacheSizeMB must be positive, got {cache_size_mb}")]
-    InvalidWalCacheSize {
-        /// The size, in MiB.
-        cache_size_mb: i64,
-    },
     /// The TLS of a port, or of the replication, can't be configured.
     #[error(transparent)]
     Tls(#[from] TlsError),

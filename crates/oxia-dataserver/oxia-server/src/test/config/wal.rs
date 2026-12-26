@@ -29,25 +29,6 @@ fn test_wal_options_is_sync_enabled() {
     assert!(config(Some(true)).is_sync_enabled());
 }
 
-/// The cache of the WAL can't have a negative size. Not in Go, which has no such key.
-#[test]
-fn test_wal_config_validate_rejects_a_negative_cache_size() {
-    let config = |cache_size_mb| WalConfig {
-        cache_size_mb,
-        ..WalConfig::default()
-    };
-    assert!(config(0).validate().is_ok());
-    let err = config(-1).validate().unwrap_err();
-    assert!(
-        matches!(
-            err,
-            DataServerError::InvalidWalCacheSize { cache_size_mb: -1 }
-        ),
-        "{err}"
-    );
-    assert_eq!(err.to_string(), "wal cacheSizeMB must be positive, got -1");
-}
-
 /// The keys of the log that the Rust server takes and ignores are logged
 /// when they ask for another behaviour than its own: every write waits for the
 /// disk, and a log trims a segment once it is applied. Not in Go.

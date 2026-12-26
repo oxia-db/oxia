@@ -123,8 +123,8 @@ impl Config {
     ///
     /// # Errors
     ///
-    /// If the WAL cache has a negative size, if the WAL and the database have
-    /// the same directory, or if a relative directory can't be resolved.
+    /// If the WAL and the database have the same directory, or if a relative
+    /// directory can't be resolved.
     pub fn validate(&self) -> Result<(), DataServerError> {
         self.storage.validate()
     }
