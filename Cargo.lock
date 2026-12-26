@@ -2786,15 +2786,27 @@ dependencies = [
 name = "oxia-server"
 version = "0.0.0-dev"
 dependencies = [
+ "bytes",
+ "compio",
+ "compio-dst",
+ "compio-dst-tls",
+ "compio-tls",
+ "grpc-compio",
+ "http",
  "num_cpus",
  "oxia-auth",
  "oxia-config",
  "oxia-dsdp-db",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rpc",
  "oxia-rt",
  "oxia-tls",
  "oxia-yaml",
  "serde",
+ "socket2",
  "thiserror",
+ "tokio",
 ]
 
 [[package]]

@@ -12,94 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! grpc-compio's server with the settings of Oxia's ports.
-//!
-//! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
-//! grpc-go does where a client can tell: it checks the head of a request in
-//! grpc-go's order, refuses it with the same HTTP status and code (D46), and
-//! answers with the same headers. A read or a send of a message that fails
-//! ends the call at once with its status, whatever the service returns after,
-//! and a deadline that passes resets the call with `CANCEL`.
+//! The address that a port listens on.
 
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::rc::Rc;
-use std::sync::Arc;
-use std::time::Duration;
 
 use compio::net::ToSocketAddrsAsync;
-use compio_tls::rustls::ServerConfig;
-use grpc_compio::server::{HandlerPanics, Listener, ListenerOptions, Server};
-use grpc_compio::service::InterceptorLayer;
-use grpc_compio::transport::ServerTlsConfig;
-use oxia_auth::{AuthenticationProvider, GrpcAuthenticationDelegator};
-use oxia_metrics::grpc::GoMetrics;
-use oxia_rpc::grpc::{
-    MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
-};
+use grpc_compio::server::{Listener, ListenerOptions};
 use socket2::{Domain, Protocol, Socket, Type};
 
-use crate::error::BindError;
+use crate::error::DataServerError;
 
 #[cfg(test)]
-#[path = "test/server.rs"]
+#[path = "../test/port/address.rs"]
 mod tests;
-
-/// How long a client has to start HTTP/2 on a new connection, before the
-/// server closes it: grpc-go's `connectionTimeout`.
-const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(120);
-
-/// The most often that a client may ping the server: Go's
-/// `defaultGrpcServerKeepAliveMinTime`. Oxia's clients ping every 10 s; a
-/// client that pings more often is sent GOAWAY `too_many_pings`.
-const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
-
-/// Whether a client may ping with no call open: Go's
-/// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
-const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
-
-/// A server with Go's settings, which has no service yet, and nothing to
-/// listen on.
-///
-/// With `tls`, a connection starts TLS before HTTP/2. With `authentication`,
-/// the token of each call is checked before the call is routed or read, as
-/// Go's interceptors do before its handler: a call that the provider refuses
-/// ends with `Unauthenticated`.
-#[must_use]
-pub fn build_server(
-    tls: Option<Arc<ServerConfig>>,
-    authentication: Option<Rc<dyn AuthenticationProvider>>,
-) -> Server {
-    let server = Server::builder()
-        .initial_stream_window_size(65_535)
-        .initial_connection_window_size(65_535)
-        .handshake_timeout(HANDSHAKE_TIMEOUT)
-        // The pings that Go's EnforcementPolicy allows
-        .http2_keepalive_min_interval(KEEP_ALIVE_MIN_TIME)
-        .http2_keepalive_permit_while_idle(KEEP_ALIVE_PERMIT_WITHOUT_STREAM)
-        .http2_max_header_list_size(MAX_HEADER_LIST_SIZE)
-        .http2_soft_max_header_list_size(MAX_HEADER_LIST_SIZE)
-        // A panic stops the slot, as that of any of its tasks does: the
-        // shards of the call may be half-updated
-        .handler_panics(HandlerPanics::Propagate)
-        .tcp_keepalive(TCP_KEEPALIVE_IDLE)
-        .tcp_keepalive_interval(TCP_KEEPALIVE_INTERVAL)
-        .tcp_keepalive_retries(TCP_KEEPALIVE_RETRIES)
-        .observer(GoMetrics::Server);
-    let mut server = match authentication {
-        Some(provider) => server.authenticate(InterceptorLayer::new(
-            GrpcAuthenticationDelegator::new(provider),
-        )),
-        None => server,
-    };
-    if let Some(tls) = tls {
-        let tls = ServerTlsConfig::from_rustls(tls);
-        server = server
-            .tls_config(tls)
-            .expect("a rustls configuration of its own is a valid one");
-    }
-    server
-}
 
 /// The address that `bind_address` names, `host:port`, as Go's `net.Listen`
 /// takes it: the host is an IP address, or a name, which binds its first IPv4
@@ -111,7 +37,7 @@ pub fn build_server(
 ///
 /// If it isn't an address, or if the port is taken: the sockets of the slots
 /// share the port, and would let another server share it too.
-pub async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, BindError> {
+pub(crate) async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, DataServerError> {
     let resolved = async {
         let address = lookup(bind_address).await?;
         if address.port() != 0 {
@@ -121,7 +47,7 @@ pub async fn resolve(name: &str, bind_address: &str) -> Result<SocketAddr, BindE
         }
         Ok(address)
     };
-    resolved.await.map_err(|source| BindError {
+    resolved.await.map_err(|source| DataServerError::Bind {
         name: name.to_owned(),
         bind_address: bind_address.to_owned(),
         source,

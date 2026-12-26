@@ -54,4 +54,14 @@ pub enum DataServerError {
         /// The size, in MiB.
         cache_size_mb: i64,
     },
+    /// A port can't be bound.
+    #[error("failed to start the {name} server on {bind_address}: {source}")]
+    Bind {
+        /// The name of the port.
+        name: String,
+        /// The address, as the configuration gives it.
+        bind_address: String,
+        /// Why.
+        source: io::Error,
+    },
 }
