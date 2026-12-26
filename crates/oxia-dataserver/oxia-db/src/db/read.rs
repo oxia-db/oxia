@@ -19,6 +19,7 @@ use std::time::Instant;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequestView, GetResponse, KeyComparisonType, ListRequestView, RangeScanRequestView,
 };
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::inner::Inner;
@@ -89,6 +90,13 @@ impl<F: Fs> Inner<F> {
         set_found(response, key, None, &entry, request.include_value);
         Ok(())
     }
+
+    /// Whether a list or a range scan includes the end of its range when its request asks for it.
+    pub(crate) fn has_inclusive_ends(&self) -> bool {
+        self.features
+            .get()
+            .contains(Feature::FEATURE_RANGE_END_INCLUSIVE)
+    }
 }
 
 impl<F: Fs> DbReader<F> {
@@ -131,10 +139,11 @@ impl<F: Fs> DbReader<F> {
         &self,
         start: &[u8],
         end: &[u8],
-        config: IteratorConfig,
+        mut config: IteratorConfig,
     ) -> Result<ListIter<F>, DbError> {
         let inner = &self.inner;
         add_one(&inner.read_ops_total);
+        config.include_upper_bound &= inner.has_inclusive_ends();
         let filter = inner.deferred_split_filter();
         let mut it = inner.kv.range_scan(start, end, config).await?;
         skip_records(&mut it, filter.as_deref()).await?;
@@ -142,6 +151,7 @@ impl<F: Fs> DbReader<F> {
             db: self.clone(),
             it,
             filter,
+            end_inclusive: config.include_upper_bound,
             made_at: Instant::now(),
         })
     }

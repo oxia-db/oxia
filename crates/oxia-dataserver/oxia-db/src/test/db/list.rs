@@ -165,6 +165,7 @@ fn test_db_range_scan_without_values() {
 fn test_db_list_and_range_scan_end_inclusive() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
+        enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
         let request = puts(["a", "b", "c", "d"].map(|key| put(key, key)).to_vec());
         write(&mut db, &request, INVALID_OFFSET).await.unwrap();
 

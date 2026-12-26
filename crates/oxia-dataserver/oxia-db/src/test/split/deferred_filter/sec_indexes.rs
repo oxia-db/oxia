@@ -20,6 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequestView,
     PutRequest, RangeScanRequestView, Status, WriteRequest,
 };
+use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::fixtures::{
@@ -34,7 +35,7 @@ use crate::sec_indexes::{
 };
 use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::split_ranges;
-use crate::tests::{index, index_key_of, poll_now, simulate, text, write};
+use crate::tests::{enable_feature, index, index_key_of, poll_now, simulate, text, write};
 use crate::{Database, DatabaseReader, Db, DbReader};
 
 #[test]
@@ -43,6 +44,7 @@ fn test_secondary_indexes_deferred_split_filter() {
         let (left, right) = split_keys_with("key-{}", 5);
         let write = split_child_records(5, &left, &right);
         let db = new_split_child_db(&stores, &write).await;
+        enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
         let mut kept: Vec<(String, String)> = write.puts[1..]
             .iter()
             .filter(|put| in_child(&put.key))

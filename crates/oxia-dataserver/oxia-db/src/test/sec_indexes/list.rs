@@ -19,12 +19,13 @@ use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRangeRequest, GetResponse, KeyComparisonType, PutRequest, Status, WriteRequest,
 };
+use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 
 use crate::sec_indexes::tests::*;
 use crate::tests::{
-    Stores, index, list, new_kv, put, put_records, put_statuses, puts, range_scan, session_of,
-    simulate, text, write,
+    Stores, enable_feature, index, list, new_kv, put, put_records, put_statuses, puts, range_scan,
+    session_of, simulate, text, write,
 };
 use crate::{Database, DbError};
 
@@ -264,6 +265,7 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
             {
                 let stores = Stores::new(runtime.clone(), false);
                 let mut db = stores.open(encoder).await;
+                enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
                 let session = session_of(SESSION_ID);
                 write(&mut db, &puts(vec![put(&session, "")]), 0)
                     .await
@@ -423,6 +425,7 @@ fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
         db.close().await.unwrap();
 
         let db = open_cold(&stores).await;
+        enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
         let ops = stores.fs.ops();
         let list = list_request(Some("idx"), "a//", "a//", true);
         assert_eq!(list_index(&db, &list).await, ["p-a"]);

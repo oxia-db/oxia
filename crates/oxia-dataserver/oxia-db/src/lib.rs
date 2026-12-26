@@ -239,7 +239,9 @@ pub trait DatabaseReader: Clone {
     ) -> Gets<'request, Self::Fs>;
 
     /// The keys in the range of `request`, through its index if it names one: those of the records
-    /// as they are when it starts.
+    /// as they are when it starts. The end that a request asks to include is a part of the range on
+    /// a shard with `FEATURE_RANGE_END_INCLUSIVE` only: the cursor [says](Keys::is_end_inclusive)
+    /// whether it is.
     ///
     /// # Errors
     ///
@@ -247,7 +249,7 @@ pub trait DatabaseReader: Clone {
     async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<Self::Fs>, DbError>;
 
     /// The records in the range of `request`, through its index if it names one, as they are when
-    /// it starts.
+    /// it starts. The end of the range is as of [`list`](Self::list).
     ///
     /// # Errors
     ///

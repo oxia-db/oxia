@@ -38,6 +38,7 @@ pub(crate) struct ListIter<F: Fs> {
     pub(super) db: DbReader<F>,
     pub(super) it: KeyIter<F>,
     pub(super) filter: Option<Rc<DeferredSplitFilter>>,
+    pub(super) end_inclusive: bool,
     /// When it was made, which its latency runs from.
     pub(super) made_at: Instant,
 }
@@ -54,6 +55,11 @@ impl<F: Fs> Drop for ListIter<F> {
 }
 
 impl<F: Fs> ListIter<F> {
+    /// Whether the end of its range is a part of it.
+    pub(super) fn is_end_inclusive(&self) -> bool {
+        self.end_inclusive
+    }
+
     /// Whether it is on a record: it is on none past the end of the range, and after an error.
     pub(crate) fn is_valid(&self) -> bool {
         self.it.is_valid()
@@ -99,6 +105,11 @@ pub(crate) struct RangeScanIter<F: Fs> {
 }
 
 impl<F: Fs> RangeScanIter<F> {
+    /// Whether the end of its range is a part of it.
+    pub(super) fn is_end_inclusive(&self) -> bool {
+        self.it.is_end_inclusive()
+    }
+
     /// Whether it is on a record: it is on none past the end of the range, and after an error.
     pub(crate) fn is_valid(&self) -> bool {
         self.it.is_valid()

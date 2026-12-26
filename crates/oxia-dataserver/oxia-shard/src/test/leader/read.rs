@@ -35,7 +35,9 @@ use crate::error::ShardError;
 use crate::leader::session::tests::{close_session, create_session};
 use buffa::MessageView;
 use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET};
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
+use oxia_proto::replication::Feature;
 use oxia_rt::JoinHandle;
 use std::cell::Cell;
 use std::rc::Rc;
@@ -96,7 +98,8 @@ fn test_leader_controller_read_allocations() {
 #[test]
 fn test_leader_controller_list() {
     simulate(async |env| {
-        let lc = env.leader(1).await;
+        let features = [Feature::FEATURE_RANGE_END_INCLUSIVE];
+        let lc = env.leader_with(Encoder::Hierarchical, &features).await;
         let keys = ["/a", "/b", "/c", "/d"];
         lc.write_and_wait(puts(keys.iter().map(|key| put(*key, "0")).collect()))
             .await
@@ -112,7 +115,8 @@ fn test_leader_controller_list() {
 #[test]
 fn test_leader_controller_range_scan() {
     simulate(async |env| {
-        let lc = env.leader(1).await;
+        let features = [Feature::FEATURE_RANGE_END_INCLUSIVE];
+        let lc = env.leader_with(Encoder::Hierarchical, &features).await;
         let keys = ["/a", "/b", "/c", "/d"];
         lc.write_and_wait(puts(keys.iter().map(|key| put(*key, "0")).collect()))
             .await

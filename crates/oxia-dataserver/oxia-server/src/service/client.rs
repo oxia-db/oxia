@@ -35,7 +35,6 @@ use oxia_proto::io::oxia::proto::v1::{
     ReadRequestView, ReadResponse, SessionHeartbeatView, ShardAssignmentsRequest, WriteRequest,
     WriteResponse,
 };
-use oxia_proto::replication::Feature;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_rt::Runtime;
@@ -282,18 +281,17 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     }
 
     async fn list(&self, message: &[u8], replies: &impl ReplySink) -> Result<(), Status> {
-        let mut request = ListRequestView::decode_view(message).map_err(decode_error)?;
+        let request = ListRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let listed = async {
             let reader = self.director.get_leader(shard)?.reader().await?;
-            // The responses say whether they include the end: only a shard with the feature does
-            request.end_inclusive &= reader.has_feature(Feature::FEATURE_RANGE_END_INCLUSIVE);
+            let mut keys = reader.list(&request).await?;
+            // The responses say whether they include the end that the request asks for
             let rest = ListResponse {
-                end_inclusive: request.end_inclusive,
+                end_inclusive: keys.is_end_inclusive(),
                 ..ListResponse::default()
             };
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_LIST_KEY_SIZE);
-            let mut keys = reader.list(&request).await?;
             while let Some(key) = keys.next().await? {
                 batches.push_bytes(key, bytes_encoded_len(key)).await?;
             }
@@ -304,18 +302,17 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     }
 
     async fn range_scan(&self, message: &[u8], replies: &impl ReplySink) -> Result<(), Status> {
-        let mut request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
+        let request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let scanned = async {
             let reader = self.director.get_leader(shard)?.reader().await?;
-            request.end_inclusive &= reader.has_feature(Feature::FEATURE_RANGE_END_INCLUSIVE);
+            let mut records = reader.range_scan(&request).await?;
             let rest = RangeScanResponse {
-                end_inclusive: request.end_inclusive,
+                end_inclusive: records.is_end_inclusive(),
                 ..RangeScanResponse::default()
             };
             let batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
             let mut batches = batches.max_results(MAX_TOTAL_SCAN_BATCH_COUNT);
-            let mut records = reader.range_scan(&request).await?;
             while let Some(record) = records.next().await? {
                 let bytes = record.value.as_ref().map_or(0, Vec::len);
                 batches.push(record, bytes).await?;

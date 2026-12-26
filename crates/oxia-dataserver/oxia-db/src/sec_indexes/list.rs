@@ -53,6 +53,7 @@ pub(crate) struct IndexListIter<F: Fs> {
     pub(super) it: PrefixIter<F>,
     /// The encoding of the keys, which gives their order in the store.
     encoder: Encoder,
+    end_inclusive: bool,
     /// With an inclusive end, the start of the entries of the end key, which
     /// it goes through after the range without its end, skipping the ones of
     /// the secondary keys that extend the end key with the separator. Empty
@@ -75,8 +76,9 @@ pub(crate) struct IndexListIter<F: Fs> {
 
 impl<F: Fs> IndexListIter<F> {
     /// The entries of the index `name` whose secondary key is in [`start`,
-    /// `end`), followed, if `end_inclusive` and `start` is not after `end`, by
-    /// the entries of `end`, positioned on the first.
+    /// `end`), followed, if `end_inclusive`, on a shard with
+    /// `FEATURE_RANGE_END_INCLUSIVE`, and if `start` is not after `end`, by the
+    /// entries of `end`, positioned on the first.
     pub(super) async fn new(
         db: &DbReader<F>,
         name: &[u8],
@@ -84,6 +86,7 @@ impl<F: Fs> IndexListIter<F> {
         end: &[u8],
         end_inclusive: bool,
     ) -> Result<Self, DbError> {
+        let end_inclusive = end_inclusive && db.inner.has_inclusive_ends();
         let encoder = db.inner.kv.encoder();
         let (mut a, mut b) = (Vec::new(), Vec::new());
         // The iterator only visits the entries of the index. With the
@@ -112,6 +115,7 @@ impl<F: Fs> IndexListIter<F> {
         let mut it = Self {
             it: entries,
             encoder,
+            end_inclusive,
             end_key_entries,
             encoded_end,
             encoded_end_key_entries,
@@ -123,6 +127,11 @@ impl<F: Fs> IndexListIter<F> {
         it.it.seek_ge(&range_bound(&prefix, start)).await?;
         it.read_key().await?;
         Ok(it)
+    }
+
+    /// Whether the entries of the end of its range are a part of it.
+    pub(crate) fn is_end_inclusive(&self) -> bool {
+        self.end_inclusive
     }
 
     /// Whether it is on an entry.

@@ -26,7 +26,6 @@ use oxia_db::{
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
 };
-use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::Serving;
@@ -61,12 +60,6 @@ impl<F: Fs + 'static> Reader<F> {
 }
 
 impl<F: Fs> Reader<F> {
-    /// Whether the database enabled `feature`.
-    #[must_use]
-    pub fn has_feature(&self, feature: Feature) -> bool {
-        self.db.features().contains(feature)
-    }
-
     /// The records of the gets of `request`, as Go's `Read`.
     #[must_use]
     pub fn read<'request>(

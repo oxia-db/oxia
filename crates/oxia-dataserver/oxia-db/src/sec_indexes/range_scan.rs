@@ -61,6 +61,11 @@ pub(crate) struct IndexRangeScanIter<F: Fs> {
 }
 
 impl<F: Fs> IndexRangeScanIter<F> {
+    /// Whether the entries of the end of its range are a part of it.
+    pub(crate) fn is_end_inclusive(&self) -> bool {
+        self.list.is_end_inclusive()
+    }
+
     /// Whether it is on a record.
     pub(crate) fn is_valid(&self) -> bool {
         self.list.is_valid()

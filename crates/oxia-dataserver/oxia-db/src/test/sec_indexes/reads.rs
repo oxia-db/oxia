@@ -21,13 +21,14 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, KeyComparisonType, ListRequestView, PutRequest, RangeScanRequestView,
 };
+use oxia_proto::replication::Feature;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
 use crate::sec_indexes::{secondary_index_list, secondary_index_range_scan};
-use crate::tests::{Stores, index, poll_now, put, puts, simulate, write};
+use crate::tests::{Stores, enable_feature, index, poll_now, put, puts, simulate, write};
 use crate::{Database, Db, DbError};
 
 /// A list or a range scan through an index fails when a read of the disk
@@ -102,6 +103,7 @@ fn test_secondary_index_reads_fail_on_read_error() {
 fn test_secondary_index_reads_allocations() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
+        enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
         // In the order of their entries. The first is the longest, so that its
         // keys grow the buffers
         let records = [

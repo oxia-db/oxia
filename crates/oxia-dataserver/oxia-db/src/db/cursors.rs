@@ -107,6 +107,16 @@ impl<F: Fs> Keys<F> {
         Ok(Keys { it, given: false })
     }
 
+    /// Whether the end of the range is a part of it: the request asks for it, and only a shard with
+    /// `FEATURE_RANGE_END_INCLUSIVE` does as it asks.
+    #[must_use]
+    pub fn is_end_inclusive(&self) -> bool {
+        match &self.it {
+            KeyIter::Records(it) => it.is_end_inclusive(),
+            KeyIter::Index(it) => it.is_end_inclusive(),
+        }
+    }
+
     /// The next key, or none after the last one.
     ///
     /// # Errors
@@ -163,6 +173,15 @@ impl<F: Fs> Records<F> {
             RecordIter::Records(db.scan_records(request).await?, GetResponse::default())
         };
         Ok(Records { it, given: false })
+    }
+
+    /// Whether the end of the range is a part of it, as [`Keys::is_end_inclusive`].
+    #[must_use]
+    pub fn is_end_inclusive(&self) -> bool {
+        match &self.it {
+            RecordIter::Records(it, _) => it.is_end_inclusive(),
+            RecordIter::Index(it) => it.is_end_inclusive(),
+        }
     }
 
     /// The next record, or none after the last one.

@@ -20,12 +20,13 @@ use oxia_proto::io::oxia::proto::v1::{
     GetRequest, KeyComparisonType, ListRequest, PutRequest, RangeScanRequest, ReadRequest, Status,
     WriteRequest,
 };
+use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{
-    NAMESPACE, Stores, assert_read_failures, get_by, get_value, index, list_range, open, poll_now,
-    put, put_raw, puts, scan_range, simulate, status, text, write,
+    NAMESPACE, Stores, assert_read_failures, enable_feature, get_by, get_value, index, list_range,
+    open, poll_now, put, put_raw, puts, scan_range, simulate, status, text, write,
 };
 use crate::{Database, DatabaseReader};
 
@@ -111,6 +112,56 @@ fn a_list_and_a_range_scan_go_over_their_range() {
                 ..scan_range(start, end)
             };
             assert_eq!(scanned(&db, &scan).await.unwrap(), keys, "{name:?}");
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// The end that a request asks to include is a part of the range on a shard with the feature only.
+/// The cursor says whether it is, even if it has nothing to give.
+#[test]
+fn a_list_and_a_range_scan_say_whether_they_include_their_end() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &records(), 0).await.unwrap();
+        for (has_feature, end_inclusive) in
+            [(false, false), (false, true), (true, false), (true, true)]
+        {
+            if has_feature {
+                enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
+            }
+            let included = has_feature && end_inclusive;
+            for (name, start, end, keys) in [
+                (None, "b", "c", &["b", "c"][..]),
+                (Some("idx"), "1", "2", &["c", "b"]),
+                (None, "x", "y", &[]),
+                (Some("idx"), "8", "9", &[]),
+            ] {
+                let keys = &keys[..if included { keys.len() } else { keys.len() / 2 }];
+                let context = format!("{has_feature}, {end_inclusive}, {name:?}: {start}..{end}");
+                let name = name.map(|name: &str| name.as_bytes().to_vec());
+                let list = ListRequest {
+                    secondary_index_name: name.clone(),
+                    end_inclusive,
+                    ..list_range(start, end)
+                };
+                let bytes = list.encode_to_vec();
+                let view = ListRequestView::decode_view(&bytes).unwrap();
+                let cursor = db.reader().list(&view).await.unwrap();
+                assert_eq!(cursor.is_end_inclusive(), included, "{context}");
+                assert_eq!(listed(&db, &list).await.unwrap(), keys, "{context}");
+
+                let scan = RangeScanRequest {
+                    secondary_index_name: name,
+                    end_inclusive,
+                    ..scan_range(start, end)
+                };
+                let bytes = scan.encode_to_vec();
+                let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+                let cursor = db.reader().range_scan(&view).await.unwrap();
+                assert_eq!(cursor.is_end_inclusive(), included, "{context}");
+                assert_eq!(scanned(&db, &scan).await.unwrap(), keys, "{context}");
+            }
         }
         db.close().await.unwrap();
     });

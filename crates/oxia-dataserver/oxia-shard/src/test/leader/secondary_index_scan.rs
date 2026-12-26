@@ -351,7 +351,8 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
             a.cmp(key_sorting.encode(b.as_bytes(), &mut b_buf))
         };
         simulate(async |env| {
-            let lc = env.leader_with(key_sorting, &[]).await;
+            let features = [Feature::FEATURE_RANGE_END_INCLUSIVE];
+            let lc = env.leader_with(key_sorting, &features).await;
             let session_id = create_session(&lc, 60_000).await.unwrap();
             let indexed = records.iter().map(|(key, secondary_key)| PutRequest {
                 session_id: (key == ephemeral).then_some(session_id),
