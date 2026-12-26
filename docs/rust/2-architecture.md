@@ -419,7 +419,7 @@ sees, what Go's `kvstore` package is, on roble where Go has Pebble.
 **A `Change`** is decided when it comes to the database (§3.3). It is one of three:
 
 - an entry of the log;
-- the term that the shard is fenced in, with its options, which no entry holds;
+- the term that the shard is fenced in, with its configuration, which no entry holds;
 - the range of a split child, once the snapshot of its parent is its database.
 
 All of them take the same lock, and so does the trimmer of the old notifications. An

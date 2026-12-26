@@ -308,7 +308,7 @@ but for `pebble`, which is removed (D31):
 | `perf` | 328 | Exists beside the Rust client as `oxia-perf`, without two of the flags. |
 | `wal scan`, `truncate`, `perf` | 564 | On fanwal, which the data server's logs are on ([architecture](2-architecture.md) §4). |
 | `health` | 124 | A gRPC health check, on the `rpc` module. |
-| `config create-schema`, `validate` | 206 | A JSON schema generated from the Rust option types, to compare with `conf/schema`. |
+| `config create-schema`, `validate` | 206 | A JSON schema generated from the Rust types of the configurations, to compare with `conf/schema`. |
 | `pebble` | 36 | Every command of Pebble's own tool, linked in. Removed (D31): roble has a tool of its own, `roble`, and the image carries it. |
 | `version`, `completion` | | Small. Completion scripts come from the argument parser, and differ. |
 

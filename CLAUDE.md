@@ -149,7 +149,8 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 - **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
   then the trait has the full name and the type a short one, e.g. `DataServer` and `Server`. Without a trait, the docs
   of the `mod.rs` say what its main type does.
-- **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it.
+- **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
+  `Config`, e.g. `SlotConfig`, never `Options`.
 
 ### Names of the API
 

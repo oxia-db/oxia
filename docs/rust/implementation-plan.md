@@ -64,7 +64,7 @@ the workspace ends up once the Go code is gone:
 | `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5): how the entries of the log change it, the reads, with the secondary indexes, the sessions and the notifications that it stores, and the features that the shards negotiate. | Yes |
 | `oxia-shard` | The shards of a slot, which their director holds: the states of a shard, the quorum of a leader and what it sends its followers, the live sessions, and this member's copy of the shard, its log and its database. It knows nothing of the slots and of the coordinator: no message of the coordinator, which `just rust-shard-boundary` checks. | Yes |
 | `oxia-ctl` | What changes the whole server, one operation at a time: the `MANIFEST`, the assignments of the shards, which the data slots watch, and the table of the shards ([routing](3-routing.md) §6). It knows nothing of the shards, and of what the slots tell each other. | Yes |
-| `oxia-server` | The data server: its life, from the options to the close of the slots, the slots and their messages, the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and the standalone server. A library that a host process embeds (D3). | Yes |
+| `oxia-server` | The data server: its life, from its configuration to the close of the slots, the slots and their messages, the gRPC servers of the two ports, grpc-compio's with Oxia's settings, the routing and the checks of the calls ([routing](3-routing.md)), the services, which have their logic, and the standalone server. A library that a host process embeds (D3). | Yes |
 | `oxia-coordinator` | The coordinator: the two documents and their providers, the controllers, the scheduler, the management server ([the coordinator and the rest](6-coordinator.md)). A library too, so that a host can embed a whole cluster. | Yes |
 | `oxia-cli` | The `oxia-rs` binary (D14), with the commands that have been converted. | Yes |
 | `oxia-maelstrom` | The node that Maelstrom runs, as `oxiad/maelstrom` is today. | No |
@@ -89,9 +89,9 @@ own is in the nearest directory that they share, as the replica of a shard, whic
 state with a term has. So the path of a file says what it is a part of, and a change of
 one state of a shard stays in one directory. At the root of a crate are its docs and its
 trait, in `lib.rs`, and its one error, in `error.rs`. The `mod.rs` of a directory says
-what it holds. A configuration is in a file apart from what is made of it, and where a
-trait has the full name, its type has the short one, as `ServerCtl` and `Ctl`. What is
-at the root of each crate, and in each directory:
+what it holds. A configuration is a `Config`, in a file apart from what is made of it,
+and where a trait has the full name, its type has the short one, as `ServerCtl` and
+`Ctl`. What is at the root of each crate, and in each directory:
 
 ```
 oxia-server       DataServer, DataServerError
@@ -102,7 +102,7 @@ oxia-server       DataServer, DataServerError
   service           a file per service of the protocol
     stream          how a handler runs, and what it streams
   port              the gRPC server of a port, and the address that it listens on
-  option            the options, their defaults and their checks
+  config            the configuration, its defaults and its checks
 
 oxia-ctl          ServerCtl, CtlError
   ctl               the Ctl, and the table of the shards
