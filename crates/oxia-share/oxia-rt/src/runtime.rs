@@ -15,11 +15,15 @@
 use std::any::Any;
 use std::cell::{Cell, OnceCell};
 use std::future::{Future, poll_fn};
+#[cfg(any(test, feature = "test-util"))]
+use std::io;
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::pin::{Pin, pin};
 use std::rc::Rc;
-use std::task::{Context, Poll, Waker};
-use std::{fmt, io, mem};
+#[cfg(any(test, feature = "test-util"))]
+use std::task::Waker;
+use std::task::{Context, Poll};
+use std::{fmt, mem};
 
 use compio::runtime::ResumeUnwind;
 
@@ -38,8 +42,8 @@ impl Runtime {
     /// The runtime of a thread that compio runs.
     ///
     /// Spawning panics on a thread that compio doesn't run. Only the handle of a
-    /// task gets its panic: [`block_on_compio`](Self::block_on_compio) gives a
-    /// runtime that ends on it too.
+    /// task gets its panic: whoever starts one awaits it, or takes a runtime
+    /// that [reports](Self::compio_reporting) it.
     #[must_use]
     pub fn compio() -> Self {
         Runtime {
@@ -62,7 +66,8 @@ impl Runtime {
     }
 
     /// Runs `main`, with a runtime of compio's, on a runtime of compio's that it
-    /// starts on this thread, until `main` finishes, and returns its output.
+    /// starts on this thread, until `main` finishes, and returns its output: for the tests,
+    /// which so end on the panic of any of their tasks. A binary has an async main.
     ///
     /// # Errors
     ///
@@ -73,6 +78,7 @@ impl Runtime {
     /// With the panic of `main`, or the message of the first task of the runtime
     /// that panics.
     /// Only then do the tasks of `main` and `main` itself end, unfinished.
+    #[cfg(any(test, feature = "test-util"))]
     pub fn block_on_compio<F: Future>(main: impl FnOnce(Runtime) -> F) -> io::Result<F::Output> {
         let compio = compio::runtime::Runtime::new()?;
         let runtime = Self::compio();
@@ -95,9 +101,8 @@ impl Runtime {
 
     /// Starts `future` as a task of this thread.
     ///
-    /// If the task panics, its handle resumes the panic, and the thread's run
-    /// ends with it too: [`block_on_compio`](Self::block_on_compio)'s, or the
-    /// seed of compio-sim's that runs it.
+    /// If the task panics, its handle resumes the panic, and the runtime
+    /// [reports](Self::compio_reporting) it.
     pub fn spawn<F>(&self, future: F) -> JoinHandle<F::Output>
     where
         F: Future + 'static,
@@ -127,12 +132,13 @@ async fn recorded<F: Future>(panics: Rc<Panics>, future: F) -> F::Output {
 type Report = Box<dyn FnOnce(String)>;
 
 /// The first panic of the tasks of a runtime of compio's, which its executor
-/// keeps from the thread, for [`Runtime::block_on_compio`] to end on.
+/// keeps from the thread.
 #[derive(Default)]
 struct Panics {
     /// The message of the first task that panicked.
     first: OnceCell<String>,
     /// The run of `block_on_compio`, to wake at the first panic.
+    #[cfg(any(test, feature = "test-util"))]
     waiter: Cell<Option<Waker>>,
     /// What the first panic is told to, if anything.
     report: Cell<Option<Report>>,
@@ -143,6 +149,7 @@ impl Panics {
         if self.first.set(panic_message(panic)).is_err() {
             return;
         }
+        #[cfg(any(test, feature = "test-util"))]
         if let Some(waiter) = self.waiter.take() {
             waiter.wake();
         }
@@ -152,6 +159,7 @@ impl Panics {
     }
 
     /// Ready once a task has panicked.
+    #[cfg(any(test, feature = "test-util"))]
     fn poll_first(&self, cx: &mut Context<'_>) -> Poll<()> {
         if self.first.get().is_some() {
             return Poll::Ready(());
@@ -161,6 +169,7 @@ impl Panics {
     }
 
     /// Panics with the message of the first task that panicked, if one has.
+    #[cfg(any(test, feature = "test-util"))]
     fn resume(&self) {
         if let Some(message) = self.first.get() {
             resume_unwind(Box::new(message.clone()));
@@ -177,8 +186,7 @@ impl fmt::Debug for Panics {
 }
 
 /// The message of a panic's payload, as std's hook prints it: the text that
-/// `panic!` gave, or `Box<dyn Any>` for another payload. A thread whose
-/// [`Runtime::block_on_compio`] panicked returns such a payload to its join.
+/// `panic!` gave, or `Box<dyn Any>` for another payload.
 pub fn panic_message(panic: &(dyn Any + Send)) -> String {
     if let Some(message) = panic.downcast_ref::<&str>() {
         (*message).to_owned()

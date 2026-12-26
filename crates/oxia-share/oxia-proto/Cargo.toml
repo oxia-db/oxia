@@ -38,7 +38,7 @@ quote.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
-oxia-rt.workspace = true
+oxia-rt = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

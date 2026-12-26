@@ -47,6 +47,7 @@ compio-tls.workspace = true
 compio-dst-tls.workspace = true
 
 [dev-dependencies]
+oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-tls = { workspace = true, features = ["test-util"] }
 base64.workspace = true
 rcgen.workspace = true

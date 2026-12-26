@@ -38,8 +38,8 @@ compio-dst = { workspace = true, features = ["polling", "time"] }
 
 [features]
 # The counter of the bytes that a thread allocates, and the allocator that keeps
-# it, for the tests of the crates on the data path (D39). Nothing that ships
-# turns it on.
+# it, for the tests of the crates on the data path (D39), and the runtime that ends
+# a test on the panic of any of its tasks. Nothing that ships turns it on.
 test-util = ["dep:tikv-jemalloc-ctl", "dep:tikv-jemallocator"]
 
 [target.'cfg(not(target_env = "msvc"))'.dependencies]

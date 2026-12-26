@@ -22,7 +22,8 @@ On top of the guide, the module files and the names of the API follow the conven
 
 Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `oxia_rt::{sleep, sleep_until, timeout}`:
 the simulation replaces both. Only what starts tasks takes a `Runtime`: the slot owns it, hears of the panics of its
-tasks, and hands it down.
+tasks, and hands it down. A binary has an async main (`#[compio::main]`), and a library never starts a runtime but for
+the slots: `Runtime::block_on_compio` is for the tests (`test-util`).
 
 ## Crates
 

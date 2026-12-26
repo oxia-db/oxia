@@ -27,7 +27,7 @@ grpc-compio.workspace = true
 socket2.workspace = true
 
 [dev-dependencies]
-oxia-rt.workspace = true
+oxia-rt = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

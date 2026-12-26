@@ -28,5 +28,8 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
 
+[dev-dependencies]
+oxia-rt = { workspace = true, features = ["test-util"] }
+
 [lints]
 workspace = true

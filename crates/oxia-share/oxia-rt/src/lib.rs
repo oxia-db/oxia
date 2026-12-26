@@ -23,10 +23,10 @@
 //! same code reads virtual time, and draws the numbers of the seed. The scenarios of
 //! oxia-integration run there (docs/rust/5-testing.md).
 //!
-//! A task that panics ends the run of its thread, as a goroutine's panic ends Go's
-//! process: [`Runtime::block_on_compio`] panics with it, whether its handle is
-//! awaited or not, and so does compio-sim's seed. compio's executor would give
-//! the panic to the task's handle only.
+//! compio's executor gives the panic of a task to its handle only. [`Runtime::compio_reporting`]
+//! tells it to whoever runs the thread too, for the process to end on it, as Go's does on the panic
+//! of a goroutine. compio-sim's seed ends on it by itself, and so do the tests, which run on
+//! `Runtime::block_on_compio`, of the `test-util` feature: a binary has an async main instead.
 
 // Not on MSVC, which jemalloc doesn't support (`allocation`).
 #[cfg(all(any(test, feature = "test-util"), not(target_env = "msvc")))]
