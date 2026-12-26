@@ -13,23 +13,23 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{DeleteShardRequest, FreezeShardRequest, FreezeShardResponse};
+use oxia_shard::{Shard, ShardDirector};
 
-use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, simulate};
+use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, capture_logs, simulate};
 
 #[test]
 fn test_internal_freeze_shard_error() {
     simulate(async |env| {
-        let director = env.leader(1, 1).await;
+        let shard = env.leader(1, 1).await;
         let request = FreezeShardRequest {
             shard: 1,
             term: 2,
             frozen: true,
             ..FreezeShardRequest::default()
         };
-        let (_, status) = env.call(&director, FREEZE_SHARD, &request).await;
+        let (_, status) = env.call(FREEZE_SHARD, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
@@ -41,70 +41,76 @@ fn test_internal_freeze_shard_error() {
             frozen: true,
             ..FreezeShardRequest::default()
         };
-        let (response, status) = env.call(&director, FREEZE_SHARD, &request).await;
+        let (response, status) = env.call(FREEZE_SHARD, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         let response = FreezeShardResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.head_offset, -1);
-        director.leader().unwrap().close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_internal_freeze_shard_not_leader() {
     simulate(async |env| {
-        let director = env.shard(1);
-        director
-            .get_or_create_follower(NAMESPACE, 1, None)
-            .await
-            .unwrap();
+        let shard = env.shard(1);
+        shard.open(NAMESPACE, None).await.unwrap();
         let request = FreezeShardRequest {
             shard: 1,
             term: 1,
             frozen: true,
             ..FreezeShardRequest::default()
         };
-        let (_, status) = env.call(&director, FREEZE_SHARD, &request).await;
+        let (_, status) = env.call(FREEZE_SHARD, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        director.follower().unwrap().close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_internal_delete_shard() {
     simulate(async |env| {
-        let director = env.leader(1, 1).await;
+        env.leader(1, 1).await;
         let request = DeleteShardRequest {
             namespace: NAMESPACE.into(),
             shard: 1,
             term: 1,
             ..DeleteShardRequest::default()
         };
-        let (response, status) = env.call(&director, DELETE_SHARD, &request).await;
+        let (response, status) = env.call(DELETE_SHARD, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        assert!(env.director.get(1).is_none());
+        assert!(env.director.get(1, None).is_err());
     });
 }
 
 #[test]
 fn test_internal_delete_shard_invalid_term() {
-    simulate(async |env| {
-        let director = env.leader(1, 1).await;
-        let request = DeleteShardRequest {
-            namespace: NAMESPACE.into(),
-            shard: 1,
-            term: 0,
-            ..DeleteShardRequest::default()
-        };
-        let (response, status) = env.call(&director, DELETE_SHARD, &request).await;
-        assert!(response.is_none());
-        assert_eq!(
-            ProtocolError::from_status(&status),
-            Some(ProtocolError::InvalidTerm)
-        );
-        director.close_controller().await;
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let shard = env.leader(1, 1).await;
+            let request = DeleteShardRequest {
+                namespace: NAMESPACE.into(),
+                shard: 1,
+                term: 0,
+                ..DeleteShardRequest::default()
+            };
+            let (response, status) = env.call(DELETE_SHARD, &request).await;
+            assert!(response.is_none());
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::InvalidTerm)
+            );
+            shard.close().await.unwrap();
+        });
     });
+    let refused = logs.iter().filter(|line| line.contains("WARN"));
+    let refused: Vec<_> = refused.collect();
+    assert_eq!(refused.len(), 1, "{logs:#?}");
+    assert!(
+        refused[0].contains("DeleteShard failed shard=1 term=0 error="),
+        "{logs:#?}"
+    );
 }

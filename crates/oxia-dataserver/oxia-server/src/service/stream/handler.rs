@@ -37,6 +37,19 @@ mod tests;
 /// send them. The transport has a queue too.
 const REPLIES: usize = 16;
 
+/// Runs `change` on a task of its own, to its end, even once the client is
+/// gone, and returns what it returns.
+///
+/// # Errors
+///
+/// Those of `change`.
+pub(crate) async fn run_to_end<T: 'static>(
+    runtime: &Runtime,
+    change: impl Future<Output = Result<T, Status>> + 'static,
+) -> Result<T, Status> {
+    answer_of(run_apart(runtime, change).await)
+}
+
 /// Runs `handler` on a task of its own, to its end, and gives its answer.
 fn run_apart<T: 'static>(
     runtime: &Runtime,

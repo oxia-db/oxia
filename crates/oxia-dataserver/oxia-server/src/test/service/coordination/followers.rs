@@ -14,24 +14,22 @@
 
 use std::rc::Rc;
 
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, EntryId, RemoveObserverRequest,
+    AddFollowerRequest, BecomeLeaderRequest, EntryId, FreezeShardRequest, RemoveObserverRequest,
 };
+use oxia_shard::rpc::tests::FakeReplicationRpc;
+use oxia_shard::{FollowerHead, NewFollower, Observer, Shard};
 
 use super::fixtures::{
-    ADD_FOLLOWER, BECOME_LEADER, NAMESPACE, NEW_TERM, REMOVE_OBSERVER, become_leader, new_term,
-    simulate, simulate_with,
+    ADD_FOLLOWER, BECOME_LEADER, FREEZE_SHARD, NAMESPACE, NEW_TERM, REMOVE_OBSERVER, become_leader,
+    new_term, simulate, simulate_with,
 };
-use oxia_dsdp::controller::term::{FollowerHead, NewFollower, Observer};
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
 
 #[test]
 fn test_internal_remove_observer() {
     simulate(async |env| {
-        let director = env.leader(1, 1).await;
-        let leader = director.leader().unwrap();
+        let leader = env.leader(1, 1).await;
         let add = NewFollower {
             term: 1,
             head: FollowerHead {
@@ -49,7 +47,7 @@ fn test_internal_remove_observer() {
             }),
             ..NewFollower::default()
         };
-        leader.add_follower(&add).await.unwrap();
+        leader.add_follower(add).await.unwrap();
 
         let request = RemoveObserverRequest {
             shard: 1,
@@ -58,7 +56,7 @@ fn test_internal_remove_observer() {
             target_shard: 2,
             ..RemoveObserverRequest::default()
         };
-        let (response, status) = env.call(&director, REMOVE_OBSERVER, &request).await;
+        let (response, status) = env.call(REMOVE_OBSERVER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
 
@@ -67,18 +65,18 @@ fn test_internal_remove_observer() {
             term: 2,
             ..RemoveObserverRequest::default()
         };
-        let (_, status) = env.call(&director, REMOVE_OBSERVER, &request).await;
+        let (_, status) = env.call(REMOVE_OBSERVER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
 
-        let not_leader = env.shard(3);
+        env.shard(3);
         let request = RemoveObserverRequest {
             shard: 3,
             ..request
         };
-        let (_, status) = env.call(&not_leader, REMOVE_OBSERVER, &request).await;
+        let (_, status) = env.call(REMOVE_OBSERVER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
@@ -91,17 +89,14 @@ fn test_internal_remove_observer() {
 fn test_internal_add_follower() {
     simulate(async |env| {
         let follower = env.shard(2);
-        follower
-            .get_or_create_follower(NAMESPACE, 1, None)
-            .await
-            .unwrap();
+        follower.open(NAMESPACE, None).await.unwrap();
         let request = AddFollowerRequest {
             shard: 2,
             term: 1,
             follower_name: b"follower:6649".to_vec(),
             ..AddFollowerRequest::default()
         };
-        let (_, status) = env.call(&follower, ADD_FOLLOWER, &request).await;
+        let (_, status) = env.call(ADD_FOLLOWER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
@@ -113,13 +108,13 @@ fn test_internal_add_follower() {
             term: 2,
             ..request
         };
-        let (_, status) = env.call(&leader, ADD_FOLLOWER, &request).await;
+        let (_, status) = env.call(ADD_FOLLOWER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        follower.follower().unwrap().close().await.unwrap();
-        leader.leader().unwrap().close().await.unwrap();
+        follower.close().await.unwrap();
+        leader.close().await.unwrap();
     });
 }
 
@@ -131,13 +126,13 @@ fn test_internal_add_follower_to_the_leader() {
         move |_| fake
     };
     simulate_with(rpc, async |env| {
-        let director = env.shard(1);
-        env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let shard = env.shard(1);
+        env.call(NEW_TERM, &new_term(1, 1)).await;
         let request = BecomeLeaderRequest {
             replication_factor: 2,
             ..become_leader(1, 1)
         };
-        let (_, status) = env.call(&director, BECOME_LEADER, &request).await;
+        let (_, status) = env.call(BECOME_LEADER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         let request = AddFollowerRequest {
             shard: 1,
@@ -151,9 +146,47 @@ fn test_internal_add_follower_to_the_leader() {
             .into(),
             ..AddFollowerRequest::default()
         };
-        let (response, status) = env.call(&director, ADD_FOLLOWER, &request).await;
+        let (response, status) = env.call(ADD_FOLLOWER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        director.leader().unwrap().close().await.unwrap();
+        shard.close().await.unwrap();
+    });
+}
+
+/// A shard that doesn't lead tells a call to its leader that its term is over, if it is: the
+/// call isn't to be tried again. Not in the Go tests.
+#[test]
+fn test_internal_calls_to_the_leader_of_an_earlier_term() {
+    simulate(async |env| {
+        let shard = env.leader(1, 1).await;
+        env.call(NEW_TERM, &new_term(1, 2)).await;
+        for (term, expected) in [
+            (1, ProtocolError::InvalidTerm),
+            (2, ProtocolError::NodeIsNotLeader),
+        ] {
+            let add_follower = AddFollowerRequest {
+                shard: 1,
+                term,
+                ..AddFollowerRequest::default()
+            };
+            let remove_observer = RemoveObserverRequest {
+                shard: 1,
+                term,
+                ..RemoveObserverRequest::default()
+            };
+            let freeze = FreezeShardRequest {
+                shard: 1,
+                term,
+                ..FreezeShardRequest::default()
+            };
+            for (_, status) in [
+                env.call(ADD_FOLLOWER, &add_follower).await,
+                env.call(REMOVE_OBSERVER, &remove_observer).await,
+                env.call(FREEZE_SHARD, &freeze).await,
+            ] {
+                assert_eq!(ProtocolError::from_status(&status), Some(expected));
+            }
+        }
+        shard.close().await.unwrap();
     });
 }

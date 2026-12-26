@@ -17,13 +17,16 @@
 //! A handler runs on the task of its call, and is dropped as the client goes
 //! away: one that reads ([`stream_replies`]), and one that has a shard change,
 //! which goes on without it. One that has something left to do once the shard
-//! answers runs on a task of its own, to its end: two channels join a stream to
-//! its call ([`stream_apart`]).
-
-pub(crate) use self::batches::Batches;
-pub(crate) use self::handler::TaskReplies;
+//! answers runs on a task of its own, to its end: its answer comes back to the
+//! call ([`run_to_end`]), or, for a stream, two channels join it to the call
+//! ([`stream_apart`]).
+//!
+//! A read sends what it finds in [`Batches`].
 
 mod batches;
 mod handler;
 
-pub(crate) use self::handler::{ReplyStream, stream_apart, stream_replies};
+pub(crate) use self::batches::Batches;
+pub(crate) use self::handler::{
+    ReplyStream, TaskReplies, run_to_end, stream_apart, stream_replies,
+};

@@ -12,16 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services of the two ports, one per file, with their logic: [`ReplicationService`] on the
-//! internal one, and [`HealthService`] on both. A call comes to its service on the slot of its
+//! The services of the two ports, one per file, with their logic: [`CoordinationService`] and
+//! [`ReplicationService`] on the internal one, and [`HealthService`] on both. What serves the
+//! clients (`client`) is for the public one. A call comes to its service on the slot of its
 //! shard, once it is checked ([`route`](crate::route)).
 
+mod client;
+mod coordination;
 mod health;
 mod replication;
 mod stream;
 
-mod client;
-
+pub(crate) use self::coordination::{CoordinationService, key_encoder};
 pub(crate) use self::health::HealthService;
 pub(crate) use self::replication::ReplicationService;
 

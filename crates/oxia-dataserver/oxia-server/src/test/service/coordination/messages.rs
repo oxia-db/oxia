@@ -19,7 +19,7 @@ use oxia_proto::replication::{
     AddFollowerRequest, BecomeLeaderRequest, Feature, FollowerFeatures, NewTermOptions,
 };
 
-use super::*;
+use crate::service::coordination::*;
 
 fn entry(term: i64, offset: i64) -> EntryId {
     EntryId {
@@ -38,7 +38,7 @@ fn range(min: u32, max: u32) -> Int32HashRange {
 }
 
 #[test]
-fn test_key_sorting() {
+fn test_key_encoder() {
     let cases = [
         (
             EnumValue::from(KeySortingType::NATURAL),
@@ -52,12 +52,16 @@ fn test_key_sorting() {
         (EnumValue::from(7), None),
     ];
     for (key_sorting, expected) in cases {
-        assert_eq!(super::key_sorting(key_sorting), expected, "{key_sorting:?}");
+        assert_eq!(
+            crate::service::key_encoder(key_sorting),
+            expected,
+            "{key_sorting:?}"
+        );
     }
 }
 
 #[test]
-fn test_term_config() {
+fn test_new_term_config() {
     let options = NewTermOptions {
         enable_notifications: true,
         key_sorting: KeySortingType::NATURAL.into(),
@@ -65,10 +69,10 @@ fn test_term_config() {
         ..NewTermOptions::default()
     };
     let bytes = options.encode_to_vec();
-    let config = term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
+    let config = new_term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
     assert_eq!(
         config,
-        TermConfig {
+        NewTermConfig {
             notifications_enabled: true,
             key_sorting: Some(Encoder::Natural),
             features: [5, 1, 999].map(EnumValue::from).to_vec(),
@@ -76,8 +80,8 @@ fn test_term_config() {
     );
 
     let bytes = NewTermOptions::default().encode_to_vec();
-    let config = term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
-    assert_eq!(config, TermConfig::default());
+    let config = new_term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
+    assert_eq!(config, NewTermConfig::default());
 }
 
 #[test]

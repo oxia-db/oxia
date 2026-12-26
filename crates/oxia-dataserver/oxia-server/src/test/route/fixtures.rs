@@ -40,7 +40,7 @@ use crate::route::{
 };
 use crate::slot::ToCtl;
 use crate::slot::tests::fixtures::{
-    self, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot,
+    self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot,
 };
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
@@ -52,6 +52,11 @@ pub(crate) const GET_INFO: &str = "/replication.OxiaCoordination/GetInfo";
 pub(crate) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(crate) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(crate) const DELETE_SHARD: &str = "/replication.OxiaCoordination/DeleteShard";
+pub(crate) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+pub(crate) const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
+pub(crate) const REMOVE_OBSERVER: &str = "/replication.OxiaCoordination/RemoveObserver";
+pub(crate) const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
+pub(crate) const PUSH: &str = "/replication.OxiaCoordination/PushShardAssignments";
 pub(crate) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 pub(crate) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 pub(crate) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
@@ -207,6 +212,14 @@ impl TestServer {
         let message = ToCtl::Assign { assignments, reply };
         ctl.mail(message).await.unwrap();
         assigned.await.unwrap().unwrap();
+    }
+
+    /// Stops the ctl slot in the middle of a message, and fills its mailbox: the
+    /// next one that a data slot sends waits until the [`HeldCtl`] is dropped.
+    pub(crate) async fn hold_ctl_slot(&self) -> HeldCtl {
+        let held = HeldCtl::new(self.ctl.as_ref().unwrap().mailbox()).await;
+        held.fill();
+        held
     }
 
     pub(crate) async fn stop_ctl_slot(&mut self) {

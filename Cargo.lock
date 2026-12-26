@@ -2886,6 +2886,7 @@ dependencies = [
  "oxia-ctl",
  "oxia-db",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
