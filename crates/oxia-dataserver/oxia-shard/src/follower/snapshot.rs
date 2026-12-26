@@ -195,7 +195,7 @@ async fn take<F: Fs + 'static, R: 'static>(
 ) -> Result<(), ShardError> {
     if let Some(split) = split {
         let filtered = replica.split(split).await;
-        filtered.map_err(failed("failed to filter snapshot for split"))?;
+        filtered.map_err(|error| error.unavailable("failed to filter snapshot for split"))?;
     }
     let response = SnapshotResponse {
         ack_offset: replica.log().offsets().applied_offset(),

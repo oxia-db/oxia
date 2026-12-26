@@ -16,10 +16,8 @@
 
 use std::rc::Rc;
 
-use oxia_async::{CancellationToken, Tasks};
-use oxia_db::{
-    Change, Database, DatabaseReader, Db, DbError, DbReader, INVALID_OFFSET, Term, TermConfig,
-};
+use oxia_async::{CancellationToken, Promise, Tasks, promise};
+use oxia_db::{Change, Database, DatabaseReader, Db, DbReader, INVALID_OFFSET, Term, TermConfig};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
@@ -30,22 +28,69 @@ use crate::shard::ShardEnv;
 use crate::{NewTermConfig, Role, SplitRange};
 
 /// This member's copy of a shard, in its term: its log, its database, and the task that applies
-/// the committed entries of the one to the other. While it runs, nothing else changes the
-/// database.
+/// the committed entries of the one to the other.
 ///
-/// The shard has one, which goes from one role to the next. The log and the database stay open
-/// meanwhile: only a snapshot, or another sorting of the keys, replaces them. The parts of a role
-/// that work on them have handles of their own: those that write to the log have none on the
-/// database.
+/// The database has one owner, which alone changes it: the task while it runs, the replica
+/// otherwise. The parts of a role that work on the files have handles of their own: those that
+/// write to the log have none on the database, and the others only read it.
+///
+/// The shard has one replica, which goes from one role to the next. The log and the database stay
+/// open meanwhile: only a snapshot, or another sorting of the keys, replaces them.
 pub(crate) struct Replica<F: Fs, R> {
     env: Rc<ShardEnv<F, R>>,
     /// The term that the database recorded.
     term: Term,
     log: ShardLog,
-    db: Db<F>,
-    /// The task that applies, in the context of the role that [started](Self::start) it: none
-    /// between two roles, and none without a term, as nothing is committed then.
-    applying: Option<Tasks>,
+    owner: Owner<F>,
+}
+
+/// Who has the database of a replica.
+enum Owner<F: Fs> {
+    /// The replica: its task doesn't run, between two roles, or without a term, as nothing is
+    /// committed then.
+    Replica(Db<F>),
+    /// The task of the replica, in the context of the role that [started](Replica::start) it.
+    Task(Task<F>),
+}
+
+/// The task that applies, which has the database until it ends.
+struct Task<F: Fs> {
+    /// For everyone who reads the database meanwhile.
+    reader: DbReader<F>,
+    tasks: Tasks,
+    /// The database, which the task gives back.
+    db: Promise<Db<F>>,
+}
+
+impl<F: Fs> Owner<F> {
+    /// The database, to change it. The task that has it, if one does, ends first.
+    async fn db(&mut self) -> &mut Db<F> {
+        loop {
+            match *self {
+                Owner::Replica(ref mut db) => return db,
+                Owner::Task(ref mut task) => *self = Owner::Replica(task.end().await),
+            }
+        }
+    }
+
+    /// The database, as [`db`](Self::db) gives it.
+    async fn into_db(self) -> Db<F> {
+        match self {
+            Owner::Replica(db) => db,
+            Owner::Task(mut task) => task.end().await,
+        }
+    }
+}
+
+impl<F: Fs> Task<F> {
+    /// Ends the task, after the entry that it applies, if it applies one, and returns the
+    /// database. All else that it has goes with it: its handle on the log, its cursor, and the
+    /// answers that it hasn't given, which fail.
+    async fn end(&mut self) -> Db<F> {
+        self.tasks.close().await;
+        let db = (&mut self.db).await;
+        db.expect("the task gives the database back as it ends")
+    }
 }
 
 impl<F: Fs, R> Replica<F, R> {
@@ -65,12 +110,10 @@ impl<F: Fs, R> Replica<F, R> {
 
     /// The database, for everyone who reads it.
     pub(crate) fn reader(&self) -> &DbReader<F> {
-        self.db.reader()
-    }
-
-    /// The database, for the task that applies.
-    pub(super) fn writer(&self) -> &Db<F> {
-        &self.db
+        match &self.owner {
+            Owner::Replica(db) => db.reader(),
+            Owner::Task(task) => &task.reader,
+        }
     }
 
     /// Checks that `term`, of a call, is the one of the shard.
@@ -113,8 +156,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
                 env,
                 term: db.reader().term(),
                 log,
-                db,
-                applying: None,
+                owner: Owner::Replica(db),
             }),
             Err(error) => {
                 let _ = db.close().await;
@@ -149,22 +191,51 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         opened.ok()
     }
 
-    /// Starts the task, in the context `ctx` of a role: it goes on with `applying`, which is of
-    /// this replica, and applies the entries as they are committed, until the role
-    /// [stops](Self::stop) it. The role before it stopped its own.
-    pub(crate) fn start(&mut self, ctx: CancellationToken, applying: Applying<F, R>) {
-        let tasks = Tasks::new(self.env.config.runtime.clone(), ctx);
-        tasks.spawn(applying.run(tasks.ctx().clone()));
-        self.applying = Some(tasks);
+    /// Applies the entries of the log up to `offset`, which are committed, with `applying`, which
+    /// is of this replica, and fails on the first that doesn't apply.
+    pub(crate) async fn apply_up_to(
+        &mut self,
+        applying: &mut Applying<F, R>,
+        offset: i64,
+    ) -> Result<(), ShardError> {
+        applying.apply_up_to(self.owner.db().await, offset).await
     }
 
-    /// Ends the task, if it runs, after the entry that it applies, if it applies one. All that it
-    /// has goes with it: its handles on the log and on the database, its cursor, and the answers
-    /// that it hasn't given, which fail.
-    pub(crate) async fn stop(&mut self) {
-        if let Some(tasks) = self.applying.take() {
-            tasks.close().await;
+    /// Starts the task, in the context `ctx` of a role. It has the database until the role
+    /// [stops](Self::stop) it, and goes on with `applying`, which is of this replica: it applies
+    /// the entries as they are committed. A task that still runs ends first.
+    pub(crate) fn start(self, ctx: CancellationToken, applying: Applying<F, R>) -> Self {
+        let reader = self.reader().clone();
+        let Replica {
+            env,
+            term,
+            log,
+            owner,
+        } = self;
+        let tasks = Tasks::new(env.config.runtime.clone(), ctx);
+        let (give_back, given_back) = promise();
+        let ctx = tasks.ctx().clone();
+        tasks.spawn(async move {
+            let db = applying.run(owner.into_db().await, ctx).await;
+            give_back.resolve(db);
+        });
+        let task = Task {
+            reader,
+            tasks,
+            db: given_back,
+        };
+        Replica {
+            env,
+            term,
+            log,
+            owner: Owner::Task(task),
         }
+    }
+
+    /// Ends the task, if it runs, after the entry that it applies, if it applies one: the replica
+    /// has the database again. The answers that the task hasn't given fail.
+    pub(crate) async fn stop(&mut self) {
+        self.owner.db().await;
     }
 
     /// Records `term`, with `config`: every member keeps its term across a restart, and
@@ -175,7 +246,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         config: Option<&NewTermConfig>,
     ) -> Result<(), ShardError> {
         let config = TermConfig::of_new_term(config);
-        let recorded = self.db.write(Change::Term {
+        let recorded = self.owner.db().await.write(Change::Term {
             term,
             config: &config,
             timestamp: self.env.now_millis(),
@@ -189,12 +260,13 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
     }
 
     /// Keeps the records of the split child of `range`: the database holds a snapshot of the parent.
-    pub(crate) async fn split(&mut self, range: &SplitRange) -> Result<(), DbError> {
-        let split = self.db.write(Change::Split {
+    pub(crate) async fn split(&mut self, range: &SplitRange) -> Result<(), ShardError> {
+        let split = self.owner.db().await.write(Change::Split {
             range,
             timestamp: self.env.now_millis(),
         });
-        split.await.map(drop)
+        split.await?;
+        Ok(())
     }
 
     /// Drops the entries of the log after `head_offset`, the last one that it has in common with
@@ -240,18 +312,18 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
 
     /// Closes the log, then the database, once every other handle on it is dropped, such as those
     /// of the reads in progress. Both close even when one fails to.
-    pub(crate) async fn close(mut self) -> Result<(), ShardError> {
-        self.stop().await;
+    pub(crate) async fn close(self) -> Result<(), ShardError> {
+        let db = self.owner.into_db().await;
         let log = self.log.close().await;
-        self.db.close().await?;
+        db.close().await?;
         log
     }
 
     /// Closes the log and the database, as [`close`](Self::close) does, and removes their files.
-    pub(crate) async fn delete(mut self) -> Result<(), ShardError> {
-        self.stop().await;
+    pub(crate) async fn delete(self) -> Result<(), ShardError> {
+        let db = self.owner.into_db().await;
         let log = self.log.delete(&self.env).await;
-        self.db.delete().await?;
+        db.delete().await?;
         log
     }
 
@@ -262,10 +334,10 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
     /// # Errors
     ///
     /// [`ShardError::Unavailable`]: the log or the database failed.
-    pub(crate) async fn delete_log(mut self) -> Result<(), ShardError> {
-        self.stop().await;
+    pub(crate) async fn delete_log(self) -> Result<(), ShardError> {
+        let db = self.owner.into_db().await;
         let log = self.log.delete(&self.env).await;
-        let db = self.db.close().await.map_err(ShardError::from);
+        let db = db.close().await.map_err(ShardError::from);
         log.map_err(|error| error.unavailable("failed to delete WAL"))?;
         db.map_err(|error| error.unavailable("failed to close Database"))
     }

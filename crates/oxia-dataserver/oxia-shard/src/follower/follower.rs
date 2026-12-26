@@ -43,7 +43,7 @@ pub(crate) struct Follower<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
     /// The follower of `replica`, whose role ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
-    pub(crate) fn new(mut replica: Replica<F, R>, split: Option<SplitRange>) -> Self {
+    pub(crate) fn new(replica: Replica<F, R>, split: Option<SplitRange>) -> Self {
         // Another member leads: the streams that the clients opened here end
         replica.env().end_streams();
         // A stream alone makes no follower, as in Go, but its first entry does
@@ -51,9 +51,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
         let ctx = replica.env().ctx.child_token();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
         let applying = Applying::new(&replica).filter(hash_range);
-        replica.start(ctx, applying);
         Follower {
-            replica,
+            replica: replica.start(ctx, applying),
             upstream: None,
             split,
         }

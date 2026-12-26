@@ -69,11 +69,11 @@ pub(crate) async fn open_in(
 #[test]
 fn test_replica_goes_on_with_its_files_once_started_again() {
     run("restarted", async |runtime: Runtime, dir: PathBuf| {
-        let mut replica = open_in(runtime, &dir, 0).await;
+        let replica = open_in(runtime, &dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
         append_all(replica.log().wal(), entries).await;
         let offsets = replica.log().offsets().clone();
-        replica.start(CancellationToken::new(), Applying::new(&replica));
+        let mut replica = started(replica);
         offsets.set_commit(1);
         applied_up_to(&replica, 1).await;
         replica.stop().await;
@@ -82,7 +82,7 @@ fn test_replica_goes_on_with_its_files_once_started_again() {
         oxia_rt::sleep(Duration::from_millis(50)).await;
         assert_eq!(replica.reader().applied_offset(), 1);
 
-        replica.start(CancellationToken::new(), Applying::new(&replica));
+        let mut replica = started(replica);
         applied_up_to(&replica, 3).await;
         replica.stop().await;
         // It is the same log, as the roles left it
@@ -99,7 +99,7 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
     run("handles", async |runtime: Runtime, dir: PathBuf| {
         let mut replica = open_in(runtime, &dir, 0).await;
         for _ in 0..2 {
-            replica.start(CancellationToken::new(), Applying::new(&replica));
+            replica = started(replica);
             assert_eq!(
                 format!("{:?}", replica.reader()),
                 "DbReader { handles: 2, .. }"
@@ -113,10 +113,42 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
         // There is nothing to stop any more
         replica.stop().await;
 
-        replica.start(CancellationToken::new(), Applying::new(&replica));
+        let replica = started(replica);
         let closed = oxia_rt::timeout(Duration::from_secs(10), replica.close()).await;
         closed.expect("the task holds the database").unwrap();
     });
+}
+
+/// One task at a time has the database: one that starts while another runs goes on once that one
+/// ended, after the entry that it applied last.
+#[test]
+fn test_replica_start_ends_the_task_before() {
+    run("started-twice", async |runtime: Runtime, dir: PathBuf| {
+        let replica = open_in(runtime, &dir, 0).await;
+        let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
+        append_all(replica.log().wal(), entries).await;
+        let offsets = replica.log().offsets().clone();
+        let first = started(replica);
+        offsets.set_commit(1);
+        applied_up_to(&first, 1).await;
+
+        let mut second = started(first);
+        offsets.set_commit(3);
+        applied_up_to(&second, 3).await;
+
+        // A change of the replica itself waits for the task too
+        second.record_term(2, None).await.unwrap();
+        assert_eq!(second.reader().term().number, 2);
+        let handles = format!("{:?}", second.reader());
+        assert_eq!(handles, "DbReader { handles: 1, .. }");
+        second.close().await.unwrap();
+    });
+}
+
+/// `replica`, whose task applies what is committed.
+fn started<F: Fs + 'static, R: 'static>(replica: Replica<F, R>) -> Replica<F, R> {
+    let applying = Applying::new(&replica);
+    replica.start(CancellationToken::new(), applying)
 }
 
 /// Waits until `replica` applied the entries up to `offset`.

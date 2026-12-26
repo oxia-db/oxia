@@ -52,11 +52,13 @@ pub(crate) struct Fenced<F: Fs, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
     /// The shard of `replica`, whose role ended, or that just opened.
-    pub(crate) fn new(mut replica: Replica<F, R>) -> Self {
+    pub(crate) fn new(replica: Replica<F, R>) -> Self {
         replica.publish(Role::Fenced);
         let ctx = replica.env().ctx.child_token();
-        replica.start(ctx, Applying::new(&replica));
-        Fenced { replica }
+        let applying = Applying::new(&replica);
+        Fenced {
+            replica: replica.start(ctx, applying),
+        }
     }
 
     /// Where the log ends, for the election, and what is known to be committed: the leader

@@ -20,6 +20,9 @@
 //! - its task applies the committed entries of the log to the database, one at a time and in their
 //!   order, as [`Applying`] does. Each role with a term starts one, and stops it as it ends. On a
 //!   leader, it answers each proposal with what its entry did;
+//! - one owner at a time has the database, and alone changes it: the task while it runs, and the
+//!   replica between two roles, which record a term there, or filter the snapshot of a split.
+//!   Everyone else [reads](Replica::reader) it;
 //! - whoever writes to the log gets a handle on it, a [`ShardLog`]: the quorum of a leader, or the
 //!   upstream of a follower.
 //!

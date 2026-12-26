@@ -85,8 +85,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
         leadership.replication_factor,
     );
     let mut applying = Applying::new(&replica).answering(answers);
-    let caught_up = catch_up(&replica, &quorum, &mut applying, leadership, ctx).await;
-    let stored_sessions = match caught_up {
+    let caught_up = catch_up(&mut replica, &quorum, &mut applying, leadership, ctx);
+    let stored_sessions = match caught_up.await {
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
             quorum.close().await;
@@ -95,9 +95,8 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let sessions = Rc::new(Sessions::new(&env.namespace, env.shard));
     let orphaned_ephemerals = sessions.initialize(stored_sessions);
-    replica.start(tasks.ctx().child_token(), applying);
     let leader = Leader {
-        replica,
+        replica: replica.start(tasks.ctx().child_token(), applying),
         quorum: Rc::new(quorum),
         sessions,
         tasks,
@@ -118,7 +117,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// Commits the log of `replica`, once the followers of `leadership` are attached, and applies it
 /// with `applying`. Returns the sessions that the database then holds.
 async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    replica: &Replica<F, R>,
+    replica: &mut Replica<F, R>,
     quorum: &Quorum<F, R>,
     applying: &mut Applying<F, R>,
     leadership: &Leadership,
@@ -129,7 +128,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
     }
     commit_log(replica, quorum, ctx).await?;
     let commit_offset = replica.log().offsets().commit_offset();
-    applying.apply_up_to(commit_offset).await?;
+    replica.apply_up_to(applying, commit_offset).await?;
     let sessions = replica.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
