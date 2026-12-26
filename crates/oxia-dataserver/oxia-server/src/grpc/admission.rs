@@ -20,7 +20,6 @@
 
 use std::rc::Rc;
 
-use grpc_compio::Request;
 use grpc_compio::server::{Call, SlotContext};
 use grpc_compio::service::{Layer, Next};
 use http::HeaderMap;
@@ -29,31 +28,13 @@ use oxia_rpc::authority::from_header;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_shard::ShardDirector;
 
-use super::method::{ShardIn, ShardMethod, find_method};
+use super::method::find_method;
 use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
 
 /// The authority that a call was sent to, if it names one, which the request of
 /// a `GetShardAssignments` carries: no other service needs it.
 #[derive(Debug, Clone)]
 pub(crate) struct CalledAuthority(pub(crate) Option<String>);
-
-/// The refusal of the authority of a call whose method Go checks the shard of
-/// first: the service [refuses](refuse_authority) the call once it names its shard.
-#[derive(Debug, Clone)]
-pub(crate) struct AuthorityRefusal(Status);
-
-/// Refuses the call of `request`, which names `shard`, if its authority was: but for one that
-/// names none, which the handler refuses, as Go's does.
-///
-/// # Errors
-///
-/// The refusal of the authority.
-pub(crate) fn refuse_authority<T>(request: &Request<T>, shard: Option<i64>) -> Result<(), Status> {
-    match request.extensions().get() {
-        Some(AuthorityRefusal(status)) if shard.is_some() => Err(status.clone()),
-        _ => Ok(()),
-    }
-}
 
 /// The end of the path of the method, of the service under both of its names.
 const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
@@ -73,14 +54,11 @@ impl Layer for AuthorityCheck {
     async fn call(&self, mut call: Call, next: Next<'_>) -> Status {
         // A probe comes to the address of the server itself, before the
         // assignments too
-        if self.validate && !call.path().starts_with("/grpc.health.v1.Health/") {
-            let validated = check_authority(&self.assignments, call.authority());
-            if let Err(status) = validated {
-                if !find_method(call.path()).is_some_and(|method| checks_the_shard_first(&method)) {
-                    return status;
-                }
-                call.extensions_mut().insert(AuthorityRefusal(status));
-            }
+        if self.validate
+            && !call.path().starts_with("/grpc.health.v1.Health/")
+            && let Err(refused) = check_authority(&self.assignments, call.authority())
+        {
+            return refused;
         }
         if call.path().ends_with(GET_SHARD_ASSIGNMENTS) {
             let authority = CalledAuthority(call.authority().map(str::to_owned));
@@ -88,15 +66,6 @@ impl Layer for AuthorityCheck {
         }
         next.run(call).await
     }
-}
-
-/// Whether Go checks the shard of a call to `method` before its authority: the
-/// `shard-id` header of `WriteStream`, and the optional shard of the others.
-fn checks_the_shard_first(method: &ShardMethod) -> bool {
-    matches!(
-        method.shard,
-        ShardIn::Header | ShardIn::Field { optional: true, .. }
-    )
 }
 
 /// Checks the `authority` that a call to the public port was sent to, as Go's

@@ -280,16 +280,15 @@ async fn test_server_start_fills_the_defaults() {
 }
 
 /// The public port checks the authority of a call as the configuration says, and by
-/// default: before any assignments, the check refuses every call that names its
-/// shard. A `Read` whose message doesn't decode is refused for that first, as Go
-/// refuses it.
+/// default: before any assignments, the check refuses every call, even a `Read` whose
+/// message doesn't decode, where Go refuses the message.
 #[compio::test]
 async fn test_server_start_checks_the_authority_as_its_options_say() {
     let _ports = ports();
     let dir = DataDir::new("slots-authority");
-    for (validation, refused) in [
-        (None, ProtocolError::NotInitialized),
-        (Some(false), ProtocolError::NodeIsNotLeader),
+    for (validation, refused, undecoded_code) in [
+        (None, ProtocolError::NotInitialized, Code::Unavailable),
+        (Some(false), ProtocolError::NodeIsNotLeader, Code::Internal),
     ] {
         let mut config = config(1, &dir);
         config.feature_flags.authority_validation = validation;
@@ -300,64 +299,40 @@ async fn test_server_start_checks_the_authority_as_its_options_say() {
         assert_eq!(error, Some(refused), "{validation:?}");
         let undecoded = start(&client, READ, &[], &[b"\xff"]).await;
         let status = undecoded.end().await.unwrap_err();
-        assert_eq!(status.code(), Code::Internal, "{validation:?}: {status}");
+        assert_eq!(status.code(), undecoded_code, "{validation:?}: {status}");
         server.close().await.unwrap();
     }
 }
 
-/// As Go, the public port checks the shard that a call names before its
-/// authority, for the calls whose shard is optional and for `WriteStream`, which
-/// names it in its headers; and the authority first for the others.
+/// The public port checks the authority of a call before its shard, whatever its method, where Go
+/// checks the shard first if it is optional, or in the headers of a `WriteStream`.
 #[compio::test]
-async fn test_server_start_checks_the_shard_before_the_authority() {
+async fn test_server_start_checks_the_authority_before_the_shard() {
     const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
     const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
     let _ports = ports();
-    let dir = DataDir::new("slots-shard-first");
+    let dir = DataDir::new("slots-authority-first");
     let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
     let client = connect(server.public_port().unwrap());
     let named = [("shard-id", "5"), ("namespace", "default")];
-    let not_initialized = Some(ProtocolError::NotInitialized);
-    for (path, fields, messages, code, error) in [
-        (WRITE, &[][..], &[&b""[..]][..], Code::InvalidArgument, None),
-        (READ, &[], &[b""], Code::InvalidArgument, None),
-        (WRITE_STREAM, &[], &[], Code::Unknown, None),
-        (WRITE_STREAM, &named[..1], &[], Code::Unknown, None),
-        (
-            WRITE,
-            &[],
-            &[b"\x08\x05"],
-            Code::Unavailable,
-            not_initialized,
-        ),
-        (
-            READ,
-            &[],
-            &[b"\x08\x05"],
-            Code::Unavailable,
-            not_initialized,
-        ),
-        (
-            WRITE_STREAM,
-            &named,
-            &[],
-            Code::Unavailable,
-            not_initialized,
-        ),
-        (
-            CREATE_SESSION,
-            &[],
-            &[b""],
-            Code::Unavailable,
-            not_initialized,
-        ),
+    for (path, fields, messages) in [
+        (WRITE, &[][..], &[&b""[..]][..]),
+        (READ, &[], &[b""]),
+        (WRITE_STREAM, &[], &[]),
+        (WRITE_STREAM, &named[..1], &[]),
+        (WRITE, &[], &[b"\x08\x05"]),
+        (READ, &[], &[b"\x08\x05"]),
+        (WRITE_STREAM, &named, &[]),
+        (CREATE_SESSION, &[], &[b""]),
     ] {
         let answer = start(&client, path, fields, messages).await;
         let status = answer.end().await.unwrap_err();
-        assert_eq!(status.code(), code, "{path} {fields:?}: {status}");
-        if error.is_some() {
-            assert_eq!(ProtocolError::from_status(&status), error, "{path}");
-        }
+        let error = ProtocolError::from_status(&status);
+        assert_eq!(
+            error,
+            Some(ProtocolError::NotInitialized),
+            "{path} {fields:?}: {status}"
+        );
     }
     server.close().await.unwrap();
 }

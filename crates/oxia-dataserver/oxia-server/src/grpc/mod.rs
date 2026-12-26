@@ -36,7 +36,7 @@ mod router;
 mod server;
 mod service;
 
-pub(crate) use self::admission::{CalledAuthority, refuse_authority};
+pub(crate) use self::admission::CalledAuthority;
 pub(crate) use self::router::{internal_router, public_router};
 pub(crate) use self::server::GrpcServer;
 pub use self::server::build_server;

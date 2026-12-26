@@ -33,7 +33,6 @@ use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read
 use oxia_shard::ShardDirector;
 
 use super::handlers::{Handlers, get_shard_assignments};
-use crate::grpc::refuse_authority;
 use crate::grpc::service::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
 use crate::slot::DataSlot;
 
@@ -87,7 +86,6 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
     }
 
     async fn write(&self, request: Request<WriteRequest>) -> Result<Response<Bytes>, Status> {
-        refuse_authority(&request, request.get_ref().shard)?;
         let written = self.handlers.write(request.into_inner()).await;
         written.map(Response::new)
     }
@@ -99,7 +97,6 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         request: Request<Streaming<WriteRequest>>,
     ) -> Result<Response<ReplyStream>, Status> {
         let shard = write_stream_shard(request.metadata().as_ref())?;
-        refuse_authority(&request, Some(shard))?;
         let (handlers, writes) = (Rc::clone(&self.handlers), request.into_inner());
         Ok(Response::new(stream_apart(
             writes,
@@ -114,7 +111,6 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         &self,
         request: Request<RequestView<ReadRequest>>,
     ) -> Result<Response<ReplyStream>, Status> {
-        refuse_authority(&request, request.get_ref().reborrow().shard)?;
         Ok(self.stream(request, Handlers::read))
     }
 
@@ -124,7 +120,6 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         &self,
         request: Request<RequestView<ListRequest>>,
     ) -> Result<Response<ReplyStream>, Status> {
-        refuse_authority(&request, request.get_ref().reborrow().shard)?;
         Ok(self.stream(request, Handlers::list))
     }
 
@@ -134,7 +129,6 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         &self,
         request: Request<RequestView<RangeScanRequest>>,
     ) -> Result<Response<ReplyStream>, Status> {
-        refuse_authority(&request, request.get_ref().reborrow().shard)?;
         Ok(self.stream(request, Handlers::range_scan))
     }
 

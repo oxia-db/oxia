@@ -204,11 +204,11 @@ then the authority, on the public port. Where it differs:
 
 - The request message is decoded last, as its service gets it: a call that also names another
   instance, or an authority that isn't allowed, gets that refusal, where Go answers
-  `INTERNAL`. But for the calls whose shard Go checks before their authority, `Write`,
-  `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`: the port
-  leaves the refusal of their authority to their service, which answers it once the call
-  names its shard, as Go, so that one that doesn't, or whose message doesn't decode, gets
-  Go's answer.
+  `INTERNAL`.
+- The authority is checked before the shard, whatever the method. Go checks the shard first
+  for `Write`, `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`,
+  so a call of theirs that names no shard, with an authority that isn't allowed, is told of
+  its shard there, and of its authority here. The same calls are refused.
 - A message of a `WriteStream` that doesn't decode ends the call at once, as one over the
   size limit does: the writes before it that still wait for the shard are dropped,
   unanswered, where Go proposes them first. And if it is the first message, the call may
