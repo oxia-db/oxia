@@ -23,7 +23,8 @@
 //! far, there are three: `NotMember` before its first term, `Fenced` between two leaders, and a
 //! `Follower` of the leader of its term (`follower`). The `Log` and the `Replica`, this member's
 //! copy of the shard with its [database](oxia_db), go from one role to the next, open. The calls
-//! between the members are in [`rpc`].
+//! between the members are in [`rpc`]. What a leader will write its log with is there too, its
+//! `Quorum` (`leader`).
 //!
 //! The arguments and the results of the coordinator's calls, such as [`FencedHead`], are of the
 //! crate: the data server decodes the calls into them, and encodes the results into the responses.
@@ -47,6 +48,12 @@ mod follower;
     unused_imports,
     reason = "what uses it comes in the next patches"
 )]
+mod leader;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "what uses it comes in the next patches"
+)]
 mod log;
 mod notmember;
 mod replica;
@@ -63,12 +70,31 @@ use roble::Fs;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
-pub use self::shard::{Role, ShardHandle, ShardStatus};
+pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
 /// What the coordinator sets for a new term, beyond its number.
 pub use oxia_db::NewTermConfig;
 
 use self::error::ShardError;
 use self::rpc::{Replies, Requests};
+
+/// What takes the writes of a shard, in the order in which they come: the quorum of its leader.
+pub trait ShardWriter {
+    /// What it writes.
+    type Request;
+    /// What it answers, once the write is applied.
+    type Response;
+
+    /// Takes `request`, after those of the calls before it, and promises its answer. It waits for
+    /// nothing but room to take it: never for the disk, nor for another write.
+    ///
+    /// # Errors
+    ///
+    /// Why it doesn't take it. What fails later comes with the promise.
+    ///
+    /// - [`ShardError::NotLeader`]: it doesn't lead.
+    /// - [`ShardError::EntryTooLarge`]: the write doesn't fit in a segment of the log.
+    async fn write(&self, request: Self::Request) -> Result<Promise<Self::Response>, ShardError>;
+}
 
 /// A shard of a data slot on this member, as Go's leader and follower controllers.
 ///
@@ -238,13 +264,17 @@ pub trait ShardDirector {
     /// What it holds.
     type Shard: Shard;
 
-    /// The shard `id`, which must have the role `role`, if one is given. The calls that change the
-    /// shard give none: it takes them in their order, and checks its role as each of them starts.
+    /// The shard `id`, which must have the role `role`, if one is given.
+    ///
+    /// A call of a client gives the leader's, and hears at once that the client has to go
+    /// elsewhere. The calls that change the shard give none: it takes them in their order, and
+    /// checks its role as each of them starts.
     ///
     /// # Errors
     ///
     /// - [`ShardError::NotMember`]: the slot doesn't run the shard.
-    /// - [`ShardError::InvalidStatus`]: the shard doesn't have the role.
+    /// - [`ShardError::NotLeader`]: `role` is the leader's: the shard has another, or isn't here.
+    /// - [`ShardError::InvalidStatus`]: `role` is another one, which the shard doesn't have.
     /// - [`ShardError::Closed`]: the server closes, and the shard isn't here; or the shard is
     ///   closed, for a call with a role.
     fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Self::Shard>, ShardError>;

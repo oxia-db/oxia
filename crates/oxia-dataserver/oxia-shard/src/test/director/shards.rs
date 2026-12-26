@@ -38,8 +38,8 @@ fn test_shard_director_get_or_create_keeps_the_shard() {
     });
 }
 
-/// A shard that isn't here has no member on this slot. Once the server closes, every call is to be
-/// tried again.
+/// A shard that isn't here has no member, and no leader, on this slot. Once the server closes,
+/// every call is to be tried again.
 #[test]
 fn test_shard_director_get_says_why_a_shard_is_not_here() {
     simulate(async |env| {
@@ -49,16 +49,21 @@ fn test_shard_director_get_says_why_a_shard_is_not_here() {
             let error = director.get(2, role).unwrap_err();
             assert!(matches!(error, ShardError::NotMember), "{error}");
         }
+        let error = director.get(2, Some(Role::Leader)).unwrap_err();
+        let role = Role::NotMember;
+        let not_leader = matches!(error, ShardError::NotLeader { role: r } if r == role);
+        assert!(not_leader, "{error}");
 
         director.close().await;
-        for role in [None, Some(Role::Follower)] {
+        for role in [None, Some(Role::Follower), Some(Role::Leader)] {
             let error = director.get(2, role).unwrap_err();
             assert!(matches!(error, ShardError::Closed), "{error}");
         }
     });
 }
 
-/// A shard is given in the role that the call expects, or in any role to one that expects none.
+/// A shard is given in the role that the call expects, or in any role to one that expects none. A
+/// client that expects a leader hears the role of the shard, which tells it where to go.
 #[test]
 fn test_shard_director_get_checks_the_role() {
     simulate(async |env| {
@@ -67,12 +72,16 @@ fn test_shard_director_get_checks_the_role() {
         let check = |role| {
             director.get(1, None).unwrap();
             assert!(Rc::ptr_eq(&director.get(1, Some(role)).unwrap(), &shard));
-            for other in [Role::NotMember, Role::Fenced, Role::Follower] {
+            for other in [Role::NotMember, Role::Fenced, Role::Follower, Role::Leader] {
                 if other == role {
                     continue;
                 }
                 let error = director.get(1, Some(other)).unwrap_err();
-                let refused = matches!(error, ShardError::InvalidStatus { role: r } if r == role);
+                let refused = match error {
+                    ShardError::NotLeader { role: r } => r == role && other == Role::Leader,
+                    ShardError::InvalidStatus { role: r } => r == role && other != Role::Leader,
+                    _ => false,
+                };
                 assert!(refused, "{other:?} of a {role:?}: {error}");
             }
         };
@@ -84,7 +93,7 @@ fn test_shard_director_get_checks_the_role() {
 
         // A closed one has no role, but is here for the late calls
         shard.close().await.unwrap();
-        for role in [Role::Fenced, Role::Follower] {
+        for role in [Role::Fenced, Role::Follower, Role::Leader] {
             let error = director.get(1, Some(role)).unwrap_err();
             assert!(matches!(error, ShardError::Closed), "{error}");
         }

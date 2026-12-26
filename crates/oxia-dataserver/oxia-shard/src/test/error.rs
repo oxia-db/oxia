@@ -25,6 +25,10 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
         (ShardError::Closed, ProtocolError::ResourceUnavailable),
         (ShardError::NotMember, ProtocolError::NodeIsNotMember),
         (
+            ShardError::NotLeader { role: Role::Fenced },
+            ProtocolError::NodeIsNotLeader,
+        ),
+        (
             ShardError::InvalidTerm {
                 term: 1,
                 current: 2,
@@ -50,6 +54,11 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
             ProtocolError::ResourceConflict,
         ),
         (ShardError::Replicating, ProtocolError::ResourceConflict),
+        (ShardError::Rewound, ProtocolError::ResourceUnavailable),
+        (
+            ShardError::NotApplied { offset: 1 },
+            ProtocolError::ResourceUnavailable,
+        ),
         (
             closed().unavailable("x"),
             ProtocolError::ResourceUnavailable,

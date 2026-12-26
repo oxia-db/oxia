@@ -21,16 +21,72 @@ use std::time::{Instant, SystemTime};
 
 use buffa::MessageView;
 use fanwal::Cursor;
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Resolver};
 use oxia_backoff::backoff::new_back_off;
 use oxia_db::{Database, DatabaseReader, Db};
+use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
+use tokio::sync::mpsc;
 
 use super::Replica;
 use crate::error::ShardError;
 use crate::log::{LogReader, WatchedOffset, to_offset};
-use crate::shard::ShardEnv;
+use crate::shard::{Committed, ShardEnv};
+
+/// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry
+/// wasn't: the term ended before that.
+#[derive(Debug)]
+pub(crate) struct Answer {
+    /// The offset of the entry.
+    pub(crate) offset: i64,
+    /// When it was proposed, which its write latency runs from.
+    proposed_at: Instant,
+    /// None once the answer is given.
+    resolver: Option<Resolver<Result<Committed, ShardError>>>,
+}
+
+impl Answer {
+    /// The answer of the proposal made at `proposed_at`, whose entry is at `offset`, to who waits
+    /// for the promise of `resolver`.
+    pub(crate) fn new(
+        offset: i64,
+        proposed_at: Instant,
+        resolver: Resolver<Result<Committed, ShardError>>,
+    ) -> Self {
+        Answer {
+            offset,
+            proposed_at,
+            resolver: Some(resolver),
+        }
+    }
+
+    pub(crate) fn give<F: Fs, R>(
+        mut self,
+        env: &ShardEnv<F, R>,
+        result: Result<WriteResponse, ShardError>,
+    ) {
+        env.metrics.write_latency.record(self.proposed_at.elapsed());
+        let offset = self.offset;
+        self.resolve(result.map(|response| Committed { offset, response }));
+    }
+
+    fn resolve(&mut self, result: Result<Committed, ShardError>) {
+        if let Some(resolver) = self.resolver.take() {
+            resolver.resolve(result);
+        }
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        let offset = self.offset;
+        self.resolve(Err(ShardError::NotApplied { offset }));
+    }
+}
+
+/// The answers of the durable entries of a term, in the order of their offsets.
+pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
 
 /// Applies the committed entries of the log of a [`Replica`] to its database, one at a time and
 /// in the order of their offsets, in the task of the replica. Each role makes its own.

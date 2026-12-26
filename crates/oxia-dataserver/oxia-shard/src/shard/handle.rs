@@ -134,14 +134,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// # Errors
     ///
     /// - [`ShardError::Closed`]: the shard is closed, or closes.
-    /// - [`ShardError::InvalidStatus`]: the shard doesn't have the role.
+    /// - [`ShardError::NotLeader`]: `role` is the leader's, and the shard has another.
+    /// - [`ShardError::InvalidStatus`]: `role` is another one, which the shard doesn't have.
     pub(crate) fn check_role(&self, role: Role) -> Result<(), ShardError> {
         let current = self.published.role();
         if role == current {
             return Ok(());
         }
         self.check_open()?;
-        Err(ShardError::InvalidStatus { role: current })
+        Err(match role {
+            Role::Leader => ShardError::NotLeader { role: current },
+            _ => ShardError::InvalidStatus { role: current },
+        })
     }
 
     /// A reader of the database of the shard, with its environment. The shard waits for it to be

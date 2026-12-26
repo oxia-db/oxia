@@ -67,6 +67,8 @@ impl<F: Fs, R> ShardEnv<F, R> {
 
 /// What a shard records, as Go's controllers.
 pub(crate) struct ShardMetrics {
+    /// The latency of the writes of a leader, from the proposal to the answer.
+    pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
     pub(crate) append_latency: LatencyHistogram,
 }
@@ -75,6 +77,11 @@ impl ShardMetrics {
     fn new(namespace: &str, shard: i64) -> Self {
         let labels = labels_for_shard(namespace, shard);
         ShardMetrics {
+            write_latency: new_latency_histogram(
+                "oxia_server_leader_write_latency",
+                "Latency for write operations in the leader",
+                &labels,
+            ),
             append_latency: new_latency_histogram(
                 "oxia_server_follower_write_latency",
                 "Latency for write operations in the follower",

@@ -19,10 +19,12 @@
 pub enum Role {
     /// The shard has no term: its database recorded none, or it closed.
     NotMember,
-    /// The shard is fenced in its term: it doesn't follow yet.
+    /// The shard is fenced in its term: it neither leads nor follows yet.
     Fenced,
     /// The shard follows the leader of its term.
     Follower,
+    /// The shard leads its term.
+    Leader,
 }
 
 /// The status of a shard.
