@@ -12,8 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The Oxia data server, as `oxiad/dataserver` is in Go: its [configuration](config), and the gRPC
-//! servers of its [ports](port).
+//! The Oxia data server, as `oxiad/dataserver` is in Go: its [configuration](config), the gRPC
+//! servers of its [ports](port), and the assignments that each of its slots serves the calls from.
+//! What the coordinator changes in the whole server is in `oxia-ctl`.
 
 pub mod config;
 pub mod error;
@@ -23,6 +24,12 @@ pub mod error;
     reason = "what uses it comes in the next patches"
 )]
 pub mod port;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "what uses it comes in the next patches"
+)]
+mod slot;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
