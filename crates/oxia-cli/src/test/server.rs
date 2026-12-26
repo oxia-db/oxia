@@ -225,18 +225,6 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
     fs::remove_dir_all(&dir).unwrap();
 }
 
-#[test]
-fn test_catch_signals_keeps_the_signals_caught_during_the_start() {
-    use rustix::process::{Signal, getpid, kill_process};
-
-    let mut signals = catch_signals().unwrap();
-    for signal in [Signal::TERM, Signal::INT].repeat(50) {
-        kill_process(getpid(), signal).unwrap();
-        assert_eq!(signals.blocking_recv(), Some(()));
-    }
-    assert!(signals.try_recv().is_err());
-}
-
 /// The process ends, with an error, once a task of a slot has panicked, though
 /// no signal comes. It is a process of its own, which must not hang.
 #[test]
@@ -280,10 +268,11 @@ fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
     Runtime::block_on_compio(|_| async move {
         let new_rpc = |_| ReplicationRpcProvider::new(None, || panic!("a bug"));
         let config = ServerConfig::with_rpc(config, FileFs, new_rpc);
-        let ctx = CancellationToken::new();
+        let signalled = notify_context()?;
+        let ctx = signalled.child_token();
         let server = Server::bootstrap(ctx.clone(), config).await.unwrap();
         lead_with_a_follower(server.internal_port()).await;
-        serve(&ctx, server, "data server", catch_signals()?).await
+        serve(&signalled, &ctx, server, "data server").await
     })?
 }
 

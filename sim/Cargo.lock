@@ -2340,14 +2340,13 @@ dependencies = [
  "oxia-rt",
  "oxia-server",
  "oxia-shard",
+ "oxia-signal",
  "oxia-tls",
  "oxia-yaml",
  "rcgen",
  "roble",
- "rustix",
  "serde",
  "serde_json",
- "signal-hook",
  "tikv-jemallocator",
  "tokio",
  "tracing",
@@ -2669,6 +2668,16 @@ dependencies = [
  "tokio",
  "tracing",
  "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-signal"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-async",
+ "oxia-rt",
+ "rustix",
+ "signal-hook",
 ]
 
 [[package]]

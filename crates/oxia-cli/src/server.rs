@@ -22,11 +22,9 @@ use oxia_config::Duration as DurationFlag;
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
 use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
-use signal_hook::consts::{SIGINT, SIGTERM};
-use signal_hook::iterator::Signals;
-use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
 use tokio::sync::watch;
 
 use crate::common::banner::{self, Field};
@@ -169,9 +167,9 @@ impl Cmd {
         if let Some(path) = &self.sconfig {
             watch_config(path.clone(), publish)?;
         }
-        let signals = catch_signals()?;
+        let signalled = notify_context()?;
         version::register_metric(&Info::current());
-        run(config, config_watch, signals).await
+        run(config, config_watch, signalled).await
     }
 
     /// The configuration of the flags and of the file, which Go reads over that
@@ -303,31 +301,14 @@ fn watch_config(path: PathBuf, publish: watch::Sender<Config>) -> io::Result<()>
     Ok(())
 }
 
-/// Catches SIGINT and SIGTERM from now until the process exits, on a thread
-/// of its own: each one sends on the returned channel. The handlers are
-/// installed before it returns, and only write to a pipe, which is safe
-/// whatever the thread that the signal interrupts is doing.
-pub(crate) fn catch_signals() -> io::Result<UnboundedReceiver<()>> {
-    let mut caught = Signals::new([SIGINT, SIGTERM])?;
-    let (sender, signals) = unbounded_channel();
-    thread::Builder::new()
-        .name("oxia-signals".to_owned())
-        .spawn(move || {
-            for _ in caught.forever() {
-                let _ = sender.send(());
-            }
-        })?;
-    Ok(signals)
-}
-
 /// Runs a data server until a signal comes, and applies the changes of its
 /// configuration meanwhile.
 async fn run(
     config: Config,
     changes: watch::Receiver<Config>,
-    signals: UnboundedReceiver<()>,
+    signalled: CancellationToken,
 ) -> io::Result<()> {
-    let (config, ctx) = (ServerConfig::new(config), CancellationToken::new());
+    let (config, ctx) = (ServerConfig::new(config), signalled.child_token());
     let started = Server::bootstrap(ctx.clone(), config.with_changes(changes)).await;
     let server = started.map_err(io::Error::other)?;
     tracing::info!(
@@ -335,24 +316,22 @@ async fn run(
         internal_port = server.internal_port(),
         "Started the data server"
     );
-    serve(&ctx, server, "data server", signals).await
+    serve(&signalled, &ctx, server, "data server").await
 }
 
-/// Runs `server`, whose context is `ctx`, and which its logs call the `name`,
-/// until one of the `signals` of [`catch_signals`], and closes it then. Fails
-/// once the server does, which cancels `ctx`, so that the process ends.
+/// Runs `server`, which its logs call the `name`, until its context, `ctx`, is
+/// cancelled, and closes it then. A signal cancels it, through `signalled`, its
+/// parent, and so does a server that fails, whose close says why.
 pub(crate) async fn serve(
+    signalled: &CancellationToken,
     ctx: &CancellationToken,
     server: impl DataServer,
     name: &str,
-    mut signals: UnboundedReceiver<()>,
 ) -> io::Result<()> {
-    let signal = ctx.run_until_cancelled(signals.recv()).await;
-    if signal.is_some() {
+    ctx.cancelled().await;
+    if signalled.is_cancelled() {
         tracing::info!("Shutting down the {name}");
     }
-    // A signal while it closes is caught too, and ignored, as Go's
-    // NotifyContext until the process returns
     server.close().await.map_err(io::Error::other)
 }
 

@@ -22,11 +22,12 @@ use clap::{ArgAction, Args};
 use oxia_config::Duration;
 use oxia_proto::replication::KeySortingType;
 use oxia_server::config::Config;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
+use oxia_server::{DataServer, Server, ServerConfig, StandaloneShards};
+use oxia_signal::notify_context;
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
-use crate::server::{catch_signals, serve};
+use crate::server::serve;
 
 #[derive(Debug, Args)]
 #[command(
@@ -90,10 +91,10 @@ impl Cmd {
         if let Some(out) = banner {
             print_banner(&mut out(), &config);
         }
-        let signals = catch_signals()?;
+        let signalled = notify_context()?;
         version::register_metric(&Info::current());
         let config = ServerConfig::standalone(config, shards);
-        let ctx = CancellationToken::new();
+        let ctx = signalled.child_token();
         let started = Server::bootstrap(ctx.clone(), config).await;
         let server = started.map_err(io::Error::other)?;
         tracing::info!(
@@ -102,7 +103,7 @@ impl Cmd {
             data_dir = %self.data_dir.display(),
             "Started the standalone server"
         );
-        serve(&ctx, server, "standalone server", signals).await
+        serve(&signalled, &ctx, server, "standalone server").await
     }
 
     fn shards(&self) -> StandaloneShards {

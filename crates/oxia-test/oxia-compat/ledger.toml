@@ -239,7 +239,7 @@ TestRunProfilingDisabledDoesNotStartServer = { not_applicable = "As TestRunProfi
 TestRunProfilingLogsListenFailure = { not_applicable = "As TestRunProfilingEnablesContentionProfiles." }
 TestRunProcessClosesTheProcessWhenItsContextIsDone = { not_applicable = "Go's RunProcess also stops when the context of its Cobra command ends, which only a test cancels. The commands of oxia-rs stop on a signal, which test_server_stops_on_sigterm checks." }
 TestRunProcessClosesTheProcessOnATerminationSignal = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
-TestRunProcessClosesTheProcessOnASignalDuringItsStart = { ported = "oxia_rs::server::tests::test_catch_signals_keeps_the_signals_caught_during_the_start" }
+TestRunProcessClosesTheProcessOnASignalDuringItsStart = { ported = "oxia_signal::context::tests::test_notify_context_keeps_the_signals_caught_during_the_start" }
 TestRunProcessFailsWhenTheProcessFailsToStart = { ported = "oxia-cli tests/oxia_rs.rs::test_server_returns_its_errors" }
 TestRunProcessFailsWhenTheProcessFailsToClose = { ported = "oxia_server::server::tests::close::test_server_stops_when_a_task_panics" }
 
