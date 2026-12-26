@@ -1,0 +1,200 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The data slots and the ctl slot of the tests, on the simulated filesystem, and what holds the
+//! ctl slot in the middle of a message.
+
+use std::net::{Ipv4Addr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Wake, Waker};
+
+use grpc_compio::BoxError;
+use grpc_compio::server::{
+    MailboxRef, Router, Routes, Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots,
+};
+use oxia_async::{Publisher, Watch, watch};
+use oxia_ctl::manifest::Manifest;
+use oxia_ctl::{Assignments, Found};
+use oxia_rt::Runtime;
+use oxia_shard::rpc::ReplicationRpcProvider;
+use oxia_shard::wal::tests::TempDir;
+use roble::sim::SimFs;
+use tokio::sync::{Barrier, oneshot};
+
+use crate::option::Options;
+use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
+
+/// The instance that the servers are bound to.
+pub(crate) const INSTANCE: &str = "cluster-a";
+
+pub(crate) type TestData = DataSlot<SimFs, ReplicationRpcProvider>;
+
+pub(crate) type TestCtl = CtlSlot<SimFs, ReplicationRpcProvider>;
+
+/// A data slot, made on its own thread, which watches the `assignments`. Its logs are in
+/// `wal_dir`, on the disk.
+pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>) -> TestData {
+    let mut options = Options::default();
+    options.storage.wal.dir = wal_dir.to_path_buf();
+    options.storage.database.dir = PathBuf::from("db");
+    options.fill_defaults();
+    let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
+    let config = SlotConfig::new(options, SimFs::new(), Box::new(new_rpc), assignments);
+    DataSlot::new(Runtime::compio(), &config)
+}
+
+/// What a ctl slot starts with.
+#[derive(Debug, Clone, Copy)]
+pub(crate) enum Start {
+    /// A standalone server.
+    Standalone,
+    /// No handshake has bound the server yet.
+    Unbound,
+    /// The `MANIFEST` has [`INSTANCE`].
+    Bound,
+}
+
+/// The ctl slot of two data slots, which watch the `assignments`.
+pub(crate) async fn new_ctl_slot(
+    start: Start,
+    assignments: Publisher<Arc<Assignments>>,
+) -> Result<TestCtl, BoxError> {
+    if matches!(start, Start::Standalone) {
+        return Ok(TestCtl::new(2, None, assignments));
+    }
+    let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
+    if matches!(start, Start::Bound) {
+        manifest.set_instance_id(INSTANCE).await?;
+    }
+    Ok(TestCtl::new(2, Some(manifest), assignments))
+}
+
+/// Runs `check` on two data slots at once, with a barrier for their steps, and
+/// then `after`, once they have stopped, with the ctl slot, which it [stops](stop).
+pub(in crate::slot) fn on_data_slots(
+    start: Start,
+    check: impl AsyncFn(&SlotContext<TestData>, &Barrier) + Send + Sync + 'static,
+    after: impl AsyncFnOnce(SlotHandle<TestCtl>),
+) {
+    let check = Arc::new(check);
+    let steps = Arc::new(Barrier::new(2));
+    let wal_dir = TempDir::new("data-slots");
+    let dir = wal_dir.0.clone();
+    Runtime::block_on_compio(|_| async {
+        let bridge = SlotBridge::<TestCtl, TestData>::new();
+        let (assignments, latest) = watch();
+        let data = Slots::new("data", 2)
+            .mailbox(move |_: SlotContext| new_data_slot(&dir, latest.clone()))
+            .bridge(&bridge)
+            .add_server(move |slot_ctx: SlotContext<TestData>| {
+                let (check, steps) = (Arc::clone(&check), Arc::clone(&steps));
+                async move {
+                    check(&slot_ctx, &steps).await;
+                    no_routes()
+                }
+            })
+            .serve();
+        let ctl = Slot::new("ctl")
+            .mailbox(move |_: SlotContext| new_ctl_slot(start, assignments))
+            .bridge(&bridge)
+            .serve();
+        data.ready().await.unwrap();
+        data.shutdown();
+        data.await.unwrap();
+        after(ctl).await;
+    })
+    .unwrap();
+}
+
+/// Stops the ctl slot.
+pub(in crate::slot) async fn stop(ctl: SlotHandle<TestCtl>) {
+    ctl.shutdown();
+    ctl.await.unwrap();
+}
+
+/// A server that a slot needs to run a check before it is ready.
+pub(in crate::slot) fn no_routes() -> Result<Router, BoxError> {
+    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
+    let mut server = Server::builder().listen(address);
+    Ok(server.add_routes(Routes::default()))
+}
+
+/// A ctl slot that is stopped in the middle of a message, until this is dropped.
+pub(crate) struct HeldCtl {
+    ctl: MailboxRef<ToCtl>,
+    /// Whose waker holds the thread of the ctl slot.
+    _answer: oneshot::Receiver<Found>,
+    release: Sender<()>,
+}
+
+impl HeldCtl {
+    /// Holds the ctl slot of the mailbox `ctl`, once it has handled the messages before.
+    pub(crate) async fn new(ctl: MailboxRef<ToCtl>) -> Self {
+        let (reached, held) = channel();
+        let (release, released) = channel();
+        let gate = Waker::from(Arc::new(Gate {
+            reached: Mutex::new(reached),
+            released: Mutex::new(released),
+        }));
+        let (reply, mut answer) = oneshot::channel();
+        let waiting = Pin::new(&mut answer).poll(&mut Context::from_waker(&gate));
+        assert!(waiting.is_pending());
+        ctl.mail(find(reply)).await.unwrap();
+        held.recv().unwrap();
+        HeldCtl {
+            ctl,
+            _answer: answer,
+            release,
+        }
+    }
+
+    /// Fills the mailbox: the next message that a data slot sends waits until the ctl slot goes
+    /// on.
+    pub(crate) fn fill(&self) {
+        while self.ctl.try_mail(find(oneshot::channel().0)).is_ok() {}
+    }
+
+    /// Has the ctl slot panic, which loses the messages of its mailbox.
+    pub(crate) fn fail(self) {
+        self.release.send(()).unwrap();
+    }
+}
+
+/// A question that changes nothing.
+fn find(reply: oneshot::Sender<Found>) -> ToCtl {
+    ToCtl::Find {
+        shard: 0,
+        may_open: false,
+        instance_id: None,
+        reply,
+    }
+}
+
+/// A waker that holds the thread that wakes it.
+struct Gate {
+    reached: Mutex<Sender<()>>,
+    released: Mutex<Receiver<()>>,
+}
+
+impl Wake for Gate {
+    fn wake(self: Arc<Self>) {
+        let _ = self.reached.lock().unwrap().send(());
+        // It gets a message to fail, and none if the other end is dropped
+        let fails = self.released.lock().unwrap().recv().is_ok();
+        assert!(!fails, "the ctl slot fails");
+    }
+}

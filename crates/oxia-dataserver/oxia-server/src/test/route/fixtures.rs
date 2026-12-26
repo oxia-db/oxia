@@ -13,14 +13,9 @@
 // limitations under the License.
 
 use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Wake, Waker};
 
-use crate::slot::{CtlSlot, Data, ToCtl};
 use bytes::Bytes;
 use grpc_compio::BoxError;
 use grpc_compio::server::{
@@ -29,16 +24,13 @@ use grpc_compio::server::{
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_async::watch;
-use oxia_ctl::Found;
-use oxia_ctl::manifest::Manifest;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use oxia_shard::ShardDirector;
-use oxia_shard::rpc::ReplicationRpcProvider;
-use oxia_shard::tests::{Env, NAMESPACE};
-use roble::sim::SimFs;
+use oxia_shard::tests::NAMESPACE;
+use oxia_shard::wal::tests::TempDir;
 use tokio::sync::oneshot;
 
 use crate::port::build_server;
@@ -46,10 +38,10 @@ use crate::route::{
     AuthorityCheck, CalledAuthority, InstanceCheck, Placed, find_method, internal_routes,
     public_routes, route_call,
 };
-
-type Ctl = CtlSlot<SimFs, ReplicationRpcProvider>;
-
-type TestData = Data<SimFs, ReplicationRpcProvider>;
+use crate::slot::ToCtl;
+use crate::slot::tests::fixtures::{
+    self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot,
+};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -69,8 +61,6 @@ pub(crate) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 pub(crate) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
 pub(crate) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
 pub(crate) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
-
-const INSTANCE: &str = "cluster-a";
 
 /// The header with the instance that the server is bound to.
 pub(crate) const ID: (&str, &str) = ("instance-id", INSTANCE);
@@ -97,6 +87,15 @@ impl Start {
     fn has_services(self) -> bool {
         matches!(self, Start::Serving | Start::Standalone)
     }
+
+    /// What its ctl slot starts with.
+    fn of_ctl_slot(self) -> fixtures::Start {
+        match self {
+            Start::Unbound => fixtures::Start::Unbound,
+            Start::Bound | Start::Serving => fixtures::Start::Bound,
+            Start::Standalone => fixtures::Start::Standalone,
+        }
+    }
 }
 
 /// Where a call goes.
@@ -110,24 +109,23 @@ pub(crate) enum Port {
 /// that a test chooses the slot that accepts its call.
 pub(crate) struct TestServer {
     data: SlotsHandle<TestData>,
-    ctl: Option<SlotHandle<Ctl>>,
+    ctl: Option<SlotHandle<TestCtl>>,
     /// The public and the internal port of each slot.
     ports: [[u16; 2]; 2],
+    _wal_dir: TempDir,
 }
 
 impl TestServer {
     async fn start(start: Start) -> Self {
         let ports = Arc::new(Mutex::new([[0; 2]; 2]));
-        let mail = SlotBridge::<Ctl, TestData>::new();
+        let mail = SlotBridge::<TestCtl, TestData>::new();
         let (assignments, latest) = watch();
+        let wal_dir = TempDir::new("routes");
+        let dir = wal_dir.0.clone();
         let (public, internal) = (Arc::clone(&ports), Arc::clone(&ports));
         let validate = matches!(start, Start::Unbound);
         let data = Slots::new("data", 2)
-            .mailbox(move |_: SlotContext| {
-                let runtime = Runtime::compio();
-                let director = Env::new(runtime.clone()).director;
-                TestData::new(runtime, director, latest.clone(), Rc::default())
-            })
+            .mailbox(move |_: SlotContext| new_data_slot(&dir, latest.clone()))
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let ports = Arc::clone(&public);
@@ -155,16 +153,7 @@ impl TestServer {
             })
             .serve();
         let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| async move {
-                if matches!(start, Start::Standalone) {
-                    return Ok(Ctl::new(2, None, assignments));
-                }
-                let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
-                if !matches!(start, Start::Unbound) {
-                    manifest.set_instance_id(INSTANCE).await?;
-                }
-                Ok::<_, BoxError>(Ctl::new(2, Some(manifest), assignments))
-            })
+            .mailbox(move |_: SlotContext| new_ctl_slot(start.of_ctl_slot(), assignments))
             .bridge(&mail)
             .serve();
         data.ready().await.unwrap();
@@ -174,6 +163,7 @@ impl TestServer {
             data,
             ctl: Some(ctl),
             ports,
+            _wal_dir: wal_dir,
         }
     }
 
@@ -233,56 +223,15 @@ impl TestServer {
     /// Stops the ctl slot in the middle of a message, and fills its mailbox: the
     /// next one that a data slot sends waits until the [`HeldCtl`] is dropped.
     pub(crate) async fn hold_ctl_slot(&self) -> HeldCtl {
-        let ctl = self.ctl.as_ref().unwrap().mailbox();
-        let find = |reply| ToCtl::Find {
-            shard: 0,
-            may_open: false,
-            instance_id: None,
-            reply,
-        };
-        let (reached, held) = channel();
-        let (release, released) = channel();
-        let gate = Waker::from(Arc::new(Gate {
-            reached: Mutex::new(reached),
-            released: Mutex::new(released),
-        }));
-        let (reply, mut answer) = oneshot::channel();
-        let waiting = Pin::new(&mut answer).poll(&mut Context::from_waker(&gate));
-        assert!(waiting.is_pending());
-        ctl.mail(find(reply)).await.unwrap();
-        held.recv().unwrap();
-        while ctl.try_mail(find(oneshot::channel().0)).is_ok() {}
-        HeldCtl {
-            _answer: answer,
-            _release: release,
-        }
+        let held = HeldCtl::new(self.ctl.as_ref().unwrap().mailbox()).await;
+        held.fill();
+        held
     }
 
     pub(crate) async fn stop_ctl_slot(&mut self) {
         let ctl = self.ctl.take().unwrap();
         ctl.shutdown();
         ctl.await.unwrap();
-    }
-}
-
-/// A ctl slot that is stopped until this is dropped.
-pub(crate) struct HeldCtl {
-    /// Whose waker holds the ctl slot.
-    _answer: oneshot::Receiver<Found>,
-    _release: Sender<()>,
-}
-
-/// A waker that holds the thread that wakes it.
-struct Gate {
-    reached: Mutex<Sender<()>>,
-    released: Mutex<Receiver<()>>,
-}
-
-impl Wake for Gate {
-    fn wake(self: Arc<Self>) {
-        let _ = self.reached.lock().unwrap().send(());
-        // Fails once the other end is dropped
-        let _ = self.released.lock().unwrap().recv();
     }
 }
 

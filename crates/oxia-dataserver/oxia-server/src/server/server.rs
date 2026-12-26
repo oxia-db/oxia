@@ -38,7 +38,7 @@ use crate::error::DataServerError;
 use crate::option::Options;
 use crate::port::{Port, resolve};
 use crate::route::{internal_router, public_router};
-use crate::slot::{CtlSlot, Data, SlotFactory, ToCtl};
+use crate::slot::{CtlSlot, Data, DataSlot, SlotConfig, ToCtl};
 
 /// A data server, as Go's `Server`, or its `Standalone`: its data slots, its ctl slot, and the
 /// server of the metrics.
@@ -96,13 +96,14 @@ where
         let (panicked, mut panics) = unbounded_channel();
         let bridge = SlotBridge::<CtlSlot<F, R>, Data<F, R>>::new();
         let (assignments, latest) = oxia_async::watch();
-        let slots = SlotFactory::new(options, fs, new_rpc, latest);
+        let slot_config = SlotConfig::new(options, fs, new_rpc, latest);
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |slot_ctx: SlotContext| {
                 let (slot, panicked) = (format!("data-{}", slot_ctx.id()), panicked.clone());
-                slots.build(Runtime::compio_reporting(move |message| {
+                let runtime = Runtime::compio_reporting(move |message| {
                     let _ = panicked.send(DataServerError::Panicked { slot, message });
-                }))
+                });
+                DataSlot::new(runtime, &slot_config)
             })
             .bridge(&bridge)
             // They close in this order, as Go's

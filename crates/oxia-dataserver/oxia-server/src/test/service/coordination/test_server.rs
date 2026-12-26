@@ -18,10 +18,8 @@ use std::cell::Cell;
 use std::future::pending;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
-use std::rc::Rc;
 use std::sync::Arc;
 
-use crate::slot::{CtlSlot, Data};
 use buffa::Message;
 use bytes::Bytes;
 use futures_util::stream::poll_fn;
@@ -37,17 +35,14 @@ use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rt::{JoinHandle, Runtime};
-use oxia_shard::rpc::ReplicationRpcProvider;
-use oxia_shard::tests::Env;
+use oxia_shard::wal::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};
 
 use crate::service::CoordinationService;
 use crate::service::tests::fixtures::leading;
-
-type TestCtl = CtlSlot<SimFs, ReplicationRpcProvider>;
-type TestData = Data<SimFs, ReplicationRpcProvider>;
+use crate::slot::tests::fixtures::{TestCtl, TestData, new_data_slot};
 
 /// Runs `test` with a server that no handshake has bound yet.
 pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(TestServer) -> F) {
@@ -70,6 +65,7 @@ pub(super) struct TestServer {
     /// data slot sees.
     leaders: mpsc::UnboundedReceiver<String>,
     logs: Logs,
+    _wal_dir: TempDir,
 }
 
 impl TestServer {
@@ -79,12 +75,10 @@ impl TestServer {
         let (seen, leaders) = mpsc::unbounded_channel();
         let logs = Logs::default();
         let slot_logs = logs.clone();
+        let wal_dir = TempDir::new("coordination");
+        let dir = wal_dir.0.clone();
         let data = Slots::new("data", 1)
-            .mailbox(move |_: SlotContext| {
-                let runtime = Runtime::compio();
-                let director = Env::new(runtime.clone()).director;
-                TestData::new(runtime, director, latest.clone(), Rc::default())
-            })
+            .mailbox(move |_: SlotContext| new_data_slot(&dir, latest.clone()))
             .bridge(&bridge)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let watch = watch_leaders(slot_ctx.clone(), seen.clone());
@@ -111,6 +105,7 @@ impl TestServer {
             client: Grpc::new(endpoint.connect().await.unwrap()),
             leaders,
             logs,
+            _wal_dir: wal_dir,
         }
     }
 

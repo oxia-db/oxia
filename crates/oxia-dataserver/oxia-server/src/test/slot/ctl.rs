@@ -15,110 +15,29 @@
 //! The tests of the ctl slot, on real slots of grpc-compio, joined to two real
 //! data slots.
 
-use std::net::{Ipv4Addr, SocketAddr};
-use std::path::Path;
-use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use grpc_compio::BoxError;
 use grpc_compio::routing::SlotId;
-use grpc_compio::server::{Routes, Server, Slot, SlotBridge, SlotHandle, Slots};
-use oxia_async::{Publisher, watch};
+use grpc_compio::server::Slot;
+use oxia_async::watch;
 use oxia_ctl::error::CtlError;
-use oxia_ctl::{Assignments, Binding, Found};
+use oxia_ctl::{Binding, Found};
 use oxia_db::tests::poll_now;
 use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
 use oxia_shard::ShardDirector;
-use oxia_shard::rpc::ReplicationRpcProvider;
-use oxia_shard::tests::Env;
-use roble::sim::SimFs;
-use tokio::sync::{Barrier, oneshot};
+use tokio::sync::oneshot;
 
 use super::*;
 use crate::error::DataServerError;
 use crate::server::StandaloneShards;
 use crate::service::tests::fixtures::leading;
 use crate::slot::SlotStatus;
-
-const INSTANCE: &str = "cluster-a";
-
-type Ctl = CtlSlot<SimFs, ReplicationRpcProvider>;
-
-type TestData = Data<SimFs, ReplicationRpcProvider>;
-
-/// What a ctl slot starts with.
-#[derive(Debug, Clone, Copy)]
-enum Start {
-    /// A standalone server.
-    Standalone,
-    /// No handshake has bound the server yet.
-    Unbound,
-    /// The `MANIFEST` has [`INSTANCE`].
-    Bound,
-}
-
-/// The ctl slot of two data slots, which watch the `assignments`.
-async fn new_ctl(start: Start, assignments: Publisher<Arc<Assignments>>) -> Result<Ctl, BoxError> {
-    if matches!(start, Start::Standalone) {
-        return Ok(Ctl::new(2, None, assignments));
-    }
-    let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
-    if matches!(start, Start::Bound) {
-        manifest.set_instance_id(INSTANCE).await?;
-    }
-    Ok(Ctl::new(2, Some(manifest), assignments))
-}
-
-/// A server that a slot needs to run a check before it is ready.
-fn no_routes() -> Result<grpc_compio::server::Router, BoxError> {
-    let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
-    let mut server = Server::builder().listen(address);
-    Ok(server.add_routes(Routes::default()))
-}
-
-/// Runs `check` on two data slots at once, with a barrier for their steps, and
-/// then `after`, once they have stopped, with the ctl slot.
-fn on_data_slots(
-    start: Start,
-    check: impl AsyncFn(&SlotContext<TestData>, &Barrier) + Send + Sync + 'static,
-    after: impl AsyncFnOnce(&SlotHandle<Ctl>),
-) {
-    let check = Arc::new(check);
-    let steps = Arc::new(Barrier::new(2));
-    Runtime::block_on_compio(|_| async {
-        let mail = SlotBridge::<Ctl, TestData>::new();
-        let (assignments, latest) = watch();
-        let data = Slots::new("data", 2)
-            .mailbox(move |_: SlotContext| {
-                let runtime = Runtime::compio();
-                let director = Env::new(runtime.clone()).director;
-                TestData::new(runtime, director, latest.clone(), Rc::default())
-            })
-            .bridge(&mail)
-            .add_server(move |slot_ctx: SlotContext<TestData>| {
-                let (check, steps) = (Arc::clone(&check), Arc::clone(&steps));
-                async move {
-                    check(&slot_ctx, &steps).await;
-                    no_routes()
-                }
-            })
-            .serve();
-        let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| new_ctl(start, assignments))
-            .bridge(&mail)
-            .serve();
-        data.ready().await.unwrap();
-        data.shutdown();
-        data.await.unwrap();
-        after(&ctl).await;
-        ctl.shutdown();
-        ctl.await.unwrap();
-    })
-    .unwrap();
-}
+use crate::slot::tests::fixtures::{
+    INSTANCE, Start, TestCtl, TestData, new_ctl_slot, no_routes, on_data_slots, stop,
+};
 
 /// The answer of the ctl slot, which runs, to a message that a data slot sends.
 async fn ask<T>(
@@ -167,7 +86,7 @@ fn test_ctl_slot_find_places_a_new_shard_once() {
                 assert_eq!(made, is_here);
             }
         },
-        async |_| {},
+        stop,
     );
     let mut found = Arc::into_inner(found).unwrap().into_inner().unwrap();
     found.sort_unstable();
@@ -196,7 +115,7 @@ fn test_ctl_slot_find_creates_nothing_for_other_calls() {
             assert_eq!(open(slot_ctx, 1).await, Some(0));
             assert_eq!(find(false, None).await, Some(SlotId::new(0)));
         },
-        async |_| {},
+        stop,
     );
 }
 
@@ -242,7 +161,7 @@ fn test_ctl_slot_left_places_the_shard_again() {
                 assert_eq!(state.recall_slot(1), None);
             }
         },
-        async |_| {},
+        stop,
     );
 }
 
@@ -276,7 +195,7 @@ fn test_ctl_slot_bind() {
             assert_eq!(state.status(), SlotStatus::Serving);
             assert_eq!(state.instance_id(), Some(INSTANCE));
         },
-        async |_| {},
+        stop,
     );
 }
 
@@ -307,7 +226,7 @@ fn test_ctl_slot_assign() {
             assert_eq!(client.next().await, Some(leading("server2")));
             assert_eq!(latest.leader(1), Some(b"server2".to_vec()));
         },
-        async |_| {},
+        stop,
     );
 }
 
@@ -318,8 +237,8 @@ fn test_ctl_slot_refuses_the_changes_once_the_server_closes() {
     Runtime::block_on_compio(|_| async {
         let (assignments, mut latest) = watch();
         let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| new_ctl(Start::Bound, assignments))
-            .add_server(|slot_ctx: SlotContext<Ctl>| async move {
+            .mailbox(move |_: SlotContext| new_ctl_slot(Start::Bound, assignments))
+            .add_server(|slot_ctx: SlotContext<TestCtl>| async move {
                 let state = slot_ctx.local();
                 let assign = async |leader| {
                     let (reply, assigned) = oneshot::channel();
@@ -350,8 +269,8 @@ fn test_ctl_slot_without_its_data_slots() {
     on_data_slots(
         Start::Bound,
         async |_, _| {},
-        async |ctl| {
-            let ctl = ctl.mailbox();
+        async |ctl_slot| {
+            let ctl = ctl_slot.mailbox();
             let find = |reply| ToCtl::Find {
                 shard: 1,
                 may_open: true,
@@ -373,6 +292,7 @@ fn test_ctl_slot_without_its_data_slots() {
                 instance_id: Some(INSTANCE.to_owned()),
             };
             assert_eq!(found.await.unwrap(), expected);
+            stop(ctl_slot).await;
         },
     );
 }
@@ -432,13 +352,12 @@ fn test_ctl_slot_lead_standalone() {
             steps.wait().await;
             if id == 1 {
                 let shard = state.director().get(1).unwrap();
-                let fenced = shard.new_term("default", i64::MAX, None);
-                fenced.await.unwrap();
+                shard.new_term("default", i64::MAX, None).await.unwrap();
                 let error = lead(slot_ctx, 3).await.unwrap_err();
                 assert!(error.to_string().starts_with("failed to lead shard 1: "));
             }
         },
-        async |_| {},
+        stop,
     );
 }
 
@@ -464,6 +383,7 @@ fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
             ctl.mailbox().mail(message).await.unwrap();
             let error = led.await.unwrap().unwrap_err();
             assert!(matches!(error, DataServerError::Stopped), "{error}");
+            stop(ctl).await;
         },
     );
 }

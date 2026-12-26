@@ -12,21 +12,19 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data slot: its state, what makes it from the options, and its mailbox.
+//! A data slot: its state, made from its configuration, and its mailbox.
 
 use std::cell::{Cell, OnceCell, RefCell};
 use std::collections::BTreeMap;
 use std::fmt;
-use std::marker::PhantomData;
 use std::rc::Rc;
 use std::sync::Arc;
 
 use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
-use oxia_async::Watch;
+use oxia_ctl::Found;
 use oxia_ctl::error::CtlError;
-use oxia_ctl::{Assignments, Found};
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_metrics as metric;
 use oxia_rt::Runtime;
@@ -37,8 +35,7 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::standalone::lead_shards;
-use super::{Data, ShardAssignmentsDispatcher, ToCtl, ToData};
-use crate::option::Options;
+use super::{CtlSlot, ShardAssignmentsDispatcher, SlotConfig, ToCtl, ToData};
 
 #[cfg(test)]
 #[path = "../test/slot/data.rs"]
@@ -64,10 +61,10 @@ const CTL_SLOT: SlotId = SlotId::new(0);
 
 /// The id of the instance that the server is bound to, as a data slot knows
 /// it, once it does.
-pub(crate) type InstanceId = Rc<OnceCell<String>>;
+type InstanceId = Rc<OnceCell<String>>;
 
 /// A data slot: the shards that run there, and what their calls need.
-pub(crate) struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
+pub(crate) struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// Runs the tasks of the slot: those of its shards, and of their handlers.
     runtime: Runtime,
     status: Cell<SlotStatus>,
@@ -83,26 +80,18 @@ pub(crate) struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
     /// How many shards the ctl slot said to have left their slots: an answer
     /// that waited meanwhile may be old, and isn't kept.
     left: Cell<u64>,
-    /// The type of the ctl slot, which the bridge names.
-    ctl: PhantomData<fn() -> C>,
 }
 
-impl<F, R, C> DataSlot<F, R, C>
-where
-    F: Fs + 'static,
-    R: ReplicationRpc + 'static,
-    C: Mailbox<Message = ToCtl> + Bridged<Peer = Self>,
-{
-    /// The data slot of `runtime`, whose shards `director` runs. The slot follows the `latest`
-    /// assignments, and keeps the `instance_id` that the shards read up to date.
-    pub(crate) fn new(
-        runtime: Runtime,
-        director: Rc<Director<F, R>>,
-        latest: Watch<Arc<Assignments>>,
-        instance_id: InstanceId,
-    ) -> Self {
+impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<F, R> {
+    /// A data slot that starts from `config`, on the thread of `runtime`: it has no shard, and
+    /// follows the assignments from now on.
+    pub(crate) fn new(runtime: Runtime, config: &SlotConfig<F, R>) -> Self {
+        let instance_id = InstanceId::default();
+        let known = Rc::clone(&instance_id);
+        let rpc = (config.new_rpc)(Box::new(move || known.get().cloned().unwrap_or_default()));
+        let director = Rc::new(Director::new(director_config(config, &runtime, rpc)));
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-        let followed = Rc::clone(&assignments);
+        let (followed, latest) = (Rc::clone(&assignments), config.assignments.clone());
         let follow = async move { followed.follow(latest).await };
         runtime.spawn(follow).detach();
         DataSlot {
@@ -113,10 +102,11 @@ where
             instance_id,
             others: RefCell::default(),
             left: Cell::new(0),
-            ctl: PhantomData,
         }
     }
+}
 
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> DataSlot<F, R> {
     /// What runs the tasks of the slot.
     pub(crate) fn runtime(&self) -> &Runtime {
         &self.runtime
@@ -275,12 +265,7 @@ where
     }
 }
 
-impl<F, R, C> Mailbox for DataSlot<F, R, C>
-where
-    F: Fs + 'static,
-    R: ReplicationRpc + 'static,
-    C: Mailbox<Message = ToCtl> + Bridged<Peer = Self>,
-{
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for DataSlot<F, R> {
     type Message = ToData;
 
     async fn on_message(&self, _: &SlotContext<Self>, message: ToData) {
@@ -303,8 +288,7 @@ where
 
     /// Refuses the calls from now on, ends the streams of the assignments and
     /// the watches of the health, and closes the shards, which ends their
-    /// calls, and then the connections to the followers: the ports then wait
-    /// for the few calls left.
+    /// calls: the ports then wait for the few calls left.
     async fn on_shutdown(&self, _: &SlotContext<Self>) {
         self.status.set(SlotStatus::Closing);
         self.assignments.close();
@@ -318,16 +302,11 @@ where
     }
 }
 
-impl<F, R, C> Bridged for DataSlot<F, R, C>
-where
-    F: Fs + 'static,
-    R: ReplicationRpc + 'static,
-    C: Mailbox<Message = ToCtl> + Bridged<Peer = Self>,
-{
-    type Peer = C;
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Bridged for DataSlot<F, R> {
+    type Peer = CtlSlot<F, R>;
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static, C> fmt::Debug for DataSlot<F, R, C> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for DataSlot<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DataSlot")
             .field("status", &self.status.get())
@@ -335,78 +314,38 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static, C> fmt::Debug for DataSlot<F,
     }
 }
 
-/// Makes on a data slot the provider through which its leaders call their followers: from
-/// a function that gives the id of the instance that the server is bound to, empty until the
-/// slot knows it.
-pub(crate) type NewRpc<R> = Box<dyn Fn(Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync>;
-
-/// Makes the state of each data slot of a server.
-pub(crate) struct SlotFactory<F, R> {
-    options: Options,
-    /// Where the databases and the logs are.
-    fs: F,
-    new_rpc: NewRpc<R>,
-    /// The memory that the logs of the server cache their entries in, which the slots share.
-    permits: Permits,
-    /// The assignments that the ctl gives, which each slot follows.
-    assignments: Watch<Arc<Assignments>>,
-}
-
-impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
-    pub(crate) fn new(
-        options: Options,
-        fs: F,
-        new_rpc: NewRpc<R>,
-        assignments: Watch<Arc<Assignments>>,
-    ) -> Self {
-        let cache_size_mb = usize::try_from(options.storage.wal.cache_size_mb).unwrap_or(0);
-        SlotFactory {
-            permits: Permits::new(cache_size_mb.saturating_mul(1024 * 1024)),
-            options,
-            fs,
-            new_rpc,
-            assignments,
-        }
-    }
-
-    /// The state of the data slot of `runtime`.
-    pub(crate) fn build(&self, runtime: Runtime) -> Data<F, R> {
-        let instance_id = InstanceId::default();
-        let known = Rc::clone(&instance_id);
-        let rpc = (self.new_rpc)(Box::new(move || known.get().cloned().unwrap_or_default()));
-        let director = Rc::new(Director::new(self.director_config(&runtime, rpc)));
-        DataSlot::new(runtime, director, self.assignments.clone(), instance_id)
-    }
-
-    /// The configuration of the director of the data slot of `runtime`, whose leaders call
-    /// their followers through `rpc`.
-    fn director_config(&self, runtime: &Runtime, rpc: Rc<R>) -> DirectorConfig<F, R> {
-        let storage = &self.options.storage;
-        let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
-        let kv_factory = kvstore::Factory::new(
-            StoreEnv::new(self.fs.clone(), runtime.clone()),
-            kvstore::FactoryOptions {
-                data_dir: storage.database.dir.clone(),
-                cache_size_mb: (cache_size_mb / self.options.server.cores()).max(1),
-                // The log of the shard holds the writes
-                use_wal: false,
-                sync_data: false,
-            },
-        )
-        .notifications_retention(storage.notification.retention.to_duration())
-        .meter_provider(Arc::new(metric::meter_provider().clone()));
-        let checksum_interval = self.options.scheduler.checksum.interval.to_duration();
-        DirectorConfig {
-            runtime: runtime.clone(),
-            kv_factory: Rc::new(kv_factory),
-            wal_options: WalOptions {
-                base_dir: storage.wal.dir.clone(),
-                ..WalOptions::default()
-            },
-            wal_buffer: slot_buffer(&self.permits),
-            rpc,
-            checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
-        }
+/// What the director of the data slot of `runtime` is made from, whose leaders call their
+/// followers through `rpc`.
+fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
+    config: &SlotConfig<F, R>,
+    runtime: &Runtime,
+    rpc: Rc<R>,
+) -> DirectorConfig<F, R> {
+    let storage = &config.options.storage;
+    let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
+    let kv_factory = kvstore::Factory::new(
+        StoreEnv::new(config.fs.clone(), runtime.clone()),
+        kvstore::FactoryOptions {
+            data_dir: storage.database.dir.clone(),
+            cache_size_mb: (cache_size_mb / config.options.server.cores()).max(1),
+            // The log of the shard holds the writes
+            use_wal: false,
+            sync_data: false,
+        },
+    )
+    .notifications_retention(storage.notification.retention.to_duration())
+    .meter_provider(Arc::new(metric::meter_provider().clone()));
+    let checksum_interval = config.options.scheduler.checksum.interval.to_duration();
+    DirectorConfig {
+        runtime: runtime.clone(),
+        kv_factory: Rc::new(kv_factory),
+        wal_options: WalOptions {
+            base_dir: storage.wal.dir.clone(),
+            ..WalOptions::default()
+        },
+        wal_buffer: slot_buffer(&config.permits),
+        rpc,
+        checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
     }
 }
 
