@@ -381,7 +381,11 @@ async fn delete<F: Fs + 'static, R: ReplicationRpc + 'static>(
         term = current,
         "Deleting shard"
     );
-    let deleted = state.stop().await.delete().await;
+    let files = state.stop().await;
+    // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
+    // it adds this member again, would take them for the new one, caught up
+    env.published.close();
+    let deleted = files.delete().await;
     if deleted.is_ok() {
         env.ctx.cancel();
     }

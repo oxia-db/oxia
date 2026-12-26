@@ -30,7 +30,8 @@ use crate::{Role, ShardStatus};
 /// itself as it starts, and stays there until the next one does: the status of a shard that
 /// changes is the one from before the change. A leader is the exception. It withdraws before
 /// anything else as it stops, for its clients, and for a coordinator that checks that the shard
-/// has one. The [`ShardHandle`](super::ShardHandle) only reads it.
+/// has one. A shard that is deleted says so before its files go. The
+/// [`ShardHandle`](super::ShardHandle) reads it, and closes it with the last handle.
 pub(crate) struct Published<F: Fs, R>(RefCell<Seen<F, R>>);
 
 /// What the calls see.

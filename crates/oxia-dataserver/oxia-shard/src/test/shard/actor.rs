@@ -160,6 +160,27 @@ fn a_later_term_goes_ahead_of_the_calls_that_wait() {
     });
 }
 
+/// A stream of a leader that doesn't say its term is of an earlier term than the one that goes
+/// ahead of it: it ends, rather than take a place in the later term, whose leader could then not
+/// truncate the log.
+#[test]
+fn a_later_term_ends_the_stream_without_a_term_that_it_overtakes() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let (_deposed, requests, replies) = LocalClient::open(1);
+        let mut streaming =
+            pin!(lc.append_entries(NAMESPACE, INVALID_TERM, None, requests, replies));
+        assert!(poll_now(streaming.as_mut()).is_pending());
+        new_term(&lc, 3).await.unwrap();
+        electing.await.unwrap_err();
+        let err = streaming.await.unwrap_err();
+        assert!(matches!(err, ShardError::StreamEnded), "{err}");
+        lc.truncate(NAMESPACE, 3, 1).await.unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
 /// A change that the shard would refuse ends nothing, and goes ahead of nothing: a new term that
 /// pins a feature that this binary doesn't support, and the deletion of an earlier term.
 #[test]
@@ -383,9 +404,14 @@ fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
         let reading = lc.reading().await.unwrap();
-        let deleting = env.runtime.spawn({
+        // It converts the database, which waits for the reader
+        let config = NewTermConfig {
+            key_sorting: Some(Encoder::Natural),
+            ..NewTermConfig::default()
+        };
+        let fencing = env.runtime.spawn({
             let lc = Rc::clone(&lc);
-            async move { lc.delete(NAMESPACE, 1).await }
+            async move { lc.new_term(NAMESPACE, 2, Some(config)).await }
         });
         env.eventually(async || lc.reading().await.is_err()).await;
         let status = lc.get_status().await.unwrap();
@@ -394,7 +420,10 @@ fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
         assert!(status.stats.is_none(), "it holds up the database");
 
         drop(reading);
-        deleting.await.unwrap();
+        // The disk of these tests renames no directory
+        let err = fencing.await.unwrap_err();
+        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        lc.close().await.unwrap();
     });
 }
 

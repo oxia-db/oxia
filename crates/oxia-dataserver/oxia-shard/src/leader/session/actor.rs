@@ -267,7 +267,8 @@ impl<W: ShardWriter<Request = Proposal, Response = Committed>> Actor<W> {
     }
 }
 
-/// The answer of the oldest write that is `in_flight`, and what comes then. None if none is.
+/// The answer of the oldest write that is `in_flight`, and what comes then. None if none is. One
+/// that failed while the older ones wait for their majority is told after them.
 async fn answered(
     in_flight: &mut VecDeque<InFlight>,
 ) -> Option<(Then, Result<Committed, ShardError>)> {

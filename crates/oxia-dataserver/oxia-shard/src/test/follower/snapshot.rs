@@ -306,6 +306,47 @@ fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() {
     });
 }
 
+/// The next stream of the leader ends its install too: a leader whose log still has every entry
+/// tries it after a snapshot that failed. A member without files then hears at once that it needs
+/// one. Not in the Go tests.
+#[test]
+fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
+    for has_term in [true, false] {
+        simulate(async move |env| {
+            let fc = env.open().await;
+            if has_term {
+                new_term(&fc, 1).await.unwrap();
+            }
+            let chunks = env.snapshot_chunks(1).await;
+            let (dead, requests, replies) = LocalClient::open(AHEAD);
+            let installing = env.runtime.spawn({
+                let fc = Rc::clone(&fc);
+                async move {
+                    let installed = fc.install_snapshot(NAMESPACE, 1, None, requests, replies);
+                    installed.await
+                }
+            });
+            dead.send(chunks[0].encode_to_vec()).await;
+            a_chunk_is_loaded(&env).await;
+
+            let stream = env.append_entries(&fc, 1);
+            stream
+                .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+                .await;
+            let err = installing.await.unwrap_err();
+            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+            if has_term {
+                assert_eq!(stream.get_response().await, 0);
+                stream.end().await.unwrap();
+            } else {
+                let err = stream.join().await.unwrap_err();
+                assert!(matches!(err, ShardError::NotMember), "{err}");
+            }
+            fc.close().await.unwrap();
+        });
+    }
+}
+
 /// The deletion of the shard ends an install too: a split that starts over deletes members that may
 /// still be installing. Not in the Go tests.
 #[test]

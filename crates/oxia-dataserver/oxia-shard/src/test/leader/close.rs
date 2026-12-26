@@ -115,7 +115,8 @@ fn test_leader_controller_ends_for_its_clients_first() {
         });
         env.eventually(async || lc.reading().await.is_err()).await;
         let err = write(&lc, "a").await.unwrap_err();
-        let role = Role::Fenced;
+        // Its files are going
+        let role = Role::NotMember;
         assert!(
             matches!(err, ShardError::NotLeader { role: r } if r == role),
             "{err}"

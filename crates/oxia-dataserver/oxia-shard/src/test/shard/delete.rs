@@ -18,10 +18,11 @@ use oxia_db::INVALID_OFFSET;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::task::Poll;
+use std::time::Duration;
 
 use oxia_db::tests::{put, puts};
 
-use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, lead, simulate};
+use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, follow_with_entry, lead, simulate};
 use crate::error::ShardError;
 use crate::{Role, Shard};
 
@@ -42,6 +43,40 @@ fn test_shards_director_delete_shard_leader() {
         assert_eq!(sd.open(NAMESPACE, None).await.unwrap(), -1);
         sd.close().await.unwrap();
     });
+}
+
+/// A member whose files are going is none any more, even while a reader holds them up: a
+/// coordinator that adds it again would take its status for the one of the new member.
+#[test]
+fn test_shards_director_the_status_of_a_shard_while_it_is_deleted() {
+    for leads in [true, false] {
+        simulate(async move |env| {
+            let sd = if leads {
+                lead(&env, 1, 1, None).await
+            } else {
+                let sd = env.shard(1);
+                follow_with_entry(&env, &sd).await;
+                sd
+            };
+            let reading = sd.db().await.unwrap();
+            let mut deleting = pin!(sd.delete(NAMESPACE, 1));
+            let told = async {
+                loop {
+                    match sd.get_status().await {
+                        Ok(_) => oxia_rt::sleep(Duration::from_millis(1)).await,
+                        Err(err) => break err,
+                    }
+                }
+            };
+            let err = tokio::select! {
+                deleted = &mut deleting => panic!("it doesn't wait for the reader: {deleted:?}"),
+                err = told => err,
+            };
+            assert!(matches!(err, ShardError::NotMember), "{err}");
+            drop(reading);
+            deleting.await.unwrap();
+        });
+    }
 }
 
 #[test]
@@ -87,7 +122,7 @@ fn test_shards_director_delete_shard_twice_at_once() {
         let sd = lead(&env, 1, 1, None).await;
         let mut first = pin!(sd.delete(NAMESPACE, 1));
         let mut second = pin!(sd.delete(NAMESPACE, 1));
-        // The first has the lock, and the second waits for it
+        // The first is under way, and the second waits for it
         poll_fn(|cx| {
             assert!(first.as_mut().poll(cx).is_pending());
             assert!(second.as_mut().poll(cx).is_pending());

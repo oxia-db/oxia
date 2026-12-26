@@ -80,14 +80,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> UnderWay<F, R> {
     /// - A later term: the member has to take part in the election.
     /// - The deletion of the shard: a split that starts over deletes members that may still be
     ///   installing a snapshot.
-    /// - The next snapshot of the same leader, as its next stream takes the place of the one
-    ///   before: it gave up on the first, whose connection may be dead, which the server only
-    ///   notices after two hours. One that doesn't say its term may be of an earlier leader.
+    /// - The next snapshot, or the next stream, of the leader whose snapshot it installs, as its
+    ///   next stream takes the place of the one before: it gave up on the first, whose connection
+    ///   may be dead, which the server only notices after two hours. One that doesn't say its term
+    ///   may be of an earlier leader.
     fn ends_for(&self, change: &Change) -> bool {
         match change {
             Change::NewTerm { .. } => change.new_term_after(self.term).is_some(),
             Change::Delete { term, .. } => *term >= self.term,
-            Change::InstallSnapshot { term, .. } => {
+            Change::InstallSnapshot { term, .. } | Change::Replicate { term, .. } => {
                 self.is_install && *term == self.term && *term != INVALID_TERM
             }
             _ => false,
@@ -207,9 +208,36 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
             };
             Some((change.new_term_after(term)?, Reverse(i)))
         });
-        match new_terms.max() {
-            Some((_, Reverse(i))) => self.waiting.remove(i),
-            None => self.waiting.pop_front(),
+        if let Some((_, Reverse(i))) = new_terms.max() {
+            self.overtake(i);
+        }
+        self.waiting.pop_front()
+    }
+
+    /// Puts the new term at `i` ahead of the calls that wait before it. A stream among them whose
+    /// leader doesn't say its term ends, as it would once it had started: it is of an earlier term,
+    /// and would be taken for one of the new term.
+    fn overtake(&mut self, i: usize) {
+        let overtaken: Vec<_> = self.waiting.drain(..i).collect();
+        let new_term = self.waiting.pop_front();
+        for call in overtaken.into_iter().rev() {
+            match call {
+                Call::Change(change)
+                    if matches!(
+                        *change,
+                        Change::Replicate {
+                            term: INVALID_TERM,
+                            ..
+                        }
+                    ) =>
+                {
+                    change.refuse(ShardError::StreamEnded);
+                }
+                call => self.waiting.push_front(call),
+            }
+        }
+        if let Some(new_term) = new_term {
+            self.waiting.push_front(new_term);
         }
     }
 
