@@ -14,10 +14,34 @@
 
 //! The error of the shards.
 
+use buffa::DecodeError;
+use oxia_db::DbError;
+use oxia_key::error::KeyError;
+
 /// Why a shard fails a call, or a task of its own.
 #[derive(Debug, thiserror::Error)]
 pub enum ShardError {
     /// The client of the call is gone, as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
+    /// The log failed: [`fanwal::Error::WriteFailed`] and [`fanwal::Error::DiskFull`] fail
+    /// the appends until the disk recovers, and [`fanwal::Error::Failed`] every call, until
+    /// the server restarts.
+    #[error("{0}")]
+    Log(#[from] fanwal::Error),
+    /// The namespace can't name the directory of a log.
+    #[error("{0}")]
+    InvalidNamespace(#[from] KeyError),
+    /// An entry of the log doesn't decode.
+    #[error("the entry at offset {offset} of the log doesn't decode: {source}")]
+    InvalidEntry {
+        /// The offset of the entry.
+        offset: i64,
+        /// Why.
+        #[source]
+        source: DecodeError,
+    },
+    /// The database failed.
+    #[error("{0}")]
+    Db(#[from] DbError),
 }

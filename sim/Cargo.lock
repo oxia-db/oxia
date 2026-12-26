@@ -799,6 +799,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32c"
+version = "0.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f132a176423ee852e8f0a35d43088d1850966b50745be818a88b76f64b1c6cb"
+dependencies = [
+ "rustc_version",
+]
+
+[[package]]
 name = "crossbeam-queue"
 version = "0.3.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1155,6 +1164,52 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5a23add41df1562121a9393cb065eab5146a1242410f23a644851e90cfd669d2"
 dependencies = [
  "pin-project-lite",
+]
+
+[[package]]
+name = "fanwal"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e56b25e9bf29da43dd43f164aacc4e6e13c666e3005c0549b578d1f98b457ab5"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "fanwal-cache",
+ "fanwal-codec",
+ "fanwal-segment",
+ "futures-core",
+ "nanometer",
+ "opentelemetry",
+ "thiserror",
+]
+
+[[package]]
+name = "fanwal-cache"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "86a7e9b5b93926e9de81c4be68613fee28990cb384f578aca7d77c2befac16aa"
+
+[[package]]
+name = "fanwal-codec"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a3e8d74d8a857714c5144d146ee25a8827d7e178deb0895025a33654a6ed644e"
+dependencies = [
+ "crc32c",
+ "thiserror",
+]
+
+[[package]]
+name = "fanwal-segment"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a7b24659e02438de045add867f77829280d00ea1727e4cf690d01eb00d66ae40"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "fanwal-codec",
+ "libc",
+ "thiserror",
 ]
 
 [[package]]
@@ -2715,16 +2770,22 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "fanwal",
  "grpc-compio",
  "http",
  "oxia-config",
+ "oxia-db",
  "oxia-error",
+ "oxia-key",
+ "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
  "oxia-rt",
  "oxia-tls",
+ "roble",
  "thiserror",
  "tokio",
+ "tracing",
 ]
 
 [[package]]
