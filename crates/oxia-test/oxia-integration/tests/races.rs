@@ -26,7 +26,6 @@ use std::time::{Duration, Instant};
 use compio_sim::fs::{DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
 use compio_sim::rand::below;
-use oxia_dataserver::option::Options;
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, check_members,
     costly_scenario, counter, join, join_all, scenario, wait_caught_up, wait_until,
@@ -402,7 +401,7 @@ fn test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow()
         "test_follower_whose_leader_crashes_once_its_snapshot_installs_doesnt_follow",
         |_| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::with_config(3, cores, short_retention);
+            let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -474,7 +473,7 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
         "test_follower_discards_the_entries_it_read_before_a_snapshot_installs",
         |_| async move {
             let cores = NonZeroUsize::new(2).expect("2 is not 0");
-            let cluster = Cluster::with_config(3, cores, short_retention);
+            let cluster = Cluster::new(3, cores);
             let coordinator = Coordinator::new(&cluster);
             let client = Client::new(&cluster);
             let mut history = History::new();
@@ -496,7 +495,8 @@ fn test_follower_discards_the_entries_it_read_before_a_snapshot_installs() {
                 .start(follower)
                 .await
                 .expect("the crashed follower starts");
-            wait_for(|| disk.ops(&reads) > reads_before + 2).await;
+            // fanwal reads a chunk of 256 KiB at a time, which holds the entries
+            wait_for(|| disk.ops(&reads) > reads_before).await;
             let head = lag_behind_trimmed_log(
                 &cluster,
                 &coordinator,
@@ -544,10 +544,6 @@ const SLOW_READ: Duration = Duration::from_secs(20);
 
 const MIB: usize = 1024 * 1024;
 
-fn short_retention(config: &mut Options) {
-    config.storage.wal.retention = oxia_config::Duration::from_secs(60);
-}
-
 async fn put_small(client: &Client<'_>, leader: usize, count: usize, history: &mut History) {
     for n in 0..count {
         let (key, value) = (format!("small-{n}"), format!("{n}"));
@@ -568,23 +564,13 @@ async fn lag_behind_trimmed_log(
         .filter(|i| *i != follower)
         .fold(Group::outside(), |others, i| others.and(cluster.machine(i)));
     net::partition(cluster.machine(follower), others);
-    let value = vec![b'b'; MIB];
-    for n in 0..70 {
-        let key = format!("big-{n}");
-        let written = client.write(leader, &key, &value).await;
-        history.record(&key, &value, &written);
-    }
-    let trims = counter(TRIMS);
-    oxia_rt::sleep(Duration::from_secs(11 * 60)).await;
-    assert!(counter(TRIMS) > trims, "the leader didn't trim its log");
+    client.outgrow_segment(leader, history).await;
     coordinator
         .check_status(leader)
         .await
         .expect("the leader answers")
         .head_offset
 }
-
-const TRIMS: &str = "oxia_server_wal_trim_count_total";
 
 /// How long the disk of a follower holds an append: the leader connects again meanwhile.
 const HELD_APPEND: Duration = Duration::from_secs(2);

@@ -88,6 +88,25 @@ fn test_sim_file_fs_link_shares_the_file() {
 }
 
 #[test]
+fn test_sim_file_disk_sets_the_length_and_syncs_the_data_of_its_file() {
+    crate::test(
+        "test_sim_file_disk_sets_the_length_and_syncs_the_data_of_its_file",
+        |_| async {
+            write("/d/a", b"abcde").await;
+            let path = Path::new("/d/a");
+            let disk = SimFileFs.open(path, Access::ReadWrite).await.unwrap();
+            disk.set_len(3).await.unwrap();
+            let syncs = OpFilter::any().under(path).kinds([DiskOp::DataSync]);
+            let before = SimDisk::current().ops(&syncs);
+            disk.sync_data(()).await.unwrap();
+            assert_eq!(SimDisk::current().ops(&syncs), before + 1);
+            disk.close().await.unwrap();
+            assert_eq!(compio::fs::read(path).await.unwrap(), b"abc");
+        },
+    );
+}
+
+#[test]
 fn test_sim_file_fs_lock_keeps_out_a_second_owner() {
     crate::test(
         "test_sim_file_fs_lock_keeps_out_a_second_owner",
