@@ -389,7 +389,7 @@ pub(super) async fn append<F: Fs + 'static>(fc: &Fc<F>, term: i64, offsets: std:
 
 /// Applies `entry` to `db`, at any offset, as a snapshot can bring it.
 pub(super) async fn apply<F: Fs>(db: &mut Db<F>, entry: &LogEntry) {
-    oxia_db::tests::apply(db, entry).await.unwrap();
+    oxia_db::tests::apply(db, entry, None).await.unwrap();
 }
 
 async fn open_db<F: Fs>(databases: &Factory<F>) -> Db<F> {

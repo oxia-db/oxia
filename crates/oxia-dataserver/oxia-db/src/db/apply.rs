@@ -18,7 +18,7 @@ use std::{fmt, mem};
 
 use buffa::{Message, MessageView};
 use oxia_checksum::Checksum;
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntryView;
@@ -26,6 +26,7 @@ use roble::Fs;
 
 use super::Db;
 use crate::DbError;
+use crate::split::filter::filter_write_request_for_split;
 
 /// What an entry did, once it is applied: the same on every member.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -81,6 +82,7 @@ impl<F: Fs> Db<F> {
     pub(super) async fn apply_in_order(
         &mut self,
         entry: &LogEntryView<'_>,
+        range: Option<&HashRange>,
         response: Option<&mut WriteResponse>,
     ) -> Result<Applied, DbError> {
         let expected = self.reader.inner.applied_offset.get() + 1;
@@ -91,10 +93,10 @@ impl<F: Fs> Db<F> {
             });
         }
         let applied = if let Some(response) = response {
-            self.apply_entry(entry, response).await
+            self.apply_entry(entry, range, response).await
         } else {
             let mut response = mem::take(&mut self.scratch.response);
-            let applied = self.apply_entry(entry, &mut response).await;
+            let applied = self.apply_entry(entry, range, &mut response).await;
             self.scratch.response = response;
             applied
         };
@@ -112,6 +114,7 @@ impl<F: Fs> Db<F> {
     pub(crate) async fn apply_entry(
         &mut self,
         entry: &LogEntryView<'_>,
+        range: Option<&HashRange>,
         response: &mut WriteResponse,
     ) -> Result<Applied, DbError> {
         let (offset, timestamp) = (entry.offset, entry.timestamp);
@@ -129,8 +132,15 @@ impl<F: Fs> Db<F> {
             None => return Err(DbError::UnknownEntryType),
         };
 
+        let recorded = self.split_filter;
+        let recorded = recorded.filter(|filter| entry.term <= filter.parent_term);
+        let recorded = recorded.map(|filter| filter.hash_range());
+        let range = range.or(recorded.as_ref());
         let mut applied = None;
-        for write in requests.writes {
+        for mut write in requests.writes {
+            if let Some(range) = range {
+                write = filter_write_request_for_split(write, range).unwrap_or_default();
+            }
             applied = Some(
                 self.process_write(write, offset, timestamp, response)
                     .await?,

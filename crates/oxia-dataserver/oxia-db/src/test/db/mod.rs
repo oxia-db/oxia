@@ -56,7 +56,7 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 use roble::{Fs, Wal};
 
-use super::inner::{CHECKSUM_KEY, DELETE_RANGE_THRESHOLD, LAST_VERSION_ID_KEY};
+use super::inner::DELETE_RANGE_THRESHOLD;
 use super::records::feature_flag_key;
 use super::term::read_term;
 use super::*;
@@ -66,8 +66,8 @@ use crate::kvstore::{Comparison, GetBuf, IteratorConfig, WriteBatch};
 use crate::notifications::notification_key;
 use crate::sequences::waiters::tests::{receive_now, received, sequences};
 use crate::{
-    Database, DatabaseReader, DbError, Factory, FactoryConfig, NotificationsReader, TermConfig,
-    notifications,
+    Database, DatabaseReader, DbError, Factory, FactoryConfig, NotificationsReader, SplitRange,
+    TermConfig, notifications,
 };
 
 pub use self::fixtures::*;

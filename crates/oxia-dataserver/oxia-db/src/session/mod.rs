@@ -22,4 +22,4 @@ mod write;
 
 pub use self::keys::session_key;
 pub use self::read::{StoredSession, StoredSessions};
-pub(crate) use self::write::{on_delete, on_put};
+pub(crate) use self::write::{delete_shadow_key, on_delete, on_put};

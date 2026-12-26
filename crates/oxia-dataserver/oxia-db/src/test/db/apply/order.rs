@@ -253,7 +253,7 @@ fn an_entry_allocates_nothing_of_its_own() {
             let entry = view(entry);
             let answered = offset < 3;
             let response = answered.then_some(&mut response);
-            let (n, poll) = allocated_bytes(|| poll_now(db.apply(&entry, response)));
+            let (n, poll) = allocated_bytes(|| poll_now(db.apply(&entry, None, response)));
             assert!(matches!(poll, Poll::Ready(Ok(Applied::Done))), "{offset}");
             let mut raw_write = async || -> Result<(), DbError> {
                 let value = LogEntryValueView::decode_view(entry.value).unwrap();

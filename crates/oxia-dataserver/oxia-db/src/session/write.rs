@@ -127,7 +127,7 @@ async fn delete_ephemeral_record<F: Fs>(
 
 /// Deletes the shadow key of the record at `key`, whose entry is `entry`, if
 /// it is ephemeral.
-fn delete_shadow_key<F: Fs>(
+pub(crate) fn delete_shadow_key<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     key: &[u8],
     entry: Option<&StorageEntryView<'_>>,

@@ -17,7 +17,7 @@ use std::time::{Duration, SystemTime};
 use buffa::{EnumValue, Message};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, PutRequest, Status, WriteRequest, WriteResponse,
+    DeleteRequest, HashRange, PutRequest, Status, WriteRequest, WriteResponse,
 };
 use oxia_proto::proto::{
     ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
@@ -26,6 +26,7 @@ use oxia_proto::replication::{Feature, LogEntry};
 use roble::sim::SimFs;
 
 use super::*;
+use crate::split::filter::SplitFilter;
 use crate::tests::{
     NAMESPACE, apply, apply_answered, commit_offset, control_entry, delete, feature_enable, get,
     get_value, key_exists, open, put, put_raw, put_statuses, puts, read_notifications, simulate,
@@ -39,7 +40,7 @@ fn test_apply_log_entry_write_request() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put("follower-key", "follower-val")]));
-        assert_eq!(apply(&mut db, &entry).await.unwrap(), Applied::Done);
+        assert_eq!(apply(&mut db, &entry, None).await.unwrap(), Applied::Done);
 
         let response = get(&db, &get_value("follower-key")).await.unwrap();
         assert_eq!(response.status.as_known(), Some(Status::OK));
@@ -57,7 +58,7 @@ fn test_apply_log_entry_control_request() {
         assert!(!db.reader().features().contains(feature));
 
         let entry = control_entry(0, feature_enable(&[feature]));
-        let applied = apply(&mut db, &entry).await.unwrap();
+        let applied = apply(&mut db, &entry, None).await.unwrap();
         assert_eq!(applied, Applied::Control(db.checksum()));
         assert!(db.reader().features().contains(feature));
         db.close().await.unwrap();
@@ -74,7 +75,7 @@ fn test_apply_log_entry_invalid_bytes() {
             value: b"invalid-protobuf-bytes".to_vec(),
             ..Default::default()
         };
-        let err = apply(&mut db, &entry).await.unwrap_err();
+        let err = apply(&mut db, &entry, None).await.unwrap_err();
         assert!(
             matches!(err, DbError::InvalidEntry { offset: 0, .. }),
             "{err}"
@@ -86,8 +87,8 @@ fn test_apply_log_entry_invalid_bytes() {
     });
 }
 
-/// A write that the leader rejects applies on a follower, with no effect: the
-/// commit offset of each moves past it.
+/// A write that the leader rejects applies on a follower, and on a split child,
+/// with no effect: the commit offset of each moves past it.
 #[test]
 fn test_apply_log_entry_rejected_write() {
     let sequential_put = |deltas: &[u64]| {
@@ -99,16 +100,20 @@ fn test_apply_log_entry_rejected_write() {
     };
     simulate(async move |stores| {
         let mut dbs = Vec::new();
-        for namespace in ["leader", "follower"] {
+        for (namespace, range) in [
+            ("leader", None),
+            ("follower", None),
+            ("child", Some(whole())),
+        ] {
             let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
-            dbs.push((namespace, db, WriteResponse::default()));
+            dbs.push((namespace, db, range, WriteResponse::default()));
         }
         // Fewer deltas than the parts of the sequence, the second time
         for (offset, request) in (0..).zip([sequential_put(&[1, 1]), sequential_put(&[1])]) {
             let entry = write_entry(offset, request);
-            for (namespace, db, response) in &mut dbs {
+            for (namespace, db, range, response) in &mut dbs {
                 let context = format!("{namespace}, {offset}");
-                let applied = apply_answered(db, &entry, response).await;
+                let applied = apply_answered(db, &entry, range.as_ref(), response).await;
                 let rejected = matches!(
                     applied.unwrap(),
                     Applied::Rejected(Rejection::InvalidSequentialKey(_))
@@ -119,10 +124,41 @@ fn test_apply_log_entry_rejected_write() {
                 assert_eq!(response.puts.is_empty(), offset == 1, "{context}");
             }
         }
-        for (_, db, _) in dbs {
+        for (_, db, _, _) in dbs {
             assert_eq!(commit_offset(&db).await, 1);
             db.close().await.unwrap();
         }
+    });
+}
+
+/// A split child filters the entries of its parent, of the terms up to the one
+/// that its filter records, however it applies them: as when it replays its log,
+/// with no stream to give the range. Those of its own terms, it applies whole.
+#[test]
+fn test_apply_log_entry_split_filter() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let filter = SplitFilter {
+            min_hash: 0,
+            max_hash: 0x7fff_ffff,
+            parent_term: 1,
+        };
+        db.set_split_filter(filter, 0).await.unwrap();
+        for (term, offset, value) in [(1, 0, "parent"), (2, 1, "child")] {
+            let mut entry = write_entry(offset, puts(vec![put("a", value), put("d", value)]));
+            entry.term = term;
+            apply(&mut db, &entry, None).await.unwrap();
+            assert_eq!(commit_offset(&db).await, offset);
+            let a = get(&db, &get_value("a")).await.unwrap();
+            assert_eq!(a.value.as_deref(), Some(value.as_bytes()));
+            let d = get(&db, &get_value("d")).await.unwrap();
+            if term == 1 {
+                assert_eq!(d.status.as_known(), Some(Status::KEY_NOT_FOUND));
+            } else {
+                assert_eq!(d.value.as_deref(), Some(value.as_bytes()));
+            }
+        }
+        db.close().await.unwrap();
     });
 }
 
@@ -133,11 +169,11 @@ fn test_apply_log_entry_multiple_entries() {
         let mut db = stores.open(Encoder::Natural).await;
         let feature = Feature::FEATURE_DB_CHECKSUM;
         let entry = control_entry(0, feature_enable(&[feature]));
-        apply(&mut db, &entry).await.unwrap();
+        apply(&mut db, &entry, None).await.unwrap();
         assert!(db.reader().features().contains(feature));
         for (offset, (key, value)) in [("x", "1"), ("y", "2")].into_iter().enumerate() {
             let entry = write_entry(offset as i64 + 1, puts(vec![put(key, value)]));
-            apply(&mut db, &entry).await.unwrap();
+            apply(&mut db, &entry, None).await.unwrap();
         }
 
         for (key, value) in [("x", "1"), ("y", "2")] {
@@ -160,7 +196,7 @@ fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() 
             write_entry(0, puts(vec![put("a", "0")])),
             control_entry(1, record_checksum()),
         ] {
-            apply(&mut db, &entry).await.unwrap();
+            apply(&mut db, &entry, None).await.unwrap();
         }
         db.close().await.unwrap();
 
@@ -177,7 +213,7 @@ fn test_apply_log_entry_control_request_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = control_entry(0, unsupported_feature());
-        let err = apply(&mut db, &entry).await.unwrap_err();
+        let err = apply(&mut db, &entry, None).await.unwrap_err();
         let unsupported = EnumValue::from(i32::MAX);
         assert!(
             matches!(&err, DbError::UnsupportedFeatures(features) if *features == [unsupported]),
@@ -196,7 +232,7 @@ fn test_apply_log_entry_write_error() {
         let mut db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"damaged", &[0xff]).await;
         let entry = write_entry(0, puts(vec![put("a", ""), put("damaged", "")]));
-        let err = apply(&mut db, &entry).await.unwrap_err();
+        let err = apply(&mut db, &entry, None).await.unwrap_err();
         assert!(
             matches!(&err, DbError::CorruptedRecord { key, .. } if key == b"damaged"),
             "{err}"
@@ -216,7 +252,7 @@ fn test_apply_log_entry_unknown_type() {
             term: 1,
             ..Default::default()
         };
-        let err = apply(&mut db, &entry).await.unwrap_err();
+        let err = apply(&mut db, &entry, None).await.unwrap_err();
         assert!(matches!(err, DbError::UnknownEntryType));
         assert!(err.to_string().contains("unknown proposal type"), "{err}");
         assert!(std::error::Error::source(&err).is_none());
@@ -233,19 +269,100 @@ fn test_apply_log_entry_without_writes() {
         db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         let mut response = WriteResponse::default();
         let entry = write_entry(0, puts(vec![put("a", "v")]));
-        apply_answered(&mut db, &entry, &mut response)
+        apply_answered(&mut db, &entry, None, &mut response)
             .await
             .unwrap();
         let checksum = db.checksum();
 
         let entry = entry_of_writes(1, vec![]);
-        let applied = apply_answered(&mut db, &entry, &mut response)
+        let applied = apply_answered(&mut db, &entry, None, &mut response)
             .await
             .unwrap();
         assert_eq!(applied, Applied::Done);
         assert_eq!(response, WriteResponse::default());
         assert_eq!(commit_offset(&db).await, 1);
         assert_eq!(db.checksum(), checksum);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_control_request() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let feature = Feature::FEATURE_DB_CHECKSUM;
+        let entry = control_entry(3, feature_enable(&[feature]));
+        let applied = apply(&mut db, &entry, Some(&lower_half())).await.unwrap();
+        assert!(matches!(applied, Applied::Control(_)));
+        assert!(db.reader().features().contains(feature));
+        assert_eq!(commit_offset(&db).await, 3);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_control_request_error() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let entry = control_entry(0, unsupported_feature());
+        let err = apply(&mut db, &entry, Some(&whole())).await.unwrap_err();
+        assert!(matches!(err, DbError::UnsupportedFeatures(_)), "{err}");
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_invalid_bytes() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let entry = LogEntry {
+            term: 1,
+            value: b"invalid-protobuf-bytes".to_vec(),
+            ..Default::default()
+        };
+        let err = apply(&mut db, &entry, Some(&whole())).await.unwrap_err();
+        assert!(matches!(err, DbError::InvalidEntry { .. }), "{err}");
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_write_error() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        put_raw(&db, b"damaged", &[0xff]).await;
+        let entry = write_entry(0, puts(vec![put("damaged", "")]));
+        let err = apply(&mut db, &entry, Some(&whole())).await.unwrap_err();
+        assert!(
+            matches!(&err, DbError::CorruptedRecord { key, .. } if key == b"damaged"),
+            "{err}"
+        );
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_skips_entry_outside_range() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let entry = write_entry(4, puts(vec![put("d", "v")]));
+        apply(&mut db, &entry, Some(&lower_half())).await.unwrap();
+        assert_eq!(status_of(&db, "d").await, Status::KEY_NOT_FOUND);
+        assert_eq!(commit_offset(&db).await, 4);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_log_entry_with_split_filter_unknown_type() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let entry = LogEntry {
+            term: 1,
+            ..Default::default()
+        };
+        let err = apply(&mut db, &entry, Some(&whole())).await.unwrap_err();
+        assert!(matches!(err, DbError::UnknownEntryType), "{err}");
         db.close().await.unwrap();
     });
 }
@@ -262,7 +379,7 @@ fn test_notifications_trimmer_gap_from_control_requests() {
             };
             entry.term = 1;
             entry.timestamp = offset as u64;
-            apply(&mut db, &entry).await.unwrap();
+            apply(&mut db, &entry, None).await.unwrap();
         }
         let at = |millis| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
 
@@ -356,7 +473,7 @@ fn test_apply_proposal_then_apply_log_entry() {
         let mut follower = open(&stores.factory, NAMESPACE, 2, Some(Encoder::Natural)).await;
         let entry = write_entry(0, puts(vec![put("sync-key", "sync-val")]));
         answered(&mut leader, &entry).await;
-        apply(&mut follower, &entry).await.unwrap();
+        apply(&mut follower, &entry, None).await.unwrap();
 
         let leader_read = get(&leader, &get_value("sync-key")).await.unwrap();
         let follower_read = get(&follower, &get_value("sync-key")).await.unwrap();
@@ -376,7 +493,7 @@ fn test_control_proposal_apply_returns_db_error() {
         let mut db = stores.open(Encoder::Natural).await;
         let (_, mut response) = answered(&mut db, &write_entry(0, puts(vec![put("a", "v")]))).await;
         let entry = control_entry(1, unsupported_feature());
-        let err = apply_answered(&mut db, &entry, &mut response).await;
+        let err = apply_answered(&mut db, &entry, None, &mut response).await;
         let unsupported = EnumValue::from(i32::MAX);
         let failed = matches!(&err, Err(DbError::UnsupportedFeatures(features))
             if *features == [unsupported]);
@@ -431,7 +548,9 @@ fn test_new_proposal_from_log_entry() {
 /// response.
 async fn answered(db: &mut Db<SimFs>, entry: &LogEntry) -> (Applied, WriteResponse) {
     let mut response = WriteResponse::default();
-    let applied = apply_answered(db, entry, &mut response).await.unwrap();
+    let applied = apply_answered(db, entry, None, &mut response)
+        .await
+        .unwrap();
     (applied, response)
 }
 
@@ -468,5 +587,21 @@ fn unsupported_feature() -> ControlRequest {
         }
         .into(),
         ..Default::default()
+    }
+}
+
+fn whole() -> HashRange {
+    HashRange {
+        min: 0,
+        max: u32::MAX,
+        ..HashRange::default()
+    }
+}
+
+fn lower_half() -> HashRange {
+    HashRange {
+        min: 0,
+        max: 0x7fff_ffff,
+        ..HashRange::default()
     }
 }

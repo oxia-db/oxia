@@ -27,8 +27,10 @@ mod snapshots;
 mod write_batch;
 
 pub use self::dir_fs::DirFs;
+pub(crate) use self::dir_fs::Stop;
 pub use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric};
 pub(crate) use self::fixtures::{
-    NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, cold, collected, finish_install,
-    found, get, new_kv, on_disk, put_all, put_keys, read_snapshot, simulate, simulate_on,
+    NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, cold, collected, files_in,
+    finish_install, found, get, new_kv, on_disk, put_all, put_keys, read_snapshot, simulate,
+    simulate_on,
 };

@@ -98,6 +98,9 @@ pub enum DbError {
     /// The record of the configuration of the term holds no configuration in JSON.
     #[error("the options of the term don't parse: {0}")]
     InvalidTermConfig(#[source] serde_json::Error),
+    /// The record of the filter of a split child holds no filter in JSON.
+    #[error("invalid split filter: {0}")]
+    InvalidSplitFilter(#[source] serde_json::Error),
     /// A key of the flags of the features names no feature.
     #[error("invalid feature flag key {}", key.escape_ascii())]
     InvalidFeatureFlagKey {

@@ -251,7 +251,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
         let entry = LogEntryView::decode_view(&read);
         let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
-        Ok(db.apply(&entry, response).await?)
+        Ok(db.apply(&entry, None, response).await?)
     }
 
     /// The role ended before the entries left were applied: the next leader decides.
