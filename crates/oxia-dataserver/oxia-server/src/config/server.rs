@@ -12,29 +12,31 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The ports of a data server, and its cores.
+//! The section `server` of the configuration: the ports of a data server, and its cores.
 
 use std::num::NonZeroUsize;
 
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
-use super::PortConfig;
+use super::GrpcPortConfig;
 
 #[cfg(test)]
-#[path = "../test/config/ports.rs"]
+#[path = "../test/config/server.rs"]
 mod tests;
 
-/// The ports of a data server, as Go's `ServerOptions`, and its cores.
+/// The section `server` of the configuration, as Go's `ServerOptions`: the ports of a data server,
+/// and the cores that serve them. The whole configuration is a [`Config`](super::Config), and a
+/// [`DataServerConfig`](super::DataServerConfig) says where it comes from too.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct PortsConfig {
+pub struct ServerConfig {
     /// The port of the clients.
     #[serde(deserialize_with = "null_as_default")]
-    pub public: PortConfig,
+    pub public: GrpcPortConfig,
     /// The port of the coordinator and of the other data servers.
     #[serde(deserialize_with = "null_as_default")]
-    pub internal: PortConfig,
+    pub internal: GrpcPortConfig,
     /// The number of cores that serve the ports and run the shards, each with a
     /// data slot, which Go doesn't have (D15). When it isn't set, the CPU limit
     /// of the process's cgroup, rounded up, else the number of CPUs that the
@@ -43,7 +45,7 @@ pub struct PortsConfig {
     pub cores: usize,
 }
 
-impl PortsConfig {
+impl ServerConfig {
     pub(super) fn merge(&mut self, other: Self) {
         let Self {
             public,

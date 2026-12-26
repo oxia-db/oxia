@@ -15,11 +15,11 @@
 use super::*;
 
 #[test]
-fn test_ports_config_cores() {
-    assert_eq!(PortsConfig::default().cores(), default_cores());
-    let config = PortsConfig {
+fn test_server_config_cores() {
+    assert_eq!(ServerConfig::default().cores(), default_cores());
+    let config = ServerConfig {
         cores: 3,
-        ..PortsConfig::default()
+        ..ServerConfig::default()
     };
     assert_eq!(config.cores().get(), 3);
 }

@@ -23,8 +23,8 @@ use oxia_yaml::{self as codec, null_as_default};
 use serde::Deserialize;
 
 use super::{
-    DEFAULT_WAL_CACHE_SIZE_MB, FeatureFlagsConfig, PortsConfig, ReplicationConfig, SchedulerConfig,
-    StorageConfig,
+    DEFAULT_WAL_CACHE_SIZE_MB, FeatureFlagsConfig, ReplicationConfig, SchedulerConfig,
+    ServerConfig, StorageConfig,
 };
 use crate::error::DataServerError;
 
@@ -38,7 +38,7 @@ mod tests;
 pub struct Config {
     /// The ports, and the cores that serve them.
     #[serde(deserialize_with = "null_as_default")]
-    pub server: PortsConfig,
+    pub server: ServerConfig,
     /// The connections to the followers.
     #[serde(deserialize_with = "null_as_default")]
     pub replication: ReplicationConfig,

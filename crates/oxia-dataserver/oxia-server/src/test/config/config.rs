@@ -22,7 +22,7 @@ use oxia_yaml::CodecError;
 
 use super::*;
 use crate::config::{
-    ChecksumSchedulerConfig, DatabaseConfig, NotificationConfig, PortConfig, WalConfig,
+    ChecksumSchedulerConfig, DatabaseConfig, GrpcPortConfig, NotificationConfig, WalConfig,
 };
 
 /// The case of Go's `TestServer_ConfigurationLoading`, in `cmd/server`: every
@@ -80,8 +80,8 @@ observability:
     };
     let params = r#"{"allowedIssueURLs":"https://example.com","allowedAudiences":"my-app"}"#;
     let expected = Config {
-        server: PortsConfig {
-            public: PortConfig {
+        server: ServerConfig {
+            public: GrpcPortConfig {
                 bind_address: "0.0.0.0:6644".to_owned(),
                 auth: AuthOptions {
                     enabled: None,
@@ -90,12 +90,12 @@ observability:
                 },
                 tls: tls("/path/to/cert.pem", "/path/to/key.pem"),
             },
-            internal: PortConfig {
+            internal: GrpcPortConfig {
                 bind_address: "0.0.0.0:6645".to_owned(),
                 auth: AuthOptions::default(),
                 tls: tls("/path/to/internal-cert.pem", "/path/to/internal-key.pem"),
             },
-            cores: PortsConfig::default().cores().get(),
+            cores: ServerConfig::default().cores().get(),
         },
         replication: ReplicationConfig {
             tls: tls("/path/to/peer-cert.pem", "/path/to/peer-key.pem"),
@@ -243,7 +243,7 @@ fn test_config_read_cores() {
 
     assert_eq!(config.server.cores, 4);
     let config = Config::read(&dir.write("server:\n  cores: 0\n"), Config::default()).unwrap();
-    assert_eq!(config.server.cores, PortsConfig::default().cores().get());
+    assert_eq!(config.server.cores, ServerConfig::default().cores().get());
     for cores in ["-1", "all"] {
         let path = dir.write(&format!("server:\n  cores: {cores}\n"));
         let error = Config::read(&path, Config::default()).unwrap_err();
@@ -289,16 +289,16 @@ fn test_config_fill_defaults() {
     config.fill_defaults();
 
     let expected = Config {
-        server: PortsConfig {
-            public: PortConfig {
+        server: ServerConfig {
+            public: GrpcPortConfig {
                 bind_address: "0.0.0.0:6648".to_owned(),
-                ..PortConfig::default()
+                ..GrpcPortConfig::default()
             },
-            internal: PortConfig {
+            internal: GrpcPortConfig {
                 bind_address: "0.0.0.0:6649".to_owned(),
-                ..PortConfig::default()
+                ..GrpcPortConfig::default()
             },
-            cores: PortsConfig::default().cores().get(),
+            cores: ServerConfig::default().cores().get(),
         },
         replication: ReplicationConfig::default(),
         storage: StorageConfig {
@@ -439,7 +439,7 @@ fn every_key(name: &str, set: bool) -> Config {
         server_name: format!("{name}-{port}-server"),
         client_auth: set,
     };
-    let port = |port: &str, first| PortConfig {
+    let port = |port: &str, first| GrpcPortConfig {
         bind_address: format!("{name}-{port}-address"),
         auth: AuthOptions {
             enabled: Some(set),
@@ -449,7 +449,7 @@ fn every_key(name: &str, set: bool) -> Config {
         tls: tls(port, first),
     };
     Config {
-        server: PortsConfig {
+        server: ServerConfig {
             public: port("public", 10),
             internal: port("internal", 20),
             cores: if set { 1 } else { 2 },

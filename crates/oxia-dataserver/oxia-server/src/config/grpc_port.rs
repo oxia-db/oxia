@@ -12,18 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A port of a data server.
+//! A gRPC port of a data server.
 
 use oxia_auth::AuthOptions;
 use oxia_tls::TlsOptions;
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
-/// A port of a data server, as Go's `PublicServerOptions` and
-/// `InternalServerOptions`.
+/// A gRPC port of a data server, public or internal, as Go's `PublicServerOptions` and
+/// `InternalServerOptions`: its address, its authentication and its TLS.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct PortConfig {
+pub struct GrpcPortConfig {
     /// The address that the port listens on, as `host:port`.
     #[serde(deserialize_with = "null_as_default")]
     pub bind_address: String,
@@ -35,7 +35,7 @@ pub struct PortConfig {
     pub tls: TlsOptions,
 }
 
-impl PortConfig {
+impl GrpcPortConfig {
     pub(super) fn merge(&mut self, other: Self) {
         let Self {
             bind_address,

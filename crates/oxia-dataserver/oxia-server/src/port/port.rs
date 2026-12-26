@@ -34,7 +34,7 @@ use oxia_rpc::grpc::{
     MAX_HEADER_LIST_SIZE, TCP_KEEPALIVE_IDLE, TCP_KEEPALIVE_INTERVAL, TCP_KEEPALIVE_RETRIES,
 };
 
-use crate::config::PortConfig;
+use crate::config::GrpcPortConfig;
 use crate::error::DataServerError;
 
 /// How long a client has to start HTTP/2 on a new connection, before the
@@ -66,7 +66,7 @@ pub(crate) struct Port {
 
 impl Port {
     /// The port `name` of `config`, which no other server has.
-    pub(crate) async fn new(name: &str, config: &PortConfig) -> Result<Self, DataServerError> {
+    pub(crate) async fn new(name: &str, config: &GrpcPortConfig) -> Result<Self, DataServerError> {
         let tls = config.tls.try_into_server_tls_conf()?;
         let bind_address = &config.bind_address;
         let address = resolve_bind_address(bind_address).await;
