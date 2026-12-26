@@ -73,13 +73,10 @@ fn test_client_keep_alive_keeps_the_records_of_its_session() {
             let client = Client::new(&cluster);
             let session = client.create_session(0, Duration::from_secs(5));
             let session = session.await.unwrap();
-            let ephemeral = PutRequest {
-                key: "k".into(),
-                value: b"v".to_vec(),
-                session_id: Some(session),
-                ..PutRequest::default()
-            };
-            client.write_record(0, ephemeral).await.unwrap();
+            client
+                .write_record(0, ephemeral("k", session))
+                .await
+                .unwrap();
 
             for _ in 0..4 {
                 oxia_rt::sleep(Duration::from_secs(3)).await;
@@ -93,6 +90,48 @@ fn test_client_keep_alive_keeps_the_records_of_its_session() {
             assert_eq!(ended, Some(ProtocolError::SessionNotFound));
         },
     );
+}
+
+#[test]
+fn test_client_close_session_ends_it_with_its_records() {
+    crate::test(
+        "test_client_close_session_ends_it_with_its_records",
+        |_| async {
+            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            cluster.start(0).await.unwrap();
+            Coordinator::new(&cluster).elect().await.unwrap();
+            let client = Client::new(&cluster);
+            assert!(client.sessions(0).await.unwrap().is_empty());
+            let mut sessions = Vec::new();
+            for key in ["a", "b"] {
+                let session = client.create_session(0, Duration::from_secs(60));
+                let session = session.await.unwrap();
+                client
+                    .write_record(0, ephemeral(key, session))
+                    .await
+                    .unwrap();
+                sessions.push(session);
+            }
+            assert_eq!(client.sessions(0).await.unwrap(), sessions);
+
+            client.close_session(0, sessions[0]).await.unwrap();
+            assert_eq!(client.sessions(0).await.unwrap(), sessions[1..]);
+            assert_eq!(records(&client.scan(0).await.unwrap()), ["b=v"]);
+            let ended = client.close_session(0, sessions[0]).await.unwrap_err();
+            let ended = ProtocolError::from_status(&ended);
+            assert_eq!(ended, Some(ProtocolError::SessionNotFound));
+        },
+    );
+}
+
+/// The put of a record of `session` at `key`.
+fn ephemeral(key: &str, session: i64) -> PutRequest {
+    PutRequest {
+        key: key.into(),
+        value: b"v".to_vec(),
+        session_id: Some(session),
+        ..PutRequest::default()
+    }
 }
 
 /// The key and the value of each record of a scan.

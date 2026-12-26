@@ -19,9 +19,9 @@ use bytes::Bytes;
 use http::HeaderMap;
 use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, CreateSessionResponse, GetRequest, GetResponse, PutRequest, PutResponse,
-    RangeScanRequest, RangeScanResponse, ReadRequest, ReadResponse, SessionHeartbeat,
-    Status as KvStatus, WriteRequest, WriteResponse,
+    CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, GetRequest, GetResponse,
+    ListRequest, ListResponse, PutRequest, PutResponse, RangeScanRequest, RangeScanResponse,
+    ReadRequest, ReadResponse, SessionHeartbeat, Status as KvStatus, WriteRequest, WriteResponse,
 };
 use oxia_rpc::client::{ClientPool, ClientStream};
 use oxia_shard::DEFAULT_SEGMENT_SIZE;
@@ -44,6 +44,9 @@ const OUTGROWN_MIB: usize = DEFAULT_SEGMENT_SIZE as usize / MIB + 6;
 
 /// The segments that fanwal trimmed, on every server.
 const TRIMS: &str = "fanwal_trims_total";
+
+/// The start of the keys of the sessions, which their id ends, in 16 hexadecimal digits.
+const SESSIONS: &str = "__oxia/session/";
 
 /// A client of a shard, outside the machines of the cluster, which calls the
 /// public port of the server it is told is the leader.
@@ -215,6 +218,45 @@ impl<'c> Client<'c> {
         self.call(i, "KeepAlive", &request).await.map(drop)
     }
 
+    /// Closes the session `session_id`, on server `i`, which deletes its records.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call failed with: the session may be closed.
+    pub async fn close_session(&self, i: usize, session_id: i64) -> Result<(), Status> {
+        let request = CloseSessionRequest {
+            shard: self.shard,
+            session_id,
+            ..CloseSessionRequest::default()
+        };
+        self.call(i, "CloseSession", &request).await.map(drop)
+    }
+
+    /// The ids of the sessions that the database of server `i` holds, in their order:
+    /// also those whose client is gone, until they expire.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call ended with.
+    pub async fn sessions(&self, i: usize) -> Result<Vec<i64>, Status> {
+        let request = ListRequest {
+            shard: Some(self.shard),
+            start_inclusive: SESSIONS.into(),
+            end_exclusive: format!("{SESSIONS}~").into(),
+            include_internal_keys: true,
+            ..ListRequest::default()
+        };
+        let stream = self.open(&self.pool, i, "List", &request, Some(REQUEST_TIMEOUT));
+        let stream = stream.await?;
+        let mut sessions = Vec::new();
+        while let Some(message) = stream.message().await? {
+            let keys = decode::<ListResponse>(&message)?.keys;
+            // Not the keys of their records, which can be in the range too
+            sessions.extend(keys.iter().filter_map(|key| session_id(key)));
+        }
+        Ok(sessions)
+    }
+
     /// Writes more than a segment of the log through `leader`, a MiB at a time, and
     /// waits until it trimmed one, which its database applied: a follower that
     /// misses these entries then needs a snapshot.
@@ -290,6 +332,12 @@ impl StalledScan {
     pub async fn read_on(self) -> Result<Vec<GetResponse>, Status> {
         read_scan(&self.stream).await
     }
+}
+
+/// The id of the session whose key is `key`, if it is one.
+fn session_id(key: &[u8]) -> Option<i64> {
+    let id = key.strip_prefix(SESSIONS.as_bytes())?;
+    i64::from_str_radix(std::str::from_utf8(id).ok()?, 16).ok()
 }
 
 async fn read_scan(stream: &ClientStream) -> Result<Vec<GetResponse>, Status> {
