@@ -18,150 +18,16 @@ use std::future::Future;
 use std::pin::pin;
 use std::rc::Rc;
 
-use buffa::Message;
-use bytes::Bytes;
-use grpc_compio::server::{Call, Service};
-use oxia_dsapi::headers::{
-    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
-};
-use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
-    Ack, Append, EntryId, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest,
-    TruncateResponse,
+    Ack, Append, LogEntry, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
-use oxia_rpc::tests::TestServer;
 use oxia_rt::Runtime;
 use tokio::sync::Notify;
 
-use crate::rpc::rpc_provider::rpc_provider::*;
+use crate::rpc::*;
 
 pub(super) const FOLLOWER: &str = "follower-1:6649";
-
-/// A target that isn't `host:port`, to fail making the connection.
-pub(super) const INVALID_TARGET: &str = "%zz://invalid";
-
-/// A follower's replication service, which records what it sees.
-#[derive(Default)]
-pub(super) struct FakeReplicationServer {
-    /// Whether `Truncate` fails with `ErrInvalidTerm`, and `Replicate` with an
-    /// ack that doesn't decode.
-    pub(super) fail: Cell<bool>,
-    events: RefCell<Vec<String>>,
-}
-
-impl FakeReplicationServer {
-    pub(super) fn events(&self) -> Vec<String> {
-        self.events.borrow().clone()
-    }
-
-    fn push(&self, event: String) {
-        self.events.borrow_mut().push(event);
-    }
-
-    async fn serve(&self, mut call: Call) -> Result<(), Status> {
-        let value = |name| {
-            let value = call.headers().get(name);
-            value.map(|value| value.to_str().unwrap().to_owned())
-        };
-        let headers = format!(
-            "{:?} {:?} {:?}",
-            value(METADATA_NAMESPACE),
-            value(METADATA_SHARD_ID),
-            value(METADATA_TERM),
-        );
-        let split = value("split-hash-range-min");
-        let instance_id = value(METADATA_INSTANCE_ID);
-        match call.path() {
-            TRUNCATE => {
-                self.push(format!("truncate {instance_id:?}"));
-                let request = TruncateRequest::decode_from_slice(&call.requests.single().await?);
-                let request = request.unwrap();
-                if self.fail.get() {
-                    return Err(ProtocolError::InvalidTerm.into());
-                }
-                let offset = request.head_entry_id.as_option().unwrap().offset;
-                let response = TruncateResponse {
-                    head_entry_id: EntryId {
-                        term: request.term,
-                        offset: offset - 1,
-                        ..Default::default()
-                    }
-                    .into(),
-                    ..Default::default()
-                };
-                call.responses
-                    .send_message(response.encode_to_bytes())
-                    .await
-            }
-            REPLICATE => {
-                self.push(format!("replicate {headers} {split:?} {instance_id:?}"));
-                let _ends = Ends(self);
-                for _ in 0..2 {
-                    let Some(message) = call.requests.message().await? else {
-                        return Ok(());
-                    };
-                    if self.fail.get() {
-                        let undecodable = Bytes::from_static(b"\xff");
-                        return call.responses.send_message(undecodable).await;
-                    }
-                    let append = Append::decode_from_slice(&message).unwrap();
-                    let ack = Ack {
-                        offset: append.commit_offset,
-                        ..Default::default()
-                    };
-                    call.responses.send_message(ack.encode_to_bytes()).await?;
-                }
-                Ok(())
-            }
-            SEND_SNAPSHOT => {
-                self.push(format!("snapshot {headers} {split:?} {instance_id:?}"));
-                let mut count = 0;
-                while let Some(message) = call.requests.message().await? {
-                    SnapshotChunk::decode_from_slice(&message).unwrap();
-                    count += 1;
-                }
-                let response = SnapshotResponse {
-                    ack_offset: count,
-                    ..Default::default()
-                };
-                call.responses
-                    .send_message(response.encode_to_bytes())
-                    .await
-            }
-            method => Err(Status::new(Code::Unimplemented, method.to_owned())),
-        }
-    }
-}
-
-impl Service for FakeReplicationServer {
-    async fn call(&self, call: Call) -> Status {
-        match self.serve(call).await {
-            Ok(()) => Status::new(Code::Ok, ""),
-            Err(status) => status,
-        }
-    }
-}
-
-/// Records the end of a call of `Replicate`, when its handler ends or is
-/// dropped.
-struct Ends<'a>(&'a FakeReplicationServer);
-
-impl Drop for Ends<'_> {
-    fn drop(&mut self) {
-        self.0.push("replicate ended".to_owned());
-    }
-}
-
-/// Starts a follower's replication service on a port of 127.0.0.1.
-pub(super) async fn start(runtime: &Runtime) -> (TestServer, Rc<FakeReplicationServer>) {
-    let fake = Rc::new(FakeReplicationServer::default());
-    (TestServer::start(runtime, Rc::clone(&fake)).await, fake)
-}
-
-pub(super) fn target(server: &TestServer) -> String {
-    format!("127.0.0.1:{}", server.port())
-}
 
 pub(super) fn append(offset: i64) -> Append {
     Append {
@@ -176,7 +42,7 @@ pub(super) fn append(offset: i64) -> Append {
 }
 
 /// Runs `test` on a runtime of compio's.
-pub(super) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
+pub(in crate::rpc) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
     oxia_rt::Runtime::block_on_compio(test).expect("compio starts");
 }
 
@@ -214,6 +80,8 @@ pub struct FakeReplicationRpc {
     pub send: Rc<SendHook>,
     pub manual_acks: Cell<bool>,
     pub block_snapshot: Rc<Cell<bool>>,
+    /// Whether the followers leave a truncation without an answer.
+    pub block_truncate: Cell<bool>,
     pub streams: RefCell<Vec<Opened>>,
     /// The followers whose replicate streams ended, in that order.
     pub ended: Rc<RefCell<Vec<String>>>,
@@ -246,6 +114,7 @@ impl Default for FakeReplicationRpc {
             send: Rc::new(RefCell::new(Box::new(|_| Ok(())))),
             manual_acks: Cell::default(),
             block_snapshot: Rc::default(),
+            block_truncate: Cell::default(),
             streams: RefCell::default(),
             ended: Rc::default(),
             snapshots: RefCell::default(),
@@ -413,6 +282,9 @@ impl ReplicationRpc for FakeReplicationRpc {
         self.truncates
             .borrow_mut()
             .push((follower.to_owned(), request.clone()));
+        if self.block_truncate.get() {
+            std::future::pending::<()>().await;
+        }
         (self.truncate.borrow_mut())(follower, request)
     }
 

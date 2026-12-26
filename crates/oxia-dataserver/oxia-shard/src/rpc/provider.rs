@@ -12,129 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The calls of the leaders of a slot to their followers, on the slot's pool of connections.
+
 use std::marker::PhantomData;
 use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_dsapi::headers::{
-    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
-};
 use oxia_error::{Code, Status};
 use oxia_proto::replication::{
     Ack, Append, SnapshotChunk, SnapshotResponse, TruncateRequest, TruncateResponse,
 };
 use oxia_rpc::client::{ClientPool, ClientStream};
+use oxia_rpc::headers::{
+    METADATA_INSTANCE_ID, METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM,
+};
 use oxia_tls::ClientTlsConfig;
+
+use super::{ReplicateClient, ReplicateStreamProvider, ReplicationRpc, SendSnapshotClient};
 
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
-pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
-pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
-
-/// Opens the streams of a leader to its followers, as Go's
-/// `ReplicateStreamProvider`.
-pub trait ReplicateStreamProvider {
-    /// The stream of `Replicate`.
-    type Replicate: ReplicateClient;
-    /// The stream of `SendSnapshot`.
-    type Snapshot: SendSnapshotClient;
-
-    /// Opens `Replicate` to `follower`, its internal address, with the
-    /// headers `namespace`, `shard-id` and `term`, and those of `metadata`,
-    /// such as the split hash ranges, as Go's `GetReplicateStream`.
-    ///
-    /// # Errors
-    ///
-    /// The status that opening the stream failed with: `Unavailable` when the
-    /// follower can't be dialed, `InvalidArgument` for an address that isn't
-    /// `host:port`, and `Internal` for a header that HTTP/2 can't carry.
-    fn get_replicate_stream(
-        &self,
-        follower: &str,
-        namespace: &str,
-        shard: i64,
-        term: i64,
-        metadata: &[(&'static str, String)],
-    ) -> impl Future<Output = Result<Self::Replicate, Status>>;
-
-    /// Opens `SendSnapshot` to `follower`, with the same headers as
-    /// [`get_replicate_stream`](Self::get_replicate_stream), as Go's
-    /// `SendSnapshot`.
-    ///
-    /// # Errors
-    ///
-    /// As [`get_replicate_stream`](Self::get_replicate_stream).
-    fn send_snapshot(
-        &self,
-        follower: &str,
-        namespace: &str,
-        shard: i64,
-        term: i64,
-        metadata: &[(&'static str, String)],
-    ) -> impl Future<Output = Result<Self::Snapshot, Status>>;
-}
-
-/// The calls of a leader to its followers, as Go's `ReplicationRpcProvider`
-/// interface, which [`ReplicationRpcProvider`] implements: the leader is generic
-/// over it.
-pub trait ReplicationRpc: ReplicateStreamProvider {
-    /// Calls `Truncate` on `follower` with `request`, as Go's `Truncate`.
-    ///
-    /// # Errors
-    ///
-    /// The status that the call ended with.
-    fn truncate(
-        &self,
-        follower: &str,
-        request: &TruncateRequest,
-    ) -> impl Future<Output = Result<TruncateResponse, Status>>;
-
-    /// Closes the provider, as Go's `Close`: the calls of its streams that
-    /// are still open end, and it opens no more.
-    fn close(&self) -> impl Future<Output = ()>;
-}
-
-/// The stream of `Replicate`, as Go's `OxiaLogReplication_ReplicateClient`.
-/// One task may send while another receives. Dropped, it cancels the call.
-pub trait ReplicateClient {
-    /// Sends `append`.
-    ///
-    /// # Errors
-    ///
-    /// The status that the call ended with, once it has.
-    fn send(&self, append: &Append) -> impl Future<Output = Result<(), Status>>;
-
-    /// The next acknowledgement, or None once the follower has ended the call
-    /// with `Ok`, where Go returns `io.EOF`.
-    ///
-    /// # Errors
-    ///
-    /// The status that the call ended with, when it isn't `Ok`.
-    fn recv(&self) -> impl Future<Output = Result<Option<Ack>, Status>>;
-}
-
-/// The stream of `SendSnapshot`, as Go's
-/// `OxiaLogReplication_SendSnapshotClient`. Dropped, it cancels the call.
-pub trait SendSnapshotClient {
-    /// Sends `chunk`.
-    ///
-    /// # Errors
-    ///
-    /// The status that the call ended with, once it has.
-    fn send(&self, chunk: &SnapshotChunk) -> impl Future<Output = Result<(), Status>>;
-
-    /// Ends the snapshot, and returns the follower's answer.
-    ///
-    /// # Errors
-    ///
-    /// The status that the call ended with, when it isn't `Ok`, or
-    /// `Internal` when the follower answers with no message or more than one.
-    fn close_and_recv(self) -> impl Future<Output = Result<SnapshotResponse, Status>>;
-}
+const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
+const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 /// The stream of a call whose requests are `Req`, and its responses `Res`.
 #[derive(Debug)]
@@ -187,7 +90,7 @@ impl SendSnapshotClient for TypedStream<SnapshotChunk, SnapshotResponse> {
     }
 }
 
-/// The calls of a core's leaders to their followers, as Go's
+/// The calls of a slot's leaders to their followers, as Go's
 /// `ReplicationRpcProvider`, on a pool of connections of its own. Closed, the calls
 /// of its streams fail with `Canceled`.
 #[derive(Debug)]
@@ -199,7 +102,7 @@ impl ReplicationRpcProvider {
     /// A provider whose calls go over the TLS of `tls` if any, each with the
     /// header `instance-id` of `instance_id`, which it asks for each call, as
     /// Go's `NewReplicationRpcProvider` asks the manifest. The server makes
-    /// `tls` once, from the options of the replication, for all its cores.
+    /// `tls` once, from the configuration of the replication, for all its slots.
     pub fn new(
         tls: Option<ClientTlsConfig>,
         instance_id: impl Fn() -> String + 'static,
@@ -301,3 +204,7 @@ impl ReplicateStreamProvider for ReplicationRpcProvider {
         self.open(SEND_SNAPSHOT, follower, headers, metadata).await
     }
 }
+
+#[cfg(test)]
+#[path = "../test/rpc/provider.rs"]
+mod tests;
