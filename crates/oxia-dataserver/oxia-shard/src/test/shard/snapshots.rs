@@ -80,7 +80,7 @@ fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
     });
 }
 
-/// Runs `test` on the director of a core, whose stores and logs are on disk,
+/// Runs `test` on the director of a slot, whose stores and logs are on disk,
 /// in the directory that it gets: the simulated filesystem lists no
 /// directories, so it keeps the snapshots.
 fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path)) {

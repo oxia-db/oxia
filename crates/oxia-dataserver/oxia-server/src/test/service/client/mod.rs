@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the handlers of the clients' calls, by method group, on the shards of a core,
+//! The tests of the handlers of the clients' calls, by method group, on the shards of a slot,
 //! without a server.
 
 #[cfg(not(target_env = "msvc"))]

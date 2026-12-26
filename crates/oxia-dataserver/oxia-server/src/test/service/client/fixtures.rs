@@ -223,7 +223,7 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
     let _ = status.send(served.err().unwrap_or_else(|| Status::ok("")));
 }
 
-/// The handlers of the calls to the shards of the core of `env`, and to those whose leaders
+/// The handlers of the calls to the shards of the slot of `env`, and to those whose leaders
 /// the `assignments` name.
 pub(super) fn handlers(env: &Env, assignments: ShardAssignmentsDispatcher) -> Rc<TestHandlers> {
     Rc::new(Handlers {
@@ -232,7 +232,7 @@ pub(super) fn handlers(env: &Env, assignments: ShardAssignmentsDispatcher) -> Rc
     })
 }
 
-/// The calls of the clients to the shards of a core.
+/// The calls of the clients to the shards of a slot.
 pub(super) struct Calls(Rc<TestHandlers>);
 
 impl Calls {

@@ -111,7 +111,7 @@ fn test_internal_get_status_of_a_closed_follower() {
     });
 }
 
-/// A core without the shard says that it is no member of it, and one that
+/// A slot without the shard says that it is no member of it, and one that
 /// closes refuses the call, as those of the shards that it runs.
 #[test]
 fn test_internal_get_status_of_a_shard_that_is_not_here() {

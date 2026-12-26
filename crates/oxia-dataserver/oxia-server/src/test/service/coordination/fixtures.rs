@@ -90,7 +90,7 @@ pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
-    /// The shard `id`, which the core runs.
+    /// The shard `id`, which the slot runs.
     pub(super) fn shard(&self, id: i64) -> Rc<Sd<R>> {
         self.director.create(id).unwrap()
     }
@@ -155,8 +155,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     }
 }
 
-/// Runs `test` on compio, on the shards
-/// of a core whose followers are reached over TCP.
+/// Runs `test` on compio, on the shards of a slot whose followers are reached over TCP.
 pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     let test = &test;
     oxia_db::tests::logged_test(|runtime| async move {
@@ -165,8 +164,7 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
     });
 }
 
-/// Runs `test` once on compio, on the shards of a core whose
-/// followers `rpc` reaches.
+/// Runs `test` once on compio, on the shards of a slot whose followers `rpc` reaches.
 pub(super) fn simulate_with<R: ReplicationRpc + 'static>(
     rpc: impl FnOnce(Runtime) -> Rc<R>,
     test: impl AsyncFnOnce(Env<R>),
@@ -180,8 +178,7 @@ pub(super) fn simulate_with<R: ReplicationRpc + 'static>(
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
-    /// The shards of a core, on a new simulated filesystem, whose followers
-    /// `rpc` reaches.
+    /// The shards of a slot, on a new simulated filesystem, whose followers `rpc` reaches.
     fn new(runtime: Runtime, rpc: Rc<R>) -> Self {
         let fs = SimFs::new();
         let databases = FactoryConfig {

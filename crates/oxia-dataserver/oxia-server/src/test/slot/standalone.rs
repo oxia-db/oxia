@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! How the shards of a standalone server get to lead: what the ctl slot does, with data slots
-//! that only answer, and what a data slot does, on the shards of a core.
+//! that only answer, and what a data slot does, on its shards.
 
 use std::cell::RefCell;
 use std::task::Poll;

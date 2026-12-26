@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The tests of the coordinator's calls, by behavior: those to a shard, on the shards of a
-//! core, and those for the whole server, on a data slot and a ctl slot.
+//! slot, and those for the whole server, on a data slot and a ctl slot.
 
 mod calls;
 mod fixtures;

@@ -145,8 +145,8 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
 /// the '/' that ends the prefix of the index makes a "//". The hierarchical
 /// sorting groups the entries of an index by level, and other internal keys
 /// sort between the groups: here, the entries of a second index, and the
-/// shadow key of the ephemeral record. The session is the key of the session
-/// that the session manager writes, without the manager.
+/// shadow key of the ephemeral record. The session is only the key that a
+/// leader writes for it.
 #[test]
 fn test_secondary_indices_get_follows_key_sorting() {
     let keys = ["a.c", "a0", "b/x", "a/y/z", "/"];

@@ -141,8 +141,7 @@ fn test_secondary_indices_secondary_key_with_separator() {
 /// second index, and the shadow key of the ephemeral record. Most ranges go
 /// from a level to another, and some start or end on "/", or end on a key
 /// ending in "//", like the ranges of the children of a key. The session is
-/// the key of the session that the session manager writes, without the
-/// manager.
+/// only the key that a leader writes for it.
 #[test]
 fn test_secondary_indices_list_follows_key_sorting() {
     let keys = [
@@ -226,8 +225,7 @@ fn test_secondary_indices_list_follows_key_sorting() {
 /// may the entries of another index or the shadow key of an ephemeral record,
 /// which the hierarchical sorting puts between the levels of the entries. On
 /// the keys, a range with an inclusive end returns the record of the end too.
-/// The session is the key of the session that the session manager writes,
-/// without the manager.
+/// The session is only the key that a leader writes for it.
 #[test]
 fn test_secondary_index_list_and_range_scan_end_inclusive() {
     Runtime::block_on_compio(|runtime| async move {
