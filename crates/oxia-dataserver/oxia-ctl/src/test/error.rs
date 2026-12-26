@@ -78,6 +78,11 @@ fn test_error_source() {
 /// The statuses that a call for a change ends with.
 #[test]
 fn test_error_status() {
+    let status = Status::from(CtlError::Closing);
+    let protocol = ProtocolError::from_status(&status);
+    assert_eq!(protocol, Some(ProtocolError::ResourceUnavailable));
+    assert_eq!(status.message(), CtlError::Closing.to_string());
+
     let status = Status::from(CtlError::EmptyInstanceId);
     assert_eq!(status.code(), Code::InvalidArgument);
     assert_eq!(status.message(), "instance id must not be empty");
