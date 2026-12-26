@@ -164,6 +164,39 @@ fn test_db_same_key_mutations() {
     });
 }
 
+#[test]
+fn test_db_retried_put_in_the_same_write_is_notified_as_modified() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let key = "/runs/r/notification/key-00004944";
+        write(&mut db, &puts(vec![put(key, "v0")]), 0)
+            .await
+            .unwrap();
+        let request = WriteRequest {
+            deletes: vec![delete(key)],
+            ..Default::default()
+        };
+        let response = write(&mut db, &request, 1).await.unwrap();
+        assert_eq!(delete_statuses(&response), [Status::OK]);
+
+        let request = puts(vec![put(key, "v1"), put(key, "v1")]);
+        let response = write(&mut db, &request, 2).await.unwrap();
+        assert_eq!(
+            put_results(&response),
+            [(Status::OK, Some((1, 0))), (Status::OK, Some((2, 1)))]
+        );
+        let batch = notification_batch(&db, 2).await.unwrap();
+        let modified = (
+            key.to_string(),
+            NotificationType::KEY_MODIFIED,
+            Some(2),
+            None,
+        );
+        assert_eq!(summary(&batch).3, [modified]);
+        db.close().await.unwrap();
+    });
+}
+
 /// Each put of a key takes the next version id, and counts one more
 /// modification.
 #[test]

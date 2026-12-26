@@ -19,8 +19,9 @@ use roble::Fs;
 
 use super::inner::Inner;
 use super::records::{decode_entry, set_found, set_not_found};
-use crate::DbError;
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
+use crate::notifications::Cursor;
+use crate::{DbError, NotificationBatches};
 
 impl<F: Fs> Inner<F> {
     /// Reads the record that `request` asks for, and writes it to `response`:
@@ -65,5 +66,25 @@ impl<F: Fs> Inner<F> {
         let key = (comparison != Comparison::Equal).then_some(buf.key());
         set_found(response, key, &entry, request.include_value);
         Ok(())
+    }
+}
+
+impl<F: Fs> Inner<F> {
+    /// Reads into `batches` the next batches of `cursor`, at most 100, and
+    /// moves it past them, once it waited for the first one, as Go's
+    /// `ReadNextNotifications` reads once it waited.
+    ///
+    /// Returns `false`, without any batch, when the database retains none from
+    /// there on, after moving the cursor past the last batch committed: the
+    /// reader waits for the next one, rather than reading again at once,
+    /// busy-spinning.
+    pub(crate) async fn read_next_notifications(
+        &self,
+        cursor: &mut Cursor,
+        batches: &mut NotificationBatches,
+    ) -> Result<bool, DbError> {
+        self.notifications_tracker
+            .read_next(&self.kv, cursor, batches)
+            .await
     }
 }

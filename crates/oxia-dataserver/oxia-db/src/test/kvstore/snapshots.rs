@@ -271,9 +271,9 @@ fn test_finish_install_fails_as_the_removal_of_the_log_does() {
     simulate_on(DirFs::default(), async |factory, fs| {
         let files = snapshot_files(&factory, &fs, 100).await;
         install(&factory, &files).await.unwrap();
-        let remove_log = async || Err(DbError::UnknownEntryType);
+        let remove_log = async || Err(DbError::Closed);
         let finished = factory.finish_install(NAMESPACE, 1, remove_log).await;
-        assert!(matches!(finished, Err(DbError::UnknownEntryType)));
+        assert!(matches!(finished, Err(DbError::Closed)));
         assert!(finish_install(&factory).await);
         assert!(!finish_install(&factory).await);
 

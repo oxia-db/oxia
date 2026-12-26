@@ -38,7 +38,7 @@ pub(super) use self::inner::COMMIT_OFFSET_KEY;
 pub use self::inner::INVALID_OFFSET;
 pub(super) use self::reader::InProgress;
 pub use self::reader::{DbReader, EndOnClose, WeakDbReader};
-pub(super) use self::records::read_number;
+pub(super) use self::records::{push_hex16, read_number};
 pub use self::term::{INVALID_TERM, NewTermConfig, Term, TermConfig};
 
 #[cfg(any(test, feature = "test-util"))]

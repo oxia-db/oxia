@@ -42,6 +42,7 @@ tracing-subscriber = { workspace = true, optional = true }
 oxia-rt = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }
 rustix.workspace = true
+tokio = { workspace = true, features = ["macros"] }
 tracing-subscriber.workspace = true
 
 [lints]

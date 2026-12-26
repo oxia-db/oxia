@@ -25,7 +25,7 @@ use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::tests::{
-    follow, get, get_value, open, poll_now, process_write, put, put_statuses, puts, simulate,
+    dump, follow, get, get_value, open, poll_now, process_write, put, put_statuses, puts, simulate,
     simulate_with_wal, value_of, view, write_entry,
 };
 use crate::{Database, DatabaseReader, INVALID_OFFSET};
@@ -55,6 +55,7 @@ fn an_entry_out_of_order_is_refused() {
             assert_eq!(db.reader().applied_offset(), offset);
         }
 
+        let records = dump(&db).await;
         for offset in [-1, 0, 2, 4, i64::MAX] {
             let err = follow(&mut db, &write_entry(offset, puts(vec![put("b", "v")]))).await;
             let err = err.unwrap_err();
@@ -64,6 +65,7 @@ fn an_entry_out_of_order_is_refused() {
             let message = format!("the entry of offset {offset} was appended at offset 3");
             assert_eq!(err.to_string(), message);
             assert_eq!(db.reader().applied_offset(), 2, "{offset}");
+            assert_eq!(dump(&db).await, records, "{offset}");
         }
 
         db.close().await.unwrap();

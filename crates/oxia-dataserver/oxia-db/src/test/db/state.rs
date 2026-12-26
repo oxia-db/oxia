@@ -29,7 +29,7 @@ fn test_new_db_fails_on_invalid_namespace() {
 /// releases the store.
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
-    let cases: [(&str, &[u8], Vec<u8>, &str); 2] = [
+    let cases: [(&str, &[u8], Vec<u8>, &str); 3] = [
         (
             "commit-offset",
             COMMIT_OFFSET_KEY,
@@ -41,6 +41,12 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             LAST_VERSION_ID_KEY,
             vec![0xff],
             "doesn't decode",
+        ),
+        (
+            "notification-key",
+            b"__oxia/notifications/!",
+            entry_of(""),
+            "invalid notification batch key",
         ),
     ];
     for (name, key, value, message) in cases {
@@ -66,15 +72,19 @@ fn test_new_db_fails_on_corrupted_internal_record() {
 }
 
 /// Opening a database releases its store when it fails to read the state of the
-/// shard: the next open gets it. The simulated filesystem fails each of the
-/// operations of an open in turn, from a cache that is empty. The open of the
-/// store ignores a failure to remove the files that it no longer needs: a
-/// failure after its operations fails the open.
+/// shard: the next open gets it. Go fails the get of the last notification,
+/// which the tracker reads: the simulated filesystem fails each of the
+/// operations of an open in turn, from a cache that is empty, with the last
+/// notification batch in a table that only its get reads. The open of the store
+/// ignores a failure to remove the files that it no longer needs: a failure
+/// after its operations fails the open.
 #[test]
 fn test_new_db_fails_when_read_fails() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "a")]), 1).await.unwrap();
+        db.reader.inner.kv.flush().await.unwrap();
+        put_raw(&db, &batch_key(2), b"").await;
         db.close().await.unwrap();
 
         let ops = stores.fs.ops();

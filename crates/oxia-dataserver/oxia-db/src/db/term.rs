@@ -153,7 +153,8 @@ struct Json {
 
 impl<F: Fs> Db<F> {
     /// Records `term`, created at `timestamp`, and flushes the store: a new term
-    /// isn't an entry of the log, which would apply it again after a crash.
+    /// isn't an entry of the log, which would apply it again after a crash. The
+    /// notifications are enabled as it says from then on.
     ///
     /// After an error, the term may be recorded, with its configuration, or not,
     /// and durably or not. The store may also record nothing more until the
@@ -174,6 +175,9 @@ impl<F: Fs> Db<F> {
         batch.commit().await?;
         inner.kv.flush().await?;
         inner.term.replace(term.clone());
+        inner
+            .notifications_tracker
+            .set_enabled(term.config.notifications_enabled);
         Ok(())
     }
 }

@@ -141,6 +141,43 @@ pub fn entry_of(value: &str) -> Vec<u8> {
     .encode_to_vec()
 }
 
+/// The key of the notification batch of the write at `offset`.
+pub fn batch_key(offset: i64) -> Vec<u8> {
+    let mut key = Vec::new();
+    notification_key(offset, &mut key);
+    key
+}
+
+/// A notification of a batch: its key, type, version id and range end.
+type NotificationOf = (String, NotificationType, Option<i64>, Option<String>);
+
+/// The shard, the offset and the time of `batch`, then its notifications.
+pub fn summary(batch: &NotificationBatch) -> (i64, i64, u64, Vec<NotificationOf>) {
+    let notification = |entry: &NotificationEntry| {
+        let key = text(entry.key.as_deref().unwrap_or_default());
+        let notification = &entry.value;
+        let range_last = notification.key_range_last.as_deref().map(text);
+        let kind = notification.r#type.as_known().unwrap();
+        (key, kind, notification.version_id, range_last)
+    };
+    let notifications = batch.notifications.iter().map(notification).collect();
+    (batch.shard, batch.offset, batch.timestamp, notifications)
+}
+
+/// The offsets of `batches`.
+pub fn offsets(batches: &[NotificationBatch]) -> Vec<i64> {
+    batches.iter().map(|batch| batch.offset).collect()
+}
+
+/// The keys of the notifications of `batch`, as text.
+pub fn notification_keys(batch: &NotificationBatch) -> Vec<String> {
+    batch
+        .notifications
+        .iter()
+        .map(|entry| text(entry.key.as_deref().unwrap_or_default()))
+        .collect()
+}
+
 /// A key, or a value, as text: its ASCII, and its other bytes escaped.
 pub fn text(bytes: &[u8]) -> String {
     bytes.escape_ascii().to_string()

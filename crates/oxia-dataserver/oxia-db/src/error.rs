@@ -97,6 +97,12 @@ pub enum DbError {
     /// The record of the configuration of the term holds no configuration in JSON.
     #[error("the options of the term don't parse: {0}")]
     InvalidTermConfig(#[source] serde_json::Error),
+    /// A key of the notification batches holds no offset.
+    #[error("invalid notification batch key {}", key.escape_ascii())]
+    InvalidNotificationKey {
+        /// The key.
+        key: Vec<u8>,
+    },
     /// A control request, which the database doesn't apply.
     #[error("unsupported control request")]
     UnsupportedControlRequest,
@@ -132,6 +138,12 @@ pub enum DbError {
     // Go's message
     #[error("unknown proposal type")]
     UnknownEntryType,
+    /// A reader of the notifications waits while they are disabled.
+    #[error("notifications disabled")]
+    NotificationsDisabled,
+    /// The database is closed: its readers of the notifications end.
+    #[error("the database is closed")]
+    Closed,
     /// A file of a snapshot isn't named as a file in the directory of the
     /// store.
     #[error("invalid snapshot chunk file name: {name:?}")]

@@ -16,13 +16,15 @@ use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_rt::Runtime;
+use roble::sim::SimFs;
 
 use super::*;
 use crate::kvstore::tests::kv_metric;
 use crate::tests::{
-    NAMESPACE, Stores, entry_of, open, put_raw, record_term, simulate, stored_term, stored_value,
+    NAMESPACE, Stores, dump, entry_of, follow, notification_batch, open, put, put_raw, puts,
+    record_term, simulate, stored_term, write_entry,
 };
-use crate::{Database, DatabaseReader, INVALID_OFFSET};
+use crate::{Database, DatabaseReader, Db, INVALID_OFFSET};
 
 /// A database without a term reads none, and reads back the term that it
 /// records, with its configuration, after it opens again.
@@ -114,9 +116,7 @@ fn test_db_update_term_records() {
                 (b"__oxia/term".to_vec(), entry(b"12")),
                 (b"__oxia/term-options".to_vec(), entry(json.as_bytes())),
             ];
-            for (key, value) in records {
-                assert_eq!(stored_value(&db, &key).await, Some(value), "{json}");
-            }
+            assert_eq!(dump(&db).await, records, "{json}");
             assert_eq!(db.reader().term(), recorded(12, &config), "{json}");
             db.close().await.unwrap();
         }
@@ -228,6 +228,41 @@ fn test_db_update_term_fails_when_write_fails() {
     .expect("compio starts");
 }
 
+/// The entries record notifications as the term says: from the change of the term on, and once the
+/// database opens again. Without a term, they record none. Go's shard enables them itself, after
+/// each update of the term, and after each open.
+#[test]
+fn a_term_enables_the_notifications_or_not() {
+    simulate(async move |stores| {
+        let open = async || {
+            let encoder = Some(Encoder::Natural);
+            stores.factory.open(NAMESPACE, 1, encoder).await.unwrap()
+        };
+        let notified = async |db: &mut Db<SimFs>| {
+            let offset = db.reader().applied_offset() + 1;
+            let entry = write_entry(offset, puts(vec![put("a", "v")]));
+            follow(db, &entry).await.unwrap();
+            notification_batch(db, offset).await.is_some()
+        };
+        let mut db = open().await;
+        assert!(!notified(&mut db).await);
+        db.close().await.unwrap();
+        db = open().await;
+
+        for (term, enabled) in [(1, true), (2, false), (3, true)] {
+            let config = config(enabled, 0, &[]);
+            record_term(&mut db, term, &config, 0).await.unwrap();
+            assert_eq!(notified(&mut db).await, enabled, "{term}");
+            db.close().await.unwrap();
+            db = open().await;
+            assert_eq!(notified(&mut db).await, enabled, "{term}, opened again");
+        }
+        // A term isn't an entry: the next one is the one after the last applied
+        assert_eq!(db.reader().applied_offset(), 6);
+        db.close().await.unwrap();
+    });
+}
+
 /// A shard never goes back to an earlier term: it is refused, and changes nothing. The term that it
 /// is in can be recorded again, with another configuration.
 #[test]
@@ -244,11 +279,13 @@ fn a_term_before_the_recorded_one_is_refused() {
             assert!(refused, "{term}: {err}");
             assert_eq!(err.to_string(), "oxia: invalid term");
             assert_eq!(db.reader().term(), recorded(5, &first), "{term}");
+            assert!(db.reader.inner.notifications_tracker.enabled(), "{term}");
         }
 
         let second = config(false, 0, &[1]);
         record_term(&mut db, 5, &second, 0).await.unwrap();
         assert_eq!(db.reader().term(), recorded(5, &second));
+        assert!(!db.reader.inner.notifications_tracker.enabled());
         db.close().await.unwrap();
     });
 }

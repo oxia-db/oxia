@@ -26,7 +26,7 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::inner::Inner;
 use super::{Gets, Term};
-use crate::{DatabaseReader, DbError, ReadInProgress, Snapshot};
+use crate::{DatabaseReader, DbError, NotificationsReader, ReadInProgress, Snapshot};
 
 /// The [`DatabaseReader`] of a [`Db`](super::Db).
 pub struct DbReader<F: Fs = FileFs> {
@@ -137,6 +137,14 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
 
     fn read<'request>(&self, request: &'request ReadRequestView<'request>) -> Gets<'request, F> {
         Gets::new(self.clone(), request)
+    }
+
+    fn notifications(&self, after: i64) -> NotificationsReader<F> {
+        let cursor = self
+            .inner
+            .notifications_tracker
+            .cursor(after.wrapping_add(1));
+        NotificationsReader::new(self.downgrade(), cursor)
     }
 
     async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
