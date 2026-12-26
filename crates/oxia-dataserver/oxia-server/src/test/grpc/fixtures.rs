@@ -34,12 +34,12 @@ use tokio::sync::oneshot;
 
 use crate::grpc::{
     AuthorityCheck, CalledAuthority, InstanceCheck, build_server, find_method, internal_routes,
-    public_routes, route_call,
+    opens_shard, public_routes, route_call,
 };
 use crate::slot::tests::fixtures::{
     self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot,
 };
-use crate::slot::{Placed, ToCtl};
+use crate::slot::{ShardPlacement, ToCtl};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
@@ -276,7 +276,10 @@ async fn serve(
     ports.lock().unwrap()[slot_ctx.id().index()][port as usize] = number;
     Ok(build_server(None, None)
         .listener(listener)
-        .route_by(Placed(slot_ctx.clone()), route_call)
+        .route_by(
+            ShardPlacement::new(slot_ctx.clone(), opens_shard),
+            route_call,
+        )
         .fallback(Whereabouts(slot_ctx.clone())))
 }
 

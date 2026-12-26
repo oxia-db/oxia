@@ -113,6 +113,11 @@ pub(crate) fn find_method(path: &str) -> Option<ShardMethod> {
     })
 }
 
+/// Whether a call to the method that `path` names opens its shard, if no slot runs it.
+pub(crate) fn opens_shard(path: &str) -> bool {
+    find_method(path).is_some_and(|method| method.opens)
+}
+
 /// The value of the `int64` field `number` of `message`, or None if the
 /// message leaves it out.
 ///

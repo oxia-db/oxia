@@ -127,8 +127,7 @@ async fn test_ctl_slot_left_places_the_shard_again() {
     on_data_slots(
         Start::Bound,
         async |slot_ctx, steps| {
-            let state = slot_ctx.local();
-            let director = state.director();
+            let director = slot_ctx.local().director();
             let is_first = slot_ctx.id() == SlotId::new(0);
             for (shard, owner) in [(1, 0), (2, 1), (3, 0)] {
                 steps.wait().await;
@@ -144,30 +143,31 @@ async fn test_ctl_slot_left_places_the_shard_again() {
                 assert_eq!(open(slot_ctx, 1).await, Some(1));
                 assert!(director.get(1, None).is_err());
                 // An answer that waited while a shard left isn't kept
-                while state.recall_slot(1).is_none() {
+                while TestData::recall_slot(slot_ctx, 1).is_none() {
                     oxia_rt::sleep(Duration::from_millis(1)).await;
                     assert_eq!(open(slot_ctx, 1).await, Some(1));
                 }
-                assert_eq!(state.recall_slot(1), Some(SlotId::new(1)));
+                assert_eq!(TestData::recall_slot(slot_ctx, 1), Some(SlotId::new(1)));
                 steps.wait().await;
             } else {
-                assert_eq!(state.recall_slot(1), Some(SlotId::new(0)));
+                assert_eq!(TestData::recall_slot(slot_ctx, 1), Some(SlotId::new(0)));
                 steps.wait().await;
                 // It was mailed before the shard had a slot again
-                while state.recall_slot(1).is_some() {
+                while TestData::recall_slot(slot_ctx, 1).is_some() {
                     oxia_rt::sleep(Duration::from_millis(1)).await;
                 }
                 assert_eq!(open(slot_ctx, 1).await, Some(1));
                 assert!(director.get(1, None).is_ok());
-                assert_eq!(state.recall_slot(1), None);
+                // It has the shard itself now
+                assert_eq!(TestData::recall_slot(slot_ctx, 1), Some(SlotId::new(1)));
             }
 
             // The first slot hears of a shard that left the other one, too
             steps.wait().await;
             if is_first {
-                assert_eq!(state.recall_slot(2), Some(SlotId::new(1)));
+                assert_eq!(TestData::recall_slot(slot_ctx, 2), Some(SlotId::new(1)));
                 steps.wait().await;
-                while state.recall_slot(2).is_some() {
+                while TestData::recall_slot(slot_ctx, 2).is_some() {
                     oxia_rt::sleep(Duration::from_millis(1)).await;
                 }
             } else {

@@ -24,20 +24,31 @@ use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_shard::ShardDirector;
 
 use super::DataSlot;
-use crate::grpc::find_method;
 
-/// The slot of each shard, for grpc-compio, as the slot of the context finds
-/// it.
+/// Which slot has each shard, for grpc-compio, as the data slot of the context knows it, or hears it
+/// from the ctl slot.
 #[derive(Debug, Clone)]
-pub(crate) struct Placed<C>(pub(crate) C);
+pub(crate) struct ShardPlacement<C> {
+    slot_ctx: C,
+    /// Whether a call to the method of this path opens its shard, if no slot has it.
+    opens_shard: fn(&str) -> bool,
+}
 
-impl<D: ShardDirector + 'static> Placement for Placed<SlotContext<DataSlot<D>>> {
-    fn lookup(&self, key: RouteKey) -> Lookup {
-        let (slot, shard) = (self.0.local(), key.get().cast_signed());
-        if slot.director().get(shard, None).is_ok() {
-            return Lookup::Slot(self.0.id());
+impl<C> ShardPlacement<C> {
+    /// The placement of the shards as the slot of `slot_ctx` knows it, where `opens_shard` says of
+    /// the path of a call whether it opens its shard: a slot knows no method.
+    pub(crate) fn new(slot_ctx: C, opens_shard: fn(&str) -> bool) -> Self {
+        ShardPlacement {
+            slot_ctx,
+            opens_shard,
         }
-        slot.recall_slot(shard).map_or(Lookup::Miss, Lookup::Slot)
+    }
+}
+
+impl<D: ShardDirector + 'static> Placement for ShardPlacement<SlotContext<DataSlot<D>>> {
+    fn lookup(&self, key: RouteKey) -> Lookup {
+        let slot = DataSlot::recall_slot(&self.slot_ctx, key.get().cast_signed());
+        slot.map_or(Lookup::Miss, Lookup::Slot)
     }
 
     fn resolve(
@@ -48,11 +59,11 @@ impl<D: ShardDirector + 'static> Placement for Placed<SlotContext<DataSlot<D>>> 
         let shard = key.get().cast_signed();
         // The ctl slot opens a shard for a call of the server's own instance
         // only
-        let opens = find_method(request.path()).is_some_and(|method| method.opens);
+        let opens = (self.opens_shard)(request.path());
         let instance_id = opens.then(|| request.metadata().get(METADATA_INSTANCE_ID));
         let instance_id = instance_id.flatten().and_then(|id| id.to_str().ok());
         let instance_id = instance_id.map(str::to_owned);
-        let slot_ctx = self.0.clone();
+        let slot_ctx = self.slot_ctx.clone();
         Box::pin(async move { DataSlot::find_slot(&slot_ctx, shard, opens, instance_id).await })
     }
 }

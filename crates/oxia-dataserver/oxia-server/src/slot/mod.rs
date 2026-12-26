@@ -16,7 +16,8 @@
 //! slots, which run the shards and serve the ports ([`DataSlot`]), and the ctl slot, which
 //! places the shards and changes the whole server ([`CtlSlot`]). The data slots start from one
 //! [`SlotConfig`], and watch the assignments that the ctl slot gives. The slots share nothing
-//! else: a bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]).
+//! else: a bridge of grpc-compio passes their messages ([`ToCtl`], [`ToData`]). A data slot tells
+//! grpc-compio which one has the shard of a call ([`ShardPlacement`]).
 
 mod assignment;
 mod config;
@@ -33,7 +34,7 @@ pub(crate) use self::data::DataSlot;
 #[cfg(test)]
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::messages::{ToCtl, ToData};
-pub(crate) use self::placement::Placed;
+pub(crate) use self::placement::ShardPlacement;
 
 #[cfg(test)]
 #[path = "../test/slot/mod.rs"]

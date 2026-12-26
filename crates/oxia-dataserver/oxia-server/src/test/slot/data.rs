@@ -138,12 +138,12 @@ async fn test_data_slot_find_slot_remembers_the_other_slots() {
         let there = Some(SlotId::new(1));
         open(slot_ctx, 1).await;
 
-        assert_eq!(state.recall_slot(2), None);
+        assert_eq!(TestData::recall_slot(slot_ctx, 2), None);
         assert_eq!(open(slot_ctx, 2).await, there);
-        assert_eq!(state.recall_slot(2), there);
+        assert_eq!(TestData::recall_slot(slot_ctx, 2), there);
         assert!(state.director().get(2, None).is_err());
         leave().await;
-        assert_eq!(state.recall_slot(2), None);
+        assert_eq!(TestData::recall_slot(slot_ctx, 2), None);
 
         // It leaves while the answer is on its way: that isn't kept
         let held = hold_ctl(slot_ctx).await;
@@ -152,7 +152,7 @@ async fn test_data_slot_find_slot_remembers_the_other_slots() {
         leave().await;
         drop(held);
         assert_eq!(call.await, there);
-        assert_eq!(state.recall_slot(2), None);
+        assert_eq!(TestData::recall_slot(slot_ctx, 2), None);
     };
     on_data_slot(Start::Bound, check, stop).await;
 }

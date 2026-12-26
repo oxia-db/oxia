@@ -136,9 +136,14 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
         self.status() == SlotStatus::Closing
     }
 
-    /// The other slot that has `shard`, if the slot has asked for it already.
-    pub(crate) fn recall_slot(&self, shard: i64) -> Option<SlotId> {
-        self.others.borrow().get(&shard).copied()
+    /// The slot that has `shard`, as far as the slot of `slot_ctx` knows without asking: itself, or
+    /// another one that it [asked for](Self::find_slot) already.
+    pub(crate) fn recall_slot(slot_ctx: &SlotContext<Self>, shard: i64) -> Option<SlotId> {
+        let state = slot_ctx.local();
+        if state.director.get(shard, None).is_ok() {
+            return Some(slot_ctx.id());
+        }
+        state.others.borrow().get(&shard).copied()
     }
 
     /// Asks the ctl slot which slot has `shard`, for a call on the slot
