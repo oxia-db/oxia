@@ -1,0 +1,42 @@
+# Copyright 2026 The Oxia Authors
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+[package]
+name = "oxia-server"
+description = "The Oxia data server, as oxiad/dataserver is in Go"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+num_cpus.workspace = true
+oxia-auth.workspace = true
+oxia-config.workspace = true
+oxia-rt.workspace = true
+oxia-tls.workspace = true
+oxia-yaml.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+# The helpers of the tests, those of the old database until the new one is there
+oxia-db = { path = "../oxia-dsdp/oxia-db", package = "oxia-dsdp-db", features = ["test-util"] }
+# The counter of the bytes that the tests of the data path allocate (D39)
+oxia-rt = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
