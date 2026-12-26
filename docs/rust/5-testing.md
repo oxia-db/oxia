@@ -353,11 +353,10 @@ reports, as Go's coordinator negotiates them.
   of a write, the mixed clusters, Maelstrom. Longer simulations and Maelstrom runs go
   nightly.
 - **Sanitizers.** The Go tests run with the race detector. One thread per shard removes
-  the races it looks for inside a shard, and leaves what the cores share: their queues,
-  and the watch of the assignments, a value behind a mutex. The queues are tokio's
-  channels ([routing](3-routing.md) §5), which tokio tests under a concurrency checker,
-  loom. What the server does with a frame is work of one thread, which the simulation
-  runs in any order of the cores' tasks.
+  the races it looks for inside a shard, and leaves what the cores share: their mailboxes,
+  which are grpc-compio's ([routing](3-routing.md) §5), and the watch of the assignments.
+  Each is a value behind a mutex. What the server does with a frame is work of one thread,
+  which the simulation runs in any order of the cores' tasks.
 
 ## 7. Open questions
 

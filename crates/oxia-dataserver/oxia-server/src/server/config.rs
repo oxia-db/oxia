@@ -106,7 +106,8 @@ impl<F: Fs, R: 'static> ServerConfig<F, R> {
     /// As [`on`](ServerConfig::on), with the calls of the leaders to their followers through the
     /// provider that `new_rpc` makes on each data slot, as Go's `NewWithGrpcProvider` takes its
     /// `ReplicationRpcProvider`: from a function that gives the id of the instance that the
-    /// server is bound to, empty until the slot knows it. The server closes each provider last.
+    /// server is bound to, empty until the slot knows it. The server closes each provider once the
+    /// shards of its slot are.
     #[must_use]
     pub fn with_rpc(
         options: Options,

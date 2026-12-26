@@ -109,10 +109,10 @@ pub trait ShardDirector {
     #[must_use]
     fn removed(&self) -> u64;
 
-    /// Closes the shards, one at a time, in the order of their ids, then the calls to the
-    /// followers, as Go's `Close`. A shard that fails to close is logged, and is closed all the
-    /// same. They stay here, for the late calls to hear that they are closed, and no other
-    /// comes. Closing them again does nothing.
+    /// Closes the shards, one at a time, in the order of their ids, as Go's `Close`, then the
+    /// calls to the followers. Every shard refuses its calls from the start. One that fails to
+    /// close is logged, and is closed all the same. They stay here, for the late calls to hear
+    /// that they are closed, and no other comes. Closing them again does nothing.
     #[allow(
         async_fn_in_trait,
         reason = "a shard's tasks run on the thread of its slot: their futures are not sent"

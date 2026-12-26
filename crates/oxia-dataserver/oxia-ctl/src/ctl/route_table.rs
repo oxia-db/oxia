@@ -42,11 +42,6 @@ impl RouteTable {
         }
     }
 
-    /// The data slots.
-    pub(super) fn slots(&self) -> impl Iterator<Item = SlotId> + use<> {
-        (0..).map(SlotId::new).take(self.shards.len())
-    }
-
     /// The slot that has `shard`.
     pub(super) fn get(&self, shard: i64) -> Option<SlotId> {
         self.routes.get(&shard).copied()
@@ -58,7 +53,8 @@ impl RouteTable {
         if let Some(slot) = self.get(shard) {
             return slot;
         }
-        let fewest = self.slots().min_by_key(|slot| self.shards[slot.index()]);
+        let slots = (0..).map(SlotId::new).take(self.shards.len());
+        let fewest = slots.min_by_key(|slot| self.shards[slot.index()]);
         let slot = fewest.expect("a server has a data slot");
         self.shards[slot.index()] += 1;
         self.routes.insert(shard, slot);
