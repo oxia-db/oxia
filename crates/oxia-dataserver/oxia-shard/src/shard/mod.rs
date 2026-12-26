@@ -43,6 +43,7 @@ use oxia_async::CancellationToken;
 use roble::Fs;
 
 pub(crate) use self::env::ShardEnv;
+pub(crate) use self::promise::Committed;
 pub use self::promise::Promise;
 pub(crate) use self::published::Published;
 pub use self::shard::Shard;

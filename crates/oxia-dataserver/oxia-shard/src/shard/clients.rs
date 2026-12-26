@@ -21,6 +21,7 @@ use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
 use super::{Promise, Shard};
+use crate::ShardWriter;
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, Quorum};
 use crate::leader::session::Sessions;
@@ -62,7 +63,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// - [`ShardError::Rewound`]: an append before it failed, and the log dropped it.
     /// - Those of the log.
     pub async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
-        self.ask_leader(|leader| leader.quorum.propose(Proposal::Write(request)))?
+        let quorum = self.ask_leader(|leader| Rc::clone(&leader.quorum))?;
+        let written = quorum.write(Proposal::Write(request)).await?;
+        Ok(written.response())
     }
 
     /// Creates a session of the client `identity`, as Go's `CreateSession`, and returns its

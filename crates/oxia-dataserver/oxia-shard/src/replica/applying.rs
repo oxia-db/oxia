@@ -29,26 +29,56 @@ use tokio::sync::mpsc;
 
 use super::{Replica, ShardLog, to_offset};
 use crate::error::ShardError;
-use crate::shard::ShardEnv;
+use crate::shard::{Committed, ShardEnv};
 
-/// Who waits for the entry of a proposal to be applied.
+/// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry
+/// wasn't: the term ended before that.
 #[derive(Debug)]
 pub(crate) struct Answer {
     /// The offset of the entry.
     pub(crate) offset: i64,
     /// When it was proposed, which its write latency runs from.
-    pub(crate) proposed_at: Instant,
-    pub(crate) resolver: Resolver<Result<WriteResponse, ShardError>>,
+    proposed_at: Instant,
+    /// None once the answer is given.
+    resolver: Option<Resolver<Result<Committed, ShardError>>>,
 }
 
 impl Answer {
+    /// The answer of the proposal made at `proposed_at`, whose entry is at `offset`, to who waits
+    /// for the promise of `resolver`.
+    pub(crate) fn new(
+        offset: i64,
+        proposed_at: Instant,
+        resolver: Resolver<Result<Committed, ShardError>>,
+    ) -> Self {
+        Answer {
+            offset,
+            proposed_at,
+            resolver: Some(resolver),
+        }
+    }
+
     pub(crate) fn give<F: Fs, R>(
-        self,
+        mut self,
         env: &ShardEnv<F, R>,
         result: Result<WriteResponse, ShardError>,
     ) {
         env.metrics.write_latency.record(self.proposed_at.elapsed());
-        self.resolver.resolve(result);
+        let offset = self.offset;
+        self.resolve(result.map(|response| Committed { offset, response }));
+    }
+
+    fn resolve(&mut self, result: Result<Committed, ShardError>) {
+        if let Some(resolver) = self.resolver.take() {
+            resolver.resolve(result);
+        }
+    }
+}
+
+impl Drop for Answer {
+    fn drop(&mut self) {
+        let offset = self.offset;
+        self.resolve(Err(ShardError::NotApplied { offset }));
     }
 }
 

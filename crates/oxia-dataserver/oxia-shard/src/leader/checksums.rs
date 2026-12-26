@@ -23,6 +23,7 @@ use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use crate::ShardWriter;
 use crate::leader::quorum::{Proposal, Quorum};
 
 /// Records the checksum of `db` every `interval`, if it has the feature, while `quorum` leads.
@@ -57,7 +58,7 @@ async fn record<F: Fs + 'static, R: 'static>(quorum: &Quorum<F, R>) {
         value: RecordChecksumRequest::default().into(),
         ..ControlRequest::default()
     };
-    let recorded = async { quorum.propose(Proposal::Control(request))?.await };
+    let recorded = async { quorum.write(Proposal::Control(request)).await?.await };
     match recorded.await {
         Ok(_) => tracing::debug!(shard, term, "Recorded checksum"),
         Err(error) => tracing::warn!(shard, term, %error, "Failed to record checksum"),

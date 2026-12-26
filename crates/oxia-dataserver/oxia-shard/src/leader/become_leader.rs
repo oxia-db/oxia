@@ -28,6 +28,7 @@ use super::Serving;
 use super::leader::Leader;
 use super::session::Sessions;
 use super::{checksums, split_filter};
+use crate::ShardWriter;
 use crate::error::ShardError;
 use crate::leader::quorum::{FollowerHead, Proposal, Quorum};
 use crate::replica::{Applying, Replica};
@@ -154,14 +155,14 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
     if head_offset <= offsets.applied_offset() {
         return Ok(());
     }
-    let mut no_op = quorum.propose(Proposal::NoOp)?;
+    let no_op = quorum.write(Proposal::NoOp).await?;
     let mut commit = offsets.subscribe();
     let offset = u64::try_from(head_offset + 1).unwrap_or(0);
     tokio::select! {
         biased;
         () = commit.wait(offset) => Ok(()),
         // Nothing applies it yet: the log dropped it
-        dropped = &mut no_op => dropped.map(drop),
+        dropped = no_op => dropped.map(drop),
         () = ctx.cancelled() => Err(replica.env().interrupted()),
     }
 }
@@ -229,8 +230,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             value: enable.into(),
             ..ControlRequest::default()
         };
-        let mut proposed = self.quorum.propose(Proposal::Control(request))?;
-        self.quorum.durable(&mut proposed).await
+        let enabled = self.quorum.write(Proposal::Control(request)).await?;
+        self.quorum.durable(enabled).await
     }
 
     /// Deletes the ephemeral records at `keys`, whose session is gone, in batches, without
@@ -262,11 +263,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
                 };
-                last = Some(self.quorum.propose(Proposal::Write(request))?);
+                last = Some(self.quorum.write(Proposal::Write(request)).await?);
             }
-            if let Some(mut last) = last {
+            if let Some(last) = last {
                 // The log drops it with any before it
-                self.quorum.durable(&mut last).await?;
+                self.quorum.durable(last).await?;
             }
             Ok::<_, ShardError>(())
         };

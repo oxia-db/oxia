@@ -14,9 +14,9 @@
 
 //! The tests of the apply of the committed entries, and its retries.
 
-use crate::{Leadership, Promise};
+use crate::{Leadership, Promise, ShardWriter};
 use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::PutRequest;
 use std::pin::Pin;
 use std::task::{Context, Waker};
 use std::time::Duration;
@@ -60,7 +60,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
             let quorum = lc.quorum().await;
             let mut failure = append_value(&quorum, value.clone());
             let next = Proposal::Write(puts(vec![put("a", "0")]));
-            let mut next_failure = quorum.propose(next).unwrap();
+            let mut next_failure = quorum.write(next).await.unwrap();
             quorum.settled().await;
 
             oxia_rt::sleep(Duration::from_secs(1)).await;
@@ -112,9 +112,9 @@ fn test_leader_controller_failed_apply_until_new_term() {
         let (ops, applied_offset) = (env.fs.ops(), lc.applied_offset().await);
         env.fs.fail_at(1);
         let b = Proposal::Write(puts(vec![put("k100", "b")]));
-        let mut b_failure = quorum.propose(b).unwrap();
+        let mut b_failure = quorum.write(b).await.unwrap();
         let c = Proposal::Write(puts(vec![put("c", "c")]));
-        let mut c_failure = quorum.propose(c).unwrap();
+        let mut c_failure = quorum.write(c).await.unwrap();
         quorum.settled().await;
         oxia_rt::sleep(Duration::from_millis(10)).await;
         env.fs.stop_failing();
@@ -233,10 +233,10 @@ fn test_leader_controller_retries_failed_apply_from_wal() {
     });
 }
 
-/// Whether `proposed` is answered already.
-fn is_answered(proposed: &mut Promise<WriteResponse>) -> bool {
+/// Whether the promise of a write is kept already.
+fn is_answered<T>(written: &mut Promise<T>) -> bool {
     let mut cx = Context::from_waker(Waker::noop());
-    Pin::new(proposed).poll(&mut cx).is_ready()
+    Pin::new(written).poll(&mut cx).is_ready()
 }
 
 fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {

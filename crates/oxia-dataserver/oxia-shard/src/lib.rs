@@ -64,6 +64,28 @@ pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
 use self::error::ShardError;
 use self::rpc::ReplicationRpc;
 
+/// What takes the writes of a shard, in the order in which they come: the quorum of its leader, and
+/// the shard itself, which passes those of its clients on to it.
+#[allow(
+    async_fn_in_trait,
+    reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
+)]
+pub trait ShardWriter {
+    /// What it writes.
+    type Request;
+    /// What it answers, once the write is applied.
+    type Response;
+
+    /// Takes `request`, after those of the calls before it, and promises its answer. It waits for
+    /// nothing but room to take it: never for the disk, nor for another write.
+    ///
+    /// # Errors
+    ///
+    /// Why it doesn't take it: it doesn't lead, or the write is too large. What fails later comes
+    /// with the promise.
+    async fn write(&self, request: Self::Request) -> Result<Promise<Self::Response>, ShardError>;
+}
+
 /// A shard, as its director `D` gives it.
 pub type ShardOf<D> = Rc<Shard<<D as ShardDirector>::Fs, <D as ShardDirector>::Rpc>>;
 

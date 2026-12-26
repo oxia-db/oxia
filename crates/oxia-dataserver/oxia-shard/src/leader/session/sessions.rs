@@ -27,6 +27,7 @@ use tokio::sync::Notify;
 
 use super::live::LiveSessions;
 use super::session::{Session, validate_session_timeout};
+use crate::ShardWriter;
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, Quorum};
 
@@ -92,7 +93,7 @@ impl Sessions {
     /// # Errors
     ///
     /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
-    /// - Those of [`Quorum::propose`], and of the apply of the write.
+    /// - Those of the [write](ShardWriter::write) of the quorum, and of the apply of the write.
     pub(crate) async fn create_session<F: Fs + 'static, R: 'static>(
         &self,
         quorum: &Quorum<F, R>,
@@ -105,9 +106,8 @@ impl Sessions {
             identity: identity.into(),
             ..SessionMetadata::default()
         };
-        let created = quorum.propose(Proposal::CreateSession(metadata))?;
-        let session_id = created.offset();
-        created.await?;
+        let created = quorum.write(Proposal::CreateSession(metadata)).await?;
+        let session_id = created.await?.offset;
         let now = Instant::now();
         let mut live = self.live.borrow_mut();
         if live.start_session(session_id, timeout_ms, identity, now) {
@@ -128,7 +128,7 @@ impl Sessions {
     /// # Errors
     ///
     /// - [`ShardError::SessionNotFound`]: the session isn't live.
-    /// - Those of [`Quorum::propose`], and of the apply of the write.
+    /// - Those of the [write](ShardWriter::write) of the quorum, and of the apply of the write.
     pub(crate) async fn close_session<F: Fs + 'static, R: 'static>(
         &self,
         quorum: &Quorum<F, R>,
@@ -164,8 +164,8 @@ impl Sessions {
             deletes,
             ..WriteRequest::default()
         };
-        let deleted = quorum.propose(Proposal::Write(request))?;
-        deleted.await.map(drop)
+        quorum.write(Proposal::Write(request)).await?.await?;
+        Ok(())
     }
 
     /// The expiry task, as Go's `expiryLoop`: it expires the sessions whose

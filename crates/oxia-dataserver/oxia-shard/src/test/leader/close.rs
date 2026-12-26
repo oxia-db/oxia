@@ -26,7 +26,7 @@ use super::requests::{
 use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
 use crate::shard::{ShardRole, ShardState};
-use crate::{Leadership, NewFollower, Observer, Role};
+use crate::{Leadership, NewFollower, Observer, Role, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{put, puts};
 use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
@@ -71,7 +71,7 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let leader = state.leader().unwrap();
         let quorum = Rc::clone(leader.quorum());
         let write = Proposal::Write(puts(vec![put("a", "a")]));
-        quorum.propose(write).unwrap().await.unwrap();
+        quorum.write(write).await.unwrap().await.unwrap();
         let observer = NewFollower {
             term: 1,
             head: follower_head("observer-1", invalid, None),
@@ -94,7 +94,7 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         assert_eq!(env.rpc.open.get(), 0);
         let closed = oxia_rt::timeout(Duration::from_secs(10), replica.close()).await;
         closed.expect("the quorum holds the database").unwrap();
-        let err = quorum.propose(Proposal::NoOp).unwrap_err();
+        let err = quorum.write(Proposal::NoOp).await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
     });
 }

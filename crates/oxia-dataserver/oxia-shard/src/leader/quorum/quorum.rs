@@ -23,7 +23,6 @@ use std::time::Instant;
 use buffa::Message;
 use fanwal::Append;
 use oxia_async::{CancellationToken, Resolver, Tasks, promise};
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::{EntryId, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
@@ -33,8 +32,8 @@ use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
 use crate::replica::{Answer, Answers, Replica, ShardLog};
-use crate::shard::ShardEnv;
-use crate::{LogConfig, Promise, Role};
+use crate::shard::{Committed, ShardEnv};
+use crate::{LogConfig, Promise, Role, ShardWriter};
 
 /// The quorum of the term that this member leads. It is the only writer of the log
 /// while the term lasts: it gives the entries their offsets, sends them to the
@@ -128,28 +127,8 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         self.tasks.ctx()
     }
 
-    /// Appends the entry of `proposal`, and sends it to the followers once it is durable. The
-    /// promise is what its apply does.
-    ///
-    /// # Errors
-    ///
-    /// - [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
-    /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
-    pub(crate) fn propose(&self, proposal: Proposal) -> Result<Promise<WriteResponse>, ShardError> {
-        if self.tasks.ctx().is_cancelled() || self.frozen.get() {
-            // The clients route their writes again: to the next leader, or to the split
-            // children, once the split completes
-            return Err(ShardError::NotLeader { role: Role::Leader });
-        }
-        let shard = self.env.shard;
-        self.append(|offset| proposal.into_value(shard, offset))
-    }
-
     /// Appends the entry of the value that `value` gives for its offset.
-    fn append(
-        &self,
-        value: impl FnOnce(i64) -> Vec<u8>,
-    ) -> Result<Promise<WriteResponse>, ShardError> {
+    fn append(&self, value: impl FnOnce(i64) -> Vec<u8>) -> Result<Promise<Committed>, ShardError> {
         let env = &self.env;
         let proposed_at = Instant::now();
         let offset = self.log.next_offset();
@@ -174,15 +153,11 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         }
         let mut encoded = self.encoded.borrow_mut();
         let append = self.log.append(&entry, &mut encoded);
-        let (resolver, applied) = promise();
-        let answer = Answer {
-            offset,
-            proposed_at,
-            resolver,
-        };
+        let (resolver, committed) = promise();
+        let answer = Answer::new(offset, proposed_at, resolver);
         // The task takes them until the term ends, and then those left
         let _ = self.appended.send(Appended::Entry { append, answer });
-        Ok(Promise::new(offset, applied))
+        Ok(Promise::new(committed))
     }
 
     /// Waits until the entries proposed so far are durable, or dropped by the log.
@@ -193,19 +168,16 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         let _ = settled.await;
     }
 
-    /// Waits until `proposed` is durable.
+    /// Waits until the write that `written` promises the answer of is durable.
     ///
     /// # Errors
     ///
     /// The log dropped it.
-    pub(crate) async fn durable(
-        &self,
-        proposed: &mut Promise<WriteResponse>,
-    ) -> Result<(), ShardError> {
+    pub(crate) async fn durable(&self, written: Promise<Committed>) -> Result<(), ShardError> {
         tokio::select! {
             biased;
             // Applied already, or dropped
-            applied = proposed => applied.map(drop),
+            committed = written => committed.map(drop),
             () = self.settled() => Ok(()),
         }
     }
@@ -240,6 +212,28 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             downstream.close().await;
         }
         self.tasks.close().await;
+    }
+}
+
+impl<F: Fs + 'static, R: 'static> ShardWriter for Quorum<F, R> {
+    type Request = Proposal;
+    type Response = Committed;
+
+    /// Appends the entry of `proposal`, and sends it to the followers once it is durable. The
+    /// promise is what its apply does.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
+    /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
+    async fn write(&self, proposal: Proposal) -> Result<Promise<Committed>, ShardError> {
+        if self.tasks.ctx().is_cancelled() || self.frozen.get() {
+            // The clients route their writes again: to the next leader, or to the split
+            // children, once the split completes
+            return Err(ShardError::NotLeader { role: Role::Leader });
+        }
+        let shard = self.env.shard;
+        self.append(|offset| proposal.into_value(shard, offset))
     }
 }
 

@@ -25,7 +25,7 @@ use crate::replica::tests::{entry_at, log_config_with};
 pub(crate) fn append_value<F: Fs + 'static, R: 'static>(
     quorum: &Quorum<F, R>,
     value: Vec<u8>,
-) -> Promise<WriteResponse> {
+) -> Promise<Committed> {
     quorum.append(|_| value).unwrap()
 }
 
@@ -37,9 +37,8 @@ fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
         let quorum = lc.quorum().await;
         for _ in 0..2 {
             let offset = quorum.log.next_offset();
-            let proposed = quorum.propose(request()).unwrap();
-            assert_eq!(proposed.offset(), offset);
-            proposed.await.unwrap();
+            let written = quorum.write(request()).await.unwrap();
+            assert_eq!(written.await.unwrap().offset, offset);
 
             let read = entry_at(quorum.log.wal(), offset).await;
             let entry = LogEntryView::decode_view(&read).unwrap();
@@ -76,19 +75,15 @@ fn the_entries_after_one_that_fails_are_rewound() {
         let fail = |offset| {
             // The log refuses any entry but the next one
             let append = quorum.log.wal().append(1000, b"entry");
-            let (resolver, applied) = promise();
-            let answer = Answer {
-                offset,
-                proposed_at: Instant::now(),
-                resolver,
-            };
+            let (resolver, committed) = promise();
+            let answer = Answer::new(offset, Instant::now(), resolver);
             let _ = quorum.appended.send(Appended::Entry { append, answer });
-            applied
+            Promise::new(committed)
         };
         for round in 0..2 {
             let failed = [fail(0), fail(1), fail(2)];
             for (offset, failed) in failed.into_iter().enumerate() {
-                let error = failed.await.unwrap().unwrap_err();
+                let error = failed.await.unwrap_err();
                 let rewound = matches!(error, ShardError::Rewound);
                 assert_eq!(rewound, offset > 0, "{round}: {error}");
             }
