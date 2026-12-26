@@ -12,49 +12,46 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The options of a data server, from `oxiad/dataserver/option`: the keys of
-//! its configuration file, their defaults and their checks.
-//!
-//! As in Go, a value that isn't set is the zero value of its key, and its
-//! default replaces it: a key that is `0` or empty has its default too.
+//! The configuration, its defaults and its checks.
 
 use std::num::NonZeroUsize;
-use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
-use std::{env, fs, io};
+use std::path::{Path, PathBuf};
 
 use oxia_auth::AuthOptions;
-use oxia_config::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT};
-use oxia_config::{Duration, ObservabilityOptions};
+use oxia_config::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT, Duration, ObservabilityOptions};
 use oxia_tls::TlsOptions;
 use oxia_yaml::{self as codec, null_as_default};
-
-use crate::error::OptionsError;
 use serde::Deserialize;
 
+use super::dirs::is_same_dir;
+use crate::error::DataServerError;
+
 #[cfg(test)]
-#[path = "test/option.rs"]
+#[path = "../test/config/config.rs"]
 mod tests;
 
-/// The options of a data server, as Go's `Options`.
+/// The memory, in MiB, that the logs cache their entries in by default.
+pub const DEFAULT_WAL_CACHE_SIZE_MB: i64 = 256;
+
+/// The configuration of a data server, as Go's `Options`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Options {
+pub struct Config {
     /// The ports, and the cores that serve them.
     #[serde(deserialize_with = "null_as_default")]
-    pub server: ServerOptions,
+    pub server: PortsConfig,
     /// The connections to the followers.
     #[serde(deserialize_with = "null_as_default")]
-    pub replication: ReplicationOptions,
+    pub replication: ReplicationConfig,
     /// Where the data is kept, and for how long.
     #[serde(deserialize_with = "null_as_default")]
-    pub storage: StorageOptions,
+    pub storage: StorageConfig,
     /// The periodic tasks.
     #[serde(deserialize_with = "null_as_default")]
-    pub scheduler: SchedulerOptions,
+    pub scheduler: SchedulerConfig,
     /// The behaviors that are rolled out with a flag.
     #[serde(deserialize_with = "null_as_default")]
-    pub feature_flags: FeatureFlagsOptions,
+    pub feature_flags: FeatureFlagsConfig,
     /// The metrics and the logs.
     #[serde(deserialize_with = "null_as_default")]
     pub observability: ObservabilityOptions,
@@ -63,21 +60,22 @@ pub struct Options {
 /// The ports of a data server, as Go's `ServerOptions`, and its cores.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct ServerOptions {
+pub struct PortsConfig {
     /// The port of the clients.
     #[serde(deserialize_with = "null_as_default")]
-    pub public: PortOptions,
+    pub public: PortConfig,
     /// The port of the coordinator and of the other data servers.
     #[serde(deserialize_with = "null_as_default")]
-    pub internal: PortOptions,
-    /// The number of cores, which Go doesn't have (D15). When it isn't set,
-    /// the CPU limit of the process's cgroup, rounded up, else the number of
-    /// CPUs that the process may run on.
+    pub internal: PortConfig,
+    /// The number of cores that serve the ports and run the shards, each with a
+    /// data slot, which Go doesn't have (D15). When it isn't set, the CPU limit
+    /// of the process's cgroup, rounded up, else the number of CPUs that the
+    /// process may run on.
     #[serde(deserialize_with = "null_as_default")]
     pub cores: usize,
 }
 
-impl ServerOptions {
+impl PortsConfig {
     /// The number of cores: as set, else the default.
     pub fn cores(&self) -> NonZeroUsize {
         NonZeroUsize::new(self.cores).unwrap_or_else(default_cores)
@@ -88,7 +86,7 @@ impl ServerOptions {
 /// `InternalServerOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct PortOptions {
+pub struct PortConfig {
     /// The address that the port listens on, as `host:port`.
     #[serde(deserialize_with = "null_as_default")]
     pub bind_address: String,
@@ -104,7 +102,7 @@ pub struct PortOptions {
 /// `ReplicationOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct ReplicationOptions {
+pub struct ReplicationConfig {
     /// Their TLS.
     #[serde(deserialize_with = "null_as_default")]
     pub tls: TlsOptions,
@@ -113,33 +111,40 @@ pub struct ReplicationOptions {
 /// Where a data server keeps its data, as Go's `StorageOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct StorageOptions {
+pub struct StorageConfig {
     /// The logs of the shards.
     #[serde(deserialize_with = "null_as_default")]
-    pub wal: WalOptions,
+    pub wal: WalConfig,
     /// The databases of the shards.
     #[serde(deserialize_with = "null_as_default")]
-    pub database: DatabaseOptions,
+    pub database: DatabaseConfig,
     /// The notifications of the shards.
     #[serde(deserialize_with = "null_as_default")]
-    pub notification: NotificationOptions,
+    pub notification: NotificationConfig,
 }
 
 /// The logs of the shards, as Go's `WALOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct WalOptions {
+pub struct WalConfig {
     /// The directory of the logs.
     #[serde(deserialize_with = "null_as_default")]
     pub dir: PathBuf,
-    /// Whether a write waits for the disk. When it isn't set, it does.
+    /// Whether a write waits for the disk, as Go's. Ignored: every write of a
+    /// log waits for the disk.
     pub sync: Option<bool>,
-    /// How long a log keeps its entries.
+    /// How long a log keeps its entries, as Go's. Ignored: a log removes the
+    /// oldest segment once the database applied it, and a follower further
+    /// behind gets a snapshot.
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
+    /// The memory, in MiB, that the logs of the server cache their entries in,
+    /// which the data slots share. Not in Go.
+    #[serde(rename = "cacheSizeMB", deserialize_with = "null_as_default")]
+    pub cache_size_mb: i64,
 }
 
-impl WalOptions {
+impl WalConfig {
     /// Whether a write waits for the disk, as Go's `IsSyncEnabled`.
     #[must_use]
     pub fn is_sync_enabled(&self) -> bool {
@@ -150,7 +155,7 @@ impl WalOptions {
 /// The databases of the shards, as Go's `DatabaseOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct DatabaseOptions {
+pub struct DatabaseConfig {
     /// The directory of the databases, and of the `MANIFEST`.
     #[serde(deserialize_with = "null_as_default")]
     pub dir: PathBuf,
@@ -162,7 +167,7 @@ pub struct DatabaseOptions {
 /// The notifications of the shards, as Go's `NotificationOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct NotificationOptions {
+pub struct NotificationConfig {
     /// How long a shard keeps its notifications.
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
@@ -171,16 +176,16 @@ pub struct NotificationOptions {
 /// The periodic tasks of a data server, as Go's `SchedulerOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct SchedulerOptions {
+pub struct SchedulerConfig {
     /// The checksums of the databases.
     #[serde(deserialize_with = "null_as_default")]
-    pub checksum: ChecksumSchedulerOptions,
+    pub checksum: ChecksumSchedulerConfig,
 }
 
 /// The checksums of the databases, as Go's `ChecksumSchedulerOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct ChecksumSchedulerOptions {
+pub struct ChecksumSchedulerConfig {
     /// How often a shard records the checksum of its database. A negative
     /// interval turns it off; zero is the default, as in Go.
     #[serde(deserialize_with = "null_as_default")]
@@ -191,13 +196,13 @@ pub struct ChecksumSchedulerOptions {
 /// `FeatureFlagsOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct FeatureFlagsOptions {
+pub struct FeatureFlagsConfig {
     /// Whether the public port refuses the calls for the shards of another
     /// node. When it isn't set, it does.
     pub authority_validation: Option<bool>,
 }
 
-impl FeatureFlagsOptions {
+impl FeatureFlagsConfig {
     /// Whether the public port refuses the calls for the shards of another
     /// node, as Go's `IsAuthorityValidationEnabled`.
     #[must_use]
@@ -206,25 +211,24 @@ impl FeatureFlagsOptions {
     }
 }
 
-impl Options {
-    /// Reads the options from the configuration file at `path`, then fills
-    /// their defaults and checks them, as Go's `TryReadAndInitConf` does.
+impl Config {
+    /// Reads the configuration from the file at `path`, then fills its defaults
+    /// and checks it, as Go's `TryReadAndInitConf` does.
     ///
     /// # Errors
     ///
-    /// If the file can't be read, isn't YAML of the options, or if the options
-    /// are refused.
-    pub fn read(path: &Path) -> Result<Options, OptionsError> {
-        let mut options: Options = codec::read_yaml(path)?;
-        options.fill_defaults();
-        options.validate()?;
-        Ok(options)
+    /// If the file can't be read, isn't the YAML of a configuration, or if the
+    /// configuration is refused.
+    pub fn read(path: &Path) -> Result<Config, DataServerError> {
+        let mut config: Config = codec::read_yaml(path)?;
+        config.fill_defaults();
+        config.validate()?;
+        Ok(config)
     }
 
-    /// Gives the options that aren't set their default, as Go's
-    /// `WithDefault`.
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
     pub fn fill_defaults(&mut self) {
-        let Options {
+        let Config {
             server,
             storage,
             scheduler,
@@ -239,7 +243,7 @@ impl Options {
             server.internal.bind_address = format!("0.0.0.0:{DEFAULT_INTERNAL_PORT}");
         }
         server.cores = server.cores().get();
-        let StorageOptions {
+        let StorageConfig {
             wal,
             database,
             notification,
@@ -250,6 +254,9 @@ impl Options {
         wal.sync = Some(wal.is_sync_enabled());
         if wal.retention == Duration::ZERO {
             wal.retention = Duration::from_secs(60 * 60);
+        }
+        if wal.cache_size_mb == 0 {
+            wal.cache_size_mb = DEFAULT_WAL_CACHE_SIZE_MB;
         }
         if database.dir.as_os_str().is_empty() {
             database.dir = PathBuf::from("./data/db");
@@ -267,24 +274,24 @@ impl Options {
         observability.fill_defaults();
     }
 
-    /// Checks the options, as Go's `Validate`: the WAL and the database can't
-    /// share their directory. Both keep each shard in
+    /// Checks the configuration, as Go's `Validate`: the WAL and the database
+    /// can't share their directory. Both keep each shard in
     /// `<dir>/<namespace>/shard-<id>`, and manage it as their own: they would
     /// delete each other's files.
     ///
     /// # Errors
     ///
-    /// If the WAL and the database have the same directory, or if a relative
-    /// directory can't be resolved.
-    pub fn validate(&self) -> Result<(), OptionsError> {
-        let StorageOptions { wal, database, .. } = &self.storage;
-        let wal_dir = resolve_dir(&wal.dir)?;
-        let data_dir = resolve_dir(&database.dir)?;
-        // Different paths can still name the same directory, such as through
-        // a symlink in a parent directory, or on a file system that ignores
-        // the case
-        if wal_dir == data_dir || is_same_file(&wal_dir, &data_dir) {
-            return Err(OptionsError::SameDir {
+    /// If the WAL cache has a negative size, if the WAL and the database have
+    /// the same directory, or if a relative directory can't be resolved.
+    pub fn validate(&self) -> Result<(), DataServerError> {
+        let StorageConfig { wal, database, .. } = &self.storage;
+        if wal.cache_size_mb < 0 {
+            return Err(DataServerError::InvalidWalCacheSize {
+                cache_size_mb: wal.cache_size_mb,
+            });
+        }
+        if is_same_dir(&wal.dir, &database.dir)? {
+            return Err(DataServerError::SameDir {
                 wal_dir: wal.dir.clone(),
                 data_dir: database.dir.clone(),
             });
@@ -297,67 +304,4 @@ impl Options {
 /// cgroup, rounded up, else the number of CPUs that it may run on.
 fn default_cores() -> NonZeroUsize {
     NonZeroUsize::new(num_cpus::get()).unwrap_or(NonZeroUsize::MIN)
-}
-
-/// The absolute path of `dir`, or, when `dir` is a symlink, of its target, as
-/// Go's `resolveDir`. The target might not exist yet, and still be the other
-/// directory once the data server makes it.
-fn resolve_dir(dir: &Path) -> Result<PathBuf, OptionsError> {
-    let absolute = if dir.is_absolute() {
-        clean(dir)
-    } else {
-        let cwd = current_dir().map_err(|source| OptionsError::ResolveDir {
-            dir: dir.to_owned(),
-            source,
-        })?;
-        clean(&cwd.join(dir))
-    };
-    match fs::read_link(&absolute) {
-        // A relative target is relative to the symlink's directory, which an
-        // absolute target replaces
-        Ok(target) => Ok(clean(&absolute.with_file_name(target))),
-        // Not a symlink
-        Err(_) => Ok(absolute),
-    }
-}
-
-/// The current directory, as Go's `os.Getwd`: `$PWD` when it names the current
-/// directory, with the symlinks that the shell went through to it, else the
-/// directory itself.
-fn current_dir() -> io::Result<PathBuf> {
-    if let Some(pwd) = env::var_os("PWD").map(PathBuf::from)
-        && pwd.is_absolute()
-    {
-        // As Go, which fails when the current directory can't be read
-        let dot = fs::metadata(".")?;
-        if fs::metadata(&pwd).is_ok_and(|pwd| (pwd.dev(), pwd.ino()) == (dot.dev(), dot.ino())) {
-            return Ok(pwd);
-        }
-    }
-    env::current_dir()
-}
-
-/// Cleans an absolute `path` as Go's `filepath.Clean` does: without its `.`,
-/// which its components leave out already, and without each `..` and what it
-/// goes up from, without following the symlinks.
-fn clean(path: &Path) -> PathBuf {
-    let mut clean = PathBuf::new();
-    for component in path.components() {
-        if component == Component::ParentDir {
-            // The parent of the root is the root
-            clean.pop();
-        } else {
-            clean.push(component);
-        }
-    }
-    clean
-}
-
-/// Whether `a` and `b` are the same file, as Go's `os.SameFile` of what
-/// `os.Stat` gives: not when either can't be read.
-fn is_same_file(a: &Path, b: &Path) -> bool {
-    match (fs::metadata(a), fs::metadata(b)) {
-        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
-        _ => false,
-    }
 }

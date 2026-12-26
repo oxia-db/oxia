@@ -2649,6 +2649,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-server"
+version = "0.0.0-dev"
+dependencies = [
+ "num_cpus",
+ "oxia-auth",
+ "oxia-config",
+ "oxia-dsdp-db",
+ "oxia-rt",
+ "oxia-tls",
+ "oxia-yaml",
+ "serde",
+ "thiserror",
+]
+
+[[package]]
 name = "oxia-shard"
 version = "0.0.0-dev"
 dependencies = [
