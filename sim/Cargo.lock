@@ -2328,10 +2328,10 @@ dependencies = [
  "num_cpus",
  "oxia-auth",
  "oxia-config",
- "oxia-db",
  "oxia-dsapi",
  "oxia-dscp",
  "oxia-dsdp",
+ "oxia-dsdp-db",
  "oxia-error",
  "oxia-key",
  "oxia-logging",
@@ -2353,32 +2353,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxia-db"
-version = "0.0.0-dev"
-dependencies = [
- "base64 0.22.1",
- "buffa",
- "compio",
- "compio-dst",
- "nanometer",
- "opentelemetry",
- "opentelemetry_sdk",
- "oxia-checksum",
- "oxia-key",
- "oxia-metrics",
- "oxia-proto",
- "oxia-rt",
- "roble",
- "rustix",
- "serde",
- "serde_json",
- "thiserror",
- "tokio",
- "tracing",
- "tracing-subscriber",
-]
-
-[[package]]
 name = "oxia-dsapi"
 version = "0.0.0-dev"
 dependencies = [
@@ -2393,7 +2367,7 @@ dependencies = [
  "http",
  "oxia-auth",
  "oxia-config",
- "oxia-db",
+ "oxia-dsdp-db",
  "oxia-error",
  "oxia-key",
  "oxia-logging",
@@ -2420,9 +2394,9 @@ dependencies = [
  "futures-util",
  "grpc-compio",
  "http",
- "oxia-db",
  "oxia-dsapi",
  "oxia-dsdp",
+ "oxia-dsdp-db",
  "oxia-error",
  "oxia-key",
  "oxia-proto",
@@ -2449,8 +2423,8 @@ dependencies = [
  "oxia-backoff",
  "oxia-checksum",
  "oxia-config",
- "oxia-db",
  "oxia-dsapi",
+ "oxia-dsdp-db",
  "oxia-error",
  "oxia-key",
  "oxia-metrics",
@@ -2460,6 +2434,32 @@ dependencies = [
  "oxia-tls",
  "oxia-wal",
  "roble",
+ "thiserror",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+]
+
+[[package]]
+name = "oxia-dsdp-db"
+version = "0.0.0-dev"
+dependencies = [
+ "base64 0.22.1",
+ "buffa",
+ "compio",
+ "compio-dst",
+ "nanometer",
+ "opentelemetry",
+ "opentelemetry_sdk",
+ "oxia-checksum",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-proto",
+ "oxia-rt",
+ "roble",
+ "rustix",
+ "serde",
+ "serde_json",
  "thiserror",
  "tokio",
  "tracing",
@@ -2652,7 +2652,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "oxia-checksum",
- "oxia-db",
+ "oxia-dsdp-db",
  "oxia-key",
  "oxia-metrics",
  "oxia-proto",

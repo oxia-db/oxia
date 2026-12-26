@@ -53,7 +53,7 @@ compio-dst-tls.workspace = true
 test-util = []
 
 [dev-dependencies]
-oxia-db = { workspace = true, features = ["test-util"] }
+oxia-db = { path = "../oxia-dsdp/oxia-db", package = "oxia-dsdp-db", features = ["test-util"] }
 oxia-logging.workspace = true
 oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-tls = { workspace = true, features = ["test-util"] }

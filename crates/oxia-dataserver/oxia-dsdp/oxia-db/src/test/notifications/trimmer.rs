@@ -156,10 +156,10 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     let text = logs.text();
     let lines: Vec<&str> = text
         .lines()
-        .filter(|line| line.contains(" oxia_db::notifications::trimmer: "))
+        .filter(|line| line.contains(" oxia_dsdp_db::notifications::trimmer: "))
         .collect();
     let expected = format!(
-        " WARN oxia_db::notifications::trimmer: Failed to trim notifications \
+        " WARN oxia_dsdp_db::notifications::trimmer: Failed to trim notifications \
          namespace=\"{NAMESPACE}\" shard=1 error={}",
         DbError::CorruptedRecord {
             key: batch_key(0),
