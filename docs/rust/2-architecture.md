@@ -190,8 +190,8 @@ and the mutexes go, because between two points where a task waits nothing else r
 |---|---|
 | `proposeMu` | Nothing. Taking the next offset and putting the entry in the log is one stretch of code with no wait in it. |
 | The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. One task of the shard takes what is durable, in the order of the offsets. |
-| The tracker's mutex and condition | Plain fields, the last entry that each member holds. They move the commit offset, a watch of fanwal's that who waits subscribes to. |
-| The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
+| The tracker's mutex and condition | Plain fields, the last entry that each member holds. They move the quorum commit offset, a watch of fanwal's that who waits subscribes to. |
+| The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the quorum commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | The goroutine that trims the old notifications | The task that applies, between two entries. |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock, and the goroutine that expires the sessions | One task, which alone creates, closes and expires them (§3.3). |
@@ -237,10 +237,10 @@ What the director holds is a handle on the actor, the `ShardHandle`, which imple
 `Shard`, and has no state. A shard closes with its last handle too.
 
 **Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
-publishes itself as it starts: its term and its log, and a leader what its clients need,
-which is its quorum, its sessions and a reader of its replica. The handle passes the
-call of a client on to them, and the call then goes on without the shard: so a change
-doesn't wait for a long read, nor for a write that no majority holds yet. A leader
+publishes itself as it starts: its term and a reader of its log, and a leader what its
+clients need, which is its quorum, its sessions and a reader of its replica. The handle
+passes the call of a client on to them, and the call then goes on without the shard: so a
+change doesn't wait for a long read, nor for a write that no majority holds yet. A leader
 publishes itself last as it starts, and withdraws first as it stops: a client that comes
 while the shard changes hears at once that it doesn't lead, where Go's waits, and tries
 again. While the leader attaches a follower, or freezes the writes, its clients go on,
@@ -310,18 +310,25 @@ Who owns what, which the directories follow (D52):
 ```
 Director          the shards of a data slot, by their id
 └─ ShardHandle    the handle on the actor of a shard, which has its state, one of:
-   ├─ NotMember   Replica
-   ├─ Fenced      Replica
-   ├─ Follower    Replica, Upstream
-   └─ Leader      Replica, Quorum (a Downstream for each other member), Sessions
+   ├─ NotMember   Files
+   ├─ Fenced      Files
+   ├─ Follower    Replica, Upstream, which has the Log
+   └─ Leader      Replica, Quorum, which has the Log and a Downstream for each other
+                  member, Sessions
 
-Replica           the log, the database, and the task that applies the one to the other
+Files             the Log and the Replica, which go from one state to the next
+Replica           the database, and the task that applies the log to it
 ```
 
-`Replica` is this member's copy of the shard: the log, the database, and the task that
-applies the committed entries of the one to the other, one at a time and in their order.
-The shard has one, which goes from one state to the next (§3.4). The task does the same
-in every state with a term, so every member applies an entry in the same way; on a
+**One log, and one owner that writes it.** On a leader, that is the quorum, and on a
+follower, the upstream. Nobody appends to it in the other states. Everyone else reads it
+(§4), and each replica of the shard follows it with a cursor of its own: a `Downstream`
+sends its member what is on this server's disk, and the local `Replica` applies what a
+majority holds. So a slow one only falls behind by itself.
+
+`Replica` is this member's copy of the shard: the database, and the task that applies the
+committed entries of the log to it, one at a time and in their order. The task does the
+same in every state with a term, so every member applies an entry in the same way; on a
 leader, it also answers those who wait for the entry. `NotMember` has none running, as
 nothing is committed for it without a term.
 
@@ -330,19 +337,17 @@ it runs, which also trims the old notifications between two entries. Once it has
 the task gives the database back to the replica, which records the next term in it, or
 keeps the range of a split child. Everyone else gets a reader.
 
-The log stays in the replica in every state, a leader's too: every state applies from
-it, and it outlives the term. Who writes to it, the upstream of a follower or the quorum
-of a leader, never both, gets a handle on it, and none on the database, which neither
-uses. A leader gives a reader of the database to who does: each downstream, for the
-snapshot of a member behind the log, and two of its own tasks (below), the record of the
-checksums and the deferred filter of a split child.
+The quorum and the upstream have nothing of the database. A leader gives a reader of it to
+those of its parts that need one: each downstream, for the snapshot of a member behind the
+log, and two of its own tasks (below), the record of the checksums and the deferred filter
+of a split child.
 
 What a state has beside its replica:
 
 | Part | Of | What it does |
 |---|---|---|
-| `Upstream` | A follower | Appends the entries of the leader's stream at the offsets that the leader gave them, acknowledges those that are durable, and moves the commit offset to what the leader committed. It is the only writer of the log. |
-| `Quorum` | A leader | Gives the proposals their offsets, counts the members that hold each entry, and moves the commit offset once a majority does. It is the only writer of the log. |
+| `Upstream` | A follower | Appends the entries of the leader's stream at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. It has the log for as long as the shard follows, from one stream of the leader to the next. |
+| `Quorum` | A leader | Appends the proposals to the log, which it has until the term ends, counts the members that hold each entry, and moves the quorum commit offset once a majority does. |
 | `Downstream` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
 | `Sessions` | A leader | Creates the sessions of the clients during its term, keeps them alive, closes them, and expires those that are due. The sessions themselves are records of the database (§5), from which the next leader restores them. |
 
@@ -399,13 +404,13 @@ They end with the term. The next leader starts them from what its database holds
 The Go server closes the controller of the old role and builds the other, which closes
 and reopens the log and the database: the store is flushed and the log is recovered.
 Here the shard stays on its core (D11), and its log and its database stay open. The
-change consumes the old state, whose parts end, and builds the next one on its
-`Replica`, the only thing that is passed on: the log, which then ends where the member
-says it does, with its offsets, one of them the highest commit offset that the member
-heard of, and the database. The task that applies has ended too, and the next state
-starts its own, with its own place in the log. So no task of the old role, and no piece
-of its state, is carried into the new one: the certainty that a close and reopen gave
-before (D16), without its cost.
+change consumes the old state, whose parts end, and builds the next one on its `Files`,
+the only thing that is passed on. Its quorum or its upstream gives back the log, which
+then ends where the member says it does, with the highest commit offset that the member
+heard of. Its replica has the database again, as the task that applies has ended too: the
+next state starts its own, with its own place in the log. So no task of the old role, and
+no piece of its state, is carried into the new one: the certainty that a close and reopen
+gave before (D16), without its cost.
 
 **Becoming the leader.** The coordinator elects the leader, and tells it so. The member,
 fenced in the term, attaches the followers that the call names, once their logs end
@@ -441,12 +446,33 @@ for one another. The shards of a server close together, and not one after the ot
 
 The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2. The
 log is [fanwal](https://crates.io/crates/fanwal) 0.9, in the Go log's format
-(`Format::V1`). It has no directory in `oxia-shard` (D52): it is a part of the replica
-(§3.3). The quorum of a leader or the upstream of a follower appends to it, never both,
-and the task of the replica reads what is committed. `ShardLog`, the handle that each of
-them has on it, adds what fanwal can't know: where the log of the shard is, its offsets
-as Oxia counts them, with -1 for none, how far it is committed and applied, and what to
-do when something happens to it, such as the flush of the database before a trim.
+(`Format::V1`). `oxia-shard` adds what fanwal can't know: where the log of the shard is,
+its offsets as Oxia counts them, with -1 for none, how far it is committed and applied,
+and what to do when something happens to it, such as the flush of the database before a
+trim.
+
+**One owner writes it, and anyone reads it** (D52), as the database (§5):
+
+- **`Log`**, for the owner (§3.3). It appends an entry, moves the quorum commit offset,
+  truncates the log or starts it over, closes it, and deletes it. Each takes the log by
+  `&mut self`, or by value, and there is only one, which goes from one state of the shard
+  to the next. So nothing else writes to it, and a quorum or an upstream that ended, and
+  gave it back, can't any more.
+- **`LogReader`**, for everyone else: the cursors, the ids of the entries, and the offsets.
+  A clone of a reader is another one. It doesn't keep the log open.
+
+**Three offsets** tell how far a log is, and one owner moves each:
+
+| Offset | The entry is | Who moves it | Who waits for it |
+|---|---|---|---|
+| `durable_offset` | On this server's disk. | The log. | The downstreams, and the quorum: it is this server's vote. |
+| `quorum_commit_offset` | On the disks of a majority, and on this one. The log never drops it, by a truncation or a recovery. | Who has the log: the quorum counts the members, and an upstream hears it from the leader. | The local replica. A downstream passes it on to its member. |
+| `applied_offset` | In the database. | The local replica. | The log, which trims up to it. |
+
+In the protocol and in Go, a `commit_offset` is the quorum's. The one that a follower
+hears from its leader can be past what the follower holds. The log keeps that one too,
+from one state to the next, and a fenced member reports it, so that the next leader
+truncates nothing that is committed.
 
 - **Appending.** A proposal or a replicated entry is appended without waiting: fanwal
   writes the entries appended meanwhile together, and each append resolves once its
@@ -464,16 +490,9 @@ do when something happens to it, such as the flush of the database before a trim
   from the entry after the member's last ack, which waits at the durable end of the log:
   a member never gets an entry that the leader can still lose. A cursor below the log's
   first entry gets `Trimmed`, which sends a snapshot. The entry's previous CRC fills
-  `previous_entry_crc`. The replica of every member reads the committed entries with a
-  cursor too, applies them, then moves the applied offset. fanwal serves the last
-  entries from its buffer, so the follower needs no copy of its own (Go's
-  `appendedEntries`).
-- **The offsets.** The log has three, which every handle on it shares. Two are watches
-  that fanwal reads: the applied offset, which it trims up to, and the commit offset,
-  below which a truncation or a recovery never drops an entry. A follower's commit
-  offset is the leader's, at most what the follower holds. The third is the highest
-  commit offset that the member heard of, which can be past what it holds: a fenced
-  member reports it, so that the next leader truncates nothing that is committed.
+  `previous_entry_crc`. The local replica reads the committed entries with a cursor too,
+  applies them, then moves the applied offset. fanwal serves the last entries from its
+  buffer, so the follower needs no copy of its own (Go's `appendedEntries`).
 - **Trimming.** fanwal removes a sealed segment once the applied offset passes its
   last entry, after the shard flushes its database (`before_trim`): the database
   keeps no log of its own, so the entries leave the log only once their writes are on

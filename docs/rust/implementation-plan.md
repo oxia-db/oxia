@@ -85,11 +85,11 @@ storage, the server, the binaries).
 
 **The crates of the data server follow the ownership instead** (D52): a directory has
 what one owner has, as the quorum in `leader`, since only a leader has one. What several
-own is in the nearest directory that they share, as the replica of a shard, which every
-state has in its turn. So the path of a file says what it is a part of, and a change of
-one state of a shard stays in one directory. At the root of a crate are its docs and its
-trait, in `lib.rs`, and its one error, in `error.rs`. The `mod.rs` of a directory says
-what it holds. A configuration is a `Config`, in a file apart from what is made of it,
+own is in the nearest directory that they share, as the log of a shard and its replica,
+which every state has in its turn. So the path of a file says what it is a part of, and a
+change of one state of a shard stays in one directory. At the root of a crate are its docs
+and its trait, in `lib.rs`, and its one error, in `error.rs`. The `mod.rs` of a directory
+says what it holds. A configuration is a `Config`, in a file apart from what is made of it,
 and where a trait has the full name, its type has the short one, as `ServerCtl` and
 `Ctl`. What is at the root of each crate, and in each directory:
 
@@ -121,8 +121,10 @@ oxia-shard        ShardDirector, Shard, ShardWriter, ShardReader, ShardError, an
     quorum          the proposals of the term, and the votes of its members
       downstream    what the leader sends another member
     session         the Sessions of the clients, a handle; their actor; and the live ones
-  replica           Replica: the log with its offsets, the database, and what applies
-                    the one to the other
+  files             the log and the replica, which go from one state to the next: how
+                    they open, convert, truncate, close and go
+  log               the Log, for the one who writes it, its LogReaders, and its offsets
+  replica           Replica: the database, and what applies the log to it
   rpc               the calls to the followers, and the streams that a shard serves
 
 oxia-db           Database, DatabaseReader, ReadInProgress, DbError
@@ -450,7 +452,7 @@ to each follower, and a snapshot to one behind the log. So is the follower: its 
 its replication stream, which appends, syncs, acknowledges and applies the leader's
 entries, the install of a leader's snapshot, the conversion of its database to a new
 term's key sorting, and its checkpoints for backups. A shard moves from one state to the
-next in place, under a lock of its own ([architecture](2-architecture.md) §3), and the
+next in place, as its actor has it change ([architecture](2-architecture.md) §3), and the
 services of the public and internal ports get it from the director of their slot. Each
 leader has the members record the checksums of their databases. `oxia-rs server` and
 `oxia-rs standalone` run them (§4, where it stands).
