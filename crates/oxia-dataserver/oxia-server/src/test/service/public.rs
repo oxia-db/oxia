@@ -14,7 +14,7 @@
 
 use buffa::{EnumValue, Message};
 use bytes::Bytes;
-use oxia_ctl::Assignments;
+use oxia_ctl::generate_assignments;
 use oxia_db::tests::{put, puts};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{
@@ -235,10 +235,9 @@ async fn serve_shard(client: &Client, shard: i64, round: usize) {
 /// connected to.
 #[test]
 fn test_client_service_gives_the_assignments_for_the_authority() {
-    with_server(Start::Serving, async |server| {
-        server
-            .assign(Assignments::standalone(1, KeySortingType::NATURAL))
-            .await;
+    with_server(Start::Standalone, async |server| {
+        let assignments = generate_assignments(1, KeySortingType::NATURAL);
+        server.assign(assignments).await;
         for accepting in [0, 1] {
             let client = server.client(accepting, Port::Public, "b:2");
             let request = ShardAssignmentsRequest::default().encode_to_bytes();

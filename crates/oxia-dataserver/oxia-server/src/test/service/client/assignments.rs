@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `GetShardAssignments`, over a slot's copy of the assignments, which the tests
+//! `GetShardAssignments`, over the assignments of a slot, which the tests
 //! change and close.
 
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::Poll;
 
 use crate::assignment::ShardAssignmentsDispatcher;
@@ -99,7 +100,7 @@ impl Asking {
 }
 
 fn update(dispatcher: &ShardAssignmentsDispatcher, version: &ShardAssignments) {
-    dispatcher.update(Rc::new(version.clone().into()));
+    dispatcher.update(Arc::new(version.clone().into()));
 }
 
 #[test]

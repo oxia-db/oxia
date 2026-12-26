@@ -197,7 +197,8 @@ where
 
         let (panicked, mut panics) = unbounded_channel();
         let bridge = SlotBridge::<CtlSlot<F, R>, Data<F, R>>::new();
-        let slots = SlotFactory::new(options, fs, new_rpc);
+        let (assignments, latest) = oxia_async::watch();
+        let slots = SlotFactory::new(options, fs, new_rpc, latest);
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |slot_ctx: SlotContext| {
                 let (slot, panicked) = (format!("data-{}", slot_ctx.id()), panicked.clone());
@@ -216,7 +217,7 @@ where
         }
         let data = data.serve();
         let ctl = Slot::new("ctl")
-            .mailbox(move |_: SlotContext| CtlSlot::<F, R>::new(data_slots, manifest))
+            .mailbox(move |_: SlotContext| CtlSlot::<F, R>::new(data_slots, manifest, assignments))
             .bridge(&bridge)
             .serve();
 

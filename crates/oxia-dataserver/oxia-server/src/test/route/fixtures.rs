@@ -28,7 +28,7 @@ use grpc_compio::server::{
     Slots, SlotsHandle,
 };
 use http::{HeaderMap, HeaderName, HeaderValue};
-use oxia_ctl::Assignments;
+use oxia_async::watch;
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Found, ToCtl};
 use oxia_error::{Code, Status};
@@ -88,6 +88,15 @@ pub(crate) enum Start {
     /// As [`Bound`](Self::Bound), with the services of the two ports, which
     /// answer in place of [`Whereabouts`].
     Serving,
+    /// As [`Serving`](Self::Serving), but standalone: it has no instance.
+    Standalone,
+}
+
+impl Start {
+    /// Whether the ports have their services.
+    fn has_services(self) -> bool {
+        matches!(self, Start::Serving | Start::Standalone)
+    }
 }
 
 /// Where a call goes.
@@ -110,13 +119,14 @@ impl TestServer {
     async fn start(start: Start) -> Self {
         let ports = Arc::new(Mutex::new([[0; 2]; 2]));
         let mail = SlotBridge::<Ctl, TestData>::new();
+        let (assignments, latest) = watch();
         let (public, internal) = (Arc::clone(&ports), Arc::clone(&ports));
         let validate = matches!(start, Start::Unbound);
         let data = Slots::new("data", 2)
-            .mailbox(|_: SlotContext| {
+            .mailbox(move |_: SlotContext| {
                 let runtime = Runtime::compio();
                 let director = Env::new(runtime.clone()).director;
-                TestData::new(runtime, director, Rc::default(), Rc::default())
+                TestData::new(runtime, director, latest.clone(), Rc::default())
             })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
@@ -127,7 +137,7 @@ impl TestServer {
                         validate,
                     };
                     let mut router = serve(&slot_ctx, Port::Public, &ports).await?;
-                    if matches!(start, Start::Serving) {
+                    if start.has_services() {
                         router = router.add_routes(public_routes(&slot_ctx));
                     }
                     Ok::<_, BoxError>(router.layer(check))
@@ -137,7 +147,7 @@ impl TestServer {
                 let ports = Arc::clone(&internal);
                 async move {
                     let mut router = serve(&slot_ctx, Port::Internal, &ports).await?;
-                    if matches!(start, Start::Serving) {
+                    if start.has_services() {
                         router = router.add_routes(internal_routes(&slot_ctx));
                     }
                     Ok::<_, BoxError>(router.layer(InstanceCheck { slot_ctx }))
@@ -146,11 +156,14 @@ impl TestServer {
             .serve();
         let ctl = Slot::new("ctl")
             .mailbox(move |_: SlotContext| async move {
+                if matches!(start, Start::Standalone) {
+                    return Ok(Ctl::new(2, None, assignments));
+                }
                 let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
                 if !matches!(start, Start::Unbound) {
                     manifest.set_instance_id(INSTANCE).await?;
                 }
-                Ok::<_, BoxError>(Ctl::new(2, Some(manifest)))
+                Ok::<_, BoxError>(Ctl::new(2, Some(manifest), assignments))
             })
             .bridge(&mail)
             .serve();
@@ -200,15 +213,15 @@ impl TestServer {
 
     /// Gives the data slots assignments that allow `authority`.
     pub(crate) async fn allow(&self, authority: &str) {
-        let message = ShardAssignments {
+        let assignments = ShardAssignments {
             allowed_authorities: vec![authority.into()],
             ..Default::default()
         };
-        self.assign(message.into()).await;
+        self.assign(assignments).await;
     }
 
     /// Gives the data slots `assignments`, which they may not have read yet.
-    pub(crate) async fn assign(&self, assignments: Assignments) {
+    pub(crate) async fn assign(&self, assignments: ShardAssignments) {
         let assignments = Box::new(assignments);
         let (reply, assigned) = oneshot::channel();
         let ctl = self.ctl.as_ref().unwrap().mailbox();

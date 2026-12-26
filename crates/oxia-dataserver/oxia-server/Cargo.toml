@@ -29,6 +29,7 @@ futures-core.workspace = true
 grpc-compio.workspace = true
 http.workspace = true
 num_cpus.workspace = true
+oxia-async.workspace = true
 oxia-auth.workspace = true
 oxia-config.workspace = true
 oxia-db.workspace = true

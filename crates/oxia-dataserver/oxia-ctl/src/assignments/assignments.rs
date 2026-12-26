@@ -25,9 +25,8 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::replication::KeySortingType;
 
 /// A version of the assignments: the message that the coordinator sent, and
-/// what the requests look up in it.
-/// The ctl slot sends each data slot a copy of its own. Nothing changes it from then on.
-#[derive(Clone, Default)]
+/// what the requests look up in it. The ctl makes it, and the data slots share it.
+#[derive(Default)]
 pub struct Assignments {
     message: ShardAssignments,
     /// The leader of each shard, as the message names it: empty when it names
@@ -60,44 +59,10 @@ impl From<ShardAssignments> for Assignments {
 }
 
 impl Assignments {
-    /// The assignments of a standalone server, as Go's
-    /// `NewStandaloneShardAssignmentDispatcher`: the namespace `default`, with
-    /// `num_shards` shards, whose keys follow `key_sorting`. They name no
-    /// leader: each client gets as the leader of every shard the authority
-    /// that it connected to.
-    ///
-    /// # Panics
-    ///
-    /// If `num_shards` is 0, as Go's.
+    /// The assignments of a standalone server, which [`generate_assignments`] makes: each client
+    /// gets as the leader of every shard the authority that it connected to.
     #[must_use]
-    pub fn standalone(num_shards: u32, key_sorting: KeySortingType) -> Self {
-        let assignments = generate_shards(0, num_shards)
-            .into_iter()
-            .map(|shard| ShardAssignment {
-                shard: shard.id,
-                shard_boundaries: Some(
-                    Int32HashRange {
-                        min_hash_inclusive: shard.min,
-                        max_hash_inclusive: shard.max,
-                        ..Default::default()
-                    }
-                    .into(),
-                ),
-                ..Default::default()
-            })
-            .collect();
-        let namespace = NamespaceShardsAssignment {
-            assignments,
-            shard_key_router: ShardKeyRouter::XXHASH3.into(),
-            key_sorting: key_sorting.to_key_sorting().into(),
-            ..Default::default()
-        };
-        let message = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
-                .collect(),
-            ..Default::default()
-        };
+    pub fn standalone(message: ShardAssignments) -> Self {
         Assignments {
             standalone: true,
             ..message.into()
@@ -149,6 +114,45 @@ impl fmt::Debug for Assignments {
             .field("leaders", &namespaces)
             .field("allowed_authorities", &authorities)
             .finish_non_exhaustive()
+    }
+}
+
+/// The assignments that a standalone server gives itself, as Go's
+/// `NewStandaloneShardAssignmentDispatcher`: the namespace `default`, with
+/// `num_shards` shards, whose keys follow `key_sorting`. They name no
+/// leader ([`Assignments::standalone`]).
+///
+/// # Panics
+///
+/// If `num_shards` is 0, as Go's.
+#[must_use]
+pub fn generate_assignments(num_shards: u32, key_sorting: KeySortingType) -> ShardAssignments {
+    let assignments = generate_shards(0, num_shards)
+        .into_iter()
+        .map(|shard| ShardAssignment {
+            shard: shard.id,
+            shard_boundaries: Some(
+                Int32HashRange {
+                    min_hash_inclusive: shard.min,
+                    max_hash_inclusive: shard.max,
+                    ..Default::default()
+                }
+                .into(),
+            ),
+            ..Default::default()
+        })
+        .collect();
+    let namespace = NamespaceShardsAssignment {
+        assignments,
+        shard_key_router: ShardKeyRouter::XXHASH3.into(),
+        key_sorting: key_sorting.to_key_sorting().into(),
+        ..Default::default()
+    };
+    ShardAssignments {
+        namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
+            .into_iter()
+            .collect(),
+        ..Default::default()
     }
 }
 

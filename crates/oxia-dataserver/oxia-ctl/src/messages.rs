@@ -15,10 +15,10 @@
 //! What the ctl slot and the data slots tell each other.
 
 use grpc_compio::routing::SlotId;
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::KeySortingType;
 use tokio::sync::oneshot;
 
-use crate::Assignments;
 use crate::error::CtlError;
 
 /// What the ctl slot is told, by a data slot or for a call that the slot serves. The mailbox of
@@ -45,11 +45,11 @@ pub enum ToCtl {
         /// The shard.
         shard: i64,
     },
-    /// Give `assignments` to every data slot, from `PushShardAssignments`.
+    /// Give `assignments` to the data slots, from `PushShardAssignments`.
     Assign {
         /// A new version, whole.
-        assignments: Box<Assignments>,
-        /// Told once every data slot has them in its mailbox.
+        assignments: Box<ShardAssignments>,
+        /// Told once they are the latest that every data slot sees.
         reply: oneshot::Sender<Result<(), CtlError>>,
     },
     /// Have the data slots lead `shards`. Only in a standalone server, until
@@ -57,7 +57,7 @@ pub enum ToCtl {
     Lead {
         /// All the shards of the server.
         shards: StandaloneShards,
-        /// Told once they lead, and every data slot has their assignments.
+        /// Told once they lead, and the data slots have their assignments.
         reply: oneshot::Sender<Result<(), CtlError>>,
     },
     /// Bind the server to `instance_id`, from `Handshake`. Never in a
@@ -94,8 +94,6 @@ pub enum Found {
 /// What a data slot is told by the ctl slot.
 #[derive(Debug)]
 pub enum ToData {
-    /// A new version of the assignments, whole, and the slot's own.
-    Assignments(Box<Assignments>),
     /// `shard` was deleted, and so left its slot: it may come back on another
     /// one. It goes to every data slot, before the shard has a slot again.
     Left {

@@ -2384,6 +2384,7 @@ name = "oxia-ctl"
 version = "0.0.0-dev"
 dependencies = [
  "grpc-compio",
+ "oxia-async",
  "oxia-config",
  "oxia-db",
  "oxia-error",
@@ -2599,6 +2600,7 @@ dependencies = [
  "http",
  "jsonwebtoken",
  "num_cpus",
+ "oxia-async",
  "oxia-auth",
  "oxia-config",
  "oxia-ctl",

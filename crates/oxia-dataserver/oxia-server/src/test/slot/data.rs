@@ -22,9 +22,9 @@ use std::time::Duration;
 
 use grpc_compio::BoxError;
 use grpc_compio::server::{Routes, Server, Slot as SingleSlot, SlotBridge, Slots};
+use oxia_async::watch;
 use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
-use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
 use roble::FileFs;
@@ -32,6 +32,7 @@ use roble::sim::SimFs;
 use tokio::sync::{Mutex, Semaphore, mpsc};
 
 use super::*;
+use crate::service::tests::fixtures::leading;
 use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
 use oxia_shard::tests::{Env, NAMESPACE, simulate};
 
@@ -110,7 +111,7 @@ fn on_data_slot(check: impl AsyncFn(&SlotContext<Slot>, &Script) + Send + Sync +
             .mailbox(|_: SlotContext| {
                 let runtime = Runtime::compio();
                 let director = Env::new(runtime.clone()).director;
-                Slot::new(runtime, director, Rc::default(), InstanceId::default())
+                Slot::new(runtime, director, watch().1, InstanceId::default())
             })
             .bridge(&mail)
             .add_server(move |slot_ctx: SlotContext<Slot>| {
@@ -162,7 +163,7 @@ fn test_data_slot_learn_keeps_the_first_instance() {
     simulate(async |env| {
         let slot = || {
             let (runtime, director) = (Runtime::compio(), Rc::clone(&env.director));
-            Slot::new(runtime, director, Rc::default(), InstanceId::default())
+            Slot::new(runtime, director, watch().1, InstanceId::default())
         };
         let standalone = slot();
         assert_eq!(standalone.status(), SlotStatus::Pending);
@@ -293,18 +294,31 @@ fn test_data_slot_release_shard() {
     });
 }
 
+/// A slot that starts once the assignments have come gets the last version of them, and then
+/// each new one. It skips those that come while its other tasks keep it busy, but the last.
 #[test]
 fn test_data_slot_takes_the_assignments() {
-    on_data_slot(async |slot_ctx, _| {
-        let state = slot_ctx.local();
-        assert!(!state.assignments().initialized());
-        let assignments = ShardAssignments {
-            allowed_authorities: vec![b"oxia:6648".to_vec()],
-            ..ShardAssignments::default()
-        };
-        let message = ToData::Assignments(Box::new(assignments.into()));
-        state.on_message(slot_ctx, message).await;
-        assert!(state.assignments().has_authority("oxia:6648"));
+    simulate(async |env| {
+        let (publisher, latest) = watch();
+        let publish = |leader| publisher.publish(Arc::new(Assignments::from(leading(leader))));
+        for leader in ["server1", "server2"] {
+            publish(leader);
+        }
+        let (runtime, director) = (Runtime::compio(), Rc::clone(&env.director));
+        let slot = Slot::new(runtime, director, latest, InstanceId::default());
+        let assignments = slot.assignments();
+        assert!(!assignments.initialized());
+        assignments.changed().await;
+        assert_eq!(assignments.leader(1), Some(b"server2".to_vec()));
+
+        let mut client = assignments.register_for_updates(b"", None).unwrap();
+        assert_eq!(client.next().await, Some(leading("server2")));
+        for leader in ["server3", "server4"] {
+            publish(leader);
+        }
+        assert!(poll_now(client.next()).is_pending());
+        assert_eq!(client.next().await, Some(leading("server4")));
+        assert!(poll_now(client.next()).is_pending());
     });
 }
 
@@ -394,7 +408,7 @@ fn test_slot_factory_sizes_the_cache_of_the_logs() {
     let mut options = Options::default();
     options.storage.wal.cache_size_mb = 3;
     let new_rpc = |_: &Runtime, _| ReplicationRpcProvider::new(None, String::new);
-    let factory = SlotFactory::new(options, FileFs, Box::new(new_rpc));
+    let factory = SlotFactory::new(options, FileFs, Box::new(new_rpc), watch().1);
     let permits = &factory.permits;
     assert_eq!(permits.memory_limit(), 3 << 20);
     let buffer = slot_buffer(permits);

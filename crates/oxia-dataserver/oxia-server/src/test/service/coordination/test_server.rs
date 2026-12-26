@@ -14,10 +14,12 @@
 
 //! A data slot and a ctl slot, with a client of the coordinator's service.
 
+use std::cell::Cell;
 use std::future::pending;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::path::Path;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::slot::{CtlSlot, Data};
 use buffa::Message;
@@ -26,6 +28,8 @@ use futures_util::stream::poll_fn;
 use grpc_compio::client::{Channel, Endpoint, Grpc};
 use grpc_compio::server::{Server, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::{BoxError, Request};
+use oxia_async::{Publisher, watch};
+use oxia_ctl::Assignments;
 use oxia_ctl::manifest::Manifest;
 use oxia_db::tests::Logs;
 use oxia_error::Status;
@@ -59,6 +63,8 @@ pub(super) struct TestServer {
     runtime: Runtime,
     pub(super) data: SlotsHandle<TestData>,
     bridge: SlotBridge<TestCtl, TestData>,
+    /// For the ctl slot, until it starts.
+    assignments: Cell<Option<Publisher<Arc<Assignments>>>>,
     client: Grpc<Channel>,
     /// The leader of the shard 1 in each version of the assignments that the
     /// data slot sees.
@@ -69,14 +75,15 @@ pub(super) struct TestServer {
 impl TestServer {
     async fn start(runtime: Runtime) -> Self {
         let bridge = SlotBridge::new();
+        let (assignments, latest) = watch();
         let (seen, leaders) = mpsc::unbounded_channel();
         let logs = Logs::default();
         let slot_logs = logs.clone();
         let data = Slots::new("data", 1)
-            .mailbox(|_: SlotContext| {
+            .mailbox(move |_: SlotContext| {
                 let runtime = Runtime::compio();
                 let director = Env::new(runtime.clone()).director;
-                TestData::new(runtime, director, Rc::default(), Rc::default())
+                TestData::new(runtime, director, latest.clone(), Rc::default())
             })
             .bridge(&bridge)
             .add_server(move |slot_ctx: SlotContext<TestData>| {
@@ -100,6 +107,7 @@ impl TestServer {
             runtime,
             data,
             bridge,
+            assignments: Cell::new(Some(assignments)),
             client: Grpc::new(endpoint.connect().await.unwrap()),
             leaders,
             logs,
@@ -109,6 +117,7 @@ impl TestServer {
     /// Starts the ctl slot. The `failed_op`th operation on the disk from then
     /// on fails, if there is one.
     pub(super) async fn start_ctl(&self, failed_op: Option<u64>) -> SlotHandle<TestCtl> {
+        let assignments = self.assignments.take().expect("a server has one ctl slot");
         let ctl = Slot::new("ctl")
             .mailbox(move |_: SlotContext| async move {
                 let fs = SimFs::new();
@@ -116,7 +125,7 @@ impl TestServer {
                 if let Some(op) = failed_op {
                     fs.fail_at(op);
                 }
-                Ok::<_, BoxError>(TestCtl::new(1, Some(manifest)))
+                Ok::<_, BoxError>(TestCtl::new(1, Some(manifest), assignments))
             })
             .bridge(&self.bridge)
             .serve();

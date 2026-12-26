@@ -29,4 +29,4 @@ pub(crate) use self::replication::ReplicationService;
 
 #[cfg(test)]
 #[path = "../test/service/mod.rs"]
-mod tests;
+pub(crate) mod tests;

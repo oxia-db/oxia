@@ -72,7 +72,7 @@ const GET_SHARD_ASSIGNMENTS: &str = "/GetShardAssignments";
 /// is refused until they come.
 #[derive(Debug)]
 pub(crate) struct AuthorityCheck {
-    /// The slot's copy of the assignments.
+    /// The slot's assignments.
     pub(crate) assignments: Rc<ShardAssignmentsDispatcher>,
     /// Whether the authority must be one that they allow.
     pub(crate) validate: bool,

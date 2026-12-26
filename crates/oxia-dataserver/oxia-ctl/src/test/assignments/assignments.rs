@@ -45,6 +45,23 @@ fn test_assignments_debug() {
     );
 }
 
+/// A standalone server leads its shards for any authority, and names none as their leader.
+#[test]
+fn test_assignments_standalone() {
+    let message = generate_assignments(2, KeySortingType::NATURAL);
+    let assignments = Assignments::standalone(message);
+    assert!(assignments.is_standalone());
+    assert!(assignments.allows("any:6648"));
+    assert_eq!((assignments.leader(0), assignments.leader(1)), (None, None));
+    let namespace = assignments.namespace(DEFAULT_NAMESPACE).unwrap();
+    let shards: Vec<_> = namespace
+        .assignments
+        .iter()
+        .map(|shard| shard.shard)
+        .collect();
+    assert_eq!(shards, [0, 1]);
+}
+
 const fn shard(id: i64, min: u32, max: u32) -> Shard {
     Shard { id, min, max }
 }

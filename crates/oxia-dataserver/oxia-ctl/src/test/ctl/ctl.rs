@@ -12,14 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the ctl does with each message, and what it tells the data slots, which here only
-//! note it.
+//! What the ctl does with each message, what it tells the data slots, which here only
+//! note it, and the assignments that they watch.
 
 use std::path::Path;
+use std::task::Poll;
 
-use oxia_db::tests::Logs;
+use oxia_async::{Watch, watch};
+use oxia_db::tests::{Logs, poll_now};
 use oxia_error::Status;
-use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::io::oxia::proto::v1::{NamespaceShardsAssignment, ShardAssignment};
 use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
@@ -29,10 +31,12 @@ use crate::error::CtlError;
 
 const INSTANCE: &str = "cluster-a";
 
-/// The ctl of two data slots, and what it told them: the slot, and the message.
+/// The ctl of two data slots, what it told them, the slot and the message, and the assignments
+/// that they watch.
 struct Env {
     ctl: Ctl<SimFs>,
     told: RefCell<Vec<(usize, ToData)>>,
+    latest: RefCell<Watch<Arc<Assignments>>>,
 }
 
 impl Env {
@@ -46,9 +50,11 @@ impl Env {
     }
 
     fn new(manifest: Option<Manifest<SimFs>>) -> Self {
+        let (assignments, latest) = watch();
         Env {
-            ctl: Ctl::new(2, manifest),
+            ctl: Ctl::new(2, manifest, assignments),
             told: RefCell::default(),
+            latest: RefCell::new(latest),
         }
     }
 
@@ -77,13 +83,31 @@ impl Env {
         .await
     }
 
-    async fn assign(&self) -> Result<(), CtlError> {
-        let message = ShardAssignments {
+    /// Pushes the assignments in which `leader` leads the shard 1, and which allow one authority.
+    async fn assign(&self, leader: &str) -> Result<(), CtlError> {
+        let shard = ShardAssignment {
+            shard: 1,
+            leader: leader.into(),
+            ..ShardAssignment::default()
+        };
+        let namespace = NamespaceShardsAssignment {
+            assignments: vec![shard],
+            ..NamespaceShardsAssignment::default()
+        };
+        let assignments = Box::new(ShardAssignments {
+            namespaces: [("default".to_owned(), namespace)].into_iter().collect(),
             allowed_authorities: vec![b"oxia:6648".to_vec()],
             ..ShardAssignments::default()
-        };
-        let assignments = Box::new(message.into());
+        });
         self.ask(|reply| ToCtl::Assign { assignments, reply }).await
+    }
+
+    /// The assignments that the ctl stored since the last call, if any.
+    fn stored(&self) -> Option<Arc<Assignments>> {
+        match poll_now(self.latest.borrow_mut().next()) {
+            Poll::Ready(assignments) => Some(assignments),
+            Poll::Pending => None,
+        }
     }
 
     async fn bind(&self, instance_id: &str) -> Result<bool, CtlError> {
@@ -180,19 +204,20 @@ fn test_ctl_lead_standalone() {
             };
             env.ctl.handle(ToCtl::Lead { shards, reply }, mail).await;
             let led = led.await.unwrap();
-            let assigned = env.told.take().split_off(2);
+            assert_eq!(env.told.take().len(), 2);
             match failing {
                 None => {
                     led.unwrap();
-                    assert!(matches!(
-                        assigned[..],
-                        [(0, ToData::Assignments(_)), (1, ToData::Assignments(_))]
-                    ));
+                    let assignments = env.stored().unwrap();
+                    assert!(assignments.is_standalone());
+                    let shards = &assignments.namespace("default").unwrap().assignments;
+                    let shards: Vec<_> = shards.iter().map(|shard| shard.shard).collect();
+                    assert_eq!(shards, [0, 1, 2]);
                 }
                 Some(shard) => {
                     let error = led.unwrap_err().to_string();
                     assert!(error.starts_with(&format!("failed to lead shard {shard}: ")));
-                    assert!(assigned.is_empty());
+                    assert!(env.stored().is_none());
                 }
             }
         }
@@ -211,9 +236,9 @@ fn test_ctl_close() {
             instance_id: Some(INSTANCE.to_owned()),
         };
         assert_eq!(env.open(2, Some(INSTANCE)).await, none);
-        let refused = env.assign().await.unwrap_err();
+        let refused = env.assign("server1").await.unwrap_err();
         assert!(matches!(refused, CtlError::Closing), "{refused}");
-        assert!(env.told.borrow().is_empty());
+        assert!(env.stored().is_none());
         let refused = env.bind(INSTANCE).await.unwrap_err();
         assert!(matches!(refused, CtlError::Closing), "{refused}");
         let debug = format!("{:?}", env.ctl);
@@ -229,6 +254,25 @@ fn test_ctl_close() {
     });
 }
 
+/// Each version is stored whole before the answer, with what the calls look up in it. The data
+/// slots hear of it from the watch alone.
+#[test]
+fn test_ctl_assign() {
+    run(async || {
+        let env = Env::bound(None).await;
+        assert!(env.stored().is_none());
+        for leader in ["server1", "server2"] {
+            env.assign(leader).await.unwrap();
+            let assignments = env.stored().unwrap();
+            assert_eq!(assignments.leader(1), Some(leader.as_bytes()));
+            assert!(assignments.allows("oxia:6648"));
+            assert!(!assignments.allows("other:6648"));
+            assert!(!assignments.is_standalone());
+        }
+        assert!(env.told.borrow().is_empty());
+    });
+}
+
 /// As Go, which logs the assignments only at the debug level.
 #[test]
 fn test_ctl_assign_logs() {
@@ -240,8 +284,8 @@ fn test_ctl_assign_logs() {
             (tracing::Level::INFO, " INFO Update shard assignments."),
             (
                 tracing::Level::DEBUG,
-                "DEBUG Update shard assignments. assignments=Assignments { leaders: {}, \
-                 allowed_authorities: {\"oxia:6648\"}, .. }",
+                "DEBUG Update shard assignments. assignments=Assignments { leaders: \
+                 {\"default\": {1: \"server1\"}}, allowed_authorities: {\"oxia:6648\"}, .. }",
             ),
         ] {
             let logs = Logs::default();
@@ -254,8 +298,7 @@ fn test_ctl_assign_logs() {
                 .with_writer(move || writer.clone())
                 .finish();
             let _logged = tracing::subscriber::set_default(subscriber);
-            env.assign().await.unwrap();
-            assert_eq!(env.told.take().len(), 2);
+            env.assign("server1").await.unwrap();
             let text = logs.text();
             assert!(text.lines().any(|line| line == expected), "{text}");
         }

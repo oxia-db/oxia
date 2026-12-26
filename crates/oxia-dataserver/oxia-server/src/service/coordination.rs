@@ -31,8 +31,8 @@ use grpc_compio::codec::Streaming;
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
+use oxia_ctl::ToCtl;
 use oxia_ctl::error::CtlError;
-use oxia_ctl::{Assignments, ToCtl};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::{Int32HashRange, ShardAssignments};
@@ -161,9 +161,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
         let mut closed = pin!(self.slot_ctx.local().assignments().closed());
         let mut pushed = pin!(async {
             while let Some(message) = requests.message().await? {
-                let message =
-                    ShardAssignments::decode_from_slice(&message).map_err(decode_error)?;
-                let assignments = Box::new(Assignments::from(message));
+                let assignments = ShardAssignments::decode_from_slice(&message);
+                let assignments = Box::new(assignments.map_err(decode_error)?);
                 let assigned = self.ask_ctl(|reply| ToCtl::Assign { assignments, reply });
                 assigned.await?;
             }

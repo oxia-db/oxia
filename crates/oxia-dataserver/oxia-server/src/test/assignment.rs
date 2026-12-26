@@ -13,10 +13,10 @@
 // limitations under the License.
 
 use std::pin::pin;
-use std::sync::Arc;
 use std::task::Context;
 
 use buffa::Message;
+use oxia_ctl::generate_assignments;
 use oxia_error::Code;
 use oxia_metrics::gather;
 use oxia_proto::io::oxia::proto::v1::{
@@ -585,18 +585,18 @@ fn assignments_with_authorities(leader: &str, allowed: &[&str]) -> ShardAssignme
     }
 }
 
-/// The copy of a data slot of a standalone server, whose namespace has `num_shards` shards.
+/// The assignments of a standalone server, whose namespace has `num_shards` shards.
 fn standalone(num_shards: u32, key_sorting: KeySortingType) -> ShardAssignmentsDispatcher {
     let dispatcher = ShardAssignmentsDispatcher::new();
-    let assignments = Assignments::standalone(num_shards, key_sorting);
-    dispatcher.update(Rc::new(assignments));
+    let assignments = generate_assignments(num_shards, key_sorting);
+    dispatcher.update(Arc::new(Assignments::standalone(assignments)));
     dispatcher
 }
 
-/// Applies `assignments` to `dispatcher`, as the version that the control
-/// thread makes of them.
+/// Applies `assignments` to `dispatcher`, as the version that the ctl makes of
+/// them.
 fn update(dispatcher: &ShardAssignmentsDispatcher, assignments: ShardAssignments) {
-    dispatcher.update(Rc::new(assignments.into()));
+    dispatcher.update(Arc::new(assignments.into()));
 }
 
 /// The assignments of `namespaces`, by name.

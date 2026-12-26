@@ -17,4 +17,4 @@
 
 mod assignments;
 
-pub use self::assignments::Assignments;
+pub use self::assignments::{Assignments, generate_assignments};

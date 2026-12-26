@@ -151,7 +151,7 @@ fn test_internal_handshake_from_two_coordinators() {
 /// Two coordinators that push at once, each on a connection of its own, as
 /// one does that doesn't know yet that another was elected: every core ends
 /// up with the same assignments, which the clients read on the public port,
-/// though each core reads its mailbox at times of its own.
+/// though each core hears of them at times of its own.
 #[test]
 fn test_push_shard_assignments_in_one_order() {
     oxia_integration::test(

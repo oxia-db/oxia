@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data slot's copy of the shard assignments, as `oxiad/dataserver/assignment` is in Go: the
+//! The shard assignments on a data slot, as `oxiad/dataserver/assignment` is in Go: the
 //! slot sends them to the clients that ask for them, checks the authority of the requests
 //! against them, and names the leader of a shard from them (`docs/rust/3-routing.md` §9). The
 //! health of the server is told from them too.
@@ -20,8 +20,10 @@
 use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::{Poll, Waker};
 
+use oxia_async::Watch;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::Assignments;
 use oxia_error::{ProtocolError, Status};
@@ -31,13 +33,15 @@ use oxia_rpc::authority;
 use oxia_rpc::error::AuthorityError;
 use tokio::sync::Notify;
 
-/// A core's copy of the shard assignments, as Go's `shardAssignmentDispatcher`.
+/// The latest shard assignments that a data slot has heard of, as Go's
+/// `shardAssignmentDispatcher`.
 ///
-/// The core owns it: it applies each version that the ctl slot sends
-/// it, and closes it, or drops it, when the server shuts down. The stream of
+/// The slot owns it: it [follows](Self::follow) the versions that the ctl gives, and closes
+/// it, or drops it, when the server shuts down. The slots share each version, and its watch: the
+/// calls read the reference that the slot keeps, and take no lock (D39). The stream of
 /// each client that asks for the assignments borrows what it shares through a
-/// [`ClientUpdates`]. The tasks of a core run one at a time, and none of them
-/// holds a borrow across a wait: they need no lock.
+/// [`ClientUpdates`]. The tasks of a slot run one at a time, and none of them
+/// holds a borrow across a wait.
 #[derive(Debug, Default)]
 pub(crate) struct ShardAssignmentsDispatcher {
     shared: Rc<Shared>,
@@ -81,7 +85,7 @@ impl Default for ActiveClients {
 struct Current {
     /// The number of the versions so far: 0 until the first arrives.
     version: u64,
-    assignments: Rc<Assignments>,
+    assignments: Arc<Assignments>,
 }
 
 impl Shared {
@@ -97,7 +101,7 @@ impl Shared {
 }
 
 impl ShardAssignmentsDispatcher {
-    /// A copy that has no assignments yet, as Go's
+    /// One that has no assignments yet, as Go's
     /// `NewShardAssignmentDispatcher`: it refuses the clients until the first
     /// arrive.
     #[must_use]
@@ -107,13 +111,20 @@ impl ShardAssignmentsDispatcher {
 
     /// Applies a new version of the assignments, and wakes the streams of the
     /// clients to send it, as Go's `updateShardAssignment`.
-    pub(crate) fn update(&self, assignments: Rc<Assignments>) {
+    pub(crate) fn update(&self, assignments: Arc<Assignments>) {
         let mut current = self.shared.current.borrow_mut();
         current.version += 1;
         current.assignments = assignments;
         drop(current);
         self.shared.changed.notify_waiters();
         self.shared.wake_clients();
+    }
+
+    /// Applies each version of the assignments that the ctl gives, for as long as the slot runs.
+    pub(crate) async fn follow(&self, mut latest: Watch<Arc<Assignments>>) {
+        loop {
+            self.update(latest.next().await);
+        }
     }
 
     /// Whether the assignments arrived, as Go's `Initialized`: a standalone

@@ -15,10 +15,12 @@
 //! The ctl slot of the server.
 
 use std::marker::PhantomData;
+use std::sync::Arc;
 
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
+use oxia_async::Publisher;
 use oxia_ctl::manifest::Manifest;
-use oxia_ctl::{Ctl, ToCtl};
+use oxia_ctl::{Assignments, Ctl, ToCtl};
 use oxia_shard::rpc::ReplicationRpc;
 use roble::Fs;
 
@@ -39,9 +41,13 @@ pub(crate) struct CtlSlot<F: Fs, R> {
 
 impl<F: Fs, R> CtlSlot<F, R> {
     /// The ctl slot of a server of `data_slots`, with its `manifest`, if it isn't standalone.
-    pub(crate) fn new(data_slots: usize, manifest: Option<Manifest<F>>) -> Self {
+    pub(crate) fn new(
+        data_slots: usize,
+        manifest: Option<Manifest<F>>,
+        assignments: Publisher<Arc<Assignments>>,
+    ) -> Self {
         CtlSlot {
-            ctl: Ctl::new(data_slots, manifest),
+            ctl: Ctl::new(data_slots, manifest, assignments),
             rpc: PhantomData,
         }
     }

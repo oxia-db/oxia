@@ -16,13 +16,16 @@
 
 use std::cell::{Cell, RefCell};
 use std::fmt;
+use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
+use oxia_async::Publisher;
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::route_table::RouteTable;
-use crate::Assignments;
+use crate::assignments::{Assignments, generate_assignments};
 use crate::error::CtlError;
 use crate::manifest::Manifest;
 use crate::messages::{Found, StandaloneShards, ToCtl, ToData};
@@ -39,17 +42,24 @@ pub struct Ctl<F: Fs> {
     routes: RefCell<RouteTable>,
     /// The instance that the server is bound to. None in a standalone server.
     manifest: Option<Manifest<F>>,
+    /// The latest assignments, which the data slots watch.
+    assignments: Publisher<Arc<Assignments>>,
 }
 
 impl<F: Fs> Ctl<F> {
     /// The ctl of a server of `data_slots`, with its `manifest`, if
-    /// it isn't standalone. The instance that the `MANIFEST` has counts as
-    /// the handshake: a server that starts again serves at once.
-    pub fn new(data_slots: usize, manifest: Option<Manifest<F>>) -> Self {
+    /// it isn't standalone, which gives them the `assignments`. The instance that the
+    /// `MANIFEST` has counts as the handshake: a server that starts again serves at once.
+    pub fn new(
+        data_slots: usize,
+        manifest: Option<Manifest<F>>,
+        assignments: Publisher<Arc<Assignments>>,
+    ) -> Self {
         Ctl {
             closing: Cell::new(false),
             routes: RefCell::new(RouteTable::new(data_slots)),
             manifest,
+            assignments,
         }
     }
 
@@ -77,7 +87,7 @@ impl<F: Fs> Ctl<F> {
                 self.mail_all(&mail, || ToData::Left { shard }).await;
             }
             ToCtl::Assign { assignments, reply } => {
-                let _ = reply.send(self.assign(&assignments, &mail).await);
+                let _ = reply.send(self.assign(*assignments));
             }
             ToCtl::Lead { shards, reply } => {
                 let _ = reply.send(self.lead_standalone(shards, &mail).await);
@@ -116,26 +126,24 @@ impl<F: Fs> Ctl<F> {
         }
     }
 
-    /// As Go's `updateShardAssignment`.
-    async fn assign(
-        &self,
-        assignments: &Assignments,
-        mail: &impl AsyncFn(SlotId, ToData),
-    ) -> Result<(), CtlError> {
+    /// Gives the data slots a new version of the assignments, as Go's
+    /// `updateShardAssignment`. Those of a standalone server aren't logged, as Go's, which has
+    /// them from the start.
+    fn assign(&self, assignments: ShardAssignments) -> Result<(), CtlError> {
         self.check_open()?;
-        if tracing::enabled!(tracing::Level::DEBUG) {
-            tracing::debug!(?assignments, "Update shard assignments.");
+        let assignments = if self.manifest.is_none() {
+            Assignments::standalone(assignments)
         } else {
-            tracing::info!("Update shard assignments.");
-        }
-        self.publish(assignments, mail).await;
+            let assignments = Assignments::from(assignments);
+            if tracing::enabled!(tracing::Level::DEBUG) {
+                tracing::debug!(?assignments, "Update shard assignments.");
+            } else {
+                tracing::info!("Update shard assignments.");
+            }
+            assignments
+        };
+        self.assignments.publish(Arc::new(assignments));
         Ok(())
-    }
-
-    /// Mails `assignments` to every data slot.
-    async fn publish(&self, assignments: &Assignments, mail: &impl AsyncFn(SlotId, ToData)) {
-        let message = || ToData::Assignments(Box::new(assignments.clone()));
-        self.mail_all(mail, message).await;
     }
 
     async fn mail_all(&self, mail: &impl AsyncFn(SlotId, ToData), message: impl Fn() -> ToData) {
@@ -196,9 +204,7 @@ impl<F: Fs> Ctl<F> {
         for answer in answers {
             answer.await.map_err(|_| CtlError::SlotStopped)??;
         }
-        let assignments = Assignments::standalone(count, shards.key_sorting);
-        self.publish(&assignments, mail).await;
-        Ok(())
+        self.assign(generate_assignments(count, shards.key_sorting))
     }
 }
 

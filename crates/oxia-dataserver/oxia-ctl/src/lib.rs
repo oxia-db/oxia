@@ -14,7 +14,7 @@
 
 //! What changes the whole data server, whose calls the coordinator makes: the
 //! [`MANIFEST`](manifest) that a `Handshake` binds to an instance, the
-//! [`Assignments`] that every data slot gets, and the table of the shards, which says
+//! [`Assignments`] that every data slot watches, and the table of the shards, which says
 //! which data slot has each. [`Ctl`] owns them, and makes one change at a time.
 //!
 //! It knows nothing of the shards, of the slots' threads and of gRPC. The server
@@ -27,7 +27,7 @@ pub mod error;
 pub mod manifest;
 mod messages;
 
-pub use self::assignments::Assignments;
+pub use self::assignments::{Assignments, generate_assignments};
 pub use self::ctl::Ctl;
 pub use self::messages::{Found, StandaloneShards, ToCtl, ToData};
 

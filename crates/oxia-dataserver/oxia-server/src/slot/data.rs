@@ -25,8 +25,9 @@ use std::sync::Arc;
 use fanwal::{Buffer, Permits};
 use grpc_compio::routing::SlotId;
 use grpc_compio::server::{Bridged, Mailbox, SlotContext};
+use oxia_async::Watch;
 use oxia_ctl::error::CtlError;
-use oxia_ctl::{Found, ToCtl, ToData};
+use oxia_ctl::{Assignments, Found, ToCtl, ToData};
 use oxia_db::kvstore::{self, StoreEnv};
 use oxia_metrics as metric;
 use oxia_proto::replication::Feature;
@@ -73,7 +74,7 @@ pub(crate) struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
     runtime: Runtime,
     status: Cell<SlotStatus>,
     director: Rc<Director<F, R>>,
-    /// The slot's copy of the assignments.
+    /// The latest assignments that the slot has heard of.
     assignments: Rc<ShardAssignmentsDispatcher>,
     /// The instance that the ctl slot named with its answers: a slot can't
     /// have a shard before it has asked.
@@ -94,14 +95,18 @@ where
     R: ReplicationRpc + 'static,
     C: Mailbox<Message = ToCtl> + Bridged<Peer = Self>,
 {
-    /// The data slot of `runtime`, whose shards `director` runs. The slot keeps
-    /// the `assignments` and the `instance_id` that they read up to date.
+    /// The data slot of `runtime`, whose shards `director` runs. The slot follows the `latest`
+    /// assignments, and keeps the `instance_id` that the shards read up to date.
     pub(crate) fn new(
         runtime: Runtime,
         director: Rc<Director<F, R>>,
-        assignments: Rc<ShardAssignmentsDispatcher>,
+        latest: Watch<Arc<Assignments>>,
         instance_id: InstanceId,
     ) -> Self {
+        let assignments = Rc::new(ShardAssignmentsDispatcher::new());
+        let followed = Rc::clone(&assignments);
+        let follow = async move { followed.follow(latest).await };
+        runtime.spawn(follow).detach();
         DataSlot {
             runtime,
             status: Cell::new(SlotStatus::Pending),
@@ -124,7 +129,7 @@ where
         &self.director
     }
 
-    /// The slot's copy of the assignments.
+    /// The latest assignments that the slot has heard of.
     pub(crate) fn assignments(&self) -> &Rc<ShardAssignmentsDispatcher> {
         &self.assignments
     }
@@ -267,7 +272,6 @@ where
 
     async fn on_message(&self, _: &SlotContext<Self>, message: ToData) {
         match message {
-            ToData::Assignments(assignments) => self.assignments.update(Rc::from(assignments)),
             ToData::Left { shard } => {
                 self.left.set(self.left.get() + 1);
                 self.others.borrow_mut().remove(&shard);
@@ -337,16 +341,24 @@ pub(crate) struct SlotFactory<F, R> {
     new_rpc: NewRpc<R>,
     /// The memory that the logs of the server cache their entries in, which the slots share.
     permits: Permits,
+    /// The assignments that the ctl gives, which each slot follows.
+    assignments: Watch<Arc<Assignments>>,
 }
 
 impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
-    pub(crate) fn new(options: Options, fs: F, new_rpc: NewRpc<R>) -> Self {
+    pub(crate) fn new(
+        options: Options,
+        fs: F,
+        new_rpc: NewRpc<R>,
+        assignments: Watch<Arc<Assignments>>,
+    ) -> Self {
         let cache_size_mb = usize::try_from(options.storage.wal.cache_size_mb).unwrap_or(0);
         SlotFactory {
             permits: Permits::new(cache_size_mb.saturating_mul(1024 * 1024)),
             options,
             fs,
             new_rpc,
+            assignments,
         }
     }
 
@@ -358,9 +370,8 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
             &runtime,
             Box::new(move || known.get().cloned().unwrap_or_default()),
         );
-        let assignments = Rc::new(ShardAssignmentsDispatcher::new());
         let director = Rc::new(Director::new(self.director_config(&runtime, rpc)));
-        DataSlot::new(runtime, director, assignments, instance_id)
+        DataSlot::new(runtime, director, self.assignments.clone(), instance_id)
     }
 
     /// The configuration of the director of the data slot of `runtime`, whose leaders call

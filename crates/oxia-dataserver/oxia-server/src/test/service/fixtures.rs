@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The assignments that the tests of the services give.
+//! The assignments that the tests of the services give, and those of the slots.
 
 use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
@@ -20,7 +20,7 @@ use oxia_proto::io::oxia::proto::v1::{
 
 /// The assignments of the namespace `default`, whose only shard, 1, `leader`
 /// leads.
-pub(in crate::service) fn leading(leader: &str) -> ShardAssignments {
+pub(crate) fn leading(leader: &str) -> ShardAssignments {
     assignments(&[("default", &[(1, leader)])])
 }
 

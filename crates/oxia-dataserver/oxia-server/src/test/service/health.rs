@@ -15,6 +15,7 @@
 use std::collections::BTreeMap;
 use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use crate::assignment::ShardAssignmentsDispatcher;
@@ -175,7 +176,7 @@ fn start() -> (Rc<ShardAssignmentsDispatcher>, HealthService) {
 
 /// Gives the server a new version of the assignments.
 fn assign(dispatcher: &ShardAssignmentsDispatcher) {
-    dispatcher.update(Rc::new(ShardAssignments::default().into()));
+    dispatcher.update(Arc::new(ShardAssignments::default().into()));
 }
 
 fn request(message: &[u8]) -> Request<Bytes> {

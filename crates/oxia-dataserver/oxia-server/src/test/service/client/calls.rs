@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::pin::pin;
-use std::rc::Rc;
+use std::sync::Arc;
 
 use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::Message;
@@ -43,7 +43,7 @@ fn test_leader_hint_without_client() {
     simulate(async |env| {
         let version = assignments(&[(DEFAULT_NAMESPACE, &[(2, "leader:6648")])]);
         let assignments = ShardAssignmentsDispatcher::new();
-        assignments.update(Rc::new(version.into()));
+        assignments.update(Arc::new(version.into()));
         let followed = env.shard(2);
         followed.open(DEFAULT_NAMESPACE, None).await.unwrap();
 

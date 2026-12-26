@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::sync::Arc;
+
 use http::HeaderValue;
 use http::header::CONTENT_TYPE;
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
@@ -256,6 +258,6 @@ fn assignments_allowing(authorities: &[&str]) -> ShardAssignmentsDispatcher {
         ..Default::default()
     };
     let assignments = ShardAssignmentsDispatcher::new();
-    assignments.update(Rc::new(message.into()));
+    assignments.update(Arc::new(message.into()));
     assignments
 }

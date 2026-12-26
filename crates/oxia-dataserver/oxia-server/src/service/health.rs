@@ -19,7 +19,7 @@
 //! It knows two services: the whole server, whose name is empty, and its
 //! readiness. Go keeps the status of each, which the first assignments and
 //! the close change. Here nothing keeps them: the core that accepts the call
-//! tells them from its copy of the assignments, which both come to.
+//! tells them from its assignments, which both come to.
 
 use std::rc::Rc;
 
@@ -45,7 +45,7 @@ const READINESS: &str = "oxia-readiness";
 #[path = "../test/service/health.rs"]
 mod tests;
 
-/// The health service of a data slot, told from its copy of the assignments.
+/// The health service of a data slot, told from its assignments.
 #[derive(Debug)]
 pub(crate) struct HealthService {
     assignments: Rc<ShardAssignmentsDispatcher>,
