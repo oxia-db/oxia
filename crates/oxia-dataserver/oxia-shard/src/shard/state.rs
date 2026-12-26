@@ -23,7 +23,7 @@ use crate::error::ShardError;
 use crate::fenced::Fenced;
 use crate::follow::Follower;
 use crate::lead::Leader;
-use crate::not_member::NotMember;
+use crate::notmember::NotMember;
 use crate::replica::Storage;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};

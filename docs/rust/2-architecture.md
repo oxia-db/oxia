@@ -240,7 +240,7 @@ a shard does in that state with each call that can change it.
 
 | State | When | Directory |
 |---|---|---|
-| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. | `not_member` |
+| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. | `notmember` |
 | `Fenced` | Its term has no leader yet, as far as this member knows. | `fenced` |
 | `Follower` | It takes the entries of the leader of its term. | `follow` |
 | `Leader` | It leads its term. It alone serves the clients. | `lead` |

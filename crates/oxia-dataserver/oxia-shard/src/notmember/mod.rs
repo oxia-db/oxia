@@ -16,6 +16,6 @@
 //! the member lost its files. It takes a new term, which fences it, or the snapshot of a leader,
 //! which it then follows, and refuses the other calls.
 
-mod not_member;
+mod notmember;
 
-pub(crate) use self::not_member::NotMember;
+pub(crate) use self::notmember::NotMember;

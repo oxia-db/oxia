@@ -36,7 +36,7 @@ mod fenced;
 mod follow;
 mod lead;
 mod metrics;
-mod not_member;
+mod notmember;
 mod replica;
 pub mod rpc;
 mod shard;

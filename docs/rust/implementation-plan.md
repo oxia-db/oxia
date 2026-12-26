@@ -111,7 +111,7 @@ oxia-ctl          ServerCtl, CtlError
 
 oxia-shard        ShardDirector, ShardError, and the Director with its configuration
   shard             the Shard: its lock, its calls, and the state behind the lock
-  not_member        NotMember
+  notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
   follow            Follower, its Upstream, and the install of a snapshot
   lead              Leader: how a member becomes it, the reads and the sessions of the
