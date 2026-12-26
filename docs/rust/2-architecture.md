@@ -248,9 +248,10 @@ refused never interrupts them. A leader that freezes its writes, for a split, pu
 that too: it refuses them at once, and the reads go on.
 
 The status of a shard that changes is the one from before the change, as Go's follower
-gives it. Only a leader that ends says so at once. A coordinator that takes over gives each
-member 3 s to say that it is in its place, and elects a new leader otherwise: a status that
-waited for the install of a snapshot would cost an election.
+gives it. Only a leader that ends says so at once, and a shard that is deleted, which has no
+member here from then on. A coordinator that takes over gives each member 3 s to say that it
+is in its place, and elects a new leader otherwise: a status that waited for the install of a
+snapshot would cost an election.
 
 **What ends a change early.** A change can wait for another server: an election for its
 followers, a leader for one that joins, the install of a snapshot for its next chunk. That
@@ -262,8 +263,8 @@ nothing else. What can't be cut, such as a flush, runs to its end. These cancel 
   terms, and hear so after it. The member has to take part in the election.
 - **The deletion of the shard.** A split that starts over deletes members that may still
   be installing a snapshot.
-- **The next snapshot of the same leader**, which takes the place of the one before, as
-  its next stream does: the leader gave up on the first.
+- **The next snapshot of the same leader, or its next stream**, for the install of a
+  snapshot: the leader gave up on that one.
 - **The close of the shard**, whose context is the parent of that of the change.
 
 A call that the shard would refuse cancels nothing, and goes ahead of nothing: a new term

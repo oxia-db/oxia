@@ -99,7 +99,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
 
     /// Serves `stream`, of the leader, in place of the one before, if one is open: the shard follows
     /// the leader from its first entry on. The promise is kept once it ends, with how it does, for
-    /// the leader, and broken if the shard stops following first.
+    /// the leader, also as the shard stops following.
     pub(super) fn follow(&mut self, stream: Stream) -> Promise<Result<(), ShardError>> {
         let (resolver, ended) = promise();
         let open = Rc::new(());
