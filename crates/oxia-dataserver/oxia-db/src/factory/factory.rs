@@ -53,14 +53,15 @@ impl<F: Fs> Factory<F> {
     }
 
     /// Opens the database of `shard` of `namespace`, which it creates if there is none, with the
-    /// key sorting `key_sorting`, or the hierarchical one without one. A database that exists keeps
-    /// its own.
+    /// key sorting `key_sorting`, or with its own without one. A database of another sorting is
+    /// converted to it. A conversion that stopped before it did is finished, or undone.
     ///
     /// # Errors
     ///
     /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
     /// - [`DbError::UnknownKeyEncoding`], [`DbError::LegacyEncoding`]: the key sorting of the
     ///   database isn't known.
+    /// - [`DbError::Conversion`]: the conversion failed. The database is as it was, or converted.
     /// - Those of the store, and those of a record that is damaged.
     pub async fn open(
         &self,

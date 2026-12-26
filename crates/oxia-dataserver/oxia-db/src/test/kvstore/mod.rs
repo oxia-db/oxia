@@ -24,5 +24,5 @@ mod range_scan;
 mod read_errors;
 mod write_batch;
 
-pub(crate) use self::fixtures::{NAMESPACE, cold, found, get, put_all, simulate};
-pub use self::fixtures::{kv_metric, metric};
+pub use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric};
+pub(crate) use self::fixtures::{NAMESPACE, cold, found, get, on_disk, put_all, simulate};

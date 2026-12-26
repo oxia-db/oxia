@@ -47,6 +47,16 @@ pub enum DbError {
         /// The directory of the store.
         dir: PathBuf,
     },
+    /// The conversion of the store to another key encoding failed at `step`.
+    #[error("failed to convert the store in {}: {step}: {source}", dir.display())]
+    Conversion {
+        /// The directory of the store.
+        dir: PathBuf,
+        /// The step of the conversion that failed, as Go names it.
+        step: &'static str,
+        /// Why.
+        source: roble::Error,
+    },
     /// The store couldn't be opened.
     #[error("failed to open the store in {}: {source}", dir.display())]
     Open {

@@ -14,12 +14,74 @@
 
 //! What the tests of the crate share.
 
+use std::cell::Cell;
 use std::future::Future;
+use std::process::{Command, Output, Stdio};
+use std::sync::{PoisonError, RwLock, RwLockReadGuard};
 
 use oxia_rt::Runtime;
 use tracing::subscriber::DefaultGuard;
 
 use crate::tests::Logs;
+
+/// Taken to read by the tests that open a store on disk, and to write by the
+/// start of a process.
+///
+/// roble locks a store with an open file description lock, which a child
+/// shares from its fork until its exec closes the descriptor. A test that
+/// closes a store and opens it again while another test starts a process
+/// would then find it locked by the child.
+static SPAWN: RwLock<()> = RwLock::new(());
+
+thread_local! {
+    static HELD: Cell<usize> = const { Cell::new(0) };
+    static GUARD: Cell<Option<RwLockReadGuard<'static, ()>>> = const { Cell::new(None) };
+}
+
+/// Keeps the processes from starting while it lives. A thread takes the lock
+/// once for all of its guards: taking it again could wait for a start that
+/// waits for the thread.
+pub struct OnDisk(());
+
+impl OnDisk {
+    pub fn new() -> Self {
+        if HELD.get() == 0 {
+            let guard = SPAWN.read().unwrap_or_else(PoisonError::into_inner);
+            GUARD.set(Some(guard));
+        }
+        HELD.set(HELD.get() + 1);
+        OnDisk(())
+    }
+}
+
+impl Drop for OnDisk {
+    fn drop(&mut self) {
+        HELD.set(HELD.get() - 1);
+        if HELD.get() == 0 {
+            GUARD.set(None);
+        }
+    }
+}
+
+/// Runs `command`, started once no test has a store on disk, and waits for
+/// its output.
+pub fn output(command: &mut Command) -> Output {
+    assert_eq!(
+        HELD.get(),
+        0,
+        "a test with a store on disk starts a process"
+    );
+    let child = {
+        let _spawn = SPAWN.write().unwrap_or_else(PoisonError::into_inner);
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap()
+    };
+    child.wait_with_output().unwrap()
+}
 
 /// Runs `run` with its logs written to nowhere, at the trace level, unless a
 /// test already set where they go: their fields are evaluated, as in a server

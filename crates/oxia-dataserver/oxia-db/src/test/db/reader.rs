@@ -16,7 +16,6 @@ use std::cell::Cell;
 use std::pin::pin;
 use std::time::Duration;
 
-use oxia_key::compare::Encoder;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;

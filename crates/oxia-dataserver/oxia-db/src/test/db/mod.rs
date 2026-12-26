@@ -50,5 +50,5 @@ use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::{Database, DbError, Factory, FactoryConfig, TermConfig};
 
 pub use self::fixtures::*;
-pub use self::harness::{CapturedLogs, logged, logged_test};
+pub use self::harness::{CapturedLogs, OnDisk, logged, logged_test, output};
 pub use self::requests::*;
