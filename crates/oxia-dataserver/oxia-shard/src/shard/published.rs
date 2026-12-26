@@ -16,20 +16,28 @@
 
 use std::cell::RefCell;
 
-use crate::Role;
+use crate::error::ShardError;
+use crate::log::LogReader;
+use crate::{Role, ShardStatus};
 
-/// What a shard publishes, for the calls that don't wait for its changes: so far, its role.
+/// What a shard publishes, for the calls that don't wait for its changes: its status, for the
+/// coordinator.
 ///
 /// The roles own it, one at a time, through their [`ShardEnv`](super::ShardEnv). Each publishes
-/// itself as it starts, and stays there until the next one does.
+/// itself as it starts, and stays there until the next one does: the status of a shard that
+/// changes is the one from before the change. The [`ShardHandle`](super::ShardHandle) reads it.
 pub(crate) struct Published(RefCell<Seen>);
 
 /// What the calls see.
 enum Seen {
     /// The files of the shard aren't open: it has no member here.
     Closed,
-    /// A member that doesn't lead.
-    Member { role: Role },
+    /// A member that doesn't lead, with its log.
+    Member {
+        role: Role,
+        term: i64,
+        log: LogReader,
+    },
 }
 
 impl Default for Published {
@@ -40,9 +48,9 @@ impl Default for Published {
 }
 
 impl Published {
-    /// The shard has `role`, which isn't the leader's.
-    pub(crate) fn join(&self, role: Role) {
-        self.0.replace(Seen::Member { role });
+    /// The shard has `role` in `term`, which isn't the leader's, with `log`.
+    pub(crate) fn join(&self, role: Role, term: i64, log: LogReader) {
+        self.0.replace(Seen::Member { role, term, log });
     }
 
     /// The member has something of the leader of its term, which it follows from now on.
@@ -52,10 +60,32 @@ impl Published {
         }
     }
 
+    /// The files of the shard are closed.
+    pub(crate) fn close(&self) {
+        self.0.replace(Seen::Closed);
+    }
+
     pub(crate) fn role(&self) -> Role {
         match *self.0.borrow() {
             Seen::Closed => Role::NotMember,
             Seen::Member { role, .. } => role,
+        }
+    }
+
+    /// The status of the shard.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotMember`]: the files of the shard aren't open.
+    pub(crate) fn status(&self) -> Result<ShardStatus, ShardError> {
+        match &*self.0.borrow() {
+            Seen::Closed => Err(ShardError::NotMember),
+            Seen::Member { role, term, log } => Ok(ShardStatus {
+                term: *term,
+                role: *role,
+                head_offset: log.next_offset() - 1,
+                commit_offset: log.applied_offset(),
+            }),
         }
     }
 }

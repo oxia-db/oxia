@@ -2908,6 +2908,7 @@ dependencies = [
  "http",
  "oxia-async",
  "oxia-backoff",
+ "oxia-checksum",
  "oxia-config",
  "oxia-db",
  "oxia-error",

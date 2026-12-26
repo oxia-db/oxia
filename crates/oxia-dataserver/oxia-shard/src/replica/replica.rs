@@ -117,9 +117,10 @@ impl<F: Fs, R> Replica<F, R> {
         }
     }
 
-    /// Publishes that the shard has `role`, which isn't the leader's.
+    /// Publishes that the shard has `role`, which isn't the leader's, with this copy of it.
     pub(crate) fn publish(&self, role: Role) {
-        self.env.published.join(role);
+        let (term, log) = (self.term.number, self.log.clone());
+        self.env.published.join(role, term, log);
     }
 }
 

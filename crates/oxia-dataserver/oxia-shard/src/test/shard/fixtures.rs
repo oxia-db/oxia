@@ -1,0 +1,54 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What the tests ask a shard.
+
+use fanwal::Log as Wal;
+use oxia_db::DbReader;
+use roble::Fs;
+
+use crate::log::LogReader;
+use crate::rpc::ReplicationRpc;
+use crate::shard::{ShardHandle, ShardRole, ShardState};
+
+/// What the tests ask a shard, which it answers between two changes. One that no call opened, or
+/// that is closed, looks like one that is no member.
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
+    pub(crate) async fn ask<T: 'static>(
+        &self,
+        look: impl FnOnce(&ShardState<F, R>) -> T + 'static,
+    ) -> Option<T> {
+        self.look(look).await.ok()
+    }
+
+    /// A reader of the database, which the shard then waits for as it closes it.
+    pub(crate) async fn db(&self) -> Option<DbReader<F>> {
+        self.ask(|state| state.replica().reader().clone()).await
+    }
+
+    pub(crate) async fn log(&self) -> LogReader {
+        let log = self.ask(|state| state.replica().log().clone());
+        log.await.expect("the shard is open")
+    }
+
+    /// fanwal's own handle on the log.
+    pub(crate) async fn wal(&self) -> Wal {
+        self.log().await.wal().clone()
+    }
+
+    /// Closes the log under the shard: its writes then fail, and its close.
+    pub async fn close_log(&self) {
+        self.wal().await.close().await.unwrap();
+    }
+}
