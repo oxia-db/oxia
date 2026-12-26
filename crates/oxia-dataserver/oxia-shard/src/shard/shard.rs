@@ -28,7 +28,7 @@ use crate::director::DirectorMetrics;
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
 use crate::term::Role;
-use crate::{DirectorConfig, Leader, Stopped, Storage};
+use crate::{DirectorConfig, Leader, Storage};
 
 /// A shard of a data slot on this member, as Go's leader and follower controllers.
 ///
@@ -175,10 +175,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             namespace,
             shard = self.id,
             term = storage.term,
-            commit_offset = storage.watches.commit_offset(),
+            commit_offset = storage.offsets.commit_offset(),
             "Opened the shard"
         );
-        Ok(Stopped::opened(storage).into_shard())
+        Ok(storage.into())
     }
 
     /// What the shard has, which `state` holds, for a call that doesn't open it.
@@ -232,7 +232,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             return Ok(());
         };
         let before = open.role();
-        let closed = open.stop().await.storage.close().await;
+        let closed = open.stop().await.close().await;
         self.put(&mut state, before, None);
         match &closed {
             Ok(()) => tracing::info!(shard = self.id, "Closed the shard"),
@@ -267,7 +267,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             return Err(ShardError::InvalidTerm { term, current });
         }
         tracing::info!(namespace, shard = self.id, term = current, "Deleting shard");
-        let deleted = open.stop().await.storage.delete().await;
+        let deleted = open.stop().await.delete().await;
         if deleted.is_ok() {
             self.ctx.cancel();
         }

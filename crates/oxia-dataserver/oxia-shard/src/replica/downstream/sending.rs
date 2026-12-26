@@ -176,7 +176,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let holds_none = self.ack_offset.get() == INVALID_OFFSET;
         let seeding = self.target.is_observer() && holds_none;
         if seeding {
-            let mut commit = self.storage.watches.subscribe();
+            let mut commit = self.storage.offsets.subscribe();
             let committed = self.ctx.run_until_cancelled(commit.wait(0));
             committed.await.ok_or(ShardError::StreamEnded)?;
         }
@@ -331,8 +331,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         stream: &R::Replicate,
         cursor: &mut Cursor,
     ) -> Result<(), ShardError> {
-        let watches = &self.storage.watches;
-        let mut commit = watches.subscribe();
+        let offsets = &self.storage.offsets;
+        let mut commit = offsets.subscribe();
         let mut sent_commit_offset = INVALID_OFFSET;
         loop {
             let advanced = u64::try_from(sent_commit_offset + 1).unwrap_or(0);
@@ -341,7 +341,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 read = cursor.next() => Some(read?.ok_or(fanwal::Error::Closed)?),
                 () = commit.wait(advanced), if self.target.advertises_commit() => None,
             };
-            let commit_offset = watches.commit_offset();
+            let commit_offset = offsets.commit_offset();
             let append = self.append_of(read, commit_offset)?;
             stream.send(&append).await?;
             sent_commit_offset = commit_offset;

@@ -20,7 +20,7 @@ use fanwal::{Buffer, Format, Log};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
 
-use super::Watches;
+use super::Offsets;
 use super::hooks::ShardHooks;
 use crate::error::ShardError;
 
@@ -88,10 +88,10 @@ pub(crate) async fn remove(
 }
 
 /// Opens the log of the shard of `hooks`, or creates it, and recovers it: a damaged
-/// tail past the commit offset of `watches`, which a crash cut short, is discarded. A
+/// tail past the commit offset of `offsets`, which a crash cut short, is discarded. A
 /// log that ends before the applied offset, as one whose entries a snapshot replaced,
 /// starts over after it. The log caches its entries in `buffer`, the data slot's, and
-/// reads `watches` as they move: it trims the entries applied, and never drops one
+/// reads `offsets` as they move: it trims the entries applied, and never drops one
 /// that is committed.
 ///
 /// # Errors
@@ -101,16 +101,16 @@ pub(crate) async fn open(
     options: &WalOptions,
     buffer: &Buffer,
     hooks: ShardHooks,
-    watches: &Watches,
+    offsets: &Offsets,
 ) -> Result<Log, ShardError> {
     let (namespace, shard) = (hooks.namespace().to_owned(), hooks.shard());
-    let next_offset = u64::try_from(watches.applied_offset() + 1).unwrap_or(0);
+    let next_offset = u64::try_from(offsets.applied_offset() + 1).unwrap_or(0);
     let log = Log::builder(shard_dir(options, &namespace, shard)?)
         .format(WAL_FORMAT)
         .segment_size(options.segment_size)
         .buffer(buffer)
-        .commit_watch(&watches.applied)
-        .quorum_commit_watch(&watches.commit)
+        .commit_watch(&offsets.applied)
+        .quorum_commit_watch(&offsets.commit)
         .initial_offset(next_offset)
         .meter_provider(meter_provider())
         .metric_attributes(&labels_for_shard(&namespace, shard))

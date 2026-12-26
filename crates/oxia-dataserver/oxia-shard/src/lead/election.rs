@@ -28,13 +28,13 @@ use roble::Fs;
 use super::leader::Leader;
 use super::session_manager::{Sessions, StoredSessions, read_sessions};
 use super::{checksums, split_filter};
+use crate::Storage;
 use crate::error::ShardError;
 use crate::lead::quorum::{Proposal, Quorum};
 use crate::replica::{Applying, Local, Replica};
 use crate::rpc::ReplicationRpc;
 use crate::term::Leadership;
 use crate::wal::ShardLog;
-use crate::{ShardRole, Storage};
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -95,7 +95,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             tasks,
         };
         if let Err(error) = leader.start(leadership, orphaned_ephemerals).await {
-            leader.stop().await;
+            leader.close().await;
             return Err(error);
         }
         tracing::info!(
@@ -113,7 +113,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
-        let applied_offset = self.storage.watches.applied_offset();
+        let applied_offset = self.storage.offsets.applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         let expiry = Rc::clone(&self.sessions).expiry_loop(Rc::clone(&self.quorum));
@@ -216,7 +216,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Election<'_, F, R> {
             self.quorum.add_follower(follower).await?;
         }
         self.commit_log(cancelled).await?;
-        let commit_offset = self.storage.watches.commit_offset();
+        let commit_offset = self.storage.offsets.commit_offset();
         applying.apply_up_to(commit_offset).await?;
         let sessions = read_sessions(&self.storage.sm).await;
         let sessions = sessions.inspect_err(|error| {
@@ -236,11 +236,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Election<'_, F, R> {
     /// are committed with an entry of this term after them.
     async fn commit_log(&self, cancelled: impl Future<Output = ()>) -> Result<(), ShardError> {
         let head_offset = self.quorum.head_offset();
-        if head_offset <= self.storage.watches.applied_offset() {
+        if head_offset <= self.storage.offsets.applied_offset() {
             return Ok(());
         }
         let mut no_op = self.quorum.propose(Proposal::NoOp)?;
-        let mut commit = self.storage.watches.subscribe();
+        let mut commit = self.storage.offsets.subscribe();
         let offset = u64::try_from(head_offset + 1).unwrap_or(0);
         tokio::select! {
             biased;

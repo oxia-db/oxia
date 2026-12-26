@@ -111,7 +111,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             env.shard,
             replication_factor,
             storage.log.next_entry_offset() - 1,
-            storage.watches.clone(),
+            storage.offsets.clone(),
         );
         let (appended, to_settle) = mpsc::unbounded_channel();
         let (to_apply, answers) = mpsc::unbounded_channel();

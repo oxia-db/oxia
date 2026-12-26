@@ -35,7 +35,7 @@ use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
-use crate::{Leader, Stopped, Storage};
+use crate::{Leader, Storage};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
@@ -51,8 +51,9 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     /// The log and the database.
     fn storage(&self) -> &Storage<F, R>;
 
-    /// Ends the parts of the role.
-    async fn stop(self) -> Stopped<F, R>;
+    /// Ends the parts of the role, and gives back what the next one goes on with: nothing
+    /// reads or writes the log and the database until then.
+    async fn stop(self) -> Storage<F, R>;
 
     /// The leader, which alone serves the clients.
     ///

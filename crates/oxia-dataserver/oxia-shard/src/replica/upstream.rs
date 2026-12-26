@@ -38,41 +38,6 @@ pub(crate) struct Stream {
     pub(crate) replies: Replies,
 }
 
-/// What a follower heard from the leader of its term. Its [`Upstream`] sets it, and
-/// the shard reads it.
-#[derive(Debug)]
-pub(crate) struct Heard {
-    commit_offset: Cell<i64>,
-    joined: Cell<bool>,
-}
-
-impl Heard {
-    /// Nothing yet, but for `commit_offset`, which an earlier leader told.
-    pub(crate) fn new(commit_offset: i64) -> Self {
-        Heard {
-            commit_offset: Cell::new(commit_offset),
-            joined: Cell::new(false),
-        }
-    }
-
-    /// The highest commit offset that a leader told this member. It can be past what
-    /// the member holds, unlike the one of its watches.
-    pub(crate) fn commit_offset(&self) -> i64 {
-        self.commit_offset.get()
-    }
-
-    /// Whether the member has something of the leader: a stream alone makes no
-    /// follower, as in Go, but its first entry does.
-    pub(crate) fn has_joined(&self) -> bool {
-        self.joined.get()
-    }
-
-    /// The leader truncated the log, sent a snapshot, or an entry.
-    pub(crate) fn join(&self) {
-        self.joined.set(true);
-    }
-}
-
 /// Follower ← leader: appends the entries that the leader sends at the offsets that
 /// it gave them, acknowledges those that are durable, and moves the commit offset.
 ///
@@ -84,19 +49,19 @@ pub(crate) struct Upstream {
 }
 
 impl Upstream {
-    /// Serves `stream`, into `storage`. The promise is kept once it ends, with how it
-    /// does, for the leader.
+    /// Serves `stream`, into `storage`, and sets `joined` at its first entry. The promise is
+    /// kept once it ends, with how it does, for the leader.
     pub(crate) fn new<F: Fs + 'static, R: 'static>(
         ctx: CancellationToken,
         storage: Storage<F, R>,
-        heard: Rc<Heard>,
+        joined: Rc<Cell<bool>>,
         stream: Stream,
     ) -> (Upstream, Promise<Result<(), ShardError>>) {
         let tasks = Tasks::new(storage.env.config.runtime.clone(), ctx);
         let mut receiving = Receiving {
             ctx: tasks.ctx().clone(),
             storage,
-            heard,
+            joined,
             in_flight: VecDeque::new(),
             cumulative_acks: false,
             encoded: Vec::new(),
@@ -120,7 +85,7 @@ struct InFlight {
 struct Receiving<F: Fs, R> {
     ctx: CancellationToken,
     storage: Storage<F, R>,
-    heard: Rc<Heard>,
+    joined: Rc<Cell<bool>>,
     in_flight: VecDeque<InFlight>,
     /// Whether the leader takes an ack for the entries before it too.
     cumulative_acks: bool,
@@ -191,8 +156,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             self.storage.check_term(request.term)?;
         }
         self.cumulative_acks = request.cumulative_acks_supported;
-        let commit_offset = request.commit_offset.max(self.heard.commit_offset());
-        self.heard.commit_offset.set(commit_offset);
+        self.storage.offsets.hear(request.commit_offset);
         let Some(entry) = request.entry.as_option() else {
             tracing::debug!(
                 namespace = env.namespace,
@@ -209,7 +173,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             offset = entry.offset,
             "Add entry"
         );
-        self.heard.join();
+        self.joined.set(true);
 
         let log = &self.storage.log;
         let next = log.next_entry_offset();
@@ -223,7 +187,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             );
             // What it applied, it holds, even if a snapshot brought it and not the log.
             // One in flight gets its ack once it is durable
-            let held = log.last_offset().max(self.storage.watches.applied_offset());
+            let held = log.last_offset().max(self.storage.offsets.applied_offset());
             return Ok((entry.offset <= held).then(|| {
                 let first = entry.offset;
                 self.acks(first, if self.cumulative_acks { held } else { first })
@@ -260,8 +224,8 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
     /// here: the log never drops it from then on.
     fn move_commit_offset(&self) {
         let durable_offset = self.storage.log.last_offset();
-        let commit_offset = self.heard.commit_offset().min(durable_offset);
-        self.storage.watches.set_commit(commit_offset);
+        let offsets = &self.storage.offsets;
+        offsets.set_commit(offsets.heard_offset().min(durable_offset));
     }
 
     /// Waits for the entries in flight, which are durable then, or dropped.

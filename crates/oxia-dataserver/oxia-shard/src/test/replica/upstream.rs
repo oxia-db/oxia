@@ -111,12 +111,12 @@ fn test_upstream_commit_offset_advertisement() {
         let upstream = env.upstream();
         for (advertised, committed) in [(0, 0), (5, 1)] {
             env.add_request(advertisement(advertised)).await;
-            env.eventually(|| env.heard.commit_offset() == advertised)
+            env.eventually(|| env.storage.offsets.heard_offset() == advertised)
                 .await;
-            assert_eq!(env.storage.watches.commit_offset(), committed);
+            assert_eq!(env.storage.offsets.commit_offset(), committed);
         }
         // An advertisement alone makes no follower
-        assert!(!env.heard.has_joined());
+        assert!(!env.joined.get());
         upstream.close().await;
         assert!(env.responses().await.is_empty());
     });
@@ -137,7 +137,7 @@ fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
             env.add_request(request).await;
             assert_eq!(env.get_response().await, offset);
         }
-        assert!(env.heard.has_joined());
+        assert!(env.joined.get());
         let log = env.log();
         let first = entry_at(&log, 10).await;
         assert_eq!(first.meta().previous_checksum, Some(1234));
@@ -223,7 +223,8 @@ fn test_upstream_logs_requests_at_debug_level() {
             assert_eq!(env.get_response().await, 0);
         }
         env.add_request(advertisement(0)).await;
-        env.eventually(|| env.heard.commit_offset() == 0).await;
+        env.eventually(|| env.storage.offsets.heard_offset() == 0)
+            .await;
         upstream.close().await;
         let logs = logs.lines("oxia_shard::replica::upstream");
         for message in [
@@ -287,7 +288,8 @@ const AHEAD: usize = 16;
 struct Env {
     runtime: Runtime,
     storage: Storage<SimFs, FakeReplicationRpc>,
-    heard: Rc<Heard>,
+    /// Whether the member has something of the leader.
+    joined: Rc<Cell<bool>>,
     caller: Rc<LocalClient>,
     end: RefCell<Option<Stream>>,
 }
@@ -315,8 +317,8 @@ impl Env {
 
     fn upstream(&self) -> Serving {
         let stream = self.end.borrow_mut().take().unwrap();
-        let (storage, heard) = (self.storage.clone(), Rc::clone(&self.heard));
-        let (upstream, ended) = Upstream::new(CancellationToken::new(), storage, heard, stream);
+        let (storage, joined) = (self.storage.clone(), Rc::clone(&self.joined));
+        let (upstream, ended) = Upstream::new(CancellationToken::new(), storage, joined, stream);
         Serving {
             replica: Replica::Upstream(upstream),
             ended,
@@ -426,7 +428,7 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
             test(Env {
                 runtime,
                 storage: storage.clone(),
-                heard: Rc::new(Heard::new(INVALID_OFFSET)),
+                joined: Rc::default(),
                 caller: Rc::new(caller),
                 end: RefCell::new(Some(Stream { requests, replies })),
             })

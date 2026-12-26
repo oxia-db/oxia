@@ -23,10 +23,11 @@ use oxia_proto::replication::Feature;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::lead::tests::become_leader;
-use crate::term::Role;
+use crate::term::{FollowerHead, Leadership, Role};
 use crate::wal::{INVALID_OFFSET, ShardLog};
 use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::Op;
+use roble::Fs;
 
 #[test]
 fn test_follower_new_term() {
@@ -367,7 +368,7 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
         append(&fc, 1, 0..3).await;
         new_term(&fc, 2).await.unwrap();
         // The leader advertised it, and the follower holds it
-        fc.storage().unwrap().watches.set_commit(1);
+        fc.storage().unwrap().offsets.set_commit(1);
         let err = truncate(&fc, 2, 0).await.unwrap_err();
         assert!(
             err.to_string().starts_with(
@@ -435,6 +436,91 @@ fn test_follower_controller_new_term_reports_the_advertised_commit_offset() {
         assert_eq!(res.commit_offset, 1);
         fc.close().await.unwrap();
     });
+}
+
+/// The commit offset that a leader told a member can be past what the member holds. The member
+/// knows it from one term to the next, through a change of the key sorting, even one that fails,
+/// and through a failure to lead. Not in the Go tests.
+#[test]
+fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
+    on_disk("follower-told", async |env| {
+        let fc = follower_told(&env, 5).await;
+        for term in [2, 3] {
+            let res = new_term(&fc, term).await.unwrap();
+            assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
+        }
+
+        let dir = env.kv.database_dir(NAMESPACE, SHARD);
+        env.fs
+            .fail_when(move |op, path| op == Op::Lock && path.parent() != Some(&dir));
+        let err = new_term_with(&fc, 4, &natural()).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("database conversion failed: "),
+            "{err}"
+        );
+        env.fs.heal();
+        assert_eq!((fc.role(), fc.term()), (Role::Fenced, 3));
+        assert_eq!(new_term(&fc, 4).await.unwrap().commit_offset, 5);
+        let res = new_term_with(&fc, 5, &natural()).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
+
+        let too_many = Leadership {
+            term: 5,
+            replication_factor: 1,
+            followers: vec![FollowerHead {
+                name: "f1".to_owned(),
+                head_entry_id: res.head_entry_id,
+                commit_offset: None,
+            }],
+            ..Leadership::default()
+        };
+        let led = fc.become_leader(NAMESPACE, &too_many, std::future::pending());
+        let err = led.await.unwrap_err();
+        assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
+        assert_eq!(new_term(&fc, 6).await.unwrap().commit_offset, 5);
+        fc.close().await.unwrap();
+    });
+}
+
+/// A member that led knows only what its own quorum committed, even if it then changes its key
+/// sorting. Not in the Go tests.
+#[test]
+fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_once_it_leads() {
+    on_disk("follower-led", async |env| {
+        let fc = follower_told(&env, 5).await;
+        new_term(&fc, 2).await.unwrap();
+        become_leader(&fc, 2, 1, &[]).await.unwrap();
+        let res = new_term_with(&fc, 3, &natural()).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((1, 0), 0));
+        fc.close().await.unwrap();
+    });
+}
+
+/// So does one that starts over from the snapshot of a leader. Not in the Go tests.
+#[test]
+fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_with_a_snapshot() {
+    simulate(async |env| {
+        let fc = follower_told(&env, 500).await;
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert_eq!(new_term(&fc, 2).await.unwrap().commit_offset, 99);
+        fc.close().await.unwrap();
+    });
+}
+
+/// A follower of term 1 that holds the entry 0, whose leader told it that those up to
+/// `commit_offset` are committed.
+async fn follower_told<F: Fs + 'static>(env: &Env<F>, commit_offset: i64) -> Rc<Fc<F>> {
+    let fc = env.replicating_follower().await;
+    let stream = env.append_entries(&fc, 1);
+    stream
+        .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+        .await;
+    assert_eq!(stream.get_response().await, 0);
+    stream.add_request(advertisement(commit_offset)).await;
+    stream.end().await.unwrap();
+    env.eventually(|| fc.applied_offset() == 0).await;
+    fc
 }
 
 #[test]

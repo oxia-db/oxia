@@ -18,12 +18,12 @@ use oxia_async::Promise;
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::fenced::{check_new_term, fence};
 use crate::follow::snapshot;
 use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
-use crate::stopped::check_new_term;
 use crate::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
-use crate::{Change, ShardRole, Stopped, Storage};
+use crate::{Change, ShardRole, Storage};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
@@ -46,8 +46,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         &self.storage
     }
 
-    async fn stop(self) -> Stopped<F, R> {
-        Stopped::opened(self.storage)
+    async fn stop(self) -> Storage<F, R> {
+        self.storage
     }
 
     async fn status(&self) -> ShardStatus {
@@ -58,7 +58,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         if let Err(error) = check_new_term(&self.storage, term, config) {
             return (Some(self.into()), Err(error));
         }
-        self.stop().await.fence(term, config).await
+        fence(self.storage, term, config).await
     }
 
     async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Change<F, R, ()> {

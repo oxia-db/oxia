@@ -170,7 +170,7 @@ fn test_leader_controller_logs() {
         [
             "INFO oxia_shard::shard::shard: Opened the shard namespace=\"default\" shard=1 \
              term=-1 commit_offset=0",
-            "ERROR oxia_shard::stopped: Rejecting new term: it pins features not supported by \
+            "ERROR oxia_shard::fenced: Rejecting new term: it pins features not supported by \
              this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
             "INFO oxia_shard::fenced: Shard successfully initialized in new term \
              namespace=\"default\" shard=1 term=1 head_term=-1 head_offset=0 commit_offset=0",

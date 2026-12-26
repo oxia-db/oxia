@@ -89,13 +89,13 @@ impl Env {
         durable_offset: i64,
         commit_offset: i64,
     ) -> Rc<Votes> {
-        let watches = &self.storage.watches;
-        watches.set_commit(commit_offset);
-        crate::lead::quorum::tests::votes(replication_factor, durable_offset, watches)
+        let offsets = &self.storage.offsets;
+        offsets.set_commit(commit_offset);
+        crate::lead::quorum::tests::votes(replication_factor, durable_offset, offsets)
     }
 
     pub(super) fn commit_offset(&self) -> i64 {
-        self.storage.watches.commit_offset()
+        self.storage.offsets.commit_offset()
     }
 
     /// Sends the entries to the follower `f1`, which holds those up to `ack_offset`.

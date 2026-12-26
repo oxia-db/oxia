@@ -26,7 +26,7 @@ use crate::ShardEnv;
 use crate::error::ShardError;
 use crate::sm::StateMachine;
 use crate::term::{Role, ShardStatus, TermConfig};
-use crate::wal::{self, INVALID_OFFSET, ShardHooks, ShardLog, Watches};
+use crate::wal::{self, INVALID_OFFSET, Offsets, ShardHooks, ShardLog};
 
 /// The log and the database of a shard on this member, in its term. Each part of the
 /// shard holds a clone, which is another handle on the same ones.
@@ -41,7 +41,7 @@ pub(crate) struct Storage<F: Fs, R> {
     /// One part of the shard writes to it at a time: the quorum of a leader, or the
     /// stream of a follower.
     pub(crate) log: Log,
-    pub(crate) watches: Watches,
+    pub(crate) offsets: Offsets,
     pub(crate) sm: StateMachine<F>,
 }
 
@@ -52,7 +52,7 @@ impl<F: Fs, R> Clone for Storage<F, R> {
             term: self.term,
             options: self.options.clone(),
             log: self.log.clone(),
-            watches: self.watches.clone(),
+            offsets: self.offsets.clone(),
             sm: self.sm.clone(),
         }
     }
@@ -87,12 +87,12 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         };
         let sm = StateMachine::new(db);
         let flush = sm.flush_before_trim();
-        let watches = Watches::at(applied_offset);
+        let offsets = Offsets::at(applied_offset);
         let log = wal::open(
             &env.config.wal_options,
             &env.config.wal_buffer,
             ShardHooks::new(&env.namespace, env.shard, flush),
-            &watches,
+            &offsets,
         );
         match log.await {
             Ok(log) => Ok(Storage {
@@ -100,7 +100,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
                 term,
                 options,
                 log,
-                watches,
+                offsets,
                 sm,
             }),
             Err(error) => {
@@ -167,7 +167,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
     /// term.
     pub(crate) async fn head(&self) -> Result<EntryId, ShardError> {
         let head = self.log.last_entry_id().await?;
-        let applied_offset = self.watches.applied_offset();
+        let applied_offset = self.offsets.applied_offset();
         if head.offset == INVALID_OFFSET && applied_offset != INVALID_OFFSET {
             return Ok(EntryId {
                 term: INVALID_TERM,
@@ -185,7 +185,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
             term: self.term,
             role,
             head_offset: self.log.next_entry_offset() - 1,
-            commit_offset: self.watches.applied_offset(),
+            commit_offset: self.offsets.applied_offset(),
             stats: None,
             term_features: None,
         }

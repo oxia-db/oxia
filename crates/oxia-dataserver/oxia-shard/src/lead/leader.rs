@@ -25,12 +25,12 @@ use roble::Fs;
 
 use super::session_manager::Sessions;
 use crate::error::ShardError;
+use crate::fenced::{check_new_term, fence};
 use crate::lead::quorum::{Proposal, Proposed, Quorum};
 use crate::replica::{Replica, Stream};
 use crate::rpc::ReplicationRpc;
-use crate::stopped::check_new_term;
 use crate::term::{FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig};
-use crate::{Change, Fenced, ShardRole, Stopped, Storage};
+use crate::{Change, Fenced, ShardRole, Storage};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, whose [`Local`](crate::replica::Local) answers them once they are
@@ -133,6 +133,25 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         head_offset
     }
 
+    /// Ends the parts of the leader. The proposals not applied yet fail, and are left to the
+    /// next leader.
+    pub(super) async fn close(self) -> Storage<F, R> {
+        let Leader {
+            storage,
+            local,
+            quorum,
+            sessions,
+            tasks,
+        } = self;
+        sessions.stop();
+        tasks.ctx().cancel();
+        quorum.close().await;
+        local.close().await;
+        // The proposals of the tasks are answered: they end
+        tasks.close().await;
+        storage
+    }
+
     /// Stops leading, for another leader of the same term, as Go's.
     async fn step_down(self) -> Fenced<F, R> {
         Fenced::new(self.stop().await)
@@ -155,22 +174,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         &self.storage
     }
 
-    /// The proposals not applied yet fail, and are left to the next leader.
-    async fn stop(self) -> Stopped<F, R> {
-        let Leader {
-            storage,
-            local,
-            quorum,
-            sessions,
-            tasks,
-        } = self;
-        sessions.stop();
-        tasks.ctx().cancel();
-        quorum.close().await;
-        local.close().await;
-        // The proposals of the tasks are answered: they end
-        tasks.close().await;
-        Stopped::opened(storage)
+    async fn stop(self) -> Storage<F, R> {
+        let storage = self.close().await;
+        storage.offsets.forget_heard();
+        storage
     }
 
     fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
@@ -182,7 +189,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
             term: self.storage.term,
             role: Role::Leader,
             head_offset: self.quorum.head_offset(),
-            commit_offset: self.storage.watches.commit_offset(),
+            commit_offset: self.storage.offsets.commit_offset(),
             stats: Some(self.storage.sm.stats().await),
             term_features: Some(self.storage.options.features.clone()),
         }
@@ -197,7 +204,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
             let role = Role::Leader;
             return (Some(self.into()), Err(ShardError::InvalidStatus { role }));
         }
-        self.stop().await.fence(term, config).await
+        fence(self.stop().await, term, config).await
     }
 
     async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Change<F, R, ()> {

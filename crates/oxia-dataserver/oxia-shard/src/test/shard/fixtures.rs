@@ -159,7 +159,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// The offset of the last entry applied.
     pub fn applied_offset(&self) -> i64 {
         let storage = self.storage();
-        storage.map_or(INVALID_OFFSET, |storage| storage.watches.applied_offset())
+        storage.map_or(INVALID_OFFSET, |storage| storage.offsets.applied_offset())
     }
 
     pub fn has_feature(&self, feature: Feature) -> bool {

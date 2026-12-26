@@ -27,4 +27,4 @@ mod upstream;
 pub(crate) use self::downstream::{Downstream, Target, split_metadata};
 pub(crate) use self::local::{Answer, Answers, Applying, Local};
 pub(crate) use self::replica::Replica;
-pub(crate) use self::upstream::{Heard, Stream, Upstream};
+pub(crate) use self::upstream::{Stream, Upstream};

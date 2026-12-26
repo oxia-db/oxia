@@ -55,7 +55,7 @@ impl<F: Fs + 'static> Reader<F> {
             shard: storage.env.shard,
             sm: storage.sm.clone(),
             notifications_enabled: storage.options.notifications_enabled,
-            commit_offset: storage.watches.commit_offset(),
+            commit_offset: storage.offsets.commit_offset(),
         }
     }
 

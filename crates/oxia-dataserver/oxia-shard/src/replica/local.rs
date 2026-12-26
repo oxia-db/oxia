@@ -106,7 +106,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// applied.
     pub(crate) fn new(storage: Storage<F, R>) -> Self {
         Applying {
-            next_offset: storage.watches.applied_offset() + 1,
+            next_offset: storage.offsets.applied_offset() + 1,
             storage,
             split_hash_range: None,
             answers: None,
@@ -140,7 +140,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
 
     async fn run(mut self, ctx: CancellationToken) {
         let env = Rc::clone(&self.storage.env);
-        let mut commit = self.storage.watches.subscribe();
+        let mut commit = self.storage.offsets.subscribe();
         // From the first failure of an entry until it applies
         let mut back_off = None;
         loop {
@@ -191,7 +191,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             }
         };
         self.next_offset = offset + 1;
-        self.storage.watches.set_applied(offset);
+        self.storage.offsets.set_applied(offset);
         if let Some(answer) = self.answer.take_if(|answer| answer.offset == offset) {
             answer.give(&self.storage.env, response);
         }

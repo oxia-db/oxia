@@ -514,17 +514,19 @@ fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
 }
 
 /// An election that fails once the log is committed ends all that it started: the shard is
-/// fenced in its term. Not in the Go tests.
+/// fenced in its term, and knows what its leaders told it. Not in the Go tests.
 #[test]
 fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
+        lc.storage().unwrap().offsets.hear(5);
         lc.close_log().await;
         let features = [Feature::FEATURE_DB_CHECKSUM];
         let err = become_leader(&lc, 1, 1, &features).await.unwrap_err();
         assert!(matches!(err, ShardError::Log(_)), "{err}");
         assert_eq!((lc.role(), lc.term()), (Role::Fenced, 1));
+        assert_eq!(lc.storage().unwrap().offsets.heard_offset(), 5);
         let _ = lc.close().await;
     });
 }

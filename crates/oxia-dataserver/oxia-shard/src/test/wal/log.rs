@@ -35,7 +35,7 @@ use oxia_rt::Runtime;
 use super::*;
 use crate::error::ShardError;
 use crate::wal::{
-    FlushDatabase, ShardHooks, ShardLog, WalOptions, Watches, max_entry_size, remove,
+    FlushDatabase, Offsets, ShardHooks, ShardLog, WalOptions, max_entry_size, remove,
 };
 use fanwal::Log;
 
@@ -159,17 +159,17 @@ pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBu
 }
 
 /// The log of `shard` of `namespace` in `options`, whose database applied the entries up to
-/// `applied_offset`, with its watches.
+/// `applied_offset`, with its offsets.
 pub(crate) async fn open_watched(
     options: &WalOptions,
     namespace: &str,
     shard: i64,
     applied_offset: i64,
-) -> Result<(Log, Watches), ShardError> {
-    let watches = Watches::at(applied_offset);
+) -> Result<(Log, Offsets), ShardError> {
+    let offsets = Offsets::at(applied_offset);
     let hooks = ShardHooks::new(namespace, shard, count_flush().0);
-    let log = crate::wal::open(options, &wal_buffer(), hooks, &watches).await?;
-    Ok((log, watches))
+    let log = crate::wal::open(options, &wal_buffer(), hooks, &offsets).await?;
+    Ok((log, offsets))
 }
 
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
@@ -415,9 +415,9 @@ fn test_shard_log_truncate_after_keeps_the_committed_entries() {
     run("truncate", async |_, dir| {
         let options = wal_options_with(&dir, SEGMENT_SIZE);
         let opened = open_watched(&options, NAMESPACE, 0, INVALID_OFFSET).await;
-        let (wal, watches) = opened.unwrap();
+        let (wal, offsets) = opened.unwrap();
         append_all(&wal, (0..10).map(|o| entry(1, o, 10))).await;
-        watches.set_commit(5);
+        offsets.set_commit(5);
         let below = wal.truncate_after(3).await.unwrap_err();
         assert!(matches!(
             below,
@@ -438,17 +438,32 @@ fn test_shard_log_truncate_after_keeps_the_committed_entries() {
 /// The applied offset moves the committed one, never back.
 #[test]
 fn test_shard_log_set_applied_commits() {
-    let watches = Watches::at(INVALID_OFFSET);
-    let offsets = || (watches.applied_offset(), watches.commit_offset());
-    watches.set_commit(INVALID_OFFSET);
-    watches.set_applied(INVALID_OFFSET);
-    assert_eq!(offsets(), (INVALID_OFFSET, INVALID_OFFSET));
-    watches.set_applied(1);
-    assert_eq!(offsets(), (1, 1));
-    watches.set_commit(0);
-    assert_eq!(offsets(), (1, 1));
-    watches.set_commit(2);
-    assert_eq!(offsets(), (1, 2));
+    let offsets = Offsets::at(INVALID_OFFSET);
+    let both = || (offsets.applied_offset(), offsets.commit_offset());
+    offsets.set_commit(INVALID_OFFSET);
+    offsets.set_applied(INVALID_OFFSET);
+    assert_eq!(both(), (INVALID_OFFSET, INVALID_OFFSET));
+    offsets.set_applied(1);
+    assert_eq!(both(), (1, 1));
+    offsets.set_commit(0);
+    assert_eq!(both(), (1, 1));
+    offsets.set_commit(2);
+    assert_eq!(both(), (1, 2));
+}
+
+/// What a leader told a member is no commit offset of its own, and goes back only to that.
+#[test]
+fn test_shard_log_hear_is_not_a_commit() {
+    let offsets = Offsets::at(1);
+    let both = || (offsets.commit_offset(), offsets.heard_offset());
+    assert_eq!(both(), (1, 1));
+    offsets.clone().hear(5);
+    offsets.hear(3);
+    assert_eq!(both(), (1, 5));
+    offsets.set_commit(2);
+    assert_eq!(both(), (2, 5));
+    offsets.forget_heard();
+    assert_eq!(both(), (2, 2));
 }
 
 /// The log removes the segments that the database applied, once it flushed
@@ -460,13 +475,13 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
             let options = wal_options_with(&dir, SEGMENT_SIZE);
             let (flush, flushes) = count_flush();
             let flush = if fails { fail_flush() } else { flush };
-            let (buffer, watches) = (wal_buffer(), Watches::at(INVALID_OFFSET));
+            let (buffer, offsets) = (wal_buffer(), Offsets::at(INVALID_OFFSET));
             let hooks = ShardHooks::new(NAMESPACE, 0, flush);
-            let opened = crate::wal::open(&options, &buffer, hooks, &watches);
+            let opened = crate::wal::open(&options, &buffer, hooks, &offsets);
             let wal = opened.await.unwrap();
             append_all(&wal, (0..40).map(|o| entry(1, o, 8 * 1024))).await;
             assert_eq!(wal.first_entry_offset(), 0);
-            watches.set_applied(39);
+            offsets.set_applied(39);
             for _ in 0..100 {
                 if wal.first_entry_offset() > 0 {
                     break;

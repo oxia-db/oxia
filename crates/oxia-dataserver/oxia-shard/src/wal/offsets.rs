@@ -12,35 +12,42 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The offsets that the log of a shard reads, and that the shard moves.
+//! How far the log of a shard is committed and applied on this member.
+
+use std::cell::Cell;
+use std::rc::Rc;
 
 use fanwal::{CommitSubscription, CommitWatch};
 
 use super::log::{INVALID_OFFSET, to_offset};
 
 /// The commit offset and the applied offset of a shard on this member, in the
-/// watches of its log. Both only move forward: a log that starts over before
-/// them takes new ones.
+/// watches of its log, and the commit offset that its leader told it. The first two only move
+/// forward: a log that starts over before them takes new ones. The clones share all of them.
 ///
 /// The commit offset has one owner at a time, which sets it: the quorum of a
 /// leader, or the stream of a follower. Everyone else subscribes to it.
 #[derive(Clone, Debug)]
-pub(crate) struct Watches {
+pub(crate) struct Offsets {
     /// What a majority holds, and this member too: the log never drops an entry
     /// up to it.
     pub(super) commit: CommitWatch,
     /// What the database applied: the log trims up to it.
     pub(super) applied: CommitWatch,
+    /// The highest commit offset that a leader told this member, or its own if none did. It
+    /// can be past what the member holds. The stream of a follower raises it.
+    heard: Rc<Cell<i64>>,
 }
 
-impl Watches {
-    /// The watches of a shard whose database applied the entries up to
-    /// `offset`, which are committed, or none at [`INVALID_OFFSET`].
+impl Offsets {
+    /// The offsets of a shard whose database applied the entries up to `offset`, which are
+    /// committed, or none at [`INVALID_OFFSET`].
     pub(crate) fn at(offset: i64) -> Self {
         let watch = || CommitWatch::new(u64::try_from(offset).ok());
-        Watches {
+        Offsets {
             commit: watch(),
             applied: watch(),
+            heard: Rc::new(Cell::new(offset)),
         }
     }
 
@@ -50,6 +57,12 @@ impl Watches {
 
     pub(crate) fn applied_offset(&self) -> i64 {
         self.applied.get().map_or(INVALID_OFFSET, to_offset)
+    }
+
+    /// The highest commit offset that a leader told this member, which can be past what the
+    /// member holds.
+    pub(crate) fn heard_offset(&self) -> i64 {
+        self.heard.get()
     }
 
     /// Moves the commit offset to `offset`, if that is forward. The caller owns
@@ -66,6 +79,17 @@ impl Watches {
         if let Ok(offset) = u64::try_from(offset) {
             self.applied.set(offset);
         }
+    }
+
+    /// A leader told this member that the entries up to `offset` are committed.
+    pub(crate) fn hear(&self, offset: i64) {
+        self.heard.set(offset.max(self.heard_offset()));
+    }
+
+    /// Forgets what the leaders told this member, which led since: it knows what its own
+    /// quorum committed.
+    pub(crate) fn forget_heard(&self) {
+        self.heard.set(self.commit_offset());
     }
 
     /// For a task that waits for the commit offset.

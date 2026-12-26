@@ -278,7 +278,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     pub async fn commit_offset(&self) -> Result<i64, ShardError> {
         let state = self.state.read().await;
         let storage = self.opened(state.as_ref())?.storage();
-        Ok(storage.watches.applied_offset())
+        Ok(storage.offsets.applied_offset())
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's `Checkpoint`, whatever the

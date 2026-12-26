@@ -18,7 +18,7 @@
 //!
 //! `open` opens the log of a shard in the directory of the [`WalOptions`],
 //! where it caches its entries in the data slot's [`fanwal::Buffer`]. The
-//! shard holds the log, and its `Watches`: the offset that its database applied, which
+//! shard holds the log, and its `Offsets`: the offset that its database applied, which
 //! the log trims up to by itself, and the offset that a quorum committed, below which
 //! the log never drops an entry. `ShardLog` reads and writes the log in the shard's terms:
 //! [`LogEntry`]s, and offsets that are `i64`, with [`INVALID_OFFSET`] for none,
@@ -26,9 +26,9 @@
 
 mod hooks;
 mod log;
+mod offsets;
 mod open;
 mod read;
-mod watches;
 
 use fanwal::Append;
 use oxia_proto::replication::{EntryId, LogEntry};
@@ -38,9 +38,9 @@ use crate::error::ShardError;
 pub(crate) use self::hooks::{FlushDatabase, ShardHooks};
 pub use self::log::INVALID_OFFSET;
 pub(crate) use self::log::to_offset;
+pub(crate) use self::offsets::Offsets;
 pub use self::open::{DEFAULT_SEGMENT_SIZE, WalOptions};
 pub(crate) use self::open::{max_entry_size, open, remove};
-pub(crate) use self::watches::Watches;
 
 // The fixtures of the logs, which the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]

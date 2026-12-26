@@ -66,7 +66,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 INVALID_OFFSET
             });
         }
-        let leader_commit_offset = self.storage.watches.commit_offset();
+        let leader_commit_offset = self.storage.offsets.commit_offset();
         if leader_head.term == INVALID_TERM && head.offset <= leader_commit_offset {
             return Ok(INVALID_OFFSET);
         }
@@ -157,7 +157,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// committed entries up to `offset`, and that has no other entry, as Go's
     /// `canStreamAfter`.
     fn can_stream_after(&self, offset: i64) -> bool {
-        let commit_offset = self.storage.watches.commit_offset();
+        let commit_offset = self.storage.offsets.commit_offset();
         if offset == INVALID_OFFSET || offset > commit_offset {
             return false;
         }

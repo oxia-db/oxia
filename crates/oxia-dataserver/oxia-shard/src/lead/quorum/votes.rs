@@ -21,7 +21,7 @@ use oxia_metrics::{SyncGauge, Unit, labels_for_shard, new_sync_gauge};
 
 use super::majority;
 use crate::error::ShardError;
-use crate::wal::{INVALID_OFFSET, Watches};
+use crate::wal::{INVALID_OFFSET, Offsets};
 
 /// The votes of the members of a term: the last entry that each one holds. A member that
 /// holds an entry holds those before it, so one offset per member tells which entries a
@@ -42,7 +42,7 @@ pub(crate) struct Votes {
     durable_offset: Cell<i64>,
     /// The last entry that each follower holds, by the slot of its [`Voter`].
     ack_offsets: RefCell<Vec<i64>>,
-    watches: Watches,
+    offsets: Offsets,
     head_offset_gauge: SyncGauge,
     commit_offset_gauge: SyncGauge,
 }
@@ -55,7 +55,7 @@ impl Votes {
         shard: i64,
         replication_factor: u32,
         durable_offset: i64,
-        watches: Watches,
+        offsets: Offsets,
     ) -> Rc<Self> {
         let labels = labels_for_shard(namespace, shard);
         let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
@@ -65,7 +65,7 @@ impl Votes {
             first_offset: durable_offset + 1,
             durable_offset: Cell::new(durable_offset),
             ack_offsets: RefCell::default(),
-            watches,
+            offsets,
             head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
             commit_offset_gauge: gauge(
                 "oxia_server_leader_commit_offset",
@@ -132,11 +132,11 @@ impl Votes {
     fn count(&self) {
         let offset = self.majority_offset();
         if offset >= self.first_offset {
-            self.watches.set_commit(offset);
+            self.offsets.set_commit(offset);
         }
         self.head_offset_gauge.record(self.durable_offset());
         self.commit_offset_gauge
-            .record(self.watches.commit_offset());
+            .record(self.offsets.commit_offset());
     }
 
     /// The last entry that a majority holds, or [`INVALID_OFFSET`]. The leader is in it: a

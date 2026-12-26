@@ -15,6 +15,7 @@
 //! A shard, in whatever role it has.
 
 use oxia_async::Promise;
+use oxia_db::INVALID_TERM;
 use roble::Fs;
 
 use super::{Change, ShardRole};
@@ -22,7 +23,7 @@ use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
-use crate::{Fenced, Follower, Leader, NotMember, Stopped, Storage};
+use crate::{Fenced, Follower, Leader, NotMember, Storage};
 
 /// A shard whose files are open, in the role that it has in its term.
 pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationRpc + 'static> {
@@ -48,6 +49,18 @@ macro_rules! from_role {
 
 from_role!(NotMember, Fenced, Follower, Leader);
 
+/// The shard of `storage`, which no part of a role uses: fenced in the term that its database
+/// recorded, or no member of it without one.
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> From<Storage<F, R>> for ShardState<F, R> {
+    fn from(storage: Storage<F, R>) -> Self {
+        if storage.term == INVALID_TERM {
+            NotMember::new(storage).into()
+        } else {
+            Fenced::new(storage).into()
+        }
+    }
+}
+
 macro_rules! in_role {
     ($state:expr, $role:ident => $call:expr) => {
         match $state {
@@ -69,7 +82,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         in_role!(self, role => role.storage())
     }
 
-    async fn stop(self) -> Stopped<F, R> {
+    async fn stop(self) -> Storage<F, R> {
         in_role!(self, role => role.stop().await)
     }
 

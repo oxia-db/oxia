@@ -39,7 +39,6 @@ mod replica;
 pub mod rpc;
 mod shard;
 mod sm;
-mod stopped;
 mod storage;
 pub mod stream;
 pub mod term;
@@ -64,7 +63,6 @@ use self::lead::Leader;
 use self::not_member::NotMember;
 use self::rpc::ReplicationRpc;
 use self::shard::{Change, ShardEnv, ShardRole, ShardState};
-use self::stopped::Stopped;
 use self::storage::Storage;
 
 /// A shard, as its director `D` gives it.

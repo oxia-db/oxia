@@ -30,7 +30,7 @@ use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::storage::delete_log;
 use crate::term::SplitRange;
-use crate::{Change, ShardEnv, ShardRole, Stopped, Storage};
+use crate::{Change, ShardEnv, ShardRole, ShardState, Storage};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`,
 /// whose records outside the range of `split`, if any, go. The shard then follows the
@@ -66,22 +66,18 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
     };
-    let stopped = role.stop().await;
-    let replaced = replace(stopped.storage, &first, &mut requests).await;
+    let replaced = replace(role.stop().await, &first, &mut requests).await;
     let storage = match replaced {
         Ok(storage) => storage,
         Err(error) => {
-            let storage = Storage::recover(env).await;
-            let shard = storage.map(|storage| Stopped::opened(storage).into_shard());
-            return (shard, Err(error));
+            let recovered = Storage::recover(env).await;
+            return (recovered.map(ShardState::from), Err(error));
         }
     };
-    let taken = take(&storage, split.as_ref(), &replies).await;
-    let stopped = Stopped::opened(storage);
-    if let Err(error) = taken {
-        return (Some(stopped.into_shard()), Err(error));
+    if let Err(error) = take(&storage, split.as_ref(), &replies).await {
+        return (Some(storage.into()), Err(error));
     }
-    let follower = Follower::new(stopped, split);
+    let follower = Follower::new(storage, split);
     follower.join();
     (Some(follower.into()), Ok(()))
 }
@@ -141,7 +137,7 @@ async fn replace<F: Fs + 'static, R>(
         shard = storage.env.shard,
         term = storage.term,
         snapshot_size,
-        commit_offset = storage.watches.commit_offset(),
+        commit_offset = storage.offsets.commit_offset(),
         "Successfully installed snapshot"
     );
     Ok(storage)
@@ -159,7 +155,7 @@ async fn take<F: Fs + 'static, R>(
         filtered.map_err(failed("failed to filter snapshot for split"))?;
     }
     let response = SnapshotResponse {
-        ack_offset: storage.watches.applied_offset(),
+        ack_offset: storage.offsets.applied_offset(),
         ..SnapshotResponse::default()
     };
     let sent = replies.send(response.encode_to_vec()).await;
