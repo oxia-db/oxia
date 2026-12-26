@@ -214,7 +214,8 @@ pub trait DatabaseReader: Clone {
     /// The size of the database, and what it did since it opened.
     async fn stats(&self) -> Stats;
 
-    /// The records of the gets of `request`, in their order.
+    /// The records of the gets of `request`, in their order, each through its index if it names
+    /// one.
     fn read<'request>(
         &self,
         request: &'request ReadRequestView<'request>,

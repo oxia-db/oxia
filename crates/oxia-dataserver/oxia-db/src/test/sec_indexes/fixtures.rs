@@ -16,14 +16,16 @@
 
 use buffa::{Message, MessageView};
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, GetResponse, ListRequest, ListRequestView, PutRequest, RangeScanRequest,
-    RangeScanRequestView, WriteRequest,
+    DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, ListRequest,
+    ListRequestView, PutRequest, RangeScanRequest, RangeScanRequestView, Status, WriteRequest,
 };
 use roble::sim::SimFs;
 
-use crate::sec_indexes::{secondary_index_list, secondary_index_range_scan};
-use crate::tests::{NAMESPACE, Stores, index, open, put, puts, text};
-use crate::{Db, DbError};
+use crate::sec_indexes::{
+    IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
+};
+use crate::tests::{NAMESPACE, Stores, index, open, put, puts, status, text};
+use crate::{Db, DbError, DbReader};
 
 /// The session of the tests.
 pub(crate) const SESSION_ID: i64 = 12345;
@@ -181,4 +183,67 @@ pub(crate) async fn open_cold(stores: &Stores) -> Db<SimFs> {
 /// How many of `failures` failed at `at`.
 pub(crate) fn failed_at(failures: &[FailedAt], at: FailedAt) -> usize {
     failures.iter().filter(|&&failure| failure == at).count()
+}
+
+/// The request of the record that `comparison` finds from `key` through the
+/// index `index`, without its value.
+pub fn get_request(
+    index: &str,
+    key: impl AsRef<[u8]>,
+    comparison: KeyComparisonType,
+) -> GetRequest {
+    GetRequest {
+        key: key.as_ref().to_vec(),
+        comparison_type: comparison.into(),
+        secondary_index_name: Some(index.into()),
+        ..Default::default()
+    }
+}
+
+/// Writes to `response` the record that `request` gets through its index, in
+/// the working space `buf`.
+pub(crate) async fn get_into(
+    db: &impl AsRef<DbReader<SimFs>>,
+    request: &GetRequest,
+    buf: &mut IndexGetBuf,
+    response: &mut GetResponse,
+) -> Result<(), DbError> {
+    let bytes = request.encode_to_vec();
+    let view = GetRequestView::decode_view(&bytes).unwrap();
+    secondary_index_get(db.as_ref(), &view, buf, response).await
+}
+
+/// The record that `request` gets through its index.
+pub(crate) async fn get_index(
+    db: &impl AsRef<DbReader<SimFs>>,
+    request: &GetRequest,
+) -> Result<GetResponse, DbError> {
+    let mut response = GetResponse::default();
+    get_into(db, request, &mut IndexGetBuf::default(), &mut response).await?;
+    Ok(response)
+}
+
+/// The key of the record that `response` holds and the secondary key of its
+/// entry, as text, or `None` if it holds KEY_NOT_FOUND, which has neither.
+pub fn got(response: &GetResponse) -> Option<(String, String)> {
+    if status(response.status) == Status::KEY_NOT_FOUND {
+        let not_found = GetResponse {
+            status: Status::KEY_NOT_FOUND.into(),
+            ..Default::default()
+        };
+        assert_eq!(response, &not_found);
+        return None;
+    }
+    assert_eq!(status(response.status), Status::OK);
+    let text_of = |bytes: &Option<Vec<u8>>| text(bytes.as_deref().unwrap());
+    Some((
+        text_of(&response.key),
+        text_of(&response.secondary_index_key),
+    ))
+}
+
+/// What [`got`] returns for the record of `key` with the entry at
+/// `secondary_key`.
+pub fn found(key: &str, secondary_key: &str) -> Option<(String, String)> {
+    Some((text(key.as_bytes()), text(secondary_key.as_bytes())))
 }

@@ -31,6 +31,11 @@ pub(crate) const SEPARATOR: u8 = 0x01;
 /// in either key sorting.
 pub(crate) const ENTRIES_END: u8 = 0x02;
 
+/// The byte before [`SEPARATOR`]. A secondary key that extends another one
+/// with it sorts after the other one, but its entries sort before the other
+/// one's, which start with the separator where they have this byte.
+pub(crate) const NUL: u8 = 0x00;
+
 /// Writes into `out` the key of the entry that `index` gives the record at
 /// `key`: the start of the keys of the entries, the name of the index, a '/',
 /// the secondary key, then the separator and the key of the record, escaped.

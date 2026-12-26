@@ -45,7 +45,7 @@ pub use self::inner::{INVALID_OFFSET, Stats};
 pub(super) use self::iter::PrefixIter;
 pub(super) use self::reader::InProgress;
 pub use self::reader::{DbReader, EndOnClose, WeakDbReader};
-pub(super) use self::records::{decode_entry, push_hex16, put_number, read_number};
+pub(super) use self::records::{decode_entry, push_hex16, put_number, read_number, set_not_found};
 pub use self::term::{INVALID_TERM, NewTermConfig, Term, TermConfig};
 
 #[cfg(any(test, feature = "test-util"))]

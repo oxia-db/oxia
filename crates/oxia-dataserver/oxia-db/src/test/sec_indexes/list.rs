@@ -17,7 +17,7 @@
 use oxia_key::compare::Encoder;
 use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRangeRequest, GetResponse, PutRequest, Status, WriteRequest,
+    DeleteRangeRequest, GetResponse, KeyComparisonType, PutRequest, Status, WriteRequest,
 };
 use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
@@ -92,7 +92,8 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
 
 /// The secondary key is stored as the client gave it, so it can be empty or
 /// hold the separator of the key of the record: neither changes which record
-/// an entry points to.
+/// an entry points to, and a get through the index finds the records by those
+/// secondary keys.
 #[test]
 fn test_secondary_indices_secondary_key_with_separator() {
     simulate(async move |stores| {
@@ -121,6 +122,15 @@ fn test_secondary_indices_secondary_key_with_separator() {
             scanned_record("/a", &sneaky, Some("0")),
         ];
         assert_eq!(scanned(&scan_index(&db, &scan).await), expected);
+        for (secondary_key, key) in [(sneaky.as_str(), "/a"), ("", "/b")] {
+            let request = get_request("my-idx", secondary_key, KeyComparisonType::EQUAL);
+            let response = get_index(&db, &request).await.unwrap();
+            assert_eq!(
+                got(&response),
+                found(key, secondary_key),
+                "{secondary_key:?}"
+            );
+        }
         db.close().await.unwrap();
     });
 }

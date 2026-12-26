@@ -406,6 +406,11 @@ fn test_db_key_prefix_iterator() {
         assert!(it.next().await.unwrap());
         assert_eq!(it.key(), b"p/2");
         assert!(!it.next().await.unwrap());
+        assert!(it.seek_lt(b"q").await.unwrap());
+        assert_eq!(it.key(), b"p/2");
+        assert!(it.prev().await.unwrap());
+        assert_eq!(it.key(), b"p/1");
+        assert!(!it.prev().await.unwrap());
         assert!(it.seek_ge(b"p/1").await.unwrap());
 
         let requests = [

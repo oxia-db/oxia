@@ -162,9 +162,19 @@ impl<F: Fs> PrefixIter<F> {
         self.it.next().await
     }
 
+    /// Moves to the previous key with the prefix.
+    pub(crate) async fn prev(&mut self) -> Result<bool, DbError> {
+        self.it.prev().await
+    }
+
     /// Moves to the first key with the prefix at or after `key`.
     pub(crate) async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
         self.it.seek_ge(key).await
+    }
+
+    /// Moves to the last key with the prefix before `key`.
+    pub(crate) async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
+        self.it.seek_lt(key).await
     }
 
     /// Writes to `response` the record at `key`, wherever it sorts, as a get

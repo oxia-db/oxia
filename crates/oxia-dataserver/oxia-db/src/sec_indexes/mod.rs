@@ -19,13 +19,18 @@
 //!
 //! A list or a range scan through an index reads the entries of the index in
 //! the range of its secondary keys, and a range scan reads the record of each
-//! entry, at the same point in time as the entries.
+//! entry, at the same point in time as the entries. A get through an index
+//! finds an entry by its secondary key, and reads its record at the same point
+//! in time too.
 
+mod find_entry;
+mod get;
 pub(crate) mod keys;
 mod list;
 mod range_scan;
 mod write;
 
+pub(crate) use self::get::{IndexGetBuf, secondary_index_get};
 pub(crate) use self::list::{IndexListIter, secondary_index_list};
 pub(crate) use self::range_scan::{IndexRangeScanIter, secondary_index_range_scan};
 pub(crate) use self::write::{
