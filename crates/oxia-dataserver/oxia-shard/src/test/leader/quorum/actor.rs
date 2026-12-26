@@ -212,6 +212,34 @@ fn a_member_that_joins_as_the_term_ends_is_not_attached() {
     }
 }
 
+/// Two calls that attach a member at once attach it once: a follower has one vote, and leaves room
+/// for the others.
+#[test]
+fn a_member_that_joins_twice_at_once_is_attached_once() {
+    simulate(async |env| {
+        let mut term = Term::new(&env, 3).await;
+        let quorum = Rc::clone(&term.quorum);
+        let replica = &term.replica;
+        let mut joins = [(); 2].map(|()| Box::pin(attach(&quorum, replica, "m1", None)));
+        // Both find that it isn't attached before the loop attaches it
+        while joins
+            .each_mut()
+            .map(|joins| poll_now(joins.as_mut()))
+            .iter()
+            .any(Poll::is_pending)
+        {
+            assert!(poll_now(term.actor.as_mut()).is_pending());
+        }
+        drop(joins);
+        term.attach("m2", None).await.unwrap();
+        let mut members = Box::pin(quorum.members());
+        assert!(poll_now(members.as_mut()).is_pending());
+        term.run();
+        assert_eq!(now(members), ["m1", "m2"]);
+        term.close().await;
+    });
+}
+
 /// The clients can make many proposals at once. The loop takes a few, after what the disk and the
 /// members tell it, and gives way to the other tasks before it takes the next ones.
 #[test]

@@ -14,6 +14,7 @@
 
 //! The loop of the quorum of a term, which alone has the log, and counts who holds its entries.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, VecDeque};
 use std::future::ready;
 use std::mem;
@@ -25,8 +26,8 @@ use fanwal::Append;
 use oxia_async::{CancellationToken, Resolver};
 use oxia_metrics::{SyncGauge, Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::replication::LogEntry;
-use roble::Fs;
 use oxia_rt::yield_now;
+use roble::Fs;
 use tokio::sync::mpsc;
 
 use super::downstream::{Downstream, Joining};
@@ -242,16 +243,20 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
         }
     }
 
-    /// Has `member` get the entries. The acks of a follower are votes from now on.
+    /// Has `member` get the entries, unless it does already: a follower has one vote. Its acks are
+    /// votes from now on.
     fn attach(&mut self, member: Member, joining: Joining<F, R>) -> Result<(), ShardError> {
-        let voter = match member {
+        let Entry::Vacant(place) = self.downstreams.entry(member) else {
+            return Ok(());
+        };
+        let voter = match place.key() {
             Member::Follower(_) => {
                 let slot = self.votes.join(joining.ack_offset())?;
                 Some(Voter::new(slot, self.to_count.clone()))
             }
             Member::Observer { .. } => None,
         };
-        self.downstreams.insert(member, joining.start(voter));
+        place.insert(joining.start(voter));
         self.count();
         Ok(())
     }
@@ -273,12 +278,12 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
             };
             self.append(proposed);
         }
+        yield_now().await;
     }
 
     /// Appends the entry of `proposed` at the next offset of the log, unless the quorum is frozen.
     fn append(&mut self, proposed: Proposed) {
         if self.is_frozen {
-        yield_now().await;
             // Dropped: the clients route their writes again, to the split children once the split
             // completes
             return;
