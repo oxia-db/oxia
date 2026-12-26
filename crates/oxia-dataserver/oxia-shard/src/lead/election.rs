@@ -29,17 +29,12 @@ use super::leader::Leader;
 use super::session_manager::{Sessions, StoredSessions, read_sessions};
 use super::split_filter;
 use crate::error::ShardError;
-use crate::lead::quorum::Quorum;
+use crate::lead::quorum::{Proposal, Quorum};
 use crate::replica::{Applying, Local, Replica};
 use crate::rpc::ReplicationRpc;
-use crate::sm::proposal::control_entry_value;
 use crate::term::Leadership;
 use crate::wal::ShardLog;
 use crate::{ShardRole, Storage};
-
-/// The value of a log entry with no operation: a write request without any, which only
-/// advances the commit offset, as Go's `NoOpValue`.
-pub(crate) const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -143,7 +138,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             value: enable.into(),
             ..ControlRequest::default()
         };
-        let mut proposed = self.quorum.propose(|_| control_entry_value(request))?;
+        let mut proposed = self.quorum.propose(Proposal::Control(request))?;
         self.quorum.durable(&mut proposed).await
     }
 
@@ -237,7 +232,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Election<'_, F, R> {
         if head_offset <= self.storage.watches.applied_offset() {
             return Ok(());
         }
-        let mut no_op = self.quorum.propose(|_| NO_OP_VALUE.to_vec())?;
+        let mut no_op = self.quorum.propose(Proposal::NoOp)?;
         let mut commit = self.storage.watches.subscribe();
         let offset = u64::try_from(head_offset + 1).unwrap_or(0);
         tokio::select! {
@@ -270,7 +265,3 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Election<'_, F, R> {
         Err(ShardError::MissingFeatures { term, features })
     }
 }
-
-#[cfg(test)]
-#[path = "../test/lead/election.rs"]
-mod tests;

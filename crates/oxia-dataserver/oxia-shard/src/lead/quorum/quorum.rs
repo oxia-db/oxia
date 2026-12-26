@@ -30,8 +30,8 @@ use oxia_proto::replication::{EntryId, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::Votes;
 use super::members::Member;
+use super::{Proposal, Votes};
 use crate::error::ShardError;
 use crate::replica::{Answer, Answers, Replica};
 use crate::term::Role;
@@ -75,6 +75,13 @@ enum Appended {
 pub(crate) struct Proposed {
     offset: i64,
     applied: Promise<Result<WriteResponse, ShardError>>,
+}
+
+impl Proposed {
+    /// The offset of its entry.
+    pub(crate) fn offset(&self) -> i64 {
+        self.offset
+    }
 }
 
 impl Future for Proposed {
@@ -139,22 +146,24 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         self.tasks.ctx()
     }
 
-    /// Appends the entry of the value that `value` gives for its offset, and sends it to
-    /// the followers once it is durable.
+    /// Appends the entry of `proposal`, and sends it to the followers once it is durable.
     ///
     /// # Errors
     ///
     /// - [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
     /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
-    pub(crate) fn propose(
-        &self,
-        value: impl FnOnce(i64) -> Vec<u8>,
-    ) -> Result<Proposed, ShardError> {
+    pub(crate) fn propose(&self, proposal: Proposal) -> Result<Proposed, ShardError> {
         if self.tasks.ctx().is_cancelled() || self.frozen.get() {
             // The clients route their writes again: to the next leader, or to the split
             // children, once the split completes
             return Err(ShardError::NotLeader { role: Role::Leader });
         }
+        let shard = self.storage.env.shard;
+        self.append(|offset| proposal.into_value(shard, offset))
+    }
+
+    /// Appends the entry of the value that `value` gives for its offset.
+    fn append(&self, value: impl FnOnce(i64) -> Vec<u8>) -> Result<Proposed, ShardError> {
         let env = &self.storage.env;
         let proposed_at = Instant::now();
         let offset = self.storage.log.next_entry_offset();
@@ -298,4 +307,4 @@ async fn settle<F: Fs, R>(
 
 #[cfg(test)]
 #[path = "../../test/lead/quorum/quorum.rs"]
-mod tests;
+pub(super) mod tests;

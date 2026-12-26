@@ -26,9 +26,8 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::lead::quorum::Quorum;
+use crate::lead::quorum::{Proposal, Quorum};
 use crate::rpc::ReplicationRpc;
-use crate::sm::proposal::control_entry_value;
 
 pub(super) const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
@@ -144,7 +143,7 @@ pub(super) async fn delete_next_records<F: Fs + 'static, R: ReplicationRpc + 'st
         value: step.into(),
         ..ControlRequest::default()
     };
-    let proposed = quorum.propose(|_| control_entry_value(request))?;
+    let proposed = quorum.propose(Proposal::Control(request))?;
     proposed.await.map(drop)
 }
 

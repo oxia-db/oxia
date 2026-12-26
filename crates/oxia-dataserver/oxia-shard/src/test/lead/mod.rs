@@ -32,7 +32,7 @@ mod status;
 mod term;
 mod write;
 
-pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, simulate};
+pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 pub(super) use self::kv::{Write, assert_writes, count_read_failures, keys, new_kv, put_records};
 pub(crate) use self::requests::{
     add_follower, become_leader, capture_logs, follower_head, freeze, get, new_term,

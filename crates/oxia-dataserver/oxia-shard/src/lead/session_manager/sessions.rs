@@ -17,9 +17,8 @@
 use std::cell::RefCell;
 use std::time::Instant;
 
-use buffa::Message;
 use oxia_metrics::KeyValue;
-use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, WriteRequest};
+use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::SessionMetadata;
 use roble::Fs;
 use tokio::sync::Notify;
@@ -27,8 +26,7 @@ use tokio::sync::Notify;
 use super::manager::{SessionManager, validate_session_timeout};
 use super::read::StoredSessions;
 use crate::error::ShardError;
-use crate::lead::quorum::Quorum;
-use crate::sm::proposal::write_entry_value;
+use crate::lead::quorum::{Proposal, Quorum};
 use oxia_db::session_keys::session_key;
 
 /// The session manager of a term, as Go's `sessionManager` is to its leader:
@@ -88,22 +86,9 @@ impl Sessions {
             timeout_ms,
             identity: identity.into(),
             ..SessionMetadata::default()
-        }
-        .encode_to_vec();
-        let mut session_id = 0;
-        let created = write(quorum, |offset| {
-            session_id = offset;
-            let mut key = Vec::new();
-            session_key(offset, &mut key);
-            WriteRequest {
-                puts: vec![PutRequest {
-                    key,
-                    value: metadata,
-                    ..PutRequest::default()
-                }],
-                ..WriteRequest::default()
-            }
-        });
+        };
+        let created = quorum.propose(Proposal::CreateSession(metadata))?;
+        let session_id = created.offset();
         created.await?;
         let now = Instant::now();
         let mut manager = self.manager.borrow_mut();
@@ -156,28 +141,14 @@ impl Sessions {
                 }
             })
             .collect();
-        let deleted = write(quorum, |_| WriteRequest {
+        let request = WriteRequest {
+            shard: Some(quorum.storage().env.shard),
             deletes,
             ..WriteRequest::default()
-        });
-        deleted.await
+        };
+        let deleted = quorum.propose(Proposal::Write(request))?;
+        deleted.await.map(drop)
     }
-}
-
-/// Writes the request that `request` gives for the offset of its entry, and waits for it
-/// to be applied, as Go's `writeBlock`.
-async fn write<F: Fs + 'static, R: 'static>(
-    quorum: &Quorum<F, R>,
-    request: impl FnOnce(i64) -> WriteRequest,
-) -> Result<(), ShardError> {
-    let shard = Some(quorum.storage().env.shard);
-    let proposed = quorum.propose(|offset| {
-        write_entry_value(WriteRequest {
-            shard,
-            ..request(offset)
-        })
-    })?;
-    proposed.await.map(drop)
 }
 
 #[cfg(test)]

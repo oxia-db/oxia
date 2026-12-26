@@ -12,9 +12,60 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::*;
-use crate::lead::tests::simulate;
+use buffa::MessageView;
 use oxia_db::tests::{put, puts};
+use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
+use oxia_proto::replication::LogEntryView;
+
+use super::*;
+use crate::lead::tests::{SHARD, simulate};
+use crate::wal::tests::entry_at;
+
+/// Appends the entry of `value`, even one that no leader proposes, which fails to apply.
+pub(crate) fn append_value<F: Fs + 'static, R: 'static>(
+    quorum: &Quorum<F, R>,
+    value: Vec<u8>,
+) -> Proposed {
+    quorum.append(|_| value).unwrap()
+}
+
+/// Checks that the entry of the proposal of `request` has the next offset of the log, the term
+/// of the leader and a timestamp.
+fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let quorum = lc.quorum();
+        for _ in 0..2 {
+            let offset = quorum.storage().log.next_entry_offset();
+            let proposed = quorum.propose(request()).unwrap();
+            assert_eq!(proposed.offset(), offset);
+            proposed.await.unwrap();
+
+            let read = entry_at(&quorum.storage().log, offset).await;
+            let entry = LogEntryView::decode_view(&read).unwrap();
+            assert_eq!((entry.term, entry.offset), (1, offset));
+            assert_ne!(entry.timestamp, 0);
+            assert_eq!(entry.value, request().into_value(SHARD, offset));
+        }
+        drop(quorum);
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_new_write_proposal() {
+    check_new_proposal(|| Proposal::Write(puts(vec![put("a", "v")])));
+}
+
+#[test]
+fn test_new_control_proposal() {
+    check_new_proposal(|| {
+        Proposal::Control(ControlRequest {
+            value: RecordChecksumRequest::default().into(),
+            ..ControlRequest::default()
+        })
+    });
+}
 
 /// The log drops the entries in flight after the one that fails, and takes the next one at
 /// the same offset: only the first says why.

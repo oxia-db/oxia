@@ -31,8 +31,7 @@ use super::requests::{
     new_term, new_term_with_features, read_value, write,
 };
 use crate::error::ShardError;
-use crate::lead::quorum::Proposed;
-use crate::sm::proposal::write_entry_value;
+use crate::lead::quorum::{Proposal, Proposed, append_value};
 use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
 use oxia_db::INVALID_TERM;
@@ -61,9 +60,9 @@ fn test_leader_controller_failed_apply_until_new_term() {
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap();
             let quorum = lc.quorum();
-            let mut failure = quorum.propose(|_| value.clone()).unwrap();
-            let next = write_entry_value(puts(vec![put("a", "0")]));
-            let mut next_failure = quorum.propose(|_| next).unwrap();
+            let mut failure = append_value(&quorum, value.clone());
+            let next = Proposal::Write(puts(vec![put("a", "0")]));
+            let mut next_failure = quorum.propose(next).unwrap();
             quorum.settled().await;
             drop(quorum);
 
@@ -90,7 +89,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let quorum = lc.quorum();
-        let failure = quorum.propose(|_| vec![0xff]).unwrap();
+        let failure = append_value(&quorum, vec![0xff]);
         quorum.settled().await;
         drop(quorum);
         oxia_rt::sleep(Duration::from_secs(1)).await;
@@ -116,10 +115,10 @@ fn test_leader_controller_failed_apply_until_new_term() {
         // now on is the apply's read of the cold key
         let (ops, applied_offset) = (env.fs.ops(), lc.applied_offset());
         env.fs.fail_at(1);
-        let value = write_entry_value(puts(vec![put("k100", "b")]));
-        let mut b_failure = quorum.propose(|_| value).unwrap();
-        let value = write_entry_value(puts(vec![put("c", "c")]));
-        let mut c_failure = quorum.propose(|_| value).unwrap();
+        let b = Proposal::Write(puts(vec![put("k100", "b")]));
+        let mut b_failure = quorum.propose(b).unwrap();
+        let c = Proposal::Write(puts(vec![put("c", "c")]));
+        let mut c_failure = quorum.propose(c).unwrap();
         quorum.settled().await;
         drop(quorum);
         oxia_rt::sleep(Duration::from_millis(10)).await;
@@ -154,8 +153,7 @@ fn test_leader_controller_logs_a_failed_apply() {
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap();
             let quorum = lc.quorum();
-            let value = LogEntryValue::default().encode_to_vec();
-            let failure = quorum.propose(|_| value).unwrap();
+            let failure = append_value(&quorum, LogEntryValue::default().encode_to_vec());
             quorum.settled().await;
             drop(quorum);
             oxia_rt::sleep(Duration::from_secs(1)).await;

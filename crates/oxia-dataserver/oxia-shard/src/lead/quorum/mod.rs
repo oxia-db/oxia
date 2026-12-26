@@ -14,18 +14,23 @@
 
 //! The quorums of an ensemble: how many of its members make a [`majority`], which
 //! entries of the log a majority holds, by their [`Votes`], and the [`Quorum`] of the
-//! term that this member leads.
+//! term that this member leads, which takes its [`Proposal`]s.
 
 mod agree;
 mod majority;
 mod members;
+mod proposal;
 mod quorum;
 mod votes;
 
 use self::majority::majority;
+pub(crate) use self::proposal::Proposal;
 pub(crate) use self::quorum::{Proposed, Quorum};
 pub(crate) use self::votes::{Voter, Votes};
 
-// The tests of the votes, whose helpers the tests of the replicas use
+// The tests of the votes, whose helpers the tests of the replicas use, and what the tests of the
+// leader look for in its log, or append to it
 #[cfg(test)]
 pub(crate) use self::votes::tests;
+#[cfg(test)]
+pub(in crate::lead) use self::{proposal::NO_OP_VALUE, quorum::tests::append_value};

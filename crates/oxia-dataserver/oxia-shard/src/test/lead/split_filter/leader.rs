@@ -33,6 +33,7 @@ use super::fixtures::{
     observer_request, split_child_records, split_keys_with, stored,
 };
 use crate::lead::WrapperUpdateCallback;
+use crate::lead::quorum::append_value;
 use crate::lead::split_filter::*;
 use crate::lead::tests::{
     add_follower, become_leader, capture_logs, freeze, get as get_record, new_term,
@@ -190,7 +191,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             become_leader(&lc, 2, 1, &[]).await.unwrap();
 
             let quorum = lc.quorum();
-            let failure = quorum.propose(|_| vec![0xff]).unwrap();
+            let failure = append_value(&quorum, vec![0xff]);
             quorum.settled().await;
 
             let stopped = Rc::new(Cell::new(false));

@@ -15,11 +15,10 @@
 //! The proposals of a leader, as `proposal.go` is in Go: the requests that it
 //! appends to its log, and applies to its database once they are committed.
 
-use buffa::Message;
 use oxia_checksum::Checksum;
-use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteRequestView, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::{WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
-use oxia_proto::proto::{ControlRequest, ControlRequestView, LogEntryValue, WriteRequests};
+use oxia_proto::proto::ControlRequestView;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
@@ -129,28 +128,6 @@ impl<'a> Proposal<'a> {
         }
         Ok(response)
     }
-}
-
-/// The value of the entry of `request`, a write.
-pub(crate) fn write_entry_value(request: WriteRequest) -> Vec<u8> {
-    let writes = WriteRequests {
-        writes: vec![request],
-        ..WriteRequests::default()
-    };
-    LogEntryValue {
-        value: writes.into(),
-        ..LogEntryValue::default()
-    }
-    .encode_to_vec()
-}
-
-/// The value of the entry of `request`, of the leader itself.
-pub(crate) fn control_entry_value(request: ControlRequest) -> Vec<u8> {
-    LogEntryValue {
-        value: request.into(),
-        ..LogEntryValue::default()
-    }
-    .encode_to_vec()
 }
 
 #[cfg(test)]

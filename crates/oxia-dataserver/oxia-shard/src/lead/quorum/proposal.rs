@@ -1,0 +1,87 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What a leader proposes to its quorum.
+
+use buffa::Message;
+use oxia_db::session_keys::session_key;
+use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
+use oxia_proto::proto::{ControlRequest, LogEntryValue, SessionMetadata, WriteRequests};
+
+/// What a leader proposes, as Go's `Proposal`: the value of an entry of its log. Every member
+/// applies it once a majority holds the entry, which may never come: a proposal can fail.
+#[derive(Debug)]
+pub(crate) enum Proposal {
+    /// A write of a client, or of the leader itself, such as the end of a session.
+    Write(WriteRequest),
+    /// A new session, whose id is the offset of its entry: the key of the session, which holds
+    /// its metadata.
+    CreateSession(SessionMetadata),
+    /// A request of the leader itself: the features that its term enables, the record of the
+    /// checksum, or a step of the deferred split filter.
+    Control(ControlRequest),
+    /// Nothing: the first entry of a leader whose log has entries of earlier terms, which
+    /// commits them.
+    NoOp,
+}
+
+/// The value of the entry of a [`Proposal::NoOp`]: a write request without any operation, which
+/// only advances the commit offset, as Go's `NoOpValue`.
+pub(in crate::lead) const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
+
+impl Proposal {
+    /// The value of the entry of the proposal, at `offset` of the log of `shard`.
+    pub(super) fn into_value(self, shard: i64, offset: i64) -> Vec<u8> {
+        let request = match self {
+            Proposal::Write(request) => request,
+            Proposal::CreateSession(metadata) => create_session(shard, offset, &metadata),
+            Proposal::Control(request) => {
+                let value = LogEntryValue {
+                    value: request.into(),
+                    ..LogEntryValue::default()
+                };
+                return value.encode_to_vec();
+            }
+            Proposal::NoOp => return NO_OP_VALUE.to_vec(),
+        };
+        let writes = WriteRequests {
+            writes: vec![request],
+            ..WriteRequests::default()
+        };
+        let value = LogEntryValue {
+            value: writes.into(),
+            ..LogEntryValue::default()
+        };
+        value.encode_to_vec()
+    }
+}
+
+/// The write that creates the session `session_id` on `shard`.
+fn create_session(shard: i64, session_id: i64, metadata: &SessionMetadata) -> WriteRequest {
+    let mut key = Vec::new();
+    session_key(session_id, &mut key);
+    WriteRequest {
+        shard: Some(shard),
+        puts: vec![PutRequest {
+            key,
+            value: metadata.encode_to_vec(),
+            ..PutRequest::default()
+        }],
+        ..WriteRequest::default()
+    }
+}
+
+#[cfg(test)]
+#[path = "../../test/lead/quorum/proposal.rs"]
+mod tests;

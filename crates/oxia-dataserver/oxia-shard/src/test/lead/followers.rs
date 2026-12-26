@@ -30,7 +30,7 @@ use super::requests::{
     head, new_term, new_term_with_features, read_all, write,
 };
 use crate::error::ShardError;
-use crate::lead::election::NO_OP_VALUE;
+use crate::lead::quorum::NO_OP_VALUE;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::INVALID_TERM;
 use oxia_error::Code;

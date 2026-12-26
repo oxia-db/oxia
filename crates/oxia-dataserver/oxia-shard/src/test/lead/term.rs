@@ -34,7 +34,7 @@ use super::requests::{
     write,
 };
 use crate::error::ShardError;
-use crate::lead::election::NO_OP_VALUE;
+use crate::lead::quorum::NO_OP_VALUE;
 use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
 use oxia_db::{DbError, INVALID_TERM};

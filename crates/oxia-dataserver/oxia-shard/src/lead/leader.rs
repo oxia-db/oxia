@@ -26,10 +26,9 @@ use roble::Fs;
 
 use super::session_manager::Sessions;
 use crate::error::ShardError;
-use crate::lead::quorum::{Proposed, Quorum};
+use crate::lead::quorum::{Proposal, Proposed, Quorum};
 use crate::replica::{Replica, Stream};
 use crate::rpc::ReplicationRpc;
-use crate::sm::proposal::{control_entry_value, write_entry_value};
 use crate::stopped::check_new_term;
 use crate::term::{FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig};
 use crate::{Change, Fenced, ShardRole, Stopped, Storage};
@@ -59,17 +58,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// Appends `request` to the log. The writes are applied, and answered, in the order in
     /// which they are proposed.
     pub(crate) fn propose_write(&self, request: WriteRequest) -> Result<Proposed, ShardError> {
-        self.quorum.propose(|_| write_entry_value(request))
+        self.quorum.propose(Proposal::Write(request))
     }
 
     /// Proposes to record the checksum of the database, if the shard has the feature: each
     /// member has the one of the same offset then.
     pub(crate) fn propose_record_checksum(&self) -> Result<Proposed, ShardError> {
-        let value = ControlRequest {
+        let request = ControlRequest {
             value: RecordChecksumRequest::default().into(),
             ..ControlRequest::default()
         };
-        self.quorum.propose(|_| control_entry_value(value))
+        self.quorum.propose(Proposal::Control(request))
     }
 
     /// Attaches a follower, or an observer, to the shard that leads its term.
