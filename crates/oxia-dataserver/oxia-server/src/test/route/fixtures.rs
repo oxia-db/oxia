@@ -33,7 +33,7 @@ use oxia_shard::tests::TempDir;
 use oxia_shard::{Shard, ShardDirector};
 use tokio::sync::oneshot;
 
-use crate::port::build_server;
+use crate::grpc::build_server;
 use crate::route::{
     AuthorityCheck, CalledAuthority, InstanceCheck, Placed, find_method, internal_routes,
     public_routes, route_call,

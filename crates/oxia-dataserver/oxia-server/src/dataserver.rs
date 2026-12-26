@@ -39,7 +39,7 @@ use tokio::sync::oneshot;
 
 use crate::config::{Config, DataServerConfig, StandaloneShards};
 use crate::error::DataServerError;
-use crate::port::{Port, without_port};
+use crate::grpc::{GrpcServer, server_without_port};
 use crate::route::{internal_router, public_router};
 use crate::slot::{CtlSlot, DataSlot, NewRpc, SlotConfig, ToCtl};
 
@@ -242,10 +242,10 @@ where
                 (None, None)
             } else {
                 let manifest = Manifest::open(fs.clone(), &config.storage.database.dir).await?;
-                let internal = Port::new("internal gRPC", &config.server.internal).await?;
+                let internal = GrpcServer::new("internal gRPC", &config.server.internal).await?;
                 (Some(manifest), Some(internal))
             };
-            let public = Port::new("public gRPC", &config.server.public).await?;
+            let public = GrpcServer::new("public gRPC", &config.server.public).await?;
             Ok::<_, DataServerError>((manifest, internal, public))
         };
         let opened = ctx.run_until_cancelled(opening).await;
@@ -262,11 +262,11 @@ where
             .mailbox(move |_: SlotContext| DataSlot::new(data_ctx.clone(), &slot_config))
             .bridge(&bridge)
             // Ahead of the ports: the grace of their calls is not for the close of the shards
-            .add_server(|_| without_port())
+            .add_server(|_| server_without_port())
             // They close in this order, as Go's
             .add_server(move |slot_ctx| {
-                let port = public.clone();
-                public_router(slot_ctx, port, validate_authority, standalone.is_some())
+                let server = public.clone();
+                public_router(slot_ctx, server, validate_authority, standalone.is_some())
             });
         if let Some(internal) = internal {
             data = data.add_server(move |slot_ctx| internal_router(slot_ctx, internal.clone()));

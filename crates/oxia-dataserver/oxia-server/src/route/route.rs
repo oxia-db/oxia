@@ -44,7 +44,7 @@ use oxia_rpc::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int
 use oxia_shard::ShardDirector;
 
 use super::checks::{AuthorityCheck, InstanceCheck};
-use crate::port::Port;
+use crate::grpc::GrpcServer;
 use crate::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 use crate::slot::DataSlot;
 
@@ -52,7 +52,7 @@ use crate::slot::DataSlot;
 /// waits for the assignments, which come once the shards lead.
 pub(crate) async fn public_router<D: ShardDirector + 'static>(
     slot_ctx: SlotContext<DataSlot<D>>,
-    port: Port,
+    server: GrpcServer,
     validate: bool,
     is_standalone: bool,
 ) -> Result<Router, BoxError> {
@@ -60,7 +60,7 @@ pub(crate) async fn public_router<D: ShardDirector + 'static>(
     while is_standalone && !assignments.initialized() {
         assignments.changed().await;
     }
-    let server = port.build_server().await?;
+    let server = server.build().await?;
     let check = AuthorityCheck {
         assignments,
         validate,
@@ -74,9 +74,9 @@ pub(crate) async fn public_router<D: ShardDirector + 'static>(
 /// The server of the internal port on a data slot.
 pub(crate) async fn internal_router<D: ShardDirector + 'static>(
     slot_ctx: SlotContext<DataSlot<D>>,
-    port: Port,
+    server: GrpcServer,
 ) -> Result<Router, BoxError> {
-    let server = port.build_server().await?;
+    let server = server.build().await?;
     let routes = internal_routes(&slot_ctx);
     Ok(server
         .route_by(Placed(slot_ctx.clone()), route_call)

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A port, and its gRPC server.
+//! The gRPC server of a port.
 
 use std::net::SocketAddr;
 use std::rc::Rc;
@@ -56,29 +56,30 @@ const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
 /// that is only slow has the time to take what was sent to it, with the status of its call.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
-/// A port of the server.
+/// The gRPC server of a port, as its [`GrpcPortConfig`] says: its address, looked up and found free,
+/// and its TLS, loaded. Each data slot [builds](Self::build) its own from it.
 #[derive(Clone)]
-pub(crate) struct Port {
+pub(crate) struct GrpcServer {
     address: SocketAddr,
     tls: Option<Arc<ServerConfig>>,
     authentication: AuthOptions,
 }
 
-impl Port {
-    /// The port `name` of `config`, which no other server has.
+impl GrpcServer {
+    /// The server of the port `name` of `config`, whose address no other server has.
     pub(crate) async fn new(name: &str, config: &GrpcPortConfig) -> Result<Self, DataServerError> {
         let tls = config.tls.try_into_server_tls_conf()?;
         let bind_address = &config.bind_address;
         let address = resolve_bind_address(bind_address).await;
-        Ok(Port {
+        Ok(GrpcServer {
             address: address.map_err(DataServerError::bind(name, bind_address))?,
             tls,
             authentication: config.auth.clone(),
         })
     }
 
-    /// The server of the port on a data slot.
-    pub(crate) async fn build_server(self) -> Result<Server, BoxError> {
+    /// The server on a data slot, which has no service yet.
+    pub(crate) async fn build(self) -> Result<Server, BoxError> {
         let mut provider = None;
         if self.authentication.is_enabled() {
             let (client, options) = (HttpClient::system(), &self.authentication);
@@ -96,7 +97,7 @@ impl Port {
 /// A server without a port, to come before the ports of a slot. grpc-compio gives a slot as long to
 /// close its shards, in its `on_shutdown`, as the calls of its first server get to end: behind this
 /// one, that is as long as it takes, and not [`SHUTDOWN_GRACE`].
-pub(crate) fn without_port() -> Router {
+pub(crate) fn server_without_port() -> Router {
     // Nothing is left that could hand it a connection
     let (listener, _) = Listener::external();
     Server::builder()
