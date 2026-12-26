@@ -30,10 +30,10 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::director::{Director, DirectorConfig};
 use crate::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use crate::sm::tests::write_entry;
 use crate::term::{Leadership, TermConfig};
+use crate::{Director, DirectorConfig};
 use crate::{Shard, ShardDirector};
 
 pub const NAMESPACE: &str = "default";

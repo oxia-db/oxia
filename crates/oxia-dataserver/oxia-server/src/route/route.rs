@@ -43,10 +43,8 @@ use oxia_proto::services::replication::oxia_log_replication_server::{
 use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
-use oxia_shard::error::ShardError;
+use oxia_shard::ShardDirector;
 use oxia_shard::rpc::ReplicationRpc;
-use oxia_shard::term::Role;
-use oxia_shard::{ShardDirector, ShardOf};
 use roble::Fs;
 
 use super::checks::{AuthorityCheck, InstanceCheck};
@@ -161,7 +159,7 @@ pub(crate) struct Placed<C>(pub(crate) C);
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<SlotContext<Data<F, R>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
         let (slot, shard) = (self.0.local(), key.get().cast_signed());
-        if slot.director().get(shard).is_some() {
+        if slot.director().get(shard).is_ok() {
             return Lookup::Slot(self.0.id());
         }
         slot.recall_slot(shard).map_or(Lookup::Miss, Lookup::Slot)
@@ -182,39 +180,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement for Placed<SlotCont
         let slot_ctx = self.0.clone();
         Box::pin(async move { DataSlot::find_slot(&slot_ctx, shard, opens, instance_id).await })
     }
-}
-
-/// The shard `id`, which a call that came to the slot of `director` is for. `missing` is what
-/// the call fails with if the shard isn't there. For one that opens its shard, that is
-/// [`ShardError::Closed`]: the slot made the shard for the call ([`Placed`]), and another call
-/// deleted it since, so the caller tries again.
-///
-/// # Errors
-///
-/// `missing`, or [`ShardError::Closed`] once the server closes.
-pub(crate) fn find_shard<D: ShardDirector>(
-    director: &D,
-    id: i64,
-    missing: ShardError,
-) -> Result<ShardOf<D>, ShardError> {
-    match director.get(id) {
-        Some(shard) => Ok(shard),
-        None if director.is_closed() => Err(ShardError::Closed),
-        None => Err(missing),
-    }
-}
-
-/// As [`find_shard`], for a call to the leader of the shard, as Go's `GetLeader`.
-///
-/// # Errors
-///
-/// [`ShardError::NotLeader`], or [`ShardError::Closed`] once the server closes.
-pub(crate) fn find_leader<D: ShardDirector>(
-    director: &D,
-    id: i64,
-) -> Result<ShardOf<D>, ShardError> {
-    let role = Role::NotMember;
-    find_shard(director, id, ShardError::NotLeader { role })
 }
 
 /// Where the shard of a call to a method is.

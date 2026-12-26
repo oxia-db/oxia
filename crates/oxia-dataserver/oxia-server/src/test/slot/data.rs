@@ -205,13 +205,13 @@ fn test_data_slot_find_slot_races() {
         director.remove(1);
         answers.add_permits(2);
         assert_eq!(call.await, here);
-        assert!(director.get(2).is_some());
+        assert!(director.get(2).is_ok());
         assert_eq!(answers.available_permits(), 0);
 
         // It left since, and the call opens nothing
         answers.add_permits(1);
         assert_eq!(Slot::find_slot(slot_ctx, 3, false, None).await, here);
-        assert!(director.get(3).is_none());
+        assert!(director.get(3).is_err());
     });
 }
 
@@ -232,7 +232,7 @@ fn test_data_slot_find_slot_remembers_the_other_slots() {
         assert_eq!(state.recall_slot(FAR), None);
         assert_eq!(find().await, far);
         assert_eq!(state.recall_slot(FAR), far);
-        assert!(state.director().get(FAR).is_none());
+        assert!(state.director().get(FAR).is_err());
         leave().await;
         assert_eq!(state.recall_slot(FAR), None);
 
@@ -284,10 +284,10 @@ fn test_data_slot_release_shard() {
         let director = slot_ctx.local().director();
         let deleted = director.create(1).unwrap();
         deleted.delete(NAMESPACE, -1).await.unwrap();
-        assert!(director.get(1).is_some());
+        assert!(director.get(1).is_ok());
 
         Slot::release_shard(slot_ctx, 1).await;
-        assert!(director.get(1).is_none());
+        assert!(director.get(1).is_err());
         assert_eq!(director.removed(), 1);
         assert_eq!(script.left.lock().await.recv().await, Some(1));
     });
@@ -333,7 +333,7 @@ fn test_data_slot_leads_the_shards_of_a_standalone_server() {
         let message = error.to_string();
         assert!(message.starts_with("failed to lead shard 2: "), "{message}");
         assert_eq!(term_of(1).await, term + 2);
-        assert!(director.get(3).is_none());
+        assert!(director.get(3).is_err());
     });
 }
 

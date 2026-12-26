@@ -170,7 +170,7 @@ where
             }
             // The answer waited for this task to run: look here again. From
             // here on, nothing waits
-            if director.get(shard).is_some() {
+            if director.get(shard).is_ok() {
                 return Some(owner);
             }
             if director.removed() != removed {

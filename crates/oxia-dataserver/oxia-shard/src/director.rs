@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The director of the shards of a data slot, and what it counts.
+//! The director of the shards of a data slot, from `shards_director.go`, and what it counts.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -22,11 +22,10 @@ use oxia_async::CancellationToken;
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use roble::Fs;
 
-use super::DirectorConfig;
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
 use crate::term::Role;
-use crate::{Shard, ShardDirector};
+use crate::{DirectorConfig, Shard, ShardDirector};
 
 /// The [`ShardDirector`] of a data slot, which owns it.
 ///
@@ -54,18 +53,33 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
             metrics: Rc::new(DirectorMetrics::new()),
         }
     }
+
+    /// The shard `id`. Without it, the error is `missing`, or [`ShardError::Closed`] once the
+    /// server closes.
+    fn find(&self, id: i64, missing: ShardError) -> Result<Rc<Shard<F, R>>, ShardError> {
+        match self.shards.borrow().get(&id) {
+            Some(shard) => Ok(Rc::clone(shard)),
+            None if self.ctx.is_cancelled() => Err(ShardError::Closed),
+            None => Err(missing),
+        }
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F, R> {
     type Fs = F;
     type Rpc = R;
 
-    fn get(&self, id: i64) -> Option<Rc<Shard<F, R>>> {
-        self.shards.borrow().get(&id).cloned()
+    fn get(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
+        self.find(id, ShardError::NotMember)
+    }
+
+    fn get_leader(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
+        let role = Role::NotMember;
+        self.find(id, ShardError::NotLeader { role })
     }
 
     fn create(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
-        if self.is_closed() {
+        if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }
         let mut shards = self.shards.borrow_mut();
@@ -83,10 +97,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
 
     fn removed(&self) -> u64 {
         self.removed.get()
-    }
-
-    fn is_closed(&self) -> bool {
-        self.ctx.is_cancelled()
     }
 
     async fn close(&self) {
@@ -147,5 +157,5 @@ impl DirectorMetrics {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../test/director/director/mod.rs"]
+#[path = "test/director/mod.rs"]
 pub mod tests;

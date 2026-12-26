@@ -153,7 +153,7 @@ fn test_ctl_slot_find_places_a_new_shard_once() {
                 let owner = open(slot_ctx, shard).await;
                 answers.lock().unwrap().push((shard, owner));
                 let is_here = owner == Some(slot_ctx.id().index() as u32);
-                let made = slot_ctx.local().director().get(shard).is_some();
+                let made = slot_ctx.local().director().get(shard).is_ok();
                 assert_eq!(made, is_here);
             }
         },
@@ -180,7 +180,7 @@ fn test_ctl_slot_find_creates_nothing_for_other_calls() {
             assert_eq!(find(false, Some(INSTANCE)).await, None);
             assert_eq!(find(true, None).await, None);
             assert_eq!(find(true, Some("cluster-b")).await, None);
-            assert!(slot_ctx.local().director().get(1).is_none());
+            assert!(slot_ctx.local().director().get(1).is_err());
             steps.wait().await;
             // The first shard of the table; any call finds it from then on
             assert_eq!(open(slot_ctx, 1).await, Some(0));
@@ -212,7 +212,7 @@ fn test_ctl_slot_left_places_the_shard_again() {
                 // The first slot has the most shards once it gets this one
                 assert_eq!(open(slot_ctx, 4).await, Some(0));
                 assert_eq!(open(slot_ctx, 1).await, Some(1));
-                assert!(director.get(1).is_none());
+                assert!(director.get(1).is_err());
                 // An answer that waited while a shard left isn't kept
                 while state.recall_slot(1).is_none() {
                     oxia_rt::sleep(Duration::from_millis(1)).await;
@@ -228,7 +228,7 @@ fn test_ctl_slot_left_places_the_shard_again() {
                     oxia_rt::sleep(Duration::from_millis(1)).await;
                 }
                 assert_eq!(open(slot_ctx, 1).await, Some(1));
-                assert!(director.get(1).is_some());
+                assert!(director.get(1).is_ok());
                 assert_eq!(state.recall_slot(1), None);
             }
         },
@@ -357,8 +357,8 @@ fn test_ctl_slot_lead_standalone() {
             }
             for shard in 0..3 {
                 let leads = match state.director().get(shard) {
-                    Some(shard) => shard.reader().await.is_ok(),
-                    None => false,
+                    Ok(shard) => shard.reader().await.is_ok(),
+                    Err(_) => false,
                 };
                 assert_eq!(leads, shard % 2 == id);
                 let slot = TestData::find_slot(slot_ctx, shard, false, None).await;
@@ -403,7 +403,7 @@ fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
                 let director = slot_ctx.local().director();
                 let led = director.get(0).unwrap();
                 assert!(led.reader().await.is_ok());
-                assert!(director.get(1).is_none());
+                assert!(director.get(1).is_err());
             }
         },
         async |ctl| {

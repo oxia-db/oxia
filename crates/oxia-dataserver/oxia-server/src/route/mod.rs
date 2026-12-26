@@ -18,14 +18,13 @@
 //! [`public_router`] and [`internal_router`] are the servers of the two ports on a data
 //! slot. grpc-compio takes a call to the slot of its shard first ([`Placed`], with
 //! [`route_call`]), where the layer of the port ([`AuthorityCheck`] or
-//! [`InstanceCheck`]) checks it before its service gets it, which then gets the shard
-//! ([`find_shard`], [`find_leader`]).
+//! [`InstanceCheck`]) checks it before its service gets it.
 
 mod checks;
 mod route;
 
 pub(crate) use self::checks::{CalledAuthority, refuse_authority};
-pub(crate) use self::route::{find_leader, find_shard, internal_router, public_router};
+pub(crate) use self::route::{internal_router, public_router};
 #[cfg(test)]
 pub(crate) use self::{
     checks::{AuthorityCheck, InstanceCheck},

@@ -339,7 +339,7 @@ impl Service for Whereabouts {
                 deleted.delete(NAMESPACE, -1).await.unwrap();
                 TestData::release_shard(&self.0, shard).await;
             }
-            let shards = (0..10).filter(|&shard| director.get(shard).is_some());
+            let shards = (0..10).filter(|&shard| director.get(shard).is_ok());
             let shards: Vec<_> = shards.collect();
             let mut answer = format!("slot {} runs {shards:?}", self.0.id().index());
             if let Some(called) = call.extensions_mut().get::<CalledAuthority>() {

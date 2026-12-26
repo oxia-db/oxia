@@ -12,16 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shards of a data slot, from `shards_director.go`: a [`Director`], which is a
-//! [`ShardDirector`](crate::ShardDirector), made from its [`DirectorConfig`].
+//! The tests of the director, with the director of a core that the tests of other
+//! modules run on too.
 
-mod config;
-mod director;
+mod fixtures;
+#[cfg(test)]
+mod shards;
 
-pub use self::config::DirectorConfig;
-pub use self::director::Director;
-pub(crate) use self::director::DirectorMetrics;
-
-// The tests of the director, whose core the tests of other modules run on
-#[cfg(any(test, feature = "test-util"))]
-pub use self::director::tests;
+pub use self::fixtures::{
+    Env, INVALID_NAMESPACE, NAMESPACE, Sd, new_director, simulate, simulate_once,
+};
+#[cfg(test)]
+pub(crate) use self::fixtures::{follow_with_entry, lead};
+// For the tests of the server, which write the entries of a leader
+pub use crate::sm::{apply_log_entry, tests::write_entry};

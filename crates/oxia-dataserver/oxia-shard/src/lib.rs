@@ -28,6 +28,7 @@
 //! server (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders
 //! of other servers on the shards.
 
+mod config;
 mod director;
 pub mod error;
 mod fenced;
@@ -48,7 +49,8 @@ use std::rc::Rc;
 
 use roble::Fs;
 
-pub use self::director::{Director, DirectorConfig};
+pub use self::config::DirectorConfig;
+pub use self::director::Director;
 pub use self::lead::{Gets, Keys, Reader, Records, Subscription};
 pub use self::shard::Shard;
 /// The features that the shards support, which the server announces to
@@ -76,9 +78,22 @@ pub trait ShardDirector {
     /// The calls of the leaders to their followers.
     type Rpc: ReplicationRpc + 'static;
 
-    /// The shard `id`, if the slot runs it.
-    #[must_use]
-    fn get(&self, id: i64) -> Option<ShardOf<Self>>;
+    /// The shard `id`.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotMember`]: the slot doesn't run it.
+    /// - [`ShardError::Closed`]: the server closes.
+    fn get(&self, id: i64) -> Result<ShardOf<Self>, ShardError>;
+
+    /// The shard `id`, for a call that only its leader serves, as Go's `GetLeader`: in another
+    /// role, the shard refuses the call itself.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotLeader`]: the slot doesn't run it.
+    /// - [`ShardError::Closed`]: the server closes.
+    fn get_leader(&self, id: i64) -> Result<ShardOf<Self>, ShardError>;
 
     /// The shard `id`, which the slot runs from now on. The calls to it open its log and its
     /// database.
@@ -95,11 +110,6 @@ pub trait ShardDirector {
     /// to learn that a shard is on this slot, the shard may have left since.
     #[must_use]
     fn removed(&self) -> u64;
-
-    /// Whether the server closes: a call for a shard that isn't here is then to be tried
-    /// again, as one for a shard that is.
-    #[must_use]
-    fn is_closed(&self) -> bool;
 
     /// Closes the shards, one at a time, in the order of their ids, then the calls to the
     /// followers, as Go's `Close`. A shard that fails to close is logged, and is closed all the

@@ -24,7 +24,7 @@ use oxia_metrics::{
 };
 use roble::Fs;
 
-use crate::director::DirectorConfig;
+use crate::DirectorConfig;
 
 /// What never changes for a shard on this server, which its parts share: its name, what it
 /// runs with, its context and its metrics.

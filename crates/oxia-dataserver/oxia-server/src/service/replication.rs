@@ -40,7 +40,6 @@ use oxia_shard::{Director, ShardDirector};
 use roble::Fs;
 
 use crate::error::decode_error;
-use crate::route::find_shard;
 use crate::stream::{ReplyStream, change, stream_apart};
 
 /// The entries of a leader that wait for the log, besides the one that it
@@ -112,7 +111,7 @@ async fn truncate(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard, term, "Received Truncate request");
     let truncated = async {
-        let follower = find_shard(director, shard, ShardError::Closed)?;
+        let follower = director.get(shard)?;
         let head_offset = request.head_entry_id.offset;
         follower.truncate(&namespace, term, head_offset).await
     };
@@ -178,7 +177,7 @@ async fn replicate(
     } = Head::read(headers)?;
     tracing::info!(%namespace, shard, "Received Replicate request");
     let replicated = async {
-        let follower = find_shard(director, shard, ShardError::Closed)?;
+        let follower = director.get(shard)?;
         let ended = follower.append_entries(&namespace, term, split, requests, replies);
         ended.await
     };
@@ -206,7 +205,7 @@ async fn send_snapshot(
     } = Head::read(headers)?;
     tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
     let installed = async {
-        let follower = find_shard(director, shard, ShardError::Closed)?;
+        let follower = director.get(shard)?;
         let installed = follower.install_snapshot(&namespace, term, split, requests, replies);
         installed.await
     };

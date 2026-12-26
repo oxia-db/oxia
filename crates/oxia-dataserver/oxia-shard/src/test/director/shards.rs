@@ -14,25 +14,51 @@
 
 //! The tests of the shards that a director holds.
 
+use std::rc::Rc;
+
 use super::fixtures::{NAMESPACE, lead, simulate};
 use crate::ShardDirector;
 use crate::error::ShardError;
+use crate::term::Role;
 
 /// The slot runs a shard once: it stays as its calls left it.
 #[test]
 fn test_shard_director_create_keeps_the_shard() {
     simulate(async |env| {
         let director = &env.director;
-        assert!(director.get(1).is_none());
         let shard = director.create(1).unwrap();
         assert_eq!(shard.id(), 1);
-        assert!(director.get(2).is_none());
 
         shard.new_term(NAMESPACE, 3, None).await.unwrap();
         for same in [director.get(1).unwrap(), director.create(1).unwrap()] {
             assert_eq!(same.get_status().await.unwrap().term, 3);
         }
         director.close().await;
+    });
+}
+
+/// A shard that isn't here has no member, and no leader, on this slot. Once the server closes,
+/// every call is to be tried again.
+#[test]
+fn test_shard_director_get_says_why_a_shard_is_not_here() {
+    simulate(async |env| {
+        let director = &env.director;
+        let shard = director.create(1).unwrap();
+        for found in [director.get(1), director.get_leader(1)] {
+            assert!(Rc::ptr_eq(&found.unwrap(), &shard));
+        }
+        let error = director.get(2).unwrap_err();
+        assert!(matches!(error, ShardError::NotMember), "{error}");
+        let error = director.get_leader(2).unwrap_err();
+        let role = Role::NotMember;
+        let not_leader = matches!(error, ShardError::NotLeader { role: r } if r == role);
+        assert!(not_leader, "{error}");
+
+        director.close().await;
+        for missing in [director.get(2), director.get_leader(2)] {
+            let error = missing.unwrap_err();
+            assert!(matches!(error, ShardError::Closed), "{error}");
+        }
     });
 }
 
@@ -52,13 +78,12 @@ fn test_shard_director_remove_forgets_a_deleted_shard() {
         assert_eq!(director.removed(), 0);
         director.remove(1);
         assert_eq!(director.removed(), 1);
-        assert!(director.get(1).is_none());
+        director.get(1).unwrap_err();
 
         let new = director.create(1).unwrap();
         new.open(NAMESPACE, None).await.unwrap();
         let err = deleted.open(NAMESPACE, None).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
-        assert!(!director.is_closed());
         director.close().await;
     });
 }
@@ -73,12 +98,10 @@ fn test_shard_director_close_closes_the_shards() {
         following.open(NAMESPACE, None).await.unwrap();
         // No call opened it
         let unopened = director.create(3).unwrap();
-        assert!(!director.is_closed());
 
         // The second time does nothing
         for _ in 0..2 {
             director.close().await;
-            assert!(director.is_closed());
             for shard in [&leading, &following, &unopened] {
                 let here = director.get(shard.id()).unwrap();
                 for err in [
@@ -94,7 +117,6 @@ fn test_shard_director_close_closes_the_shards() {
                 let err = director.create(id).unwrap_err();
                 assert!(matches!(err, ShardError::Closed), "{err}");
             }
-            assert!(director.get(4).is_none());
         }
     });
 }

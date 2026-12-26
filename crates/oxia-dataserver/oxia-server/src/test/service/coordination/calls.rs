@@ -54,9 +54,8 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
     });
 }
 
-/// A call that opens its shard, and finds that another call deleted it since, is to be tried
-/// again. The others are told that no leader, or no member, of the shard is here. Once the
-/// server closes, each is to be tried again.
+/// A call is told that no member of the shard is here, even one that opens the shard, if another
+/// call deleted it since, or no leader. Once the server closes, each is to be tried again.
 #[test]
 fn test_internal_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
@@ -94,9 +93,9 @@ fn test_internal_calls_for_a_shard_that_is_not_here() {
             (GET_STATUS, get_status.encode_to_vec()),
         ];
         let missing = [
-            ProtocolError::ResourceUnavailable,
-            ProtocolError::ResourceUnavailable,
-            ProtocolError::ResourceUnavailable,
+            ProtocolError::NodeIsNotMember,
+            ProtocolError::NodeIsNotMember,
+            ProtocolError::NodeIsNotMember,
             ProtocolError::NodeIsNotLeader,
             ProtocolError::NodeIsNotLeader,
             ProtocolError::NodeIsNotLeader,
@@ -116,7 +115,7 @@ fn test_internal_calls_for_a_shard_that_is_not_here() {
             let expected = Some(ProtocolError::ResourceUnavailable);
             assert_eq!(ProtocolError::from_status(&status), expected, "{path}");
         }
-        assert!(env.director.get(1).is_none());
+        assert!(env.director.get(1).is_err());
     });
 }
 

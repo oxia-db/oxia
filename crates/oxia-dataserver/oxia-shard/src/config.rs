@@ -24,7 +24,7 @@ use roble::Fs;
 
 use crate::wal::WalOptions;
 
-/// What a [`Director`](super::Director) is made from, which its shards run with.
+/// What a [`Director`](crate::Director) is made from, which its shards run with.
 #[derive(Debug)]
 pub struct DirectorConfig<F: Fs, R> {
     /// Runs the tasks of the shards, on the thread of their slot.

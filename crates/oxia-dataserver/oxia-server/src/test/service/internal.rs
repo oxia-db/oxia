@@ -104,18 +104,16 @@ fn test_internal_services_refuse_a_shard_that_the_headers_do_not_name() {
         for shard in [1, 2] {
             call(&client, NEW_TERM, new_term(shard, 1)).await.unwrap();
         }
-        let unavailable = ProtocolError::ResourceUnavailable;
-        let not_member = ProtocolError::NodeIsNotMember;
-        for (path, message, refused) in [
-            (GET_STATUS, vec![0x08, 2], not_member),
-            (GET_STATUS, vec![0x08, 7], not_member),
-            (NEW_TERM, new_term(2, 5), unavailable),
-            (NEW_TERM, new_term(7, 5), unavailable),
+        for (path, message) in [
+            (GET_STATUS, vec![0x08, 2]),
+            (GET_STATUS, vec![0x08, 7]),
+            (NEW_TERM, new_term(2, 5)),
+            (NEW_TERM, new_term(7, 5)),
         ] {
             let fields = headers(&[ID, ("shard-id", "1")]);
             let answered = client.invoke(path, message.into(), fields, None);
             let error = ProtocolError::from_status(&answered.await.unwrap_err());
-            assert_eq!(error, Some(refused), "{path}");
+            assert_eq!(error, Some(ProtocolError::NodeIsNotMember), "{path}");
         }
         for shard in [1, 2] {
             assert_eq!(get_status(&client, shard).await.unwrap().term, 1);

@@ -14,36 +14,9 @@
 
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
-use oxia_shard::tests::simulate;
 use protox::prost_reflect::prost_types::field_descriptor_proto::Type;
 
 use super::*;
-
-/// What it means for a call that its slot doesn't run the shard is the call's. Once the server
-/// closes, each is to be tried again.
-#[test]
-fn test_find_the_shard_and_the_leader_that_a_call_is_for() {
-    simulate(async |env| {
-        let director = &*env.director;
-        let shard = director.create(1).unwrap();
-        let find = |id| find_shard(director, id, ShardError::NotMember);
-        for found in [find(1), find_leader(director, 1)] {
-            assert!(Rc::ptr_eq(&found.unwrap(), &shard));
-        }
-        let error = find(2).unwrap_err();
-        assert!(matches!(error, ShardError::NotMember), "{error}");
-        let error = find_leader(director, 2).unwrap_err();
-        let role = Role::NotMember;
-        let not_leader = matches!(error, ShardError::NotLeader { role: r } if r == role);
-        assert!(not_leader, "{error}");
-
-        director.close().await;
-        for error in [find(2).unwrap_err(), find_leader(director, 2).unwrap_err()] {
-            assert!(matches!(error, ShardError::Closed), "{error}");
-        }
-        assert!(Rc::ptr_eq(&find(1).unwrap(), &shard));
-    });
-}
 
 #[test]
 fn test_find_method() {

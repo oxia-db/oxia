@@ -46,7 +46,6 @@ use oxia_proto::replication::{
     RemoveObserverRequestView, RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
 };
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::term::{
     FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardStatus, Stats,
@@ -57,7 +56,6 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use crate::error::decode_error;
-use crate::route::{find_leader, find_shard};
 use crate::slot::{Data, DataSlot};
 use crate::stream::{change, run_to_end, run_to_end_with};
 
@@ -239,7 +237,7 @@ async fn new_term(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes
     tracing::info!(%namespace, shard, term, "Received NewTerm request");
     let config = request.options.as_option().map(term_config);
     let fenced = async {
-        let shard = find_shard(director, shard, ShardError::Closed)?;
+        let shard = director.get(shard)?;
         shard.new_term(&namespace, term, config.as_ref()).await
     };
     let head = fenced
@@ -262,7 +260,7 @@ async fn become_leader(
     tracing::info!(shard, term, "Received BecomeLeader request");
     let leadership = leadership(&request);
     let led = async {
-        let shard = find_shard(director, shard, ShardError::Closed)?;
+        let shard = director.get(shard)?;
         let led = shard.become_leader(&namespace, &leadership, client_gone);
         led.await
     };
@@ -278,7 +276,7 @@ async fn add_follower(director: &impl ShardDirector, message: &[u8]) -> Result<B
     let (shard, term) = (request.shard, request.term);
     tracing::info!(shard, term, %follower, "Received AddFollower request");
     let added = async {
-        let leader = find_leader(director, shard)?;
+        let leader = director.get_leader(shard)?;
         leader.add_follower(&new_follower(&request)).await
     };
     added.await.inspect_err(|error| {
@@ -294,7 +292,7 @@ async fn remove_observer(director: &impl ShardDirector, message: &[u8]) -> Resul
     let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
     tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
     let removed = async {
-        let leader = find_leader(director, shard)?;
+        let leader = director.get_leader(shard)?;
         leader.remove_observer(term, &follower, target_shard).await
     };
     removed.await.inspect_err(|error| {
@@ -309,7 +307,7 @@ async fn freeze_shard(director: &impl ShardDirector, message: &[u8]) -> Result<B
     let (shard, term, frozen) = (request.shard, request.term, request.frozen);
     tracing::info!(shard, term, frozen, "Received FreezeShard request");
     let head_offset = async {
-        let leader = find_leader(director, shard)?;
+        let leader = director.get_leader(shard)?;
         leader.freeze(term, frozen).await
     };
     let head_offset = head_offset
@@ -333,7 +331,7 @@ async fn delete_shard(
     let request = DeleteShardRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
-    let deleted = find_shard(director, shard, ShardError::Closed)?;
+    let deleted = director.get(shard)?;
     deleted.delete(&namespace, term).await?;
     leave(shard).await;
     Ok(DeleteShardResponse::default().encode_to_bytes())
@@ -342,7 +340,7 @@ async fn delete_shard(
 /// The status of the shard, whatever its role.
 async fn get_status(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = GetStatusRequestView::decode_view(message).map_err(decode_error)?;
-    let shard = find_shard(director, request.shard, ShardError::NotMember)?;
+    let shard = director.get(request.shard)?;
     let status = shard.get_status().await?;
     Ok(get_status_response(status).encode_to_bytes())
 }

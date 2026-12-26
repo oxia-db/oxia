@@ -171,8 +171,8 @@ fn test_internal_replicate_follower_error() {
     }
 }
 
-/// The leader tries again when its call finds that another one deleted the shard, which it was to
-/// open.
+/// A leader whose call finds that another one deleted the shard, which it was to open, hears that
+/// this server isn't a member of it any more: it sends a snapshot next.
 #[test]
 fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
     simulate(async |env| {
@@ -195,11 +195,11 @@ fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
         ] {
             assert_eq!(
                 ProtocolError::from_status(&status),
-                Some(ProtocolError::ResourceUnavailable),
+                Some(ProtocolError::NodeIsNotMember),
                 "{status}"
             );
         }
-        assert!(env.director.get(1).is_none());
+        env.director.get(1).unwrap_err();
     });
 }
 
