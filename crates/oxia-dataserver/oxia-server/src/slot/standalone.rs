@@ -26,8 +26,8 @@ use oxia_shard::{Leadership, NewTermConfig, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::ToData;
+use crate::config::StandaloneShards;
 use crate::error::DataServerError;
-use crate::server::StandaloneShards;
 use crate::service::key_encoder;
 
 #[cfg(test)]

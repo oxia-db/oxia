@@ -37,8 +37,8 @@ use tokio::sync::Barrier;
 
 use super::*;
 use crate::config::Config;
+use crate::config::StandaloneShards;
 use crate::error::DataServerError;
-use crate::server::StandaloneShards;
 use crate::service::tests::fixtures::leading;
 use crate::slot::tests::fixtures::{
     HeldCtl, INSTANCE, Start, TestCtl, TestData, new_data_slot, on_data_slots, stop,

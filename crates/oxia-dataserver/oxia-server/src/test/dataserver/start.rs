@@ -42,9 +42,9 @@ use super::fixtures::{
     pending_slots, ports, run, run_alone, start, value,
 };
 use crate::config::Config;
+use crate::dataserver::close_slots;
+use crate::dataserver::wait_started;
 use crate::error::DataServerError;
-use crate::server::server::close_slots;
-use crate::server::server::wait_started;
 use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the

@@ -31,8 +31,8 @@ use oxia_shard::{Role, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::config::StandaloneShards;
 use crate::error::DataServerError;
-use crate::server::StandaloneShards;
 use crate::service::tests::fixtures::leading;
 use crate::slot::SlotStatus;
 use crate::slot::tests::fixtures::{

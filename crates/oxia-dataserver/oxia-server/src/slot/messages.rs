@@ -19,8 +19,8 @@ use oxia_ctl::{Binding, Found};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use tokio::sync::oneshot;
 
+use crate::config::StandaloneShards;
 use crate::error::DataServerError;
-use crate::server::StandaloneShards;
 
 /// What the ctl slot is told, by a data slot or for a call that the slot serves. The mailbox of
 /// the ctl slot gives the changes of the server one order: two coordinators may call at once, as

@@ -19,9 +19,11 @@
 //! default replaces it: a key that is `0` or empty has its default too.
 
 mod config;
+mod standalone;
 
 pub use self::config::{
     ChecksumSchedulerConfig, Config, DEFAULT_WAL_CACHE_SIZE_MB, DatabaseConfig, FeatureFlagsConfig,
     NotificationConfig, PortConfig, PortsConfig, ReplicationConfig, SchedulerConfig, StorageConfig,
     WalConfig,
 };
+pub use self::standalone::StandaloneShards;

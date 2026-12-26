@@ -12,7 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The data server, on grpc-compio's slots: what it starts from, how it starts, and how it closes.
+//! The data server ([architecture](../../../../docs/rust/2-architecture.md) §2): what it starts from,
+//! how it starts, and how it closes.
+//!
+//! It starts two sets of slots, threads of grpc-compio's, joined by a bridge: the data slots
+//! ([`DataSlot`](crate::slot::DataSlot)), which run the shards and serve the ports, and
+//! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)).
 
 use std::fmt;
 use std::net::SocketAddr;
@@ -31,12 +36,15 @@ use oxia_tls::{TlsError, TlsOptions};
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use super::StandaloneShards;
-use crate::config::Config;
+use crate::config::{Config, StandaloneShards};
 use crate::error::DataServerError;
 use crate::port::{Port, without_port};
 use crate::route::{internal_router, public_router};
 use crate::slot::{CtlSlot, DataSlot, NewRpc, SlotConfig, ToCtl};
+
+#[cfg(test)]
+#[path = "test/dataserver/mod.rs"]
+mod tests;
 
 /// A data server, as Go's `Server`, or its `Standalone`: a member of a cluster, or a server that
 /// leads every shard itself.
@@ -58,16 +66,16 @@ where
     /// The shards that the server leads by itself, without a coordinator.
     standalone: Option<StandaloneShards>,
     /// None until the server has started.
-    pub(super) running: Option<Running<Director<F, R>>>,
+    running: Option<Running<Director<F, R>>>,
 }
 
 /// What a server that has started has.
-pub(super) struct Running<D: ShardDirector + 'static> {
+struct Running<D: ShardDirector + 'static> {
     public_port: Option<u16>,
     internal_port: Option<u16>,
     /// Dropped, they close by themselves.
-    pub(super) data: SlotsHandle<DataSlot<D>>,
-    pub(super) ctl: SlotHandle<CtlSlot<D>>,
+    data: SlotsHandle<DataSlot<D>>,
+    ctl: SlotHandle<CtlSlot<D>>,
     metrics: Option<PrometheusMetrics>,
 }
 
@@ -339,7 +347,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> fmt::Debug for DataSe
 ///
 /// Why a slot failed, or a shard didn't lead, or [`DataServerError::Cancelled`] once `ctx` is
 /// cancelled first.
-pub(super) async fn wait_started<D: ShardDirector + 'static>(
+async fn wait_started<D: ShardDirector + 'static>(
     ctx: &CancellationToken,
     data: &SlotsHandle<DataSlot<D>>,
     ctl: &SlotHandle<CtlSlot<D>>,
@@ -384,7 +392,7 @@ async fn lead_standalone<D: ShardDirector + 'static>(
 /// # Errors
 ///
 /// Why a slot failed, before the close or in the middle of it.
-pub(super) async fn close_slots<D: ShardDirector + 'static>(
+async fn close_slots<D: ShardDirector + 'static>(
     data: SlotsHandle<DataSlot<D>>,
     ctl: SlotHandle<CtlSlot<D>>,
 ) -> Result<(), DataServerError> {

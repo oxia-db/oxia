@@ -34,14 +34,15 @@
 //! ```
 
 pub mod config;
+mod dataserver;
 pub mod error;
 pub mod port;
 mod route;
-mod server;
 mod service;
 mod slot;
 
-pub use self::server::{DataServer, StandaloneShards};
+pub use self::config::StandaloneShards;
+pub use self::dataserver::DataServer;
 /// The context of a server, as Go's `context.Context`.
 pub use oxia_async::CancellationToken;
 /// How a server starts and closes.

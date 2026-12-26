@@ -94,8 +94,8 @@ and where a trait has the full name, its type has the short one, as `ServerCtl` 
 `Ctl`. What is at the root of each crate, and in each directory:
 
 ```
-oxia-server       DataServer, DataServerError
-  server            the DataServer: what it starts from, how it starts, and how it closes
+oxia-server       DataServer: what it starts from, how it starts, and how it closes; and
+                  DataServerError
   slot              the data slots and the ctl slot, their messages, and the
                     assignments of a data slot
   route             from a call to the slot of its shard, and the checks of the ports
