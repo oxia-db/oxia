@@ -109,7 +109,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
             term,
             "Deleting the records outside the hash range of the shard, held since its split"
         );
-        let mut back_off = new_back_off(&self.runtime);
+        let mut back_off = new_back_off();
         loop {
             let (pending, leading) = self.split_filter_pending(term);
             if !leading {
@@ -131,7 +131,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> LeaderController<F, R> {
                 return;
             }
             match self.propose_split_filter_step(term).await {
-                Ok(()) => back_off = new_back_off(&self.runtime),
+                Ok(()) => back_off = new_back_off(),
                 Err(error) => {
                     let retry_after = back_off.next().unwrap_or_default();
                     tracing::warn!(
