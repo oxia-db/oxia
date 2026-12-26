@@ -34,10 +34,10 @@ use oxia_yaml::{fill_unset, null_as_default};
 mod tests;
 
 /// TLS 1.2, as Go's `tls.VersionTLS12`.
-pub const VERSION_TLS12: u16 = 0x0303;
+pub(crate) const VERSION_TLS12: u16 = 0x0303;
 
 /// TLS 1.3, as Go's `tls.VersionTLS13`.
-pub const VERSION_TLS13: u16 = 0x0304;
+pub(crate) const VERSION_TLS13: u16 = 0x0304;
 
 /// The protocol that gRPC negotiates with ALPN, which grpc-go's credentials
 /// add to the configurations of TLS.

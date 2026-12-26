@@ -2618,7 +2618,6 @@ dependencies = [
  "oxia-db",
  "oxia-error",
  "oxia-proto",
- "oxia-rt",
  "roble",
  "serde",
  "serde_json",

@@ -12,13 +12,10 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The time utilities of the servers, from `common/time`: the backoff of the
-//! retries, [`backoff::new_back_off`], and the jitter of the periodic tasks,
-//! [`jitter::jitter`].
+//! The backoff of the retries, [`backoff::new_back_off`], from `common/time`.
 //!
 //! Not ported: the backoff shared between goroutines, which a single-threaded
 //! core doesn't need.
 
 pub mod backoff;
-pub mod jitter;
 mod random;

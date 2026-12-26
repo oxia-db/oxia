@@ -38,7 +38,8 @@ pub const PROVIDER_OIDC: &str = "oidc";
 /// # Errors
 ///
 /// [`ProviderError::NotImplemented`] for a provider other than
-/// [`PROVIDER_OIDC`], which includes none, and those of [`OidcProvider::try_new`].
+/// [`PROVIDER_OIDC`], which includes none, and [`ProviderError::Oidc`] if that one can't be made of
+/// its parameters.
 pub async fn new_authentication_provider(
     client: &HttpClient,
     options: &AuthOptions,

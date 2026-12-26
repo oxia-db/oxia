@@ -35,15 +35,15 @@ mod tests;
 
 /// The least time between two fetches of an issuer's keys, so that tokens
 /// with unknown key ids don't make the server fetch them over and over.
-pub const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const MIN_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
 
 /// What the provider reads of an issuer's discovery document.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
-pub struct ProviderMetadata {
+pub(super) struct ProviderMetadata {
     /// The issuer, which must be the one that was asked for.
-    pub issuer: String,
+    issuer: String,
     /// The URL of the issuer's JWK set.
-    pub jwks_uri: String,
+    jwks_uri: String,
 }
 
 impl ProviderMetadata {
@@ -53,7 +53,10 @@ impl ProviderMetadata {
     ///
     /// The reason, as text, when the document can't be fetched or decoded,
     /// or names another issuer.
-    pub async fn discover(client: &HttpClient, issuer: &str) -> Result<ProviderMetadata, String> {
+    pub(super) async fn discover(
+        client: &HttpClient,
+        issuer: &str,
+    ) -> Result<ProviderMetadata, String> {
         let url = format!(
             "{}/.well-known/openid-configuration",
             issuer.trim_end_matches('/')
@@ -78,7 +81,7 @@ impl ProviderMetadata {
 /// that its client resets, leaves it running, for the calls after it. It
 /// belongs to one core, which alone verifies with it.
 #[derive(Debug)]
-pub struct RemoteKeySet {
+pub(super) struct RemoteKeySet {
     /// Runs the fetches.
     client: HttpClient,
     issuer: String,
@@ -94,8 +97,11 @@ pub struct RemoteKeySet {
 impl RemoteKeySet {
     /// The verifier of the tokens of `metadata`'s issuer for one of
     /// `audiences`, which fetches the keys with `client`, in tasks of the thread.
-    #[must_use]
-    pub fn new(client: HttpClient, metadata: ProviderMetadata, audiences: &[String]) -> Self {
+    pub(super) fn new(
+        client: HttpClient,
+        metadata: ProviderMetadata,
+        audiences: &[String],
+    ) -> Self {
         let verifier = IdTokenVerifier::from_jwk_set(
             &metadata.issuer,
             audiences,
@@ -118,7 +124,7 @@ impl RemoteKeySet {
     ///
     /// Those of [`IdTokenVerifier::verify`], and [`AuthError::Verify`] when
     /// the keys can't be fetched.
-    pub async fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
+    pub(super) async fn verify(&self, raw: &str) -> Result<IdToken, AuthError> {
         if let Ok(header) = jsonwebtoken::decode_header(raw) {
             let key_id = header.kid.as_deref();
             if !self.verifier().has_key(key_id) {

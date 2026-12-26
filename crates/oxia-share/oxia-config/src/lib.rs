@@ -23,8 +23,6 @@ mod option;
 
 pub use self::defaults::{DEFAULT_INTERNAL_PORT, DEFAULT_NAMESPACE, DEFAULT_PUBLIC_PORT};
 pub use self::dirs::is_same_dir;
-pub use self::option::{
-    DEFAULT_LOG_LEVEL, DEFAULT_METRICS_PORT, LogOptions, MetricOptions, ObservabilityOptions,
-};
+pub use self::option::{DEFAULT_LOG_LEVEL, LogOptions, MetricOptions, ObservabilityOptions};
 pub use duration::Duration;
 pub use error::{ParseDurationError, ResolveDirError};

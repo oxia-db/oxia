@@ -24,7 +24,8 @@ use opentelemetry::KeyValue;
 use opentelemetry::metrics::MeterProvider;
 
 use super::*;
-use crate::{METER_NAME, Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
+use crate::meters::METER_NAME;
+use crate::{Unit, labels_for_shard, new_bytes_histogram, new_count_histogram};
 use oxia_tls::TlsOptions;
 use oxia_tls::tests::{Authority, TempDir};
 

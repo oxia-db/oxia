@@ -16,8 +16,9 @@ use std::sync::Arc;
 
 use compio_tls::rustls;
 
+use crate::TlsOptions;
 use crate::tests::TempDir;
-use crate::{TlsOptions, VERSION_TLS12, VERSION_TLS13};
+use crate::tls_options::{VERSION_TLS12, VERSION_TLS13};
 
 /// A client that skips the verification of the server still checks the
 /// signatures of the handshake, of TLS 1.2 as of TLS 1.3.

@@ -22,7 +22,7 @@ use oxia_yaml::{fill_unset, null_as_default};
 mod tests;
 
 /// The port of the metrics by default.
-pub const DEFAULT_METRICS_PORT: u16 = 8080;
+const DEFAULT_METRICS_PORT: u16 = 8080;
 
 /// The level of the logs by default.
 pub const DEFAULT_LOG_LEVEL: &str = "info";

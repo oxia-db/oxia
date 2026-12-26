@@ -33,19 +33,19 @@ use super::verifier::{IdToken, IdTokenVerifier};
 
 /// The claim that names the user when the options name none: Go's
 /// `DefaultUserNameCalm`.
-pub const DEFAULT_USER_NAME_CLAIM: &str = "sub";
+const DEFAULT_USER_NAME_CLAIM: &str = "sub";
 
 /// The configuration of an issuer, as Go's `IssuerConfig`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct IssuerConfig {
+struct IssuerConfig {
     /// The audiences that the tokens may have, separated by commas.
-    pub allowed_audiences: String,
+    allowed_audiences: String,
     /// The claim that names the user, `sub` when empty.
-    pub user_name_claim: String,
+    user_name_claim: String,
     /// The file of the issuer's public keys, in PEM, which the provider uses
     /// instead of fetching the keys that the issuer publishes.
-    pub static_key_file: String,
+    static_key_file: String,
 }
 
 /// The parameters of the provider, as Go's `OIDCOptions`, in JSON: one
@@ -53,18 +53,18 @@ pub struct IssuerConfig {
 /// their audiences and claim. The issuers win when there are any.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct OidcOptions {
+struct OidcOptions {
     /// The issuers, separated by commas (legacy).
     #[serde(rename = "allowedIssueURLs")]
-    pub allowed_issue_urls: String,
+    allowed_issue_urls: String,
     /// The audiences that the tokens may have, separated by commas (legacy).
     #[serde(rename = "allowedAudiences")]
-    pub allowed_audiences: String,
+    allowed_audiences: String,
     /// The claim that names the user, `sub` when empty (legacy).
     #[serde(rename = "userNameClaim")]
-    pub user_name_claim: String,
+    user_name_claim: String,
     /// The configuration of each issuer, by its URL.
-    pub issuers: HashMap<String, IssuerConfig>,
+    issuers: HashMap<String, IssuerConfig>,
 }
 
 impl OidcOptions {
@@ -74,7 +74,7 @@ impl OidcOptions {
     ///
     /// [`OidcError::InvalidArgument`] without an issuer, or without the
     /// audiences of one.
-    pub fn validate(&self) -> Result<(), OidcError> {
+    fn validate(&self) -> Result<(), OidcError> {
         if self.issuers.is_empty() && self.allowed_issue_urls.is_empty() {
             return Err(OidcError::InvalidArgument("empty issuer URL".to_owned()));
         }
@@ -128,7 +128,7 @@ struct Issuer {
 /// It belongs to one core, with the tokens that it verified and the keys that
 /// it fetched: each core makes its own.
 #[derive(Debug)]
-pub struct OidcProvider {
+pub(crate) struct OidcProvider {
     issuers: HashMap<String, Issuer>,
     verified_tokens: TokenCache,
 }
@@ -144,7 +144,10 @@ impl OidcProvider {
     /// Parameters that aren't JSON, or that [`OidcOptions::validate`]
     /// refuses; a file of static keys that can't be loaded, or an issuer whose
     /// discovery document can't be fetched.
-    pub async fn try_new(client: &HttpClient, json_param: &str) -> Result<OidcProvider, OidcError> {
+    pub(crate) async fn try_new(
+        client: &HttpClient,
+        json_param: &str,
+    ) -> Result<OidcProvider, OidcError> {
         let options: OidcOptions = serde_json::from_str(json_param)?;
         options.validate()?;
         let mut issuers = HashMap::new();
