@@ -17,21 +17,29 @@
 
 use std::rc::Rc;
 
-use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
+use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records};
+use oxia_proto::io::oxia::proto::v1::{
+    ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
+};
 use roble::Fs;
 
 use super::{Promise, ShardHandle};
-use crate::ShardWriter;
 use crate::error::ShardError;
-use crate::leader::Serving;
 use crate::leader::quorum::Proposal;
+use crate::leader::{ReplicaReader, Serving};
 use crate::rpc::ReplicationRpc;
+use crate::{ShardReader, ShardWriter};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// What `take` takes of what the leader of the shard serves its clients with.
     fn ask_leader<T>(&self, take: impl FnOnce(&Serving<F, R>) -> T) -> Result<T, ShardError> {
         self.check_open()?;
         self.published.ask_leader(take)
+    }
+
+    /// The replica of the shard, which leads. A read goes on with it while the shard changes.
+    fn replica(&self) -> Result<Rc<ReplicaReader<F>>, ShardError> {
+        self.ask_leader(|leader| Rc::clone(&leader.replica))
     }
 }
 
@@ -44,5 +52,32 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardWriter for ShardHandle<F
         let quorum = self.ask_leader(|leader| Rc::clone(&leader.quorum))?;
         let written = quorum.write(Proposal::Write(request)).await?;
         Ok(written.response())
+    }
+}
+
+/// The reads of the clients go to the replica of the leader.
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardReader for ShardHandle<F, R> {
+    type Fs = F;
+
+    async fn read<'request>(
+        &self,
+        request: &'request ReadRequestView<'request>,
+    ) -> Result<Gets<'request, F>, ShardError> {
+        self.replica()?.read(request).await
+    }
+
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
+        self.replica()?.list(request).await
+    }
+
+    async fn range_scan(
+        &self,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<Records<F>, ShardError> {
+        self.replica()?.range_scan(request).await
+    }
+
+    fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError> {
+        self.replica()?.end_on_close(read)
     }
 }

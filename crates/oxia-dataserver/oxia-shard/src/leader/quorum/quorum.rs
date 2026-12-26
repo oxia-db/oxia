@@ -234,4 +234,4 @@ pub(super) fn check_entry_size(entry: &LogEntry, max: usize) -> Result<(), Shard
 
 #[cfg(test)]
 #[path = "../../test/leader/quorum/quorum.rs"]
-mod tests;
+pub(super) mod tests;

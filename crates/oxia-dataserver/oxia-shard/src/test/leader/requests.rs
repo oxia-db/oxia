@@ -16,17 +16,22 @@
 
 use crate::log::tests::entry_at;
 use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::GetResponse;
+use oxia_proto::io::oxia::proto::v1::{GetRequest, GetResponse, ReadRequest};
 use roble::Fs;
 
 use oxia_db::tests::{CapturedLogs, get_value, put, puts};
 
-use super::fixtures::{Lc, NAMESPACE};
+use super::fixtures::{Lc, NAMESPACE, SHARD};
 use crate::error::ShardError;
 use crate::{FencedHead, Leadership, NewTermConfig, Shard};
+use buffa::{EnumValue, MessageView};
 use oxia_db::DbReader;
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::io::oxia::proto::v1::{
+    ListRequestView, RangeScanRequestView, ReadRequestView, WriteResponse,
+};
+use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::{Feature, LogEntry};
+use std::cell::RefCell;
 use std::time::Duration;
 
 pub(crate) async fn new_term<F: Fs + 'static>(
@@ -100,6 +105,90 @@ pub(crate) async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, ShardErro
     lc.write_and_wait(puts(vec![put(key, key)])).await
 }
 
+pub(crate) async fn read_all(
+    lc: &Lc,
+    gets: Vec<GetRequest>,
+) -> Result<Vec<GetResponse>, ShardError> {
+    let request = ReadRequest {
+        shard: Some(SHARD),
+        gets,
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let view = ReadRequestView::decode_view(&bytes).unwrap();
+    let mut results = Vec::new();
+    lc.read_each(&view, async |response: &GetResponse| {
+        results.push(response.clone());
+        Ok(())
+    })
+    .await?;
+    Ok(results)
+}
+
+/// The response of `get`, read alone.
+pub(super) async fn read_one(lc: &Lc, get: GetRequest) -> GetResponse {
+    let responses = read_all(lc, vec![get]).await.unwrap();
+    let [response]: [GetResponse; 1] = responses.try_into().unwrap();
+    response
+}
+
+pub(super) async fn list(lc: &Lc, start: &str, end: &str, end_inclusive: bool) -> Vec<String> {
+    let request = ListRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..ListRequestView::default()
+    };
+    list_with(lc, &request).await
+}
+
+pub(super) async fn range_scan(
+    lc: &Lc,
+    start: &str,
+    end: &str,
+    end_inclusive: bool,
+) -> Vec<GetResponse> {
+    let request = RangeScanRequestView {
+        start_inclusive: start.as_bytes(),
+        end_exclusive: end.as_bytes(),
+        end_inclusive,
+        ..RangeScanRequestView::default()
+    };
+    range_scan_with(lc, &request).await
+}
+
+pub(super) async fn list_with(lc: &Lc, request: &ListRequestView<'_>) -> Vec<String> {
+    let mut keys = Vec::new();
+    lc.list_each(request, async |key: &[u8]| {
+        keys.push(String::from_utf8(key.to_vec()).unwrap());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    keys
+}
+
+pub(super) async fn range_scan_with(
+    lc: &Lc,
+    request: &RangeScanRequestView<'_>,
+) -> Vec<GetResponse> {
+    let mut records = Vec::new();
+    lc.scan_each(request, async |record: &GetResponse| {
+        records.push(record.clone());
+        Ok(())
+    })
+    .await
+    .unwrap();
+    records
+}
+
+pub(super) fn scanned_keys(records: Vec<GetResponse>) -> Vec<String> {
+    records
+        .into_iter()
+        .map(|record| String::from_utf8(record.key.unwrap()).unwrap())
+        .collect()
+}
+
 pub(in crate::leader) async fn entries(lc: &Lc) -> Vec<LogEntry> {
     let mut entries = Vec::new();
     let wal = lc.wal().await;
@@ -108,6 +197,17 @@ pub(in crate::leader) async fn entries(lc: &Lc) -> Vec<LogEntry> {
         entries.push(LogEntry::decode_from_slice(&read).unwrap());
     }
     entries
+}
+
+pub(super) fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlRequest {
+    ControlRequest {
+        value: FeatureEnableRequest {
+            features: features.to_vec(),
+            ..FeatureEnableRequest::default()
+        }
+        .into(),
+        ..ControlRequest::default()
+    }
 }
 
 pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
@@ -119,7 +219,26 @@ pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Featu
     lc.new_term(NAMESPACE, term, Some(config)).await.unwrap();
 }
 
-/// The value of the record at `key`.
+/// The value of the record at `key` that a read of the leader returns.
 pub(super) async fn read_value(lc: &Lc, key: &str) -> Option<Vec<u8>> {
-    lc.value_of(key.as_bytes()).await
+    let request = ReadRequest {
+        gets: vec![GetRequest {
+            key: key.as_bytes().to_vec(),
+            include_value: true,
+            ..GetRequest::default()
+        }],
+        ..ReadRequest::default()
+    };
+    let bytes = request.encode_to_vec();
+    let value = RefCell::new(None);
+    lc.read_each(
+        &ReadRequestView::decode_view(&bytes).unwrap(),
+        async |response| {
+            *value.borrow_mut() = response.value.clone();
+            Ok(())
+        },
+    )
+    .await
+    .unwrap();
+    value.into_inner()
 }

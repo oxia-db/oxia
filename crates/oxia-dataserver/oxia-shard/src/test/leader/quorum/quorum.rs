@@ -12,8 +12,59 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use buffa::MessageView;
+use oxia_db::tests::{put, puts};
+use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
+use oxia_proto::replication::LogEntryView;
+
 use super::*;
-use crate::log::tests::log_config_with;
+use crate::Shard;
+use crate::leader::tests::{SHARD, simulate};
+use crate::log::tests::{entry_at, log_config_with};
+
+/// Appends the entry of `value`, even one that no leader proposes, which fails to apply.
+pub(crate) async fn append_value<F: Fs + 'static, R: 'static>(
+    quorum: &Quorum<F, R>,
+    value: Vec<u8>,
+) -> Promise<Committed> {
+    quorum.propose(Value::Encoded(value)).await.unwrap()
+}
+
+/// Checks that the entry of the proposal of `request` has the next offset of the log, the term
+/// of the leader and a timestamp.
+fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let quorum = lc.quorum().await;
+        for _ in 0..2 {
+            let offset = quorum.reader.next_offset();
+            let written = quorum.write(request()).await.unwrap();
+            assert_eq!(written.await.unwrap().offset, offset);
+
+            let read = entry_at(quorum.reader.wal(), offset).await;
+            let entry = LogEntryView::decode_view(&read).unwrap();
+            assert_eq!((entry.term, entry.offset), (1, offset));
+            assert_ne!(entry.timestamp, 0);
+            assert_eq!(entry.value, request().into_value().at(SHARD, offset));
+        }
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_new_write_proposal() {
+    check_new_proposal(|| Proposal::Write(puts(vec![put("a", "v")])));
+}
+
+#[test]
+fn test_new_control_proposal() {
+    check_new_proposal(|| {
+        Proposal::Control(ControlRequest {
+            value: RecordChecksumRequest::default().into(),
+            ..ControlRequest::default()
+        })
+    });
+}
 
 /// An entry fits in a segment with the header of its record.
 #[test]

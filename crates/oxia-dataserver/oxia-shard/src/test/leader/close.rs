@@ -12,18 +12,25 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the close of the shard.
+//! The tests of the close of the shard, its deletion and its checkpoints.
 
+use oxia_proto::io::oxia::proto::v1::Status;
+use roble::Disk;
+use std::path::Path;
 use std::pin::pin;
+use std::rc::Rc;
 
-use super::fixtures::simulate;
-use super::requests::{become_leader, become_leader_request, new_term, write};
+use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
+use super::requests::{become_leader, become_leader_request, delete_shard, get, new_term, write};
 use crate::error::ShardError;
 use crate::shard::{ShardRole, ShardState};
 use crate::{Role, Shard};
-use oxia_db::INVALID_TERM;
 use oxia_db::tests::poll_now;
+use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
+use oxia_key::compare::Encoder;
+use oxia_proto::replication::Feature;
 use oxia_rt::yield_now;
+use roble::Fs;
 use std::time::Duration;
 
 /// The close waits for the reads in progress, which hold the database.
@@ -70,6 +77,33 @@ fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
     }
 }
 
+/// The clients of a leader that ends hear at once that it doesn't lead any more, while it still
+/// waits for the reads in progress. Not in the Go tests.
+#[test]
+fn test_leader_controller_ends_for_its_clients_first() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let reading = lc.reading().await.unwrap();
+        let deleting = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { delete_shard(&lc, 1).await }
+        });
+        env.eventually(async || lc.reading().await.is_err()).await;
+        let err = write(&lc, "a").await.unwrap_err();
+        // Its files are going
+        let role = Role::NotMember;
+        assert!(
+            matches!(err, ShardError::NotLeader { role: r } if r == role),
+            "{err}"
+        );
+
+        drop(reading);
+        deleting.await.unwrap();
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
+
 /// A closed leader rejects the calls of the election, as Go's
 /// `ErrResourceUnavailable`.
 #[test]
@@ -88,6 +122,137 @@ fn test_leader_controller_new_term_and_become_leader_fail_when_closed() {
     });
 }
 
+/// The deletion of the shard removes its log and its database: a leader opened
+/// again starts from nothing.
+#[test]
+fn test_leader_controller_delete_shard() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        delete_shard(&lc, 1).await.unwrap();
+        assert_eq!(lc.role().await, Role::NotMember);
+        let err = delete_shard(&lc, 1).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+
+        let lc = env.open().await;
+        assert_eq!(lc.term().await, INVALID_TERM);
+        assert_eq!(lc.log().await.last_offset(), INVALID_OFFSET);
+        assert_eq!(
+            get(&lc.db().await.unwrap(), "a").await.status,
+            Status::KEY_NOT_FOUND
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// The deletion of a term before the shard's is refused, and the shard goes on.
+#[test]
+fn test_leader_controller_delete_shard_of_an_earlier_term() {
+    simulate(async |env| {
+        let lc = env.leader(2).await;
+        write(&lc, "a").await.unwrap();
+        let err = delete_shard(&lc, 1).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::InvalidTerm {
+                    term: 1,
+                    current: 2
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.term().await, 2);
+        assert_eq!(get(&lc.db().await.unwrap(), "a").await.status, Status::OK);
+        write(&lc, "b").await.unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+/// The deletion fails when the removal of the database fails, after the log is
+/// gone. Not in the Go tests.
+#[test]
+fn test_leader_controller_delete_shard_fails_when_the_database_fails() {
+    let mut failed = 0;
+    for n in 1..=20 {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            env.fs.fail_at(n);
+            if delete_shard(&lc, 1).await.is_err() {
+                failed += 1;
+            }
+            env.fs.stop_failing();
+        });
+    }
+    assert!(failed > 0);
+}
+
+#[test]
+fn test_leader_controller_checkpoint_holds_the_commit_offset_and_term() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        for _ in 0..3 {
+            write(&lc, "k").await.unwrap();
+        }
+
+        let checkpoint = lc.checkpoint().await.unwrap();
+        let files = checkpoint.snapshot.base_path();
+        let state = env.databases.read_checkpoint(files).await.unwrap();
+        let expected = CheckpointState {
+            applied_offset: 2,
+            term: 2,
+        };
+        assert_eq!(state, expected);
+        checkpoint.snapshot.close().await.unwrap();
+
+        let dir = lc
+            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(dir, env.databases.dir(NAMESPACE, SHARD));
+        let err = lc
+            .with_database(checkpoint.generation + 1, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ShardError::DatabaseReplaced), "{err}");
+
+        lc.close().await.unwrap();
+        let err = lc.checkpoint().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = lc
+            .with_database(checkpoint.generation, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_leader_controller_checkpoint_returns_snapshot_error() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
+        env.fs
+            .create(Path::new(&path))
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+
+        let err = lc.checkpoint().await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::Db(DbError::SnapshotExists { .. })),
+            "{err}"
+        );
+        lc.close().await.unwrap();
+    });
+}
+
 #[test]
 fn test_leader_controller_closed() {
     simulate(async |env| {
@@ -100,5 +265,48 @@ fn test_leader_controller_closed() {
         assert!(matches!(err, ShardError::Closed), "{err}");
         let err = become_leader(&lc, 2, 1, &[]).await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_new_leader_controller_fails_when_the_database_or_the_log_fail() {
+    let mut db_errors = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            lc.close().await.unwrap();
+
+            let (opened, failed) = env.failing_at(n, async || env.try_open().await).await;
+            match opened {
+                // A store change that failed after the open leaves a store that
+                // records no more: its close fails
+                Ok(lc) => {
+                    let _ = lc.close().await;
+                }
+                Err(ShardError::Db(_)) => db_errors += 1,
+                Err(ShardError::Snapshots(_)) => {}
+                Err(err) => panic!("{err}"),
+            }
+            // As after a restart: a store whose MANIFEST failed records no more
+            let lc = env.cold().open().await;
+            assert_eq!(lc.term().await, 1);
+            lc.close().await.unwrap();
+            failed
+        })
+    });
+    assert!(db_errors > 0);
+}
+
+#[test]
+fn test_leader_controller_is_feature_enabled_after_close() {
+    simulate(async |env| {
+        let lc = env
+            .leader_with(Encoder::Hierarchical, &[Feature::FEATURE_DB_CHECKSUM])
+            .await;
+        env.eventually(async || lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await)
+            .await;
+        lc.close().await.unwrap();
+        assert!(!lc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
     });
 }

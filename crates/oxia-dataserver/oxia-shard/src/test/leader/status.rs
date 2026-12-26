@@ -24,7 +24,7 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use buffa::EnumValue;
-use oxia_db::INVALID_OFFSET;
+use oxia_db::{DbError, INVALID_OFFSET};
 use oxia_proto::replication::Feature;
 
 #[test]
@@ -72,6 +72,9 @@ fn test_leader_controller_get_status() {
         assert_eq!(status.role, Role::Leader);
         assert_eq!(status.head_offset, 1);
         assert_eq!(status.commit_offset, 1);
+        let stats = status.stats.unwrap();
+        assert!(stats.db_size_bytes > 0);
+        assert_eq!(stats.write_ops_total, 2);
         lc.close().await.unwrap();
     });
 }
@@ -107,6 +110,18 @@ fn test_leader_controller_get_status_reports_term_features() {
             status.term_features,
             Some(vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)])
         );
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_error_messages() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let error = ShardError::from(lc.wal().await.truncate(6).await.unwrap_err());
+        assert_eq!(error.to_string(), "the offset is past the head 0");
+        let err = ShardError::from(DbError::Closed);
+        assert_eq!(err.to_string(), "the database is closed");
         lc.close().await.unwrap();
     });
 }

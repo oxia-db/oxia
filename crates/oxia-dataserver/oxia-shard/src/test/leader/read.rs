@@ -17,10 +17,9 @@
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
 use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::{GetResponse, GetSequenceUpdatesRequestView, ReadRequest};
+use oxia_proto::io::oxia::proto::v1::{GetResponse, ReadRequest};
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
-use std::pin::{Pin, pin};
 use std::task::Poll;
 use std::time::Duration;
 
@@ -29,23 +28,23 @@ use oxia_db::tests::{get_value, poll_now, put, puts};
 use super::fixtures::{Env, Lc, SHARD, simulate};
 use super::requests::{
     become_leader, capture_logs_at, head, list, new_term, new_term_with_features, range_scan,
-    range_scan_with, read_all, read_one, scanned_keys, write,
+    read_all, read_one, scanned_keys, write,
 };
-use crate::controller::term::Role;
-use crate::error::LeaderError;
+use crate::error::ShardError;
+use crate::{Shard, ShardWriter};
 use buffa::MessageView;
-use oxia_db::DbError;
-use oxia_db::kvstore::GetBuf;
+use oxia_db::{DatabaseReader, DbError};
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
+use oxia_proto::replication::Feature;
 use oxia_rt::JoinHandle;
-use oxia_wal::INVALID_OFFSET;
 use std::cell::Cell;
 use std::rc::Rc;
 use tokio::sync::oneshot;
 
-/// A read allocates as many bytes as the same gets of the database into one
-/// working space and one response (D39), whose buffers the first get grows and
-/// the ones after it reuse. Not in the Go tests.
+/// A read allocates as many bytes as the same read of the database, however many
+/// gets it has (D39): the first two grow the buffers, which the ones after them
+/// reuse. Not in the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_leader_controller_read_allocations() {
@@ -53,38 +52,43 @@ fn test_leader_controller_read_allocations() {
         let lc = env.leader(1).await;
         let value = "v".repeat(1024);
         let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.map(|key| put(key, &value)).into()))
+        lc.write_and_wait(puts(keys.map(|key| put(key, &value)).into()))
             .await
             .unwrap();
         let gets = Vec::from(keys.map(get_value));
         assert_eq!(read_all(&lc, gets.clone()).await.unwrap().len(), 4);
-        let request = ReadRequest {
-            shard: Some(SHARD),
-            gets,
-            ..ReadRequest::default()
-        };
-        let bytes = request.encode_to_vec();
-        let view = ReadRequestView::decode_view(&bytes).unwrap();
 
-        let mut found = 0;
-        let (read_n, read) = allocated_bytes(|| {
-            poll_now(lc.read(&view, async |response: &GetResponse| {
-                assert_eq!(response.value.as_deref(), Some(value.as_bytes()));
-                found += 1;
-                Ok(())
-            }))
-        });
-        assert!(matches!(read, Poll::Ready(Ok(()))));
-        assert_eq!(found, 4);
-        let db = lc.db().unwrap();
-        let (db_n, ()) = allocated_bytes(|| {
-            let (mut buf, mut response) = (GetBuf::new(), GetResponse::default());
-            for get in view.gets.iter() {
-                let got = poll_now(db.get(get, &mut buf, &mut response));
-                assert!(matches!(got, Poll::Ready(Ok(()))));
-            }
-        });
-        assert_eq!(read_n, db_n);
+        let db = lc.db().await.unwrap();
+        let read = |count: usize| {
+            let request = ReadRequest {
+                shard: Some(SHARD),
+                gets: gets[..count].to_vec(),
+                ..ReadRequest::default()
+            };
+            let bytes = request.encode_to_vec();
+            let view = ReadRequestView::decode_view(&bytes).unwrap();
+            let mut found = 0;
+            let (read_n, read) = allocated_bytes(|| {
+                poll_now(lc.read_each(&view, async |response: &GetResponse| {
+                    assert_eq!(response.value.as_deref(), Some(value.as_bytes()));
+                    found += 1;
+                    Ok(())
+                }))
+            });
+            assert!(matches!(read, Poll::Ready(Ok(()))));
+            assert_eq!(found, count);
+            let (db_n, read) = allocated_bytes(|| {
+                poll_now(async {
+                    let mut gets = db.read(&view);
+                    while gets.next().await?.is_some() {}
+                    Ok::<_, DbError>(())
+                })
+            });
+            assert!(matches!(read, Poll::Ready(Ok(()))));
+            assert_eq!(read_n, db_n);
+            read_n
+        };
+        assert_eq!(read(2), read(4));
         drop(db);
         lc.close().await.unwrap();
     });
@@ -93,9 +97,10 @@ fn test_leader_controller_read_allocations() {
 #[test]
 fn test_leader_controller_list() {
     simulate(async |env| {
-        let lc = env.leader(1).await;
+        let features = [Feature::FEATURE_RANGE_END_INCLUSIVE];
+        let lc = env.leader_with(Encoder::Hierarchical, &features).await;
         let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+        lc.write_and_wait(puts(keys.iter().map(|key| put(*key, "0")).collect()))
             .await
             .unwrap();
 
@@ -109,9 +114,10 @@ fn test_leader_controller_list() {
 #[test]
 fn test_leader_controller_range_scan() {
     simulate(async |env| {
-        let lc = env.leader(1).await;
+        let features = [Feature::FEATURE_RANGE_END_INCLUSIVE];
+        let lc = env.leader_with(Encoder::Hierarchical, &features).await;
         let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+        lc.write_and_wait(puts(keys.iter().map(|key| put(*key, "0")).collect()))
             .await
             .unwrap();
 
@@ -124,50 +130,51 @@ fn test_leader_controller_range_scan() {
     });
 }
 
-/// A scan of the keys allocates as many bytes as the same scan of the database
-/// into one response (D39), whose buffers the first record grows and the ones
-/// after it reuse. Not in the Go tests.
+/// A scan of the keys allocates as many bytes as the same scan of the database,
+/// however many records it has (D39): the first two grow the buffers, which the
+/// ones after them reuse. Not in the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_leader_controller_range_scan_allocations() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let value = "v".repeat(1024);
-        let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.map(|key| put(key, &value)).into()))
+        // A scan reads ahead: the last two keep it off the internal keys, which are longer
+        let keys = ["/a", "/b", "/c", "/d", "/e", "/f"];
+        lc.write_and_wait(puts(keys.map(|key| put(key, &value)).into()))
             .await
             .unwrap();
-        let request = RangeScanRequestView {
-            start_inclusive: b"/a",
-            end_exclusive: b"/e",
-            ..RangeScanRequestView::default()
-        };
-        assert_eq!(range_scan_with(&lc, &request).await.len(), 4);
+        assert_eq!(range_scan(&lc, "/a", "/g", false).await.len(), 6);
 
-        let mut scanned = 0;
-        let (scan_n, scan) = allocated_bytes(|| {
-            poll_now(lc.range_scan(&request, async |record: &GetResponse| {
-                assert_eq!(record.value.as_deref(), Some(value.as_bytes()));
-                scanned += 1;
-                Ok(())
-            }))
-        });
-        assert!(matches!(scan, Poll::Ready(Ok(()))));
-        assert_eq!(scanned, 4);
-        let db = lc.db().unwrap();
-        let (db_n, scan) = allocated_bytes(|| {
-            poll_now(async {
-                let mut it = db.range_scan(&request).await?;
-                let mut record = GetResponse::default();
-                while it.is_valid() {
-                    it.record(&mut record)?;
-                    it.next().await?;
-                }
-                Ok::<_, DbError>(())
-            })
-        });
-        assert!(matches!(scan, Poll::Ready(Ok(()))));
-        assert_eq!(scan_n, db_n);
+        let db = lc.db().await.unwrap();
+        let scan = |end: &str, count: usize| {
+            let request = RangeScanRequestView {
+                start_inclusive: b"/a",
+                end_exclusive: end.as_bytes(),
+                ..RangeScanRequestView::default()
+            };
+            let mut scanned = 0;
+            let (scan_n, scan) = allocated_bytes(|| {
+                poll_now(lc.scan_each(&request, async |record: &GetResponse| {
+                    assert_eq!(record.value.as_deref(), Some(value.as_bytes()));
+                    scanned += 1;
+                    Ok(())
+                }))
+            });
+            assert!(matches!(scan, Poll::Ready(Ok(()))));
+            assert_eq!(scanned, count);
+            let (db_n, scan) = allocated_bytes(|| {
+                poll_now(async {
+                    let mut records = db.range_scan(&request).await?;
+                    while records.next().await?.is_some() {}
+                    Ok::<_, DbError>(())
+                })
+            });
+            assert!(matches!(scan, Poll::Ready(Ok(()))));
+            assert_eq!(scan_n, db_n);
+            scan_n
+        };
+        assert_eq!(scan("/c", 2), scan("/e", 4));
         drop(db);
         lc.close().await.unwrap();
     });
@@ -192,7 +199,7 @@ fn test_leader_controller_close_waits_for_inflight_read() {
                 result
             }
         });
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(
             !closed.get(),
             "close returned while two reads were in flight"
@@ -200,7 +207,7 @@ fn test_leader_controller_close_waits_for_inflight_read() {
 
         release_first.send(()).unwrap();
         assert_eq!(first.await.unwrap(), 2);
-        env.runtime.sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert!(!closed.get(), "close returned while a read was in flight");
 
         release_second.send(()).unwrap();
@@ -209,95 +216,25 @@ fn test_leader_controller_close_waits_for_inflight_read() {
     });
 }
 
+/// A read doesn't wait for a write that the log hasn't made durable, and a new term
+/// does, whose head covers it.
 #[test]
 fn test_leader_controller_read_does_not_wait_for_stalled_append() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
+        lc.write_and_wait(puts(vec![put("a", "value-a")]))
+            .await
+            .unwrap();
 
-        let turn = lc.proposing.lock().await;
-        let stalled = env.runtime.spawn({
-            let lc = Rc::clone(&lc);
-            async move { lc.write(puts(vec![put("b", "value-b")])).await }
-        });
-        env.runtime.sleep(Duration::from_millis(100)).await;
+        let log = lc.log().await;
+        let appended = lc.write(puts(vec![put("b", "value-b")])).await;
+        assert_eq!(log.last_offset(), 0);
         let response = read_one(&lc, get_value("a")).await;
         assert_eq!(response.value, Some(b"value-a".to_vec()));
 
-        let returned = Rc::new(Cell::new(false));
-        let new_term = env.runtime.spawn({
-            let (lc, returned) = (Rc::clone(&lc), Rc::clone(&returned));
-            async move {
-                let response = new_term(&lc, 2).await;
-                returned.set(true);
-                response
-            }
-        });
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        assert!(!returned.get());
-
-        drop(turn);
-        let response = new_term.await.unwrap();
+        let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
-        let _ = stalled.await;
-        lc.close().await.unwrap();
-    });
-}
-
-/// A read, a list and a range scan that come while the shard takes a new term
-/// wait for it, then fail, as the shard no longer leads: Go's `NewTerm` holds
-/// the lock under which they check the status. Not in the Go tests.
-#[test]
-fn test_leader_controller_reads_wait_for_a_new_term() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        write(&lc, "a").await.unwrap();
-
-        // The new term stores itself, then waits for the tasks of the term it
-        // ends, before it fences the shard: it stays there until polled again
-        let mut taking = pin!(new_term(&lc, 2));
-        assert!(poll_now(taking.as_mut()).is_pending());
-        assert_eq!(lc.db().unwrap().read_term().await.unwrap().0, 2);
-        assert_eq!(lc.role(), Role::Leader);
-
-        let ended = Rc::new(Cell::new(0));
-        let spawn = |read: Pin<Box<dyn Future<Output = Result<(), LeaderError>>>>| {
-            let ended = Rc::clone(&ended);
-            env.runtime.spawn(async move {
-                let result = read.await;
-                ended.set(ended.get() + 1);
-                result
-            })
-        };
-        let reads = [
-            spawn(Box::pin({
-                let lc = Rc::clone(&lc);
-                async move { read_all(&lc, vec![get_value("a")]).await.map(drop) }
-            })),
-            spawn(Box::pin({
-                let lc = Rc::clone(&lc);
-                async move {
-                    let request = ListRequestView::default();
-                    lc.list(&request, async |_: &[u8]| Ok(())).await
-                }
-            })),
-            spawn(Box::pin({
-                let lc = Rc::clone(&lc);
-                async move {
-                    let request = RangeScanRequestView::default();
-                    let on_next = async |_: &GetResponse| Ok(());
-                    lc.range_scan(&request, on_next).await
-                }
-            })),
-        ];
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        assert_eq!(ended.get(), 0, "served during the new term");
-
-        taking.await.unwrap();
-        for read in reads {
-            let result = read.await;
-            assert!(matches!(result, Err(LeaderError::NotLeader)), "{result:?}");
-        }
+        let _ = appended.unwrap().await;
         lc.close().await.unwrap();
     });
 }
@@ -309,26 +246,19 @@ fn test_leader_controller_rejects_reads_when_not_leader() {
         new_term(&lc, 1).await.unwrap();
 
         let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
-        let request = GetSequenceUpdatesRequestView {
-            shard: SHARD,
-            key: b"a",
-            ..GetSequenceUpdatesRequestView::default()
-        };
-        let err = lc.get_sequence_updates(&request).await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = lc
-            .list(&ListRequestView::default(), async |_: &[u8]| Ok(()))
+            .list_each(&ListRequestView::default(), async |_: &[u8]| Ok(()))
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = lc
-            .range_scan(&RangeScanRequestView::default(), async |_: &GetResponse| {
+            .scan_each(&RangeScanRequestView::default(), async |_: &GetResponse| {
                 Ok(())
             })
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -353,13 +283,13 @@ fn test_leader_controller_read_stops_on_error() {
         let view = ReadRequestView::decode_view(&bytes).unwrap();
         let mut keys = 0;
         let err = lc
-            .read(&view, async |_: &GetResponse| {
+            .read_each(&view, async |_: &GetResponse| {
                 keys += 1;
-                Err(LeaderError::Cancelled)
+                Err(ShardError::Cancelled)
             })
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, 1);
         lc.close().await.unwrap();
     });
@@ -373,7 +303,7 @@ fn test_leader_controller_list_stops_on_error() {
             end_exclusive: b"k150",
             ..ListRequestView::default()
         };
-        lc.list(&request, async |_: &[u8]| Ok(())).await
+        lc.list_each(&request, async |_: &[u8]| Ok(())).await
     });
     simulate(async |env| {
         let lc = env.leader(1).await;
@@ -386,13 +316,13 @@ fn test_leader_controller_list_stops_on_error() {
         };
         let mut keys = Vec::new();
         let err = lc
-            .list(&request, async |key: &[u8]| {
+            .list_each(&request, async |key: &[u8]| {
                 keys.push(key.to_vec());
-                Err(LeaderError::Cancelled)
+                Err(ShardError::Cancelled)
             })
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, [b"a"]);
         lc.close().await.unwrap();
     });
@@ -406,8 +336,7 @@ fn test_leader_controller_range_scan_stops_on_error() {
             end_exclusive: b"k150",
             ..RangeScanRequestView::default()
         };
-        lc.range_scan(&request, async |_: &GetResponse| Ok(()))
-            .await
+        lc.scan_each(&request, async |_: &GetResponse| Ok(())).await
     });
     simulate(async |env| {
         let lc = env.leader(1).await;
@@ -420,13 +349,13 @@ fn test_leader_controller_range_scan_stops_on_error() {
         };
         let mut keys = Vec::new();
         let err = lc
-            .range_scan(&request, async |record: &GetResponse| {
+            .scan_each(&request, async |record: &GetResponse| {
                 keys.push(record.key.clone().unwrap());
-                Err(LeaderError::Cancelled)
+                Err(ShardError::Cancelled)
             })
             .await
             .unwrap_err();
-        assert!(matches!(err, LeaderError::Cancelled), "{err}");
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
         assert_eq!(keys, [b"a"]);
         lc.close().await.unwrap();
     });
@@ -439,19 +368,15 @@ fn test_leader_controller_logs_requests_at_debug_level() {
             let lc = env.open().await;
             new_term_with_features(&lc, 1, &[]).await;
             become_leader(&lc, 1, 1, &[]).await.unwrap();
-            let (subscription, batches) = env.subscribe(&lc, Some(INVALID_OFFSET));
             write(&lc, "a").await.unwrap();
-            env.eventually(|| batches.borrow().len() > 1).await;
             read_all(&lc, vec![get_value("a")]).await.unwrap();
             list(&lc, "", "z", false).await;
             range_scan(&lc, "", "z", false).await;
-            drop(subscription);
             lc.close().await.unwrap();
         });
     });
     for message in [
         "Appending proposal to WAL",
-        "Got a new list of notification batches",
         "Received read request",
         "Received list request",
         "Received range-scan request",
@@ -463,7 +388,7 @@ fn test_leader_controller_logs_requests_at_debug_level() {
     }
 }
 
-fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), LeaderError>) {
+fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), ShardError>) {
     let mut failed = 0;
     for n in 1.. {
         let reached = simulate(async |env| {
@@ -475,7 +400,7 @@ fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), LeaderError>) {
             let reached = env.fs.ops() - ops >= n;
             if reached {
                 let err = result.unwrap_err();
-                assert!(matches!(err, LeaderError::Db(_)), "{n}: {err}");
+                assert!(matches!(err, ShardError::Db(_)), "{n}: {err}");
                 failed += 1;
             } else {
                 result.unwrap();
@@ -493,7 +418,7 @@ fn fails_at_each_operation(read: impl AsyncFn(&Lc) -> Result<(), LeaderError>) {
 type BlockedRead = (
     oneshot::Receiver<()>,
     oneshot::Sender<()>,
-    JoinHandle<Result<usize, LeaderError>>,
+    JoinHandle<Result<usize, ShardError>>,
 );
 
 fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
@@ -511,7 +436,7 @@ fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
             let view = ReadRequestView::decode_view(&bytes).unwrap();
             let (mut started, mut released) = (Some(started), Some(released));
             let mut count = 0;
-            lc.read(&view, async |_: &GetResponse| {
+            lc.read_each(&view, async |_: &GetResponse| {
                 count += 1;
                 if let Some(started) = started.take() {
                     started.send(()).unwrap();

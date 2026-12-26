@@ -95,6 +95,27 @@ impl Env {
         lc
     }
 
+    pub(crate) async fn open_cold(&self) -> Rc<Lc> {
+        self.cold().open().await
+    }
+
+    pub(super) async fn cold_leader(&self) -> Rc<Lc> {
+        let lc = self.reopen_cold(self.leader(1).await).await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        lc
+    }
+
+    pub(super) async fn reopen_cold(&self, lc: Rc<Lc>) -> Rc<Lc> {
+        let value = "v".repeat(1024);
+        for i in 0..200 {
+            let request = puts(vec![put(format!("k{i:03}"), &value)]);
+            lc.write_and_wait(request).await.unwrap();
+        }
+        lc.close().await.unwrap();
+        self.open_cold().await
+    }
+
     pub(crate) async fn leader(&self, term: i64) -> Rc<Lc> {
         let lc = self.open().await;
         new_term(&lc, term).await.unwrap();
@@ -227,6 +248,22 @@ impl Env {
         let result = call().await;
         self.fs.stop_failing();
         (result, self.fs.ops() - ops >= n)
+    }
+
+    /// Flips a byte of the entry at `offset` of the log, whose first segment
+    /// starts at 0: its record fails its CRC.
+    pub(super) async fn corrupt_wal_entry(&self, offset: usize) {
+        let path = self.wal_dir.0.join("default/shard-1/0.txnx");
+        let mut bytes = std::fs::read(&path).unwrap();
+        // A record of the Go WAL: its size, its previous CRC and its CRC, then
+        // its payload
+        let mut position = 0;
+        for _ in 0..offset {
+            let size: [u8; 4] = bytes[position..position + 4].try_into().unwrap();
+            position += 12 + u32::from_be_bytes(size) as usize;
+        }
+        bytes[position + 12] ^= 0xff;
+        std::fs::write(&path, &bytes).unwrap();
     }
 }
 

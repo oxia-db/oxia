@@ -104,7 +104,7 @@ impl<F: Fs, R> Published<F, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Published<F, R> {
-    /// The status of the shard.
+    /// The status of the shard, without the statistics of its database, which take a while.
     ///
     /// # Errors
     ///
@@ -118,6 +118,7 @@ impl<F: Fs + 'static, R: 'static> Published<F, R> {
                 head_offset: log.next_offset() - 1,
                 commit_offset: log.applied_offset(),
                 // Only a leader reports them
+                stats: None,
                 term_features: None,
             }),
             Seen::Leader(serving) => Ok(serving.status()),

@@ -30,7 +30,7 @@ use super::*;
 use crate::director::tests::new_director;
 use crate::leader::tests::{Env, Lc, NAMESPACE, SHARD, become_leader, new_term, simulate, write};
 use crate::rpc::LocalClient;
-use crate::{Leadership, Role, Shard, ShardDirector, ShardWriter};
+use crate::{Leadership, NewTermConfig, Role, Shard, ShardDirector, ShardWriter};
 
 /// A change goes on to its end without its caller, and so does one that waits for its turn.
 #[test]
@@ -43,15 +43,15 @@ fn a_change_goes_on_without_its_caller() {
         }
         assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 3));
 
-        // This one has started, and waits for a reader of the database
-        let reading = lc.db().await.unwrap();
-        {
-            let mut deleting = pin!(lc.delete(NAMESPACE, 3));
-            while lc.get_status().await.is_ok() {
-                assert!(poll_now(deleting.as_mut()).is_pending());
-                yield_now().await;
-            }
+        // This one has started, and waits for a client that reads
+        become_leader(&lc, 3, 1, &[]).await.unwrap();
+        let reading = lc.reading().await.unwrap();
+        let mut deleting = Box::pin(lc.delete(NAMESPACE, 3));
+        while lc.reading().await.is_ok() {
+            assert!(poll_now(deleting.as_mut()).is_pending());
+            yield_now().await;
         }
+        drop(deleting);
         drop(reading);
         let err = lc.commit_offset().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
@@ -80,6 +80,7 @@ fn a_change_that_is_refused_does_not_interrupt_the_clients() {
         let clients = async {
             let mut calls = 0;
             while !is_done.get() {
+                lc.reading().await.unwrap();
                 drop(lc.write(puts(vec![put("a", "v")])).await.unwrap());
                 calls += 1;
                 yield_now().await;
@@ -88,6 +89,62 @@ fn a_change_that_is_refused_does_not_interrupt_the_clients() {
         };
         tokio::join!(changes, clients);
         write(&lc, "b").await.unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+/// A leader that ends doesn't say that it leads: a coordinator that checks the shard would take it
+/// for a healthy one.
+#[test]
+fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let reading = lc.reading().await.unwrap();
+        // It converts the database, which waits for the reader
+        let config = NewTermConfig {
+            key_sorting: Some(Encoder::Natural),
+            ..NewTermConfig::default()
+        };
+        let fencing = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { lc.new_term(NAMESPACE, 2, Some(config)).await }
+        });
+        env.eventually(async || lc.reading().await.is_err()).await;
+        let status = lc.get_status().await.unwrap();
+        assert_eq!((status.role, status.term), (Role::Fenced, 1));
+        assert_eq!((status.head_offset, status.commit_offset), (0, 0));
+        assert!(status.stats.is_none(), "it holds up the database");
+
+        drop(reading);
+        // The disk of these tests renames no directory
+        let err = fencing.await.unwrap_err();
+        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+/// Whoever hears the answer of a change finds the shard in its next role, before any other task
+/// runs.
+#[test]
+fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        assert!(matches!(poll_now(lc.reading()), Poll::Ready(Ok(_))));
+        let written = poll_now(lc.write(puts(vec![put("a", "a")])));
+        let Poll::Ready(Ok(answer)) = written else {
+            panic!("{written:?}");
+        };
+        answer.await.unwrap();
+
+        new_term(&lc, 2).await.unwrap();
+        let refused = poll_now(lc.reading());
+        let role = Role::Fenced;
+        assert!(
+            matches!(refused, Poll::Ready(Err(ShardError::NotLeader { role: r })) if r == role)
+        );
         lc.close().await.unwrap();
     });
 }

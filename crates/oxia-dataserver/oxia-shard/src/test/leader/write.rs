@@ -14,21 +14,56 @@
 
 //! The tests of the writes.
 
-use crate::{Shard, ShardWriter};
+use crate::{Role, Shard, ShardWriter};
 use buffa::Message;
+use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
-use oxia_db::tests::{commit_offset, put, puts, write_entry};
+use oxia_db::tests::{commit_offset, get_value, put, puts, write_entry};
 use oxia_db::{DatabaseReader, Rejection};
 
 use super::fixtures::simulate;
-use super::requests::{become_leader, entries, new_term, read_value, write};
+use super::requests::{become_leader, entries, head, new_term, read_all, write};
 use crate::error::ShardError;
 use buffa::EnumValue;
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
 use std::rc::Rc;
+
+#[test]
+fn test_leader_controller_write() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+
+        for (key, version_id) in [("a", 0), ("b", 1)] {
+            let response = write(&lc, key).await.unwrap();
+            assert_eq!(response.puts.len(), 1);
+            let put = &response.puts[0];
+            assert_eq!(put.status, Status::OK);
+            let version = put.version.as_option().unwrap();
+            assert_eq!(version.version_id, version_id);
+            assert_ne!(version.created_timestamp, 0);
+            assert_eq!(version.created_timestamp, version.modified_timestamp);
+        }
+        for key in ["a", "b"] {
+            let found = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].status, Status::OK, "{key}");
+            assert_eq!(found[0].value.as_deref(), Some(key.as_bytes()));
+        }
+        assert_eq!(lc.applied_offset().await, 1);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 1));
+        assert_eq!(lc.role().await, Role::Fenced);
+        let err = write(&lc, "c").await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        lc.close().await.unwrap();
+    });
+}
 
 #[test]
 fn test_leader_controller_rejected_write() {
@@ -52,7 +87,18 @@ fn test_leader_controller_rejected_write() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        assert_eq!(read_value(&lc, "b").await, Some(b"b".to_vec()));
+        let higher = GetRequest {
+            key: "s-".into(),
+            comparison_type: KeyComparisonType::HIGHER.into(),
+            ..GetRequest::default()
+        };
+        let results = read_all(&lc, vec![get_value("b"), higher]).await.unwrap();
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"b"[..]));
+        assert_eq!(
+            results[1].key.as_deref(),
+            Some(&b"s-00000000000000000001-00000000000000000001"[..])
+        );
 
         let err = lc.write_and_wait(sequential_put(&[1])).await.unwrap_err();
         assert!(
@@ -65,6 +111,50 @@ fn test_leader_controller_rejected_write() {
         assert_eq!(commit_offset(&lc.db().await.unwrap()).await, 4);
         assert_eq!(lc.applied_offset().await, 4);
         write(&lc, "c").await.unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_write_larger_than_wal_segment() {
+    simulate(async |env| {
+        let env = env.with_segment_size(128 * 1024);
+        // The record of an entry has a header of 12 bytes
+        let largest = 128 * 1024 - 12;
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        let large = || puts(vec![put("large", vec![0; 256 * 1024])]);
+
+        for key in ["a", "b"] {
+            let err = lc.write_and_wait(large()).await.unwrap_err();
+            assert!(
+                matches!(err, ShardError::EntryTooLarge { max, .. } if max == largest),
+                "{err}"
+            );
+            assert!(
+                err.to_string()
+                    .ends_with(": invalid argument: entry too large"),
+                "{err}"
+            );
+            assert_eq!(write(&lc, key).await.unwrap().puts[0].status, Status::OK);
+        }
+        let gets = vec![
+            GetRequest {
+                key: "large".into(),
+                ..GetRequest::default()
+            },
+            get_value("a"),
+            get_value("b"),
+        ];
+        let results = read_all(&lc, gets).await.unwrap();
+        assert_eq!(results.len(), 3);
+        assert_eq!(results[0].status, Status::KEY_NOT_FOUND);
+        assert_eq!(results[1].value.as_deref(), Some(&b"a"[..]));
+        assert_eq!(results[2].value.as_deref(), Some(&b"b"[..]));
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 1));
         lc.close().await.unwrap();
     });
 }
