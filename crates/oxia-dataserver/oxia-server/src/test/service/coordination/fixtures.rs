@@ -24,7 +24,7 @@ use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
-use oxia_shard::tests::{TempDir, wal_buffer, wal_options};
+use oxia_shard::tests::{TempDir, log_buffer, log_options};
 use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector};
 use roble::sim::SimFs;
 
@@ -197,8 +197,8 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         let director = Director::new(DirectorConfig {
             runtime: runtime.clone(),
             kv_factory: kv,
-            wal_options: wal_options(&wal_dir.0),
-            wal_buffer: wal_buffer(),
+            log_options: log_options(&wal_dir.0),
+            log_buffer: log_buffer(),
             rpc,
             checksum_interval: None,
         });

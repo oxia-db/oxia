@@ -35,11 +35,7 @@ use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
 use crate::replica::{Answer, Answers};
-use crate::{Role, ShardEnv, Storage, WalOptions};
-
-/// What an entry takes in a segment of the log beyond its bytes: the header of its record, in
-/// the format of the Go WAL.
-const ENTRY_OVERHEAD: u64 = 12;
+use crate::{LogOptions, Role, ShardEnv, Storage};
 
 /// The quorum of the term that this member leads. It is the only writer of the log
 /// while the term lasts: it gives the entries their offsets, sends them to the
@@ -126,7 +122,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             to_apply,
         ));
         let quorum = Quorum {
-            max_entry_size: max_entry_size(&env.config.wal_options),
+            max_entry_size: max_entry_size(&env.config.log_options),
             storage,
             leader_head,
             votes,
@@ -257,9 +253,13 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 }
 
+/// What an entry takes in a segment of the log beyond its bytes: the header of its record, in
+/// the format of the Go WAL.
+const ENTRY_OVERHEAD: u64 = 12;
+
 /// The size of the largest entry, encoded, that a log of `options` takes: a segment, less what
 /// the entry takes there beyond its bytes.
-fn max_entry_size(options: &WalOptions) -> usize {
+fn max_entry_size(options: &LogOptions) -> usize {
     let size = options.segment_size - ENTRY_OVERHEAD;
     usize::try_from(size).unwrap_or(usize::MAX)
 }

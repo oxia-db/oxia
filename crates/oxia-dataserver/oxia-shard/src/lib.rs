@@ -54,7 +54,7 @@ pub use self::follow::SplitRange;
 pub use self::lead::{
     FollowerHead, Gets, Keys, Leadership, NewFollower, Observer, Reader, Records, Subscription,
 };
-pub use self::replica::storage::{DEFAULT_SEGMENT_SIZE, WalOptions};
+pub use self::replica::storage::{DEFAULT_SEGMENT_SIZE, LogOptions};
 pub use self::shard::{Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.

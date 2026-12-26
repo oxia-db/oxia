@@ -24,18 +24,18 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::replica::storage::tests::{
-    NAMESPACE, SEGMENT_SIZE, append_all, copy_go_wal, entry, run, shard_dir, wal_buffer,
-    wal_options_with,
+    NAMESPACE, SEGMENT_SIZE, append_all, copy_go_wal, entry, log_buffer, log_options_with, run,
+    shard_dir,
 };
 use crate::rpc::tests::FakeReplicationRpc;
-use crate::{DirectorConfig, WalOptions};
+use crate::{DirectorConfig, LogOptions};
 
-/// What a member of `shard` holds in term 1: a log in `wal_options`, and a new database on `fs`.
+/// What a member of `shard` holds in term 1: a log in `log_options`, and a new database on `fs`.
 /// It calls the other members through `rpc`.
 pub(crate) async fn open_storage(
     runtime: Runtime,
     fs: SimFs,
-    wal_options: WalOptions,
+    log_options: LogOptions,
     rpc: Rc<FakeReplicationRpc>,
     shard: i64,
 ) -> Storage<SimFs, FakeReplicationRpc> {
@@ -51,8 +51,8 @@ pub(crate) async fn open_storage(
     let config = DirectorConfig {
         runtime,
         kv_factory: Rc::new(kv_factory),
-        wal_options,
-        wal_buffer: wal_buffer(),
+        log_options,
+        log_buffer: log_buffer(),
         rpc,
         checksum_interval: None,
     };
@@ -69,7 +69,7 @@ pub(crate) async fn open_in(
     dir: &Path,
     shard: i64,
 ) -> Storage<SimFs, FakeReplicationRpc> {
-    let options = wal_options_with(dir, SEGMENT_SIZE);
+    let options = log_options_with(dir, SEGMENT_SIZE);
     open_storage(runtime, SimFs::new(), options, Rc::default(), shard).await
 }
 

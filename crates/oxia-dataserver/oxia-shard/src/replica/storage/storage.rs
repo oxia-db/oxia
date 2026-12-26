@@ -90,8 +90,8 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         let flush = sm.flush_before_trim();
         let offsets = Offsets::at(applied_offset);
         let log = log::open(
-            &env.config.wal_options,
-            &env.config.wal_buffer,
+            &env.config.log_options,
+            &env.config.log_buffer,
             ShardHooks::new(&env.namespace, env.shard, flush),
             &offsets,
         );

@@ -29,7 +29,7 @@ use oxia_db::kvstore::{self, StoreEnv};
 use oxia_metrics as metric;
 use oxia_rt::Runtime;
 use oxia_shard::rpc::ReplicationRpc;
-use oxia_shard::{Director, DirectorConfig, ShardDirector, WalOptions};
+use oxia_shard::{Director, DirectorConfig, LogOptions, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -338,11 +338,11 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     DirectorConfig {
         runtime: runtime.clone(),
         kv_factory: Rc::new(kv_factory),
-        wal_options: WalOptions {
+        log_options: LogOptions {
             base_dir: storage.wal.dir.clone(),
-            ..WalOptions::default()
+            ..LogOptions::default()
         },
-        wal_buffer: slot_buffer(&config.permits),
+        log_buffer: slot_buffer(&config.permits),
         rpc,
         checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
     }

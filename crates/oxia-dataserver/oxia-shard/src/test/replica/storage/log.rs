@@ -76,13 +76,13 @@ impl Drop for TempDir {
 }
 
 /// The logs in `dir`, with segments of the default size.
-pub fn wal_options(dir: &Path) -> WalOptions {
-    wal_options_with(dir, DEFAULT_SEGMENT_SIZE)
+pub fn log_options(dir: &Path) -> LogOptions {
+    log_options_with(dir, DEFAULT_SEGMENT_SIZE)
 }
 
 /// The logs in `dir`, with segments of `segment_size`.
-pub fn wal_options_with(dir: &Path, segment_size: u64) -> WalOptions {
-    WalOptions {
+pub fn log_options_with(dir: &Path, segment_size: u64) -> LogOptions {
+    LogOptions {
         base_dir: dir.to_path_buf(),
         segment_size,
     }
@@ -105,7 +105,7 @@ pub fn fail_flush() -> FlushDatabase {
 }
 
 /// A cache of the entries of the logs of a test.
-pub fn wal_buffer() -> Buffer {
+pub fn log_buffer() -> Buffer {
     Buffer::new(&Permits::new(16 << 20)).unwrap()
 }
 
@@ -156,21 +156,21 @@ pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBu
 /// The log of `shard` of `namespace` in `options`, whose database applied the entries up to
 /// `applied_offset`, with its offsets.
 pub(crate) async fn open_watched(
-    options: &WalOptions,
+    options: &LogOptions,
     namespace: &str,
     shard: i64,
     applied_offset: i64,
 ) -> Result<(Log, Offsets), ShardError> {
     let offsets = Offsets::at(applied_offset);
     let hooks = ShardHooks::new(namespace, shard, count_flush().0);
-    let log = super::open(options, &wal_buffer(), hooks, &offsets).await?;
+    let log = super::open(options, &log_buffer(), hooks, &offsets).await?;
     Ok((log, offsets))
 }
 
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
 /// to `applied_offset`.
 pub async fn open(dir: &Path, shard: i64, applied_offset: i64) -> Result<Log, ShardError> {
-    let options = wal_options_with(dir, SEGMENT_SIZE);
+    let options = log_options_with(dir, SEGMENT_SIZE);
     let (log, _) = open_watched(&options, NAMESPACE, shard, applied_offset).await?;
     Ok(log)
 }
@@ -350,7 +350,7 @@ fn test_shard_log_chains_the_crcs() {
 #[test]
 fn test_shard_log_truncate_keeps_the_committed_entries() {
     run("truncate", async |_, dir| {
-        let options = wal_options_with(&dir, SEGMENT_SIZE);
+        let options = log_options_with(&dir, SEGMENT_SIZE);
         let opened = open_watched(&options, NAMESPACE, 0, INVALID_OFFSET).await;
         let (wal, offsets) = opened.unwrap();
         append_all(&wal, (0..10).map(|o| entry(1, o, 10))).await;
@@ -372,10 +372,10 @@ fn test_shard_log_truncate_keeps_the_committed_entries() {
 fn test_shard_log_trims_the_applied_segments_after_a_flush() {
     for fails in [false, true] {
         run("trim", async |_, dir| {
-            let options = wal_options_with(&dir, SEGMENT_SIZE);
+            let options = log_options_with(&dir, SEGMENT_SIZE);
             let (flush, flushes) = count_flush();
             let flush = if fails { fail_flush() } else { flush };
-            let (buffer, offsets) = (wal_buffer(), Offsets::at(INVALID_OFFSET));
+            let (buffer, offsets) = (log_buffer(), Offsets::at(INVALID_OFFSET));
             let hooks = ShardHooks::new(NAMESPACE, 0, flush);
             let opened = super::open(&options, &buffer, hooks, &offsets);
             let wal = opened.await.unwrap();
@@ -467,7 +467,7 @@ fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
 #[test]
 fn test_shard_dir_rejects_an_invalid_namespace() {
     let dir = TempDir::new("namespace");
-    let options = wal_options(&dir.0);
+    let options = log_options(&dir.0);
     let error = super::shard_dir(&options, "../escape", 0).unwrap_err();
     assert!(matches!(error, ShardError::InvalidNamespace(_)), "{error}");
     assert_eq!(

@@ -33,10 +33,10 @@ use oxia_proto::replication::SnapshotResponse;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::WalOptions;
+use crate::LogOptions;
 use crate::error::ShardError;
 use crate::replica::storage::tests::{
-    TempDir as WalDir, append_all, open_watched, wal_buffer, wal_options_with,
+    TempDir as WalDir, append_all, log_buffer, log_options_with, open_watched,
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::sm::apply_log_entry;
@@ -67,8 +67,8 @@ pub(super) const AHEAD: usize = 256;
 pub(super) struct Env<F: Fs = DirFs> {
     pub(super) kv: Rc<Factory<F>>,
     pub(super) leader_kv: Factory<F>,
-    pub(super) wal: WalOptions,
-    pub(super) wal_buffer: Buffer,
+    pub(super) wal: LogOptions,
+    pub(super) log_buffer: Buffer,
     /// The directory of the logs, on the disk: fanwal writes no other.
     pub(super) wal_dir: Rc<WalDir>,
     pub(super) runtime: Runtime,
@@ -95,8 +95,8 @@ impl<F: Fs + 'static> Env<F> {
         Env {
             kv,
             leader_kv,
-            wal: wal_options_with(&wal_dir.0, 128 * 1024),
-            wal_buffer: wal_buffer(),
+            wal: log_options_with(&wal_dir.0, 128 * 1024),
+            log_buffer: log_buffer(),
             wal_dir,
             runtime,
             fs,
@@ -115,7 +115,7 @@ impl<F: Fs + 'static> Env<F> {
 
     /// The shard, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc<F>> {
-        shard(&self.runtime, &self.kv, &self.wal, &self.wal_buffer)
+        shard(&self.runtime, &self.kv, &self.wal, &self.log_buffer)
     }
 
     pub(super) async fn open_db(&self) -> Db<F> {
@@ -577,8 +577,8 @@ impl Env<DirFs> {
                     sync_data: false,
                 },
             )),
-            wal: wal_options_with(&self.wal_dir.0, 128 * 1024),
-            wal_buffer: wal_buffer(),
+            wal: log_options_with(&self.wal_dir.0, 128 * 1024),
+            log_buffer: log_buffer(),
             _wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
         }
@@ -587,8 +587,8 @@ impl Env<DirFs> {
 
 pub(super) struct Crashed {
     pub(super) kv: Rc<Factory<DirFs>>,
-    pub(super) wal: WalOptions,
-    pub(super) wal_buffer: Buffer,
+    pub(super) wal: LogOptions,
+    pub(super) log_buffer: Buffer,
     pub(super) _wal_dir: Rc<WalDir>,
     pub(super) runtime: Runtime,
 }
@@ -601,7 +601,7 @@ impl Crashed {
     }
 
     pub(super) fn shard(&self) -> Rc<Fc> {
-        shard(&self.runtime, &self.kv, &self.wal, &self.wal_buffer)
+        shard(&self.runtime, &self.kv, &self.wal, &self.log_buffer)
     }
 }
 
@@ -609,14 +609,14 @@ impl Crashed {
 fn shard<F: Fs + 'static>(
     runtime: &Runtime,
     kv: &Rc<Factory<F>>,
-    wal: &WalOptions,
-    wal_buffer: &Buffer,
+    wal: &LogOptions,
+    log_buffer: &Buffer,
 ) -> Rc<Fc<F>> {
     let director = Director::new(DirectorConfig {
         runtime: runtime.clone(),
         kv_factory: Rc::clone(kv),
-        wal_options: wal.clone(),
-        wal_buffer: wal_buffer.clone(),
+        log_options: wal.clone(),
+        log_buffer: log_buffer.clone(),
         rpc: Rc::default(),
         checksum_interval: None,
     });

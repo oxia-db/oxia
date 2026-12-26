@@ -149,13 +149,13 @@ pub fn new_director<F: Fs + Clone + 'static>(
             sync_data: false,
         },
     ));
-    let wal = crate::replica::storage::tests::wal_options(wal_dir);
+    let wal = crate::replica::storage::tests::log_options(wal_dir);
     let rpc = ReplicationRpcProvider::new(None, String::new);
     Rc::new(Director::new(DirectorConfig {
         runtime,
         kv_factory: kv,
-        wal_options: wal,
-        wal_buffer: crate::replica::storage::tests::wal_buffer(),
+        log_options: wal,
+        log_buffer: crate::replica::storage::tests::log_buffer(),
         rpc,
         checksum_interval: None,
     }))

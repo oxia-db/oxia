@@ -25,5 +25,5 @@ pub use self::fixtures::{
 #[cfg(test)]
 pub(crate) use self::fixtures::{follow_with_entry, lead};
 // For the tests of the server, which write the entries of a leader, and the log of a shard
-pub use crate::replica::storage::tests::{TempDir, append_all, open, wal_buffer, wal_options};
+pub use crate::replica::storage::tests::{TempDir, append_all, log_buffer, log_options, open};
 pub use crate::sm::{apply_log_entry, tests::write_entry};

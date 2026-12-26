@@ -19,7 +19,7 @@ use oxia_proto::replication::LogEntryView;
 
 use super::*;
 use crate::lead::tests::{SHARD, simulate};
-use crate::replica::storage::tests::{entry_at, wal_options_with};
+use crate::replica::storage::tests::{entry_at, log_options_with};
 
 /// Appends the entry of `value`, even one that no leader proposes, which fails to apply.
 pub(crate) fn append_value<F: Fs + 'static, R: 'static>(
@@ -103,6 +103,6 @@ fn the_entries_after_one_that_fails_are_rewound() {
 /// An entry fits in a segment with the header of its record.
 #[test]
 fn test_max_entry_size() {
-    let options = wal_options_with("wal".as_ref(), 64 * 1024);
+    let options = log_options_with("wal".as_ref(), 64 * 1024);
     assert_eq!(max_entry_size(&options), 64 * 1024 - 12);
 }

@@ -23,7 +23,7 @@ mod log;
 mod offsets;
 mod storage;
 
-pub use self::log::{DEFAULT_SEGMENT_SIZE, WalOptions};
+pub use self::log::{DEFAULT_SEGMENT_SIZE, LogOptions};
 pub(crate) use self::log::{FlushDatabase, delete_log};
 pub(crate) use self::offsets::{Offsets, to_offset};
 pub(crate) use self::storage::Storage;

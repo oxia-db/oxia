@@ -26,11 +26,11 @@ use oxia_db::tests::{put, puts};
 use oxia_db::{INVALID_OFFSET, NoOpCallback};
 
 use super::requests::{become_leader, get, new_term, write};
-use crate::WalOptions;
+use crate::LogOptions;
 use crate::error::ShardError;
 use crate::lead::WrapperUpdateCallback;
 use crate::replica::storage::tests::{
-    TempDir, append, open_watched, wal_buffer, wal_options, wal_options_with,
+    TempDir, append, log_buffer, log_options, log_options_with, open_watched,
 };
 use crate::sm::apply_log_entry;
 use crate::{Director, DirectorConfig, Shard, ShardDirector};
@@ -53,8 +53,8 @@ pub(crate) type Lc<F = SimFs> = Shard<F, FakeReplicationRpc>;
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
-    pub(in crate::lead) wal: WalOptions,
-    pub(in crate::lead) wal_buffer: Buffer,
+    pub(in crate::lead) wal: LogOptions,
+    pub(in crate::lead) log_buffer: Buffer,
     /// The directory of the logs, which the copies of the environment share.
     pub(crate) wal_dir: Rc<TempDir>,
     pub(crate) runtime: Runtime,
@@ -68,8 +68,8 @@ impl Env {
         let director = Director::new(DirectorConfig {
             runtime: self.runtime.clone(),
             kv_factory: Rc::clone(&self.kv),
-            wal_options: self.wal.clone(),
-            wal_buffer: self.wal_buffer.clone(),
+            log_options: self.wal.clone(),
+            log_buffer: self.log_buffer.clone(),
             rpc: Rc::clone(&self.rpc),
             checksum_interval: self.checksum_interval,
         });
@@ -260,8 +260,8 @@ impl Env {
         Env {
             kv: Rc::new(kv),
             fs,
-            wal: wal_options(&wal_dir.0),
-            wal_buffer: wal_buffer(),
+            wal: log_options(&wal_dir.0),
+            log_buffer: log_buffer(),
             wal_dir,
             runtime,
             rpc: Rc::default(),
@@ -400,7 +400,7 @@ impl Env {
     /// ones for a test that fills one, which the log trims once applied.
     pub(in crate::lead) fn with_segment_size(self, segment_size: u64) -> Env {
         Env {
-            wal: wal_options_with(&self.wal_dir.0, segment_size),
+            wal: log_options_with(&self.wal_dir.0, segment_size),
             ..self
         }
     }
@@ -426,8 +426,8 @@ impl Env {
         Env {
             kv: Rc::new(kv),
             fs: self.fs.clone(),
-            wal: wal_options(&self.wal_dir.0),
-            wal_buffer: self.wal_buffer.clone(),
+            wal: log_options(&self.wal_dir.0),
+            log_buffer: self.log_buffer.clone(),
             wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
             rpc: Rc::clone(&self.rpc),

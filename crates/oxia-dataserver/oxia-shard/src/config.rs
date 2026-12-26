@@ -22,7 +22,7 @@ use oxia_db::kvstore;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::WalOptions;
+use crate::LogOptions;
 
 /// What a [`Director`](crate::Director) is made from, which its shards run with.
 #[derive(Debug)]
@@ -32,9 +32,9 @@ pub struct DirectorConfig<F: Fs, R> {
     /// Opens the databases of the shards.
     pub kv_factory: Rc<kvstore::Factory<F>>,
     /// Where the logs of the shards are, and the size of their segments.
-    pub wal_options: WalOptions,
+    pub log_options: LogOptions,
     /// The cache of the entries of the logs, one for the slot.
-    pub wal_buffer: Buffer,
+    pub log_buffer: Buffer,
     /// The calls of the leaders to their followers.
     pub rpc: Rc<R>,
     /// How often a leader has the members of its shard record the checksums of their databases,

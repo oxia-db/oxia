@@ -37,11 +37,11 @@ pub const DEFAULT_SEGMENT_SIZE: u64 = 64 * 1024 * 1024;
 /// The format of the logs: the Go WAL's, so that every shard can go back to the
 /// Go server. fanwal's own, [`Format::V2`], is an opt-in for later: its entries take more
 /// room in a segment, which the quorum counts in the size of the largest.
-const WAL_FORMAT: Format = Format::V1;
+const LOG_FORMAT: Format = Format::V1;
 
 /// Where the logs of the shards are, and the size of their segments.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct WalOptions {
+pub struct LogOptions {
     /// The directory of the logs: a shard's log is in
     /// `<base_dir>/<namespace>/shard-<shard>`, as in Go.
     pub base_dir: PathBuf,
@@ -49,9 +49,9 @@ pub struct WalOptions {
     pub segment_size: u64,
 }
 
-impl Default for WalOptions {
+impl Default for LogOptions {
     fn default() -> Self {
-        WalOptions {
+        LogOptions {
             base_dir: PathBuf::from("data/wal"),
             segment_size: DEFAULT_SEGMENT_SIZE,
         }
@@ -64,7 +64,7 @@ impl Default for WalOptions {
 /// # Errors
 ///
 /// [`ShardError::InvalidNamespace`]: `namespace` can't name a directory.
-fn shard_dir(options: &WalOptions, namespace: &str, shard: i64) -> Result<PathBuf, ShardError> {
+fn shard_dir(options: &LogOptions, namespace: &str, shard: i64) -> Result<PathBuf, ShardError> {
     validate_namespace(namespace)?;
     Ok(options
         .base_dir
@@ -83,7 +83,7 @@ fn shard_dir(options: &WalOptions, namespace: &str, shard: i64) -> Result<PathBu
 ///
 /// [`ShardError::InvalidNamespace`], and the failures of the log.
 pub(crate) async fn open(
-    options: &WalOptions,
+    options: &LogOptions,
     buffer: &Buffer,
     hooks: ShardHooks,
     offsets: &Offsets,
@@ -91,7 +91,7 @@ pub(crate) async fn open(
     let (namespace, shard) = (hooks.namespace().to_owned(), hooks.shard());
     let next_offset = u64::try_from(offsets.applied_offset() + 1).unwrap_or(0);
     let log = Log::builder(shard_dir(options, &namespace, shard)?)
-        .format(WAL_FORMAT)
+        .format(LOG_FORMAT)
         .segment_size(options.segment_size)
         .buffer(buffer)
         .commit_watch(&offsets.applied)
@@ -125,7 +125,7 @@ pub(crate) async fn delete_log<F: Fs, R>(env: &ShardEnv<F, R>, log: Log) -> Resu
     if log.delete().await.is_ok() {
         return Ok(());
     }
-    let dir = shard_dir(&env.config.wal_options, &env.namespace, env.shard)?;
+    let dir = shard_dir(&env.config.log_options, &env.namespace, env.shard)?;
     Ok(fanwal::remove(dir).await?)
 }
 
