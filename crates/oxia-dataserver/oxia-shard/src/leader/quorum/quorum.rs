@@ -19,7 +19,7 @@ use std::time::Instant;
 
 use buffa::Message;
 use oxia_async::{CancellationToken, Promise as Given, Resolver, Tasks, promise};
-use oxia_proto::replication::LogEntry;
+use oxia_proto::replication::{EntryId, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
 
@@ -29,6 +29,7 @@ use super::proposal::Value;
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
 use crate::replica::{Answers, Replica};
+use crate::rpc::ReplicateStreamProvider;
 use crate::shard::{Committed, ShardEnv};
 use crate::{LogConfig, Promise, Role, ShardWriter};
 
@@ -46,9 +47,12 @@ pub(crate) struct Quorum<F: Fs, R> {
     pub(super) term: i64,
     /// The log, for everyone who reads it.
     pub(super) reader: LogReader,
+    /// Where the log ended when the member became the leader, which the truncation of the
+    /// followers compares theirs with.
+    pub(super) leader_head: EntryId,
     max_entry_size: usize,
     proposals: mpsc::Sender<Proposed>,
-    calls: mpsc::UnboundedSender<Call>,
+    calls: mpsc::UnboundedSender<Call<F, R>>,
     /// The loop, in the context of the term.
     pub(super) tasks: Tasks,
 }
@@ -57,16 +61,18 @@ pub(crate) struct Quorum<F: Fs, R> {
 /// the replica to give, and the log, which it gives back as it [closes](Quorum::close).
 pub(crate) type Started<F, R> = (Quorum<F, R>, Answers, Given<Log>);
 
-impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
+impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Quorum<F, R> {
     /// Leads the term of `replica`, which applies the entries that it writes to `log`, in an
-    /// ensemble of `replication_factor` members.
+    /// ensemble of `replication_factor` members, none of which gets its entries yet. `leader_head`
+    /// is where the log ends.
     pub(crate) fn start(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         log: Log,
+        leader_head: EntryId,
         replication_factor: u32,
     ) -> Started<F, R> {
-        let (started, actor) = Self::new(ctx, replica, log, replication_factor);
+        let (started, actor) = Self::new(ctx, replica, log, leader_head, replication_factor);
         started.0.tasks.spawn(actor.run());
         started
     }
@@ -76,6 +82,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         log: Log,
+        leader_head: EntryId,
         replication_factor: u32,
     ) -> (Started<F, R>, Actor<F, R>) {
         let env = Rc::clone(replica.env());
@@ -87,6 +94,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         let quorum = Quorum {
             term: replica.term().number,
             reader: log.reader().clone(),
+            leader_head,
             max_entry_size: max_entry_size(&env.config.log_config),
             proposals,
             calls,
@@ -152,12 +160,31 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// # Errors
     ///
     /// [`ShardError::NotLeader`]: the term ended.
-    async fn call<T>(&self, call: impl FnOnce(Resolver<T>) -> Call) -> Result<T, ShardError> {
+    pub(super) async fn call<T>(
+        &self,
+        call: impl FnOnce(Resolver<T>) -> Call<F, R>,
+    ) -> Result<T, ShardError> {
         let (answer, answered) = promise();
         // A loop that has ended, or that ends, drops the call, and its answer with it
         let _ = self.calls.send(call(answer));
         let role = Role::Leader;
         answered.await.map_err(|_| ShardError::NotLeader { role })
+    }
+
+    /// What `look` finds in the loop, between two messages.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`call`](Self::call).
+    pub(super) async fn look<T: 'static>(
+        &self,
+        look: impl FnOnce(&Actor<F, R>) -> T + 'static,
+    ) -> Result<T, ShardError> {
+        let look = |answer: Resolver<T>| {
+            let look = move |actor: &Actor<F, R>| answer.resolve(look(actor));
+            Call::Look(Box::new(look))
+        };
+        self.call(look).await
     }
 
     /// Waits until the entries proposed so far are durable, or dropped by the log.
@@ -183,8 +210,9 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         }
     }
 
-    /// Ends the term: takes no more proposals, and waits for the entries in flight. Returns the
-    /// `log`, which it gives back, and which then ends where the member says it does.
+    /// Ends the term: takes no more proposals, stops sending the entries, and waits for
+    /// those in flight. Returns the `log`, which it gives back, and which then ends where the
+    /// member says it does.
     pub(crate) async fn close(&self, log: Given<Log>) -> Log {
         self.tasks.close().await;
         let log = log.await;
@@ -196,8 +224,9 @@ impl<F: Fs + 'static, R: 'static> ShardWriter for Quorum<F, R> {
     type Request = Proposal;
     type Response = Committed;
 
-    /// Appends the entry of `proposal`. The promise is what its apply does. A quorum whose term
-    /// ends before it takes the proposal breaks it: the entry is in no log.
+    /// Appends the entry of `proposal`, and sends it to the followers once it is durable. The
+    /// promise is what its apply does. A quorum whose term ends before it takes the proposal breaks
+    /// it: the entry is in no log.
     ///
     /// # Errors
     ///

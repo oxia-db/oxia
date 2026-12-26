@@ -19,14 +19,15 @@ use std::time::Duration;
 
 use fanwal::{Buffer, Log as Wal};
 use oxia_async::CancellationToken;
-use oxia_db::tests::{put, puts, record_term, write_entry};
-use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermConfig};
+use oxia_db::tests::{follow, put, puts, record_term, stored_checksum, write_entry};
+use oxia_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{Feature, LogEntry};
 use oxia_rt::Runtime;
+use roble::Fs;
 use roble::sim::SimFs;
 
-use super::requests::{become_leader, new_term};
+use super::requests::{become_leader, get, new_term, write};
 use crate::error::ShardError;
 use crate::files::Files;
 use crate::log::tests::{
@@ -114,6 +115,42 @@ impl Env {
         }
         lc.close().await.unwrap();
         self.open_cold().await
+    }
+
+    /// The database of `follower`, once it applied the entries that `lc` sent it.
+    pub(super) async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<SimFs> {
+        let key_sorting = Some(Encoder::Hierarchical);
+        let mut db = oxia_db::tests::open(&self.databases, follower, SHARD, key_sorting).await;
+        let last = lc.log().await.last_offset();
+        self.apply_sent(follower, &mut db, last).await;
+        db
+    }
+
+    /// Applies to `db`, the one of `follower`, the entries that a leader sent it, up to `last`.
+    pub(in crate::leader) async fn apply_sent<F: Fs>(
+        &self,
+        follower: &str,
+        db: &mut Db<F>,
+        last: i64,
+    ) {
+        self.eventually(async || self.rpc.sent(follower).contains(&last))
+            .await;
+        for entry in self.rpc.entries(follower) {
+            // A stream sends again what the one before it did
+            if entry.offset > db.reader().applied_offset() {
+                follow(db, &entry).await.unwrap();
+            }
+        }
+        assert_eq!(db.reader().applied_offset(), last);
+    }
+
+    pub(super) async fn assert_same_as(&self, lc: &Lc, follower: &Db<SimFs>) {
+        let db = lc.db().await.unwrap();
+        for key in ["k000", "k100", "k101", "k199"] {
+            assert_eq!(get(&db, key).await, get(follower, key).await, "{key}");
+        }
+        let checksum = stored_checksum(&db).await;
+        assert_eq!(checksum, stored_checksum(follower).await);
     }
 
     pub(crate) async fn leader(&self, term: i64) -> Rc<Lc> {
@@ -207,6 +244,75 @@ impl Env {
             runtime,
             rpc: Rc::default(),
         }
+    }
+}
+
+impl Env {
+    /// Seeds the shard with the writes 0 to 9 in its database, of term
+    /// `db_term`, and in its log from `wal_first_offset`, if not -1: those
+    /// before `wal_term_two_offset` of term 1, the others of term 2.
+    pub(super) async fn seed(&self, wal_first_offset: i64, wal_term_two_offset: i64, db_term: i64) {
+        for offset in 0..10 {
+            let mut entry = write_entry(offset, puts(vec![put("my-key", "")]));
+            entry.term = if offset < wal_term_two_offset { 1 } else { 2 };
+            if wal_first_offset != INVALID_OFFSET && offset >= wal_first_offset {
+                self.append(&entry).await;
+            }
+            self.apply(&entry).await;
+        }
+        self.update_term(db_term).await;
+    }
+
+    pub(super) async fn leader_with_wal_after(
+        &self,
+        wal_first_offset: i64,
+        wal_term_two_offset: i64,
+    ) -> Rc<Lc> {
+        self.seed(wal_first_offset, wal_term_two_offset, 2).await;
+        let lc = self.open().await;
+        new_term(&lc, 3).await.unwrap();
+        lc
+    }
+
+    /// The leader of term 3, of replication factor 2 and without followers,
+    /// whose log holds the entries 0 and 1 of term 1 and the entry 2 of term
+    /// 2, all committed.
+    pub(super) async fn leader_with_term_history(&self) -> Rc<Lc> {
+        let lc = self.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        write(&lc, "b").await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        write(&lc, "c").await.unwrap();
+        new_term(&lc, 3).await.unwrap();
+        become_leader(&lc, 3, 2, &[]).await.unwrap();
+        lc
+    }
+
+    /// Checks the first entry that `follower` gets, or that it gets none for
+    /// -1, as it needs a snapshot.
+    pub(super) async fn check_first_append(&self, follower: &str, first_append: i64) {
+        if first_append == INVALID_OFFSET {
+            oxia_rt::sleep(Duration::from_secs(1)).await;
+            assert!(
+                self.rpc.entries(follower).is_empty(),
+                "the follower got entries"
+            );
+            assert!(
+                self.rpc
+                    .snapshots
+                    .borrow()
+                    .iter()
+                    .any(|call| call.follower == follower),
+                "the follower got no snapshot"
+            );
+            return;
+        }
+        self.eventually(async || !self.rpc.entries(follower).is_empty())
+            .await;
+        assert_eq!(self.rpc.entries(follower)[0].offset, first_append);
     }
 }
 

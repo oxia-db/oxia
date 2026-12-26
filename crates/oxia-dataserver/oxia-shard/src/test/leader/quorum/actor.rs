@@ -30,9 +30,8 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::files::Files;
-use crate::leader::quorum::Proposal;
 use crate::leader::quorum::quorum::{MAX_WAITING_PROPOSALS, Quorum, Started};
-use crate::leader::quorum::votes::Voter;
+use crate::leader::quorum::{FollowerHead, Observer, Proposal};
 use crate::leader::tests::{Env, SHARD, simulate};
 use crate::log::LogReader;
 #[cfg(not(target_env = "msvc"))]
@@ -56,6 +55,45 @@ fn a_leader_alone_commits_what_its_disk_holds() {
         assert_eq!((term.committed(), term.answers()), (INVALID_OFFSET, vec![]));
         term.run();
         assert_eq!((term.committed(), term.answers()), (1, vec![0, 1]));
+        term.close().await;
+    });
+}
+
+/// With two others, an entry is committed once one of them holds it too, whatever an observer holds.
+#[test]
+fn three_members_commit_what_two_of_them_hold() {
+    simulate(async |env| {
+        env.rpc.manual_acks.set(true);
+        env.append_writes(0..1).await;
+        let mut term = Term::new(&env, 3).await;
+        for follower in ["f1", "f2"] {
+            term.attach(follower, None).await.unwrap();
+        }
+        let observer = Observer {
+            target_shard: Some(7),
+            ..Observer::default()
+        };
+        term.attach("o1", Some(observer)).await.unwrap();
+        let _written = [term.propose(), term.propose()];
+        term.run();
+        term.write_up_to(2).await;
+        term.run();
+        // The leader votes for both: the replica has their answers, and nothing is committed
+        assert_eq!(
+            (term.committed(), term.answers()),
+            (INVALID_OFFSET, vec![1, 2])
+        );
+
+        for (member, offset, committed) in [("o1", 2, INVALID_OFFSET), ("f2", 1, 1), ("f1", 2, 2)] {
+            let sent = async || env.rpc.entries(member).len() == 2;
+            env.eventually(sent).await;
+            env.rpc.ack(member, offset);
+            for _ in 0..20 {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+                term.run();
+            }
+            assert_eq!(term.committed(), committed, "{member}");
+        }
         term.close().await;
     });
 }
@@ -119,7 +157,7 @@ fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
         let quorum = Rc::clone(&term.quorum);
         let mut without_room = Box::pin(quorum.write(Proposal::NoOp));
         assert!(poll_now(without_room.as_mut()).is_pending());
-        let mut call = Box::pin(quorum.settled());
+        let mut call = Box::pin(quorum.has_room_for("f1"));
         assert!(poll_now(call.as_mut()).is_pending());
 
         quorum.ctx().cancel();
@@ -131,12 +169,74 @@ fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
         assert_not_leader(now(without_room));
         assert_not_leader(now(call));
         assert_not_leader(now(quorum.write(Proposal::NoOp)));
-        assert_not_leader(now(quorum.settled()));
+        assert_not_leader(now(quorum.has_room_for("f1")));
 
         let log = term.close().await;
         assert_eq!((log.last_offset(), log.next_offset()), (0, 1));
         let err = in_the_log.await.unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+    });
+}
+
+/// A member that joins as the term ends gets nothing, however far it got: whoever adds it hears that
+/// the shard doesn't lead.
+#[test]
+fn a_member_that_joins_as_the_term_ends_is_not_attached() {
+    let observer = Observer {
+        target_shard: Some(7),
+        ..Observer::default()
+    };
+    for observer in [None, Some(observer)] {
+        for agrees in [false, true] {
+            simulate(async |env| {
+                let mut term = Term::new(&env, 3).await;
+                let _in_the_log = term.propose();
+                term.run();
+                let quorum = Rc::clone(&term.quorum);
+                let joins = attach(&quorum, &term.replica, "m1", observer.clone());
+                let mut joins = Box::pin(joins);
+                assert!(poll_now(joins.as_mut()).is_pending());
+                if agrees {
+                    // The loop says that it isn't attached, and it finds where the logs match
+                    assert!(poll_now(term.actor.as_mut()).is_pending());
+                    assert!(poll_now(joins.as_mut()).is_pending());
+                }
+                quorum.ctx().cancel();
+                assert!(poll_now(term.actor.as_mut()).is_pending());
+                assert_not_leader(now(joins));
+                assert_not_leader(now(quorum.remove_observer("m1", 7)));
+                term.close().await;
+                assert!(env.rpc.streams.borrow().is_empty());
+            });
+        }
+    }
+}
+
+/// Two calls that attach a member at once attach it once: a follower has one vote, and leaves room
+/// for the others.
+#[test]
+fn a_member_that_joins_twice_at_once_is_attached_once() {
+    simulate(async |env| {
+        let mut term = Term::new(&env, 3).await;
+        let quorum = Rc::clone(&term.quorum);
+        let replica = &term.replica;
+        let mut joins = [(); 2].map(|()| Box::pin(attach(&quorum, replica, "m1", None)));
+        // Both find that it isn't attached before the loop attaches it
+        while joins
+            .each_mut()
+            .map(|joins| poll_now(joins.as_mut()))
+            .iter()
+            .any(Poll::is_pending)
+        {
+            assert!(poll_now(term.actor.as_mut()).is_pending());
+        }
+        drop(joins);
+        term.attach("m2", None).await.unwrap();
+        let mut members = Box::pin(quorum.members());
+        assert!(poll_now(members.as_mut()).is_pending());
+        term.run();
+        assert_eq!(now(members), ["m1", "m2"]);
+        term.close().await;
     });
 }
 
@@ -181,6 +281,22 @@ fn what_is_in_flight_as_the_term_ends_counts() {
         let log = term.close().await;
         assert_eq!(log.quorum_commit_offset(), 1);
         assert_eq!((log.durable_offset(), log.next_offset()), (2, 3));
+    });
+}
+
+/// The log goes back once nobody sends its entries any more: the next role can start it over.
+#[test]
+fn the_term_ends_once_no_member_gets_its_entries() {
+    simulate(async |env| {
+        let mut term = Term::new(&env, 3).await;
+        term.attach("f1", None).await.unwrap();
+        env.eventually(async || env.rpc.open.get() == 1).await;
+        term.quorum.ctx().cancel();
+        // It waits for the task that has the stream
+        term.run();
+        assert_eq!(env.rpc.open.get(), 1);
+        term.close().await;
+        assert_eq!(env.rpc.open.get(), 0);
     });
 }
 
@@ -382,8 +498,9 @@ async fn parts(env: &Env, replication_factor: u32) -> Parts {
     let mut files = env.open_files().await;
     files.replica.set_term(1, None).await.unwrap();
     let Files { log, replica } = files;
+    let head = log.reader().last_entry_id().await.unwrap();
     let ctx = CancellationToken::new();
-    let (started, actor) = Quorum::new(ctx, &replica, log, replication_factor);
+    let (started, actor) = Quorum::new(ctx, &replica, log, head, replication_factor);
     (started, actor, replica)
 }
 
@@ -424,7 +541,7 @@ struct Term {
 }
 
 impl Term {
-    /// The leader, alone, of an ensemble of `replication_factor`.
+    /// The leader, alone until the test attaches others, of an ensemble of `replication_factor`.
     async fn new(env: &Env, replication_factor: u32) -> Self {
         Self::of(parts(env, replication_factor).await)
     }
@@ -471,6 +588,19 @@ impl Term {
         now(self.quorum.write(Proposal::NoOp)).unwrap()
     }
 
+    /// [Attaches](attach) the member `name`.
+    async fn attach(&mut self, name: &str, observer: Option<Observer>) -> Result<(), ShardError> {
+        let quorum = Rc::clone(&self.quorum);
+        let mut attached = pin!(attach(&quorum, &self.replica, name, observer));
+        loop {
+            if let Poll::Ready(attached) = poll_now(attached.as_mut()) {
+                return attached;
+            }
+            assert!(poll_now(self.actor.as_mut()).is_pending());
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+        }
+    }
+
     fn committed(&self) -> i64 {
         self.reader.quorum_commit_offset()
     }
@@ -488,6 +618,26 @@ impl Term {
         // The test may have closed the log
         let _ = Files { log, replica }.close().await;
         self.reader
+    }
+}
+
+/// Has `quorum` attach the member `name`, which has the last entry of the log as the term began: an
+/// observer if it is one, or else a follower.
+async fn attach(
+    quorum: &Quorum<SimFs, Fake>,
+    replica: &Replica<SimFs, Fake>,
+    name: &str,
+    observer: Option<Observer>,
+) -> Result<(), ShardError> {
+    let ctx = CancellationToken::new();
+    let head = FollowerHead {
+        name: name.to_owned(),
+        head_entry_id: quorum.leader_head.clone(),
+        commit_offset: None,
+    };
+    match observer {
+        Some(observer) => quorum.add_observer(&observer, &head, replica, &ctx).await,
+        None => quorum.add_follower(&head, replica, &ctx).await,
     }
 }
 

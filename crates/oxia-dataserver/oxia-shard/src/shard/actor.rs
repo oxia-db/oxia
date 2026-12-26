@@ -25,10 +25,10 @@ use tokio::sync::mpsc;
 
 use super::call::{Call, Change, Ended};
 use super::{Published, ShardEnv, ShardRole, ShardState};
-use crate::DirectorConfig;
 use crate::error::ShardError;
 use crate::files::Files;
 use crate::rpc::ReplicationRpc;
+use crate::{DirectorConfig, Role};
 
 /// A shard, which one task runs: it waits for one message at a time, and handles it in a plain
 /// function, on its own fields. Nothing else changes them.
@@ -147,9 +147,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         self.start(async move { Event::Changed(change.run(*state, &ctx).await) });
     }
 
-    /// Opens the files of the shard for `change`, which then goes on ahead of the others.
+    /// Opens the files of the shard for `change`, which then goes on ahead of the others. One that
+    /// only a leader takes is refused.
     fn open_for(&mut self, change: Box<Change>) {
-        let (namespace, key_sorting) = change.opens_with();
+        let Some((namespace, key_sorting)) = change.opens_with() else {
+            let role = Role::NotMember;
+            return change.refuse(ShardError::NotLeader { role });
+        };
         let (config, published) = (Rc::clone(&self.config), Rc::clone(&self.published));
         let env = ShardEnv::new(namespace, self.id, config, self.ctx.clone(), published);
         let has_opened = self.has_opened;

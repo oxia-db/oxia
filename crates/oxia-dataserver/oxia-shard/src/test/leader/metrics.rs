@@ -15,10 +15,14 @@
 //! The tests of the metrics.
 
 use crate::Shard;
-use oxia_db::kvstore::tests::kv_metric;
+use oxia_db::kvstore::tests::{kv_metric, metric};
 
 use super::fixtures::simulate;
-use super::requests::{become_leader, new_term, write};
+use super::requests::{
+    add_observer, become_leader, become_leader_request, become_leader_with, new_term,
+    remove_observer, write,
+};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 
 #[test]
 fn test_leader_controller_reports_offset_gauges_while_leading() {
@@ -49,5 +53,53 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
 
         lc.close().await.unwrap();
         assert_eq!(gauges(), (None, None));
+    });
+}
+
+#[test]
+fn test_leader_controller_reports_the_observer_ack_offset_gauge() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        add_observer(&lc, 1, "ack-gauge-observer", invalid, Some(7))
+            .await
+            .unwrap();
+        let labels = ["follower=\"ack-gauge-observer:7\"", "shard=\"1\""];
+        let ack_offset = metric("oxia_server_observer_ack_offset_count", &labels);
+        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
+
+        remove_observer(&lc, 1, "ack-gauge-observer", 7)
+            .await
+            .unwrap();
+        assert_eq!(
+            metric("oxia_server_observer_ack_offset_count", &labels),
+            None
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let request = become_leader_request(
+            1,
+            3,
+            &[("ack-gauge-follower", INVALID_TERM, INVALID_OFFSET)],
+        );
+        become_leader_with(&lc, &request).await.unwrap();
+        let labels = ["follower=\"ack-gauge-follower\"", "shard=\"1\""];
+        let ack_offset = metric("oxia_server_follower_ack_offset_count", &labels);
+        assert_eq!(ack_offset, Some(INVALID_OFFSET as f64));
+
+        new_term(&lc, 2).await.unwrap();
+        assert_eq!(
+            metric("oxia_server_follower_ack_offset_count", &labels),
+            None
+        );
+        lc.close().await.unwrap();
     });
 }

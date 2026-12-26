@@ -18,7 +18,9 @@
 mod apply;
 mod close;
 mod fixtures;
+mod followers;
 mod metrics;
+mod observers;
 mod read;
 mod recovery;
 mod requests;
@@ -27,4 +29,7 @@ mod term;
 mod write;
 
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
-pub(crate) use self::requests::{become_leader, new_term, read_all, write};
+pub(crate) use self::requests::{
+    add_follower, add_observer, become_leader, become_leader_request, become_leader_with, new_term,
+    write,
+};

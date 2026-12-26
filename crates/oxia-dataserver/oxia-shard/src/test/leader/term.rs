@@ -401,11 +401,29 @@ fn test_leader_controller_become_leader_fails_when_the_last_entry_does_not_decod
 fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_committed() {
     simulate(async |env| {
         env.append_writes(0..1).await;
+        env.rpc.manual_acks.set(true);
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
-        // No other member holds its entries
-        let leadership = become_leader_request(2, 2);
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
         give_up_on(become_leader_with(&lc, &leadership)).await;
+        assert_eq!(lc.role().await, Role::Fenced);
+        assert_eq!(env.rpc.open.get(), 0);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The election stops too while it waits for a follower that never truncates its log. Not in the
+/// Go tests.
+#[test]
+fn test_leader_controller_become_leader_fails_when_canceled_before_a_follower_truncates_its_log() {
+    simulate(async |env| {
+        env.append_writes(0..2).await;
+        env.rpc.block_truncate.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        let leadership = become_leader_request(2, 2, &[("f1", 0, 3)]);
+        give_up_on(become_leader_with(&lc, &leadership)).await;
+        assert_eq!(env.rpc.truncates.borrow().len(), 1);
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
     });
@@ -473,7 +491,7 @@ fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled(
         let features = [Feature::FEATURE_DB_CHECKSUM];
         let leadership = Leadership {
             features_supported: features.map(EnumValue::from).to_vec(),
-            ..become_leader_request(1, 1)
+            ..become_leader_request(1, 1, &[])
         };
         let (state, led) = state
             .become_leader(&leadership, &CancellationToken::new())

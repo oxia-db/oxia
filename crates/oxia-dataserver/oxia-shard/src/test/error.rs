@@ -48,13 +48,6 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
             ProtocolError::UnsupportedFeatures,
         ),
         (
-            ShardError::MissingFeatures {
-                term: 1,
-                features: vec![EnumValue::from(999)],
-            },
-            ProtocolError::UnsupportedFeatures,
-        ),
-        (
             ShardError::TruncateBelowCommitOffset {
                 offset: 0,
                 commit_offset: 1,
@@ -83,6 +76,7 @@ fn a_shard_error_has_the_status_that_go_gives_it() {
         assert_eq!(status.message(), message);
     }
     let others = [
+        (ShardError::AllFollowersAttached, Code::Unknown),
         (ShardError::Cancelled, Code::Cancelled),
         (ShardError::StreamEnded, Code::Unknown),
         (

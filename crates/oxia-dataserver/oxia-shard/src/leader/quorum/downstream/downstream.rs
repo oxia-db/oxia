@@ -101,6 +101,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Joining<F, R> {
         Joining { tasks, sending }
     }
 
+    /// The last entry that the member holds.
+    pub(in crate::leader::quorum) fn ack_offset(&self) -> i64 {
+        self.sending.ack_offset()
+    }
+
     /// Starts to send. The acks go to `voter`, unless there is none: those of an observer are no
     /// votes.
     pub(in crate::leader::quorum) fn start(self, voter: Option<Voter>) -> Downstream {

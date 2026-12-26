@@ -30,7 +30,9 @@ use super::call::{Answer, Call, Change};
 use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
-use crate::{DirectorConfig, FencedHead, Leadership, NewTermConfig, Role, Shard, ShardStatus};
+use crate::{
+    DirectorConfig, FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardStatus,
+};
 
 /// A reader of the database of a shard, with the environment that names it.
 type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, DbReader<F>);
@@ -202,6 +204,31 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
                 leadership,
                 answer,
             }
+        })
+        .await
+    }
+
+    async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
+        self.change("AddFollower", new_follower.term, |answer| {
+            Change::AddFollower {
+                new_follower,
+                answer,
+            }
+        })
+        .await
+    }
+
+    async fn remove_observer(
+        &self,
+        term: i64,
+        follower: &str,
+        target_shard: i64,
+    ) -> Result<(), ShardError> {
+        self.change("RemoveObserver", term, |answer| Change::RemoveObserver {
+            term,
+            follower: follower.to_owned(),
+            target_shard,
+            answer,
         })
         .await
     }

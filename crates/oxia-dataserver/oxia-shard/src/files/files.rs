@@ -28,8 +28,8 @@ use crate::shard::ShardEnv;
 /// What a shard has on this member: its log, and its replica, whose database the log is applied to.
 ///
 /// It goes from one role of the shard to the next. A role that writes to the log takes the two apart:
-/// the log goes to its upstream, which gives it back as the role ends. Both stay open meanwhile:
-/// only a snapshot, or another sorting of the keys, replaces them.
+/// the log goes to its quorum, or to its upstream, which gives it back as the role ends. Both stay
+/// open meanwhile: only a snapshot, or another sorting of the keys, replaces them.
 ///
 /// The database opens first, and closes last. The log opens after the last entry that the database
 /// applied, and has it flushed before it trims.

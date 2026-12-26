@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the apply of the committed entries.
+//! The tests of the apply of the committed entries, and its retries.
 
-use crate::{Promise, Shard, ShardWriter};
+use crate::{Leadership, Promise, Shard, ShardWriter};
 use buffa::Message;
 use std::pin::Pin;
 use std::task::{Context, Waker};
@@ -22,13 +22,17 @@ use std::time::Duration;
 
 use oxia_db::tests::{commit_offset, put, puts};
 
-use super::fixtures::simulate;
-use super::requests::{become_leader, capture_logs, feature_enable_values, new_term, read_value};
+use super::fixtures::{Env, simulate};
+use super::requests::{
+    become_leader, become_leader_request, become_leader_with, capture_logs, feature_enable_values,
+    new_term, new_term_with_features, read_value, write,
+};
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, append_value};
 use buffa::EnumValue;
-use oxia_db::INVALID_OFFSET;
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::proto::LogEntryValue;
+use oxia_proto::replication::Feature;
 
 /// A committed entry that keeps failing to apply holds back the next ones until
 /// the end of the term, when they fail: the next leader applies them, from the
@@ -162,8 +166,63 @@ fn test_leader_controller_logs_a_failed_apply() {
     assert!(retries > 1, "{logs:#?}");
 }
 
+#[test]
+fn test_leader_controller_retries_failed_apply() {
+    let checksum = [Feature::FEATURE_DB_CHECKSUM];
+    retries_each_failure(async |env, n| {
+        let lc = env.open().await;
+        new_term_with_features(&lc, 1, &checksum).await;
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        let lc = env.reopen_cold(lc).await;
+        new_term_with_features(&lc, 2, &checksum).await;
+        let request = Leadership {
+            features_supported: checksum.iter().map(|f| (*f).into()).collect(),
+            ..become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)])
+        };
+        become_leader_with(&lc, &request).await.unwrap();
+
+        let ops = env.fs.ops();
+        env.fs.fail_at(n);
+        let written = write(&lc, "k100").await;
+        env.fs.stop_failing();
+        let failed = env.fs.ops() - ops >= n;
+        if written.is_ok() {
+            write(&lc, "k101").await.unwrap();
+            let follower = env.follower_db(&lc, "f1").await;
+            env.assert_same_as(&lc, &follower).await;
+            new_term_with_features(&lc, 3, &checksum).await;
+            become_leader(&lc, 3, 1, &checksum).await.unwrap();
+            env.assert_same_as(&lc, &follower).await;
+            follower.close().await.unwrap();
+        }
+        let _ = lc.close().await;
+        (failed, written.is_ok())
+    });
+}
+
 /// Whether the promise of a write is kept already.
 fn is_answered<T>(written: &mut Promise<T>) -> bool {
     let mut cx = Context::from_waker(Waker::noop());
     Pin::new(written).poll(&mut cx).is_ready()
+}
+
+fn retries_each_failure(test: impl AsyncFn(&Env, u64) -> (bool, bool)) {
+    let mut retried = 0;
+    for n in 1.. {
+        let (mut failed, mut written) = (false, false);
+        let logs = capture_logs(|| {
+            (failed, written) = simulate(async |env| test(&env, n).await);
+        });
+        if logs
+            .iter()
+            .any(|line| line.contains("Failed to apply a committed entry, retrying"))
+        {
+            assert!(written, "{n}: the write of a retried entry failed");
+            retried += 1;
+        }
+        if !failed {
+            break;
+        }
+    }
+    assert!(retried > 0);
 }

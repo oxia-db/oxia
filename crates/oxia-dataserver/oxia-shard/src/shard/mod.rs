@@ -50,6 +50,7 @@ pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
 use crate::error::ShardError;
 use crate::files::Files;
+use crate::leader::Leader;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::{FencedHead, Leadership, NewTermConfig};
@@ -75,17 +76,27 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
 
     /// Ends the parts of the role, and gives back the files, which the next role goes on with.
     ///
-    /// Nothing works on them then, but the readers of the database: what the role appended to the
-    /// log is durable, or dropped, and its apply ended between two entries. The next role goes on
-    /// with nothing else of this one: its apply starts from the replica alone.
+    /// Nothing works on them then, but the reads in progress of the clients, which have the only
+    /// other handles on the database: what the role appended to the log is durable, or dropped,
+    /// and its apply ended between two entries. The next role goes on with nothing else of this
+    /// one: its apply starts from the replica alone.
     async fn stop(self) -> Files<F, R>;
+
+    /// The leader, which alone serves the clients.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`] in every other role.
+    fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
+        Err(ShardError::NotLeader { role: self.role() })
+    }
 
     /// Fences the shard in `term`, with `config`, if the call has one, and returns where its
     /// log ends, for the election.
     async fn new_term(self, term: i64, config: Option<&NewTermConfig>)
     -> Changed<F, R, FencedHead>;
 
-    /// Leads the shard in the term of `leadership`, once a majority holds its entries.
+    /// Leads the shard in the term of `leadership`, once its followers agree.
     async fn become_leader(
         self,
         leadership: &Leadership,

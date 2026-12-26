@@ -23,14 +23,14 @@ use oxia_db::tests::{CapturedLogs, get_value, put, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD};
 use crate::error::ShardError;
-use crate::{FencedHead, Leadership, NewTermConfig, Shard};
+use crate::{FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Shard};
 use buffa::{EnumValue, MessageView};
 use oxia_db::DbReader;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteResponse,
 };
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
-use oxia_proto::replication::{Feature, LogEntry};
+use oxia_proto::replication::{EntryId, Feature, LogEntry};
 use std::cell::RefCell;
 use std::time::Duration;
 
@@ -41,10 +41,26 @@ pub(crate) async fn new_term<F: Fs + 'static>(
     lc.new_term(NAMESPACE, term, None).await
 }
 
-pub(super) fn become_leader_request(term: i64, replication_factor: u32) -> Leadership {
+pub(crate) fn become_leader_request(
+    term: i64,
+    replication_factor: u32,
+    followers: &[(&str, i64, i64)],
+) -> Leadership {
     Leadership {
         term,
         replication_factor,
+        followers: followers
+            .iter()
+            .map(|(name, term, offset)| FollowerHead {
+                name: (*name).to_owned(),
+                head_entry_id: EntryId {
+                    term: *term,
+                    offset: *offset,
+                    ..EntryId::default()
+                },
+                commit_offset: None,
+            })
+            .collect(),
         features_supported: Vec::new(),
     }
 }
@@ -57,7 +73,7 @@ pub(crate) async fn become_leader<F: Fs + 'static>(
 ) -> Result<(), ShardError> {
     let leadership = Leadership {
         features_supported: features.iter().map(|f| (*f).into()).collect(),
-        ..become_leader_request(term, replication_factor)
+        ..become_leader_request(term, replication_factor, &[])
     };
     become_leader_with(lc, &leadership).await
 }
@@ -217,6 +233,67 @@ pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Featu
         ..NewTermConfig::default()
     };
     lc.new_term(NAMESPACE, term, Some(config)).await.unwrap();
+}
+
+pub(crate) async fn add_follower(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    commit_offset: Option<i64>,
+) -> Result<(), ShardError> {
+    lc.add_follower(NewFollower {
+        term,
+        head: follower_head(follower, (head_term, head_offset), commit_offset),
+        ..NewFollower::default()
+    })
+    .await
+}
+
+/// The follower `name`, whose log ends at the entry of `head_term` and
+/// `head_offset`, and that reported `commit_offset`, if any.
+pub(crate) fn follower_head(
+    name: &str,
+    (head_term, head_offset): (i64, i64),
+    commit_offset: Option<i64>,
+) -> FollowerHead {
+    FollowerHead {
+        name: name.to_owned(),
+        head_entry_id: EntryId {
+            term: head_term,
+            offset: head_offset,
+            ..EntryId::default()
+        },
+        commit_offset,
+    }
+}
+
+pub(crate) async fn add_observer(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    (head_term, head_offset): (i64, i64),
+    target_shard: Option<i64>,
+) -> Result<(), ShardError> {
+    lc.add_follower(NewFollower {
+        term,
+        head: follower_head(follower, (head_term, head_offset), None),
+        observer: Some(Observer {
+            target_shard,
+            ..Observer::default()
+        }),
+        ..NewFollower::default()
+    })
+    .await
+}
+
+pub(super) async fn remove_observer(
+    lc: &Lc,
+    term: i64,
+    follower: &str,
+    target_shard: i64,
+) -> Result<(), ShardError> {
+    lc.remove_observer(term, follower, target_shard).await
 }
 
 /// The value of the record at `key` that a read of the leader returns.
