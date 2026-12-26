@@ -276,6 +276,119 @@ fn test_new_leader_applies_what_is_committed_before_it_serves() {
     );
 }
 
+/// The writes of a backlog: small ones, then some of more than the windows of a
+/// connection.
+const SMALL_WRITES: usize = 20;
+
+const LARGE_WRITES: usize = 3;
+
+/// One way, between the leader and the follower: a large entry takes one round
+/// trip after another.
+const SLOW_LINK: Duration = Duration::from_millis(50);
+
+/// How long the acks are held back: less than the keep-alive of the connection
+/// waits, then more.
+const HELD_ACKS: [Duration; 2] = [Duration::from_secs(5), Duration::from_secs(60)];
+
+/// How long the leader takes to connect again, at most: its waits between two
+/// tries grow up to one and two minutes.
+const RECONNECTS: Duration = Duration::from_secs(300);
+
+/// The network holds back what the only follower left sends, its acks and its
+/// windows, while the leader has more to send it than a connection takes. Once
+/// they go through again, the entries that the follower holds are committed at
+/// once, though large ones are still on their way to it: the leader reads the acks
+/// while it sends. Then they are held back until the connection dies: the leader
+/// sends again what the follower holds already, and goes on.
+#[test]
+fn test_follower_whose_acks_are_held_back_catches_up_with_a_long_backlog() {
+    scenario(
+        "test_follower_whose_acks_are_held_back_catches_up_with_a_long_backlog",
+        |_| async move {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let mut history = History::new();
+            cluster.start_all().await.expect("the servers start");
+            let leader = coordinator.elect_and_add_followers().await;
+            let [follower, third] = [1, 2].map(|n| (leader + n) % cluster.len());
+            // A majority needs the follower
+            cluster.kill(third);
+            let [to, from] = [leader, follower].map(|i| cluster.machine(i));
+            net::add_latency(to, from, SLOW_LINK);
+            // The leader heard of the follower just before: it asks for no
+            // keep-alive until the acks go through again
+            let written = client.write(leader, "before", b"b").await;
+            history.record("before", b"b", &written);
+
+            net::partition_oneway(from, to);
+            let small = (0..SMALL_WRITES).map(|n| (format!("small-{n}"), vec![b's']));
+            let large = (0..LARGE_WRITES).map(|n| (format!("large-{n}"), vec![b'l'; 2 * MIB]));
+            let backlog: Vec<_> = small.chain(large).collect();
+            let writes = backlog
+                .iter()
+                .map(|(key, value)| -> Pin<Box<dyn Future<Output = _>>> {
+                    Box::pin(async {
+                        let written = client.write(leader, key, value).await;
+                        (written, Instant::now())
+                    })
+                });
+            let heal = async {
+                oxia_rt::sleep(HELD_ACKS[0]).await;
+                net::heal(from, to);
+                Instant::now()
+            };
+            let (writes, healed_at) = join(join_all(writes.collect()), heal).await;
+
+            let mut failures = Vec::new();
+            for (n, ((key, value), (written, at))) in backlog.iter().zip(writes).enumerate() {
+                history.record(key, value, &written);
+                let after = at.checked_duration_since(healed_at);
+                // The follower held the small ones since before
+                let at_once = after.map(|after| after < 10 * SLOW_LINK);
+                if written.is_err() || at_once != Some(n < SMALL_WRITES) {
+                    failures.push(format!(
+                        "the write of {key} ends {after:?} after the acks go through: {:?}",
+                        written.err()
+                    ));
+                }
+            }
+
+            net::partition_oneway(from, to);
+            let write = async {
+                for n in 0.. {
+                    let value = format!("{n}");
+                    let written = client.write(leader, "after", value.as_bytes()).await;
+                    history.record("after", value.as_bytes(), &written);
+                    if written.is_ok() {
+                        break;
+                    }
+                }
+            };
+            let heal = async {
+                oxia_rt::sleep(HELD_ACKS[1]).await;
+                net::heal_all();
+            };
+            let (written, ()) = join(oxia_rt::timeout(RECONNECTS, write), heal).await;
+            if written.is_err() {
+                failures.push(format!("no write is acknowledged within {RECONNECTS:?}"));
+            }
+            cluster
+                .start(third)
+                .await
+                .expect("the killed server starts");
+            if let Err(status) = coordinator.add_follower_with_retries(third).await {
+                failures.push(format!("server {third} doesn't follow: {status}"));
+            }
+            if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                failures.extend(caught_up);
+            }
+            failures.extend(check_history(&client, &history, leader).await);
+            failures
+        },
+    );
+}
+
 async fn wait_for(done: impl Fn() -> bool) {
     while !done() {
         oxia_rt::sleep(Duration::from_millis(100)).await;
