@@ -84,12 +84,11 @@ oxia_rt::test_global_allocator!();
 /// applied, as Go's `DB`.
 ///
 /// The owner alone changes it, with a method for each kind of change: it [applies](Self::apply) the
-/// entries of the log, records the [term](Self::set_term) of the shard, keeps what is of a
-/// [split](Self::split) child in the snapshot of its parent, and [trims](Self::trim_notifications)
-/// the old notifications. A change has the database until it ends, so there is never another
-/// beside it: each builds on the records, the version ids and the checksum that the one before
-/// left. Two members that applied the same entries hold the same records, which their checksums
-/// tell.
+/// entries of the log, records the [term](Self::set_term) of the shard, and
+/// [trims](Self::trim_notifications) the old notifications. A change has the database until it ends,
+/// so there is never another beside it: each builds on the records, the version ids and the checksum
+/// that the one before left. Two members that applied the same entries hold the same records, which
+/// their checksums tell.
 ///
 /// Each of them must run to its end, and so must a [snapshot](DatabaseReader::snapshot) and a
 /// [flush](DatabaseReader::flush): the store may flush in any of them, and a flush that is dropped
@@ -114,9 +113,9 @@ pub trait Database {
     ///
     /// `range` is the hash range that the stream of the leader gives a split child, which observes
     /// its parent: the child applies the entry filtered to it. A child filters the entries of its
-    /// parent all the same without one, as when it replays its log, by the range that its
-    /// [split](Self::split) recorded; and while it still holds the records of the other child, it
-    /// applies them whole, as the parent did.
+    /// parent all the same without one, as when it replays its log, by the range that the
+    /// [split](Factory::split_snapshot) of its snapshot recorded; and while it still holds the
+    /// records of the other child, it applies them whole, as the parent did.
     ///
     /// `response` is where the response of the write goes, for a client that waits for it: an empty
     /// one, which stays so if the write is rejected, or fails, or if the entry holds none.
@@ -150,21 +149,6 @@ pub trait Database {
     /// - [`DbError::InvalidTerm`]: the term is before the one recorded, which stays.
     /// - Those of the store: the term is recorded, or not. The same one can be recorded again.
     async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError>;
-
-    /// Makes the database the one of the split child of `range`, once the snapshot of its parent is
-    /// in it: it keeps the records of its range. `timestamp` is as of [`set_term`](Self::set_term).
-    /// It is durable once done.
-    ///
-    /// If the term of the parent, which the snapshot records, pins
-    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records until its leader proposes
-    /// the steps that delete them ([`is_split_pending`](DatabaseReader::is_split_pending)). Without
-    /// it, this deletes them.
-    ///
-    /// # Errors
-    ///
-    /// Those of the store, and a notification batch that is damaged. Some of the other records are
-    /// left then: the same call deletes them.
-    async fn split(&mut self, range: &SplitRange, timestamp: u64) -> Result<(), DbError>;
 
     /// Deletes the notifications that are past their retention `now`, which the configuration of
     /// the database sets. The members trim theirs apart, each by its own clock: the checksum

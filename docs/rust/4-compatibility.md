@@ -392,6 +392,11 @@ A follower too far behind receives the whole database (`SendSnapshot`).
   one into its place, and only then removing the log (below). The answer is the commit
   offset read from the installed store. The Go server clears the log and closes the
   store at the first chunk.
+- **Filtered** for a member of a split child, to the hash range of the child (§2.1),
+  before the new store takes its place. The Go server filters the store once it is there:
+  a process that dies in between comes back with the commit offset of the snapshot, and
+  the records of the other child too. The split, which waits for that offset, can then
+  complete before the parent has sent its snapshot again, and the child keeps them.
 
 **The installation is made safe against a crash** (D22). In both servers, it keeps one
 whole store on disk at every step, and makes each step durable before the next one

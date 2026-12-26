@@ -282,6 +282,7 @@ the real compio. It appears in no test of theirs.
   | Clients write while a leader is fenced and its appends fail | A write that heard `NotLeader` is never read, and in no member's log | `tests/fault_wal_io.rs` |
   | Leaders crash while clients create, close and leave their sessions, and go away in the middle of a call | The shard has the sessions that are kept alive, with their records, and nothing of the others | `tests/sessions.rs` |
   | A shard splits while clients write to it, and the split starts over | The child has the records of its range, all of them and no other one | `tests/split.rs` |
+  | The member that is to lead a child dies as the snapshot of the parent takes its place, and the split goes on | The same | `tests/split.rs` |
   | An election comes while both followers install a snapshot | No acknowledged write is lost, and the members hold the same records | `tests/split.rs` |
   | A follower dies at one of the steps that put a snapshot in the place of its files, and its leader too | No acknowledged write is lost: it has all that it had, or the snapshot | `tests/split.rs` |
   | A follower dies before the new place of its snapshot is durable, and its machine loses power as it finishes the install | The same | `tests/split.rs` |

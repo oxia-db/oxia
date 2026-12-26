@@ -19,7 +19,7 @@ use buffa::Message;
 use oxia_db::kvstore::tests::DirFs;
 use oxia_db::tests::{
     control_entry, feature_enable, follow, index, index_key_of, key_exists, notification_batch,
-    read_notifications, record_term, session_of, shadow_of, text, write, write_entry,
+    read_notifications, record_term, session_of, shadow_of, split, text, write, write_entry,
 };
 use oxia_db::{Database, Db, DbError, TermConfig};
 use oxia_key::hash::xxh332;
@@ -489,19 +489,18 @@ async fn split_child_db_of(env: &Env, entries: &[LogEntry]) {
         ..TermConfig::default()
     };
     record_term(&mut db, 1, &config, 0).await.unwrap();
-    split(&mut db).await;
+    split(&mut db, &split_range()).await.unwrap();
+    assert!(db.reader().is_split_pending());
     db.close().await.unwrap();
 }
 
-/// Makes `db`, of the parent, the one of the child, which still holds the other records: the term
-/// of the parent pins `FEATURE_SPLIT_DEFERRED_FILTER`.
-async fn split<F: Fs>(db: &mut Db<F>) {
-    let range = SplitRange {
+/// What the child keeps. It still holds the other records: the term of the parent pins
+/// `FEATURE_SPLIT_DEFERRED_FILTER`.
+fn split_range() -> SplitRange {
+    SplitRange {
         hash_range: child_range(),
         parent_hash_range: None,
-    };
-    db.split(&range, 0).await.unwrap();
-    assert!(db.reader().is_split_pending());
+    }
 }
 
 fn observer_request() -> NewFollower {
@@ -548,13 +547,17 @@ async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
             .await
             .unwrap();
     }
+    loader.finish().await.unwrap();
+    let range = split_range();
+    let split = databases.split_snapshot(NAMESPACE, CHILD_SHARD, &range, 0);
+    split.await.unwrap();
     loader.complete().await.unwrap();
     loader.close().await.unwrap();
     // The child has no log yet
     let finished = databases.finish_install(NAMESPACE, CHILD_SHARD, async || Ok::<_, DbError>(()));
     finished.await.unwrap();
-    let mut child = databases.open(NAMESPACE, CHILD_SHARD, None).await.unwrap();
-    split(&mut child).await;
+    let child = databases.open(NAMESPACE, CHILD_SHARD, None).await.unwrap();
+    assert!(child.reader().is_split_pending());
     env.rpc.respond_snapshot(Ok(SnapshotResponse {
         ack_offset: child.reader().applied_offset(),
         ..SnapshotResponse::default()

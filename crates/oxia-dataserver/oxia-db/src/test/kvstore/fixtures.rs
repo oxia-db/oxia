@@ -110,9 +110,13 @@ pub(crate) async fn snapshot_files<F: Fs>(
     let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
     put_all(&kv, &keys).await;
     kv.close().await.unwrap();
-    let dir = factory.dir(NAMESPACE, 99);
+    files_in(fs, &factory.dir(NAMESPACE, 99)).await
+}
+
+/// The files of the closed store in `dir`, as the chunks of a snapshot name them.
+pub(crate) async fn files_in<F: Fs>(fs: &F, dir: &Path) -> Vec<(String, Vec<u8>)> {
     let mut files = Vec::new();
-    for entry in fs.list(&dir).await.unwrap() {
+    for entry in fs.list(dir).await.unwrap() {
         if entry.name == Path::new("LOCK") {
             continue;
         }

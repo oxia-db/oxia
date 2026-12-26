@@ -89,6 +89,12 @@ pub async fn record_term<F: Fs>(
     db.set_term(&term, timestamp).await
 }
 
+/// Makes `db`, which holds the records of a parent, the database of its split child of `range`, as
+/// the install of a snapshot of the parent does.
+pub async fn split<F: Fs>(db: &mut Db<F>, range: &SplitRange) -> Result<(), DbError> {
+    db.keep_range(range, 0).await
+}
+
 /// The term that the store of `db` records, with its configuration.
 pub async fn stored_term<F: Fs>(db: &impl AsRef<DbReader<F>>) -> Result<Term, DbError> {
     read_term(&db.as_ref().inner.kv, &mut GetBuf::new()).await
@@ -339,7 +345,7 @@ pub async fn get<F: Fs>(
 }
 
 /// The status of the record of `key`.
-pub async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
+pub async fn status_of<F: Fs>(db: &Db<F>, key: &str) -> Status {
     let response = get(db, &get_by(key, KeyComparisonType::EQUAL))
         .await
         .unwrap();

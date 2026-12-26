@@ -24,7 +24,7 @@ use super::Applying;
 use crate::error::ShardError;
 use crate::log::{LogReader, WatchedOffset};
 use crate::shard::ShardEnv;
-use crate::{NewTermConfig, Role, SplitRange};
+use crate::{NewTermConfig, Role};
 
 /// This member's copy of a shard, in its term: its database, and the task that applies the
 /// committed entries of the log to it.
@@ -223,13 +223,6 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         db.set_term(&term, self.env.now_millis()).await?;
         self.term = term;
         Ok(())
-    }
-
-    /// Keeps the records of the split child of `range`: the database holds a snapshot of the
-    /// parent.
-    pub(crate) async fn split(&mut self, range: &SplitRange) -> Result<(), ShardError> {
-        let db = self.owner.db().await;
-        Ok(db.split(range, self.env.now_millis()).await?)
     }
 
     /// The database, for who closes it. The task ends first, as [`stop`](Self::stop) does.

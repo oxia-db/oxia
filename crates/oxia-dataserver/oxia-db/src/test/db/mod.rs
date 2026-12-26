@@ -72,7 +72,7 @@ use crate::sequences::waiters::tests::{receive_now, received, sequences};
 use crate::split::deferred_filter::tests::set_left_child_filter;
 use crate::{
     Database, DatabaseReader, DbError, Factory, FactoryConfig, NewTermConfig, NotificationsReader,
-    TermConfig, notifications,
+    SplitRange, TermConfig, notifications,
 };
 
 pub use self::fixtures::*;

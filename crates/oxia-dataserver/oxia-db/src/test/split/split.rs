@@ -15,17 +15,17 @@
 use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::Status;
-use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::kvstore::tests::{DirFs, NAMESPACE, Stop, cold, files_in, finish_install, simulate_on};
 use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::split::notifications::{INHERITED_NOTIFICATIONS_OPEN, InheritedNotificationsSplit};
 use crate::tests::{
     Stores, control_entry, feature_enable, follow, key_exists, put, puts, record_term, simulate,
-    status_of, write_entry,
+    split, status_of, write_entry,
 };
-use crate::{Database, DatabaseReader, Db, TermConfig};
+use crate::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
 
 /// The left child of a parent that has every hash.
 fn left_child() -> SplitRange {
@@ -48,28 +48,26 @@ fn keys() -> [String; 2] {
     ]
 }
 
-/// The database of a child that starts from the snapshot of its parent: a record of each child, up
-/// to the entry 1, and the term 3, which pins `features`.
+/// The database of a child that starts from the snapshot of its parent.
 async fn of_parent(stores: &Stores, features: &[Feature]) -> Db<SimFs> {
     let mut db = stores.open(Encoder::Natural).await;
+    write_parent(&mut db, features).await;
+    db
+}
+
+/// Makes `db` the database of the parent: a record of each child, up to the entry 1, and the term
+/// 3, which pins `features`.
+async fn write_parent<F: Fs>(db: &mut Db<F>, features: &[Feature]) {
     let checksum = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
-    follow(&mut db, &control_entry(0, checksum)).await.unwrap();
+    follow(db, &control_entry(0, checksum)).await.unwrap();
     let records = keys().map(|key| put(key, "v")).to_vec();
-    follow(&mut db, &write_entry(1, puts(records)))
-        .await
-        .unwrap();
+    follow(db, &write_entry(1, puts(records))).await.unwrap();
     let config = TermConfig {
         notifications_enabled: true,
         features: features.iter().map(|&feature| feature.into()).collect(),
         ..TermConfig::default()
     };
-    record_term(&mut db, 3, &config, 0).await.unwrap();
-    db
-}
-
-/// Makes `db` the database of the left child.
-async fn split(db: &mut Db<SimFs>) -> Result<(), DbError> {
-    db.split(&left_child(), 0).await
+    record_term(db, 3, &config, 0).await.unwrap();
 }
 
 /// Without the deferred filter, the records of the other child go, and the checksum of the parent
@@ -80,7 +78,7 @@ fn a_split_deletes_the_records_of_the_other_child() {
     simulate(async |stores| {
         let mut db = of_parent(&stores, &[]).await;
         assert_ne!(db.checksum(), Checksum(0));
-        split(&mut db).await.unwrap();
+        split(&mut db, &left_child()).await.unwrap();
 
         let check = async |db: &Db<SimFs>| {
             let [kept, other] = keys();
@@ -113,7 +111,7 @@ fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
     simulate(async |stores| {
         let mut db = of_parent(&stores, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]).await;
         let checksum = db.checksum();
-        split(&mut db).await.unwrap();
+        split(&mut db, &left_child()).await.unwrap();
 
         let check = async |db: &Db<SimFs>| {
             let [kept, other] = keys();
@@ -147,39 +145,76 @@ fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
     });
 }
 
-/// A split that fails, as the disk does, can be done again once the database opens again: a store
-/// whose MANIFEST failed records nothing more until then.
+/// A member of the child that stops as it installs the snapshot of the parent, at any operation of
+/// the filesystem, has nothing yet, or the records of its range: with those of the other child it
+/// would tell the offset of a child, and keep them.
 #[test]
-fn a_split_that_fails_can_be_done_again() {
-    Runtime::block_on_compio(|runtime| async move {
-        for features in [&[][..], &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]] {
-            let mut failures = 0;
+fn a_child_never_has_the_records_of_the_other_one() {
+    for features in [&[][..], &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]] {
+        for stop in Stop::ALL {
+            let mut installed = Vec::new();
             for n in 1.. {
-                let stores = Stores::new(runtime.clone(), true);
-                let mut db = of_parent(&stores, features).await;
-                let ops = stores.fs.ops();
-                stores.fs.fail_at(n);
-                let result = split(&mut db).await;
-                stores.fs.stop_failing();
-                let failed = stores.fs.ops() - ops >= n;
-                if let Err(err) = result {
-                    assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                    failures += 1;
-                    let _ = db.close().await;
-                    db = stores.open(Encoder::Natural).await;
-                    split(&mut db).await.unwrap();
-                }
-                let [kept, other] = keys();
-                assert_eq!(status_of(&db, &kept).await, Status::OK, "{n}");
-                assert_eq!(status_of(&db, &other).await, Status::KEY_NOT_FOUND, "{n}");
-                // What fails can also be the cleanup after the split, which fails the close
-                let _ = db.close().await;
-                if !failed {
+                let (reached, has_records) = stop_install(features, stop, n);
+                installed.push(has_records);
+                if !reached {
                     break;
                 }
             }
-            assert!(failures > 0, "{features:?}");
+            assert!(!installed[0], "{features:?}, {stop:?}");
+            assert_eq!(installed.pop(), Some(true), "{features:?}, {stop:?}");
         }
+    }
+}
+
+/// Stops the install of the snapshot of the parent, of `features`, at its operation `n`. Returns
+/// whether it got there, and whether the member then has its records.
+fn stop_install(features: &[Feature], stop: Stop, n: u64) -> (bool, bool) {
+    simulate_on(DirFs::default(), async |factory, fs| {
+        let parent = factory.open(NAMESPACE, 2, Some(Encoder::Natural)).await;
+        let mut parent = parent.unwrap();
+        write_parent(&mut parent, features).await;
+        parent.close().await.unwrap();
+        let files = files_in(&fs, &factory.dir(NAMESPACE, 2)).await;
+        // The store goes on after some failures, such as that of the removal of an old file
+        let (reached, completed) = stop.at(n, &fs, install(&factory, &files)).await;
+
+        let factory = cold(&factory);
+        finish_install(&factory).await;
+        let child = factory.open(NAMESPACE, 1, Some(Encoder::Natural)).await;
+        let child = child.unwrap();
+        let [kept, other] = keys();
+        let at = format!("{features:?}, {stop:?} at {n}");
+        assert_eq!(
+            status_of(&child, &other).await,
+            Status::KEY_NOT_FOUND,
+            "{at}"
+        );
+        let has_records = status_of(&child, &kept).await == Status::OK;
+        assert!(has_records || !completed, "{at}");
+        let applied = child.reader().applied_offset();
+        assert_eq!(
+            applied,
+            if has_records { 1 } else { INVALID_OFFSET },
+            "{at}"
+        );
+        child.close().await.unwrap();
+        (reached, has_records)
     })
-    .expect("compio starts");
+}
+
+/// Installs `files`, those of the parent, as the store of shard 1, the left child.
+async fn install<F: Fs>(factory: &Factory<F>, files: &[(String, Vec<u8>)]) -> Result<(), DbError> {
+    let mut loader = factory.load_snapshot(NAMESPACE, 1).await?;
+    let installed = async {
+        for (name, content) in files {
+            loader.add_chunk(name, 0, 1, content).await?;
+        }
+        loader.finish().await?;
+        let range = left_child();
+        factory.split_snapshot(NAMESPACE, 1, &range, 0).await?;
+        loader.complete().await
+    };
+    let installed = installed.await;
+    let closed = loader.close().await;
+    installed.and(closed)
 }

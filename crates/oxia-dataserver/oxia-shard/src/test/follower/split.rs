@@ -13,13 +13,16 @@
 // limitations under the License.
 
 use std::path::Path;
+use std::rc::Rc;
 
 use buffa::Message;
+use oxia_async::CancellationToken;
+use oxia_db::kvstore::tests::DirFs;
 use oxia_db::tests::{
     batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
     write_entry,
 };
-use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, TermConfig};
+use oxia_db::{Database, DatabaseReader, INVALID_OFFSET, INVALID_TERM, TermConfig};
 use oxia_proto::io::oxia::proto::v1::{
     HashRange, NotificationBatch, NotificationEntry, PutRequest,
 };
@@ -29,6 +32,9 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::leader::tests::become_leader;
+use crate::log::tests::TempDir;
+use crate::rpc::Stream;
+use crate::shard::{ShardRole, ShardState};
 use crate::{Role, Shard, SplitRange};
 
 #[test]
@@ -210,7 +216,7 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
                     .install_snapshot_of(&fc, split_test_range(), &chunks)
                     .await;
                 env.fs.stop_failing();
-                let status = fc.role().await;
+                let status = fc.get_status().await.unwrap();
                 let _ = fc.close().await;
                 (result, status)
             };
@@ -218,7 +224,9 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
                 (Err(ShardError::Unavailable { context, .. }), status)
                     if context == "failed to filter snapshot for split" =>
                 {
-                    assert_ne!(status, Role::Follower);
+                    // Not in the Go tests: it has what it had, and none of the snapshot
+                    assert_eq!(status.role, Role::Fenced);
+                    assert_eq!(status.commit_offset, INVALID_OFFSET);
                     failed = true;
                 }
                 (Err(_) | Ok(()), _) => {}
@@ -226,6 +234,73 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
         }
         assert!(failed, "the filter never failed");
     });
+}
+
+/// A crash of the machine at any operation of the install leaves the member of a split child nothing,
+/// or the snapshot with the range of the child alone. It tells the offset of the snapshot from then
+/// on, and the split goes on without the parent once its members do. Not in the Go tests.
+#[test]
+fn test_follower_split_snapshot_has_its_range_after_any_crash() {
+    let deferred = TermConfig {
+        features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
+        ..TermConfig::default()
+    };
+    for config in [TermConfig::default(), deferred] {
+        let mut installed = Vec::new();
+        for n in 1.. {
+            let (completed, has_snapshot) = crash_as_a_child_installs(&config, n);
+            installed.push(has_snapshot);
+            if completed {
+                break;
+            }
+        }
+        assert!(installed.is_sorted(), "{installed:?}");
+        assert_eq!((installed[0], installed.last()), (false, Some(&true)));
+    }
+}
+
+/// Crashes a member of a split child at the operation `n` of the install of the snapshot of its
+/// parent, whose term has `config`. Returns whether the install completed before, and whether the
+/// member then has the snapshot.
+fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
+    let base_dir = Path::new("");
+    let chunks = run_on(DirFs::default(), base_dir, async |env| {
+        env.split_test_snapshot_chunks(1, config).await
+    });
+    let (fs, wal_dir) = (DirFs::default(), Rc::new(TempDir::new("split-crash")));
+    let completed = run_with_log(fs.clone(), base_dir, &wal_dir, async |env| {
+        let state = ShardState::from(env.open_files().await);
+        let ctx = CancellationToken::new();
+        let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
+        let (stream, range) = (Stream { requests, replies }, split_test_range());
+        let install = ShardState::install_snapshot(state, INVALID_TERM, range, stream, &ctx);
+        let installed = env.fs.stop_at(n, install).await;
+        env.fs.crash();
+        let completed = installed.is_some();
+        if let Some((state, installed)) = installed {
+            std::mem::forget(state);
+            installed.unwrap();
+        }
+        completed
+    });
+    let has_snapshot = run_with_log(fs, base_dir, &wal_dir, async |env| {
+        let fc = env.open().await;
+        let commit_offset = fc.get_status().await.unwrap().commit_offset;
+        let records = if commit_offset == INVALID_OFFSET {
+            &[][..]
+        } else {
+            &[
+                ("a", "snapshot-a"),
+                ("b", "snapshot-b"),
+                ("c", "snapshot-c"),
+                ("e", "snapshot-e"),
+            ]
+        };
+        assert_split_test_keys(&fc, records).await;
+        fc.close().await.unwrap();
+        !records.is_empty()
+    });
+    (completed, has_snapshot)
 }
 
 /// A split child installs its parent's snapshot, and filters it, whatever the

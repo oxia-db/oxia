@@ -36,7 +36,7 @@ pub struct SplitRange {
 
 impl<F: Fs> Db<F> {
     /// Makes the database, which holds a snapshot of the parent, the one of the child of `range`,
-    /// and flushes it: see [`Database::split`](crate::Database::split).
+    /// and flushes it: see [`Factory::split_snapshot`](crate::Factory::split_snapshot).
     ///
     /// With the deferred filter, it only records the filter: the child deletes the other records
     /// once the split completes, through its log, in steps. Otherwise it deletes them, and records

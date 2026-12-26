@@ -28,19 +28,20 @@ use crate::SplitRange;
 use crate::error::ShardError;
 use crate::files::Files;
 use crate::replica::Replica;
-use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
+use crate::rpc::{ReplicationRpc, Requests, Stream};
 use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`, of the
-/// leader of `term`, or of one that doesn't say it, whose records outside the range of `split`, if
-/// any, go. The shard then follows the leader, which gets the offset of the last entry that the
-/// snapshot holds.
+/// leader of `term`, or of one that doesn't say it. The shard then follows the leader, which gets
+/// the offset of the last entry that the snapshot holds. The member of a split child, whose range
+/// is that of `split`, takes only this range of the snapshot, which is of the parent.
 ///
-/// The snapshot loads beside the files of the shard, whose role has ended: until it is whole,
-/// nothing that the shard has goes. An install that ends early, as the leader is gone or as `ctx`
-/// is cancelled, leaves the shard fenced with all that it had. An election counts on that: a
-/// member that answered with less than it acknowledged could cost the shard entries that are
-/// committed.
+/// The snapshot loads beside the files of the shard, whose role has ended: until it is whole, and
+/// the one of the child, nothing that the shard has goes. An install that ends early, as the leader
+/// is gone or as `ctx` is cancelled, leaves the shard fenced with all that it had. An election
+/// counts on that: a member that answered with less than it acknowledged could cost the shard
+/// entries that are committed. So does a split, which goes on without the parent once its children
+/// tell its offsets: a member that told them with the records of the other child would keep those.
 ///
 /// From then on, nothing waits for another server, and the snapshot takes the place of the log and
 /// of the database at once ([`Files::install`]): a crash or a failure leaves the shard all that it
@@ -80,19 +81,24 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Err(error) => return (Some(role.into()), Err(error)),
     };
     let files = role.stop().await;
-    let loaded = match load(&env, &first, &mut requests, ctx).await {
+    let loaded = match load(&env, split.as_ref(), &first, &mut requests, ctx).await {
         Ok(loaded) => loaded,
         Err(error) => return (Some(files.into()), Err(error)),
     };
     let heard = files.log.heard_offset();
-    let mut files = match replace(files, loaded).await {
+    let files = match replace(files, loaded).await {
         Ok(files) => files,
         Err(error) => {
             let recovered = Files::recover(env, heard).await;
             return (recovered.map(ShardState::from), Err(error));
         }
     };
-    if let Err(error) = take(&mut files.replica, split.as_ref(), &replies).await {
+    let response = SnapshotResponse {
+        ack_offset: files.log.reader().applied_offset(),
+        ..SnapshotResponse::default()
+    };
+    if replies.send(response.encode_to_vec()).await.is_err() {
+        let error = ShardError::StreamEnded.unavailable("failed to send snapshot response");
         return (Some(files.into()), Err(error));
     }
     let follower = Follower::new(files, split);
@@ -131,9 +137,11 @@ struct Loaded<F: Fs> {
     size: usize,
 }
 
-/// Loads the snapshot whose first chunk is `first`, and whose others `requests` hold.
+/// Loads the snapshot whose first chunk is `first`, and whose others `requests` hold, and has it
+/// keep the range of `split`, if any.
 async fn load<F: Fs, R>(
     env: &ShardEnv<F, R>,
+    split: Option<&SplitRange>,
     first: &Bytes,
     requests: &mut Requests,
     ctx: &CancellationToken,
@@ -145,6 +153,12 @@ async fn load<F: Fs, R>(
         let size = load_chunks(env, &mut loader, first, requests, ctx).await?;
         let finished = loader.finish().await;
         finished.map_err(failed("failed to complete snapshot"))?;
+        if let Some(split) = split {
+            let now = env.now_millis();
+            let filtered = databases.split_snapshot(&env.namespace, env.shard, split, now);
+            let filtered = filtered.await;
+            filtered.map_err(failed("failed to filter snapshot for split"))?;
+        }
         Ok(size)
     };
     match loaded.await {
@@ -174,25 +188,6 @@ async fn replace<F: Fs + 'static, R: 'static>(
         "Successfully installed snapshot"
     );
     Ok(files)
-}
-
-/// Keeps only the records of the range of `split`, if any, and tells the leader what the
-/// snapshot holds.
-async fn take<F: Fs + 'static, R: 'static>(
-    replica: &mut Replica<F, R>,
-    split: Option<&SplitRange>,
-    replies: &Replies,
-) -> Result<(), ShardError> {
-    if let Some(split) = split {
-        let filtered = replica.split(split).await;
-        filtered.map_err(|error| error.unavailable("failed to filter snapshot for split"))?;
-    }
-    let response = SnapshotResponse {
-        ack_offset: replica.log().applied_offset(),
-        ..SnapshotResponse::default()
-    };
-    let sent = replies.send(response.encode_to_vec()).await;
-    sent.map_err(|_| ShardError::StreamEnded.unavailable("failed to send snapshot response"))
 }
 
 async fn load_chunks<F: Fs, R>(

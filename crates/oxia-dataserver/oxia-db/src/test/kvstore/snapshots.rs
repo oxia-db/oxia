@@ -21,7 +21,7 @@ use oxia_rt::Runtime;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
 use super::super::*;
-use super::dir_fs::DirFs;
+use super::dir_fs::{DirFs, Stop};
 use super::fixtures::*;
 use crate::kvstore::Comparison::Equal;
 use crate::kvstore::formats::make_db_backup_path;
@@ -113,17 +113,6 @@ fn test_snapshot_loader_survives_machine_crash() {
     }
 }
 
-/// How an installation stops.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Stop {
-    /// An operation of the filesystem fails.
-    Failure,
-    /// The process dies before the operation.
-    ProcessDeath,
-    /// The machine crashes before the operation, which loses what isn't synced.
-    MachineCrash,
-}
-
 /// What an installation finds.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Found {
@@ -142,7 +131,7 @@ enum Found {
 #[test]
 fn test_snapshot_loader_leaves_a_whole_store_wherever_it_stops() {
     for found in [Found::Store, Found::StoreAndBackup, Found::BackupOnly] {
-        for stop in [Stop::Failure, Stop::ProcessDeath, Stop::MachineCrash] {
+        for stop in Stop::ALL {
             let mut installed = Vec::new();
             for n in 1.. {
                 let (completed, new) = stop_installation(found, stop, n);
@@ -181,21 +170,9 @@ fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
             }
         }
 
-        let completed = if stop == Stop::Failure {
-            let end = fs.ops() + n;
-            fs.fail_at(n);
-            let installed = install(&factory, &files).await;
-            fs.stop_failing();
-            // The operation that fails fails the installation
-            assert_eq!(installed.is_err(), fs.ops() >= end, "{found:?} at {n}");
-            installed.is_ok()
-        } else {
-            let installed = fs.stop_at(n, install(&factory, &files)).await;
-            installed.map(Result::unwrap).is_some()
-        };
-        if stop == Stop::MachineCrash {
-            fs.crash();
-        }
+        let (reached, completed) = stop.at(n, &fs, install(&factory, &files)).await;
+        // The operation that fails fails the installation
+        assert_ne!(reached, completed, "{found:?}, {stop:?} at {n}");
 
         let restart = || cold(&factory);
         let log_goes = finish_install(&restart()).await;
@@ -252,7 +229,7 @@ async fn holds_snapshot<F: Fs>(factory: &Factory<F>) -> bool {
 /// the store opens, and no crash has a later one removed.
 #[test]
 fn test_finish_install_removes_the_log_until_it_ends() {
-    for stop in [Stop::Failure, Stop::ProcessDeath, Stop::MachineCrash] {
+    for stop in Stop::ALL {
         for n in 1.. {
             let ended = simulate_on(DirFs::default(), async |factory, fs| {
                 assert!(!finish_install(&factory).await, "there is no store");
@@ -271,18 +248,8 @@ fn test_finish_install_removes_the_log_until_it_ends() {
                     Ok::<_, DbError>(())
                 };
                 let finishing = factory.finish_install(NAMESPACE, 1, remove_log);
-                let ended = if stop == Stop::Failure {
-                    fs.fail_at(n);
-                    let finished = finishing.await;
-                    fs.stop_failing();
-                    finished.is_ok()
-                } else {
-                    let finished = fs.stop_at(n, finishing).await;
-                    finished.map(Result::unwrap).is_some()
-                };
-                if stop == Stop::MachineCrash {
-                    fs.crash();
-                }
+                let (reached, ended) = stop.at(n, &fs, finishing).await;
+                assert_ne!(reached, ended, "{stop:?} at {n}");
                 let removed_again = finish_install(&cold(&factory)).await;
                 assert!(removed || removed_again, "{stop:?} at {n}");
                 assert!(!(ended && removed_again), "{stop:?} at {n}");

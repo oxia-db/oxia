@@ -40,7 +40,7 @@ use crate::notifications::{
 use crate::sequences::waiters::{GeneratedKeys, SequenceWaiters};
 use crate::split::deferred_filter::{read_deferred_split_filter, read_inherited_notifications};
 use crate::split::filter::{SplitFilter, read_split_filter};
-use crate::{Database, DbError, Factory, SplitRange};
+use crate::{Database, DbError, Factory};
 
 /// The [`Database`] of a shard, on roble. A [`Factory`] opens it.
 ///
@@ -97,9 +97,19 @@ impl<F: Fs> Db<F> {
         shard: i64,
         key_sorting: Option<Encoder>,
     ) -> Result<Self, DbError> {
+        let kv = factory.new_kv(namespace, shard, key_sorting).await?;
+        Db::in_store(kv, factory, namespace, shard).await
+    }
+
+    /// The database that `kv` stores, of `shard` of `namespace`.
+    pub(crate) async fn in_store(
+        kv: Kv<F>,
+        factory: &Factory<F>,
+        namespace: &str,
+        shard: i64,
+    ) -> Result<Self, DbError> {
         // On a failure, dropping the store releases its lock, as the Go
         // database closes it: nothing is flushed or merged in it yet
-        let kv = factory.new_kv(namespace, shard, key_sorting).await?;
         let mut buf = GetBuf::new();
         let applied_offset = read_number(&kv, COMMIT_OFFSET_KEY, &mut buf)
             .await?
@@ -191,10 +201,6 @@ impl<F: Fs> Database for Db<F> {
 
     async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError> {
         self.record_term(term, timestamp).await
-    }
-
-    async fn split(&mut self, range: &SplitRange, timestamp: u64) -> Result<(), DbError> {
-        self.keep_range(range, timestamp).await
     }
 
     async fn trim_notifications(&mut self, now: SystemTime) -> Result<(), DbError> {

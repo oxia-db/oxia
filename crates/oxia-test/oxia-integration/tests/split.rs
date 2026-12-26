@@ -154,6 +154,80 @@ fn test_split_child_holds_the_records_of_its_range() {
     );
 }
 
+/// The member that is to lead a split child dies once the snapshot of the parent is in its place, at
+/// an operation of its disk that the seed picks, and starts again. The parent may send it the
+/// snapshot again, which its disk then takes slowly, and the split goes on. The member leads the
+/// child with the records of its range, all of them and no other one.
+#[test]
+fn test_split_child_whose_leader_died_as_it_installed_holds_its_range() {
+    scenario(
+        "test_split_child_whose_leader_died_as_it_installed_holds_its_range",
+        |_| async move {
+            let cluster = Cluster::new(3, CORES);
+            let parent = Coordinator::new(&cluster);
+            let mut history = History::new();
+            cluster.start_all().await.expect("the servers start");
+            let mut leader = parent.elect_and_add_followers().await;
+            // The first server is to lead the child, and the parent has to outlive it
+            if leader == 0 {
+                leader = parent.transfer(1).await.expect("another server leads");
+                if let Err(others) = add_followers(&cluster, &parent, CATCH_UP).await {
+                    return others;
+                }
+            }
+            let client = Client::new(&cluster);
+            put(&client, leader, keys("before"), &mut history).await;
+            let range = RANGES[below(2) as usize].clone();
+            let split = Split::new(&parent, once(range.clone()));
+            let child = split.child(0);
+            split.reset(0).await.expect("the child starts");
+            let member = child.leader().expect("a member is to lead the child");
+            assert_ne!(member, leader);
+
+            let disk = cluster.disk(member);
+            let [_, takes_its_place, ..] = replacements_of(child.shard());
+            for i in 0..cluster.len() {
+                split.observe(0, i).await.expect("the member observes");
+            }
+            if let Err(failure) = hold(disk, 1, &takes_its_place, HELD_INSTALL).await {
+                return vec![failure];
+            }
+            let step = 1 + below(OPENING / 2);
+            if let Err(failure) = hold(disk, step, &OpFilter::any(), HINDERED).await {
+                return vec![failure];
+            }
+            cluster.kill(member);
+            for n in 1..=HELD_INSTALLS {
+                disk.pause_at(n, 20 * HELD_INSTALL, installs_of(child.shard()));
+            }
+            let started = cluster.start(member).await;
+            started.expect("the killed server starts");
+            let split = async {
+                split.catch_up().await?;
+                split.cut_over().await?;
+                split.finalize().await?;
+                child.transfer(member).await
+            };
+            let leader = match split.await {
+                Ok(leader) => leader,
+                Err(status) => return vec![format!("the split fails with {status}")],
+            };
+
+            let client = Client::of_shard(&cluster, child.shard());
+            let mut failures = check_range(&client, leader, &range, &history).await;
+            if let Err(others) = add_followers(&cluster, child, CATCH_UP).await {
+                failures.extend(others);
+            }
+            failures.extend(settle(&cluster, child, leader).await);
+            let own = |key: &String| range.contains(&xxh332(key.as_bytes()));
+            put(&client, leader, keys("after").filter(own), &mut history).await;
+            failures.extend(check_range(&client, leader, &range, &history).await);
+            failures.extend(check_members(&cluster, child, &client, CATCH_UP).await);
+            failures
+        },
+    );
+}
+
 /// The coordinator can't reach the leader of a split child while both of its
 /// followers install its snapshots: they elect one of them, which has every
 /// acknowledged write.
@@ -218,7 +292,7 @@ fn test_kill_while_a_snapshot_takes_its_place_keeps_the_writes() {
             let steps = replacements_of(child.shard());
             let step = &steps[usize::try_from(below(steps.len() as u64)).expect("a step")];
             net::heal_all();
-            if let Err(failure) = hold_next(cluster.disk(restarted), step, HINDERED).await {
+            if let Err(failure) = hold(cluster.disk(restarted), 1, step, HINDERED).await {
                 return vec![failure];
             }
             cluster.kill(leader);
@@ -255,7 +329,7 @@ fn test_power_loss_after_a_kill_while_a_snapshot_takes_its_place_keeps_the_write
             let disk = cluster.disk(restarted);
             let [_, takes_its_place, ..] = replacements_of(child.shard());
             net::heal(cluster.machine(leader), cluster.machine(restarted));
-            if let Err(failure) = hold_next(disk, &takes_its_place, HELD_INSTALL).await {
+            if let Err(failure) = hold(disk, 1, &takes_its_place, HELD_INSTALL).await {
                 return vec![failure];
             }
             let [to, from] = [
@@ -264,7 +338,7 @@ fn test_power_loss_after_a_kill_while_a_snapshot_takes_its_place_keeps_the_write
             ];
             let side = if chance(0.5) { to } else { from };
             let sync = OpFilter::any().under(side).kinds([DiskOp::DirSync]);
-            if let Err(failure) = hold_next(disk, &sync, HINDERED).await {
+            if let Err(failure) = hold(disk, 1, &sync, HINDERED).await {
                 return vec![failure];
             }
             cluster.kill(leader);
@@ -341,11 +415,12 @@ fn replacements_of(shard: i64) -> [OpFilter; 4] {
     ]
 }
 
-/// Has `disk` hold its next operation that `filter` selects, for `pause`, and waits until it does.
-async fn hold_next(disk: Disk, filter: &OpFilter, pause: Duration) -> Result<(), String> {
-    let before = disk.ops(filter);
-    disk.pause_at(1, pause, filter.clone());
-    let held = async || disk.ops(filter) > before;
+/// Has `disk` hold its operation `n` from now that `filter` selects, for `pause`, and waits until it
+/// does.
+async fn hold(disk: Disk, n: u64, filter: &OpFilter, pause: Duration) -> Result<(), String> {
+    let nth = disk.ops(filter) + n;
+    disk.pause_at(n, pause, filter.clone());
+    let held = async || disk.ops(filter) >= nth;
     wait_until(CATCH_UP, "the install", held).await
 }
 

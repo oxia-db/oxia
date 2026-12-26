@@ -18,7 +18,7 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::future::Future;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 
@@ -100,11 +100,7 @@ impl<F: Fs> Factory<F> {
         conversion.check_convert_db(encoder).await?;
         let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
         marked.map_err(failed)?;
-        let mut options = Options::new()
-            .caches(self.caches.clone())
-            .wal(self.wal)
-            .l0_compaction_threshold(L0_COMPACTION_THRESHOLD)
-            .create_if_missing(true);
+        let mut options = Options::new().create_if_missing(true);
         if let Some(provider) = &self.config.meter_provider {
             // The labels of Go's `metric.LabelsForShard`
             options = options.meter_provider(&**provider).metric_attributes(&[
@@ -112,6 +108,42 @@ impl<F: Fs> Factory<F> {
                 KeyValue::new("shard", shard),
             ]);
         }
+        self.open_kv(namespace, shard, dir, encoder, options).await
+    }
+
+    /// Opens the store of a snapshot that waits in `staged_dir` to be that of a
+    /// shard, in its own encoding. The store of the shard, which can be open,
+    /// alone gives the store's metrics.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::UnknownKeyEncoding`] and [`DbError::Open`], as
+    /// [`new_kv`](Self::new_kv).
+    pub(crate) async fn new_staged_kv(
+        &self,
+        namespace: &str,
+        shard: i64,
+        staged_dir: PathBuf,
+    ) -> Result<Kv<F>, DbError> {
+        let encoder = formats::key_encoder(&self.env.fs, &staged_dir, None).await?;
+        self.open_kv(namespace, shard, staged_dir, encoder, Options::new())
+            .await
+    }
+
+    /// Opens the store in `dir`, for `shard` of `namespace`, whose keys `encoder`
+    /// encoded, with `options` and those that all the stores have.
+    async fn open_kv(
+        &self,
+        namespace: &str,
+        shard: i64,
+        dir: PathBuf,
+        encoder: Encoder,
+        options: Options<F>,
+    ) -> Result<Kv<F>, DbError> {
+        let options = options
+            .caches(self.caches.clone())
+            .wal(self.wal)
+            .l0_compaction_threshold(L0_COMPACTION_THRESHOLD);
         let labels = labels_for_shard(namespace, shard);
         match roble::open_with(&self.env, &dir, options).await {
             Ok(db) => Ok(Kv {

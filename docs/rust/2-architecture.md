@@ -336,8 +336,8 @@ nothing is committed for it without a term.
 
 The database has one owner at a time, which alone changes it (§5). It is the task while
 it runs, which also trims the old notifications between two entries. Once it has ended,
-the task gives the database back to the replica, which records the next term in it, or
-keeps the range of a split child. Everyone else gets a reader.
+the task gives the database back to the replica, which records the next term in it.
+Everyone else gets a reader.
 
 Who appends to the log has nothing of the database: neither the quorum, nor the loop of
 the upstream. A leader gives a reader of it to those of its parts that need one: each
@@ -465,7 +465,10 @@ isn't its own, and the shard removes that log before it opens a new one. So what
 cuts the install, a later term, a failure or a crash, leaves the shard all that it
 acknowledged, or the snapshot. The election counts on that: a member that answered with
 less could have the coordinator elect a leader without an entry that is committed
-([compatibility](4-compatibility.md) §2.3).
+([compatibility](4-compatibility.md) §2.3). So does a split. The members of its children
+start from snapshots of the parent, and the split goes on without the parent once they say
+how far they are: each filters its snapshot to its range before the snapshot takes its
+place, so that none ever has the records of the other child for its own.
 
 What a role change ends, and with which error, is the Go server's
 ([routing](3-routing.md) §8, [compatibility](4-compatibility.md) §1): the writes not
@@ -567,8 +570,6 @@ that a shard sees of a database (D52):
   - `apply`, for a committed entry of the log;
   - `set_term`, for the term that the shard is fenced in, with its configuration, which
     no entry holds;
-  - `split`, for the range of a split child, once the snapshot of its parent is its
-    database;
   - `trim_notifications`, for the old notifications (below).
 - **`DatabaseReader`**, which `DbReader` implements, is for everyone else. A clone of a
   reader is another one, and each keeps the database open.

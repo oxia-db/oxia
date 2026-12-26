@@ -28,7 +28,7 @@ use super::FactoryConfig;
 use crate::kvstore::{
     StoreEnv, generation_key, has_install_mark, remove_all, remove_install_mark, sync_install,
 };
-use crate::{Db, DbError, SnapshotLoader};
+use crate::{Database, Db, DbError, SnapshotLoader, SplitRange};
 
 /// Opens the databases of the shards of a data slot, which share one block cache, and has their
 /// files.
@@ -128,7 +128,8 @@ impl<F: Fs> Factory<F> {
     /// Loads a snapshot to take the place of the database of `shard` of `namespace`, as Go's
     /// `NewSnapshotLoader`. The database can be open while the snapshot loads, but not as it
     /// [takes its place](SnapshotLoader::complete). The install is then to be
-    /// [finished](Self::finish_install).
+    /// [finished](Self::finish_install). The snapshot of a parent is to be
+    /// [split](Self::split_snapshot) first.
     ///
     /// # Errors
     ///
@@ -149,6 +150,35 @@ impl<F: Fs> Factory<F> {
             generation_key(namespace, shard),
         )
         .await
+    }
+
+    /// Makes the snapshot that is loaded for `shard` of `namespace`, one of a parent, the one of its
+    /// split child of `range`: it keeps the records of the range. The child does it once the loader
+    /// has the snapshot [whole](SnapshotLoader::finish), and before the snapshot
+    /// [takes its place](SnapshotLoader::complete): so a member of the child never has the records
+    /// of the other one for its own, wherever this stops. `timestamp` is in milliseconds since the
+    /// epoch.
+    ///
+    /// If the term of the parent, which the snapshot records, pins
+    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records until its leader proposes
+    /// the steps that delete them ([`is_split_pending`](crate::DatabaseReader::is_split_pending)).
+    /// Without it, this deletes them.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, and those of a record that is damaged. The snapshot is then of no use.
+    pub async fn split_snapshot(
+        &self,
+        namespace: &str,
+        shard: i64,
+        range: &SplitRange,
+        timestamp: u64,
+    ) -> Result<(), DbError> {
+        let staged = self.new_staged_kv(namespace, shard, self.staged_dir(shard));
+        let mut db = Db::in_store(staged.await?, self, namespace, shard).await?;
+        let split = db.keep_range(range, timestamp).await;
+        let closed = db.close().await;
+        split.and(closed)
     }
 
     /// Removes the snapshots that a previous run of the server left of `shard`: the files of each,

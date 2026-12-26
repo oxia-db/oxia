@@ -41,8 +41,8 @@ pub(crate) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
 
 /// The filter commits its deletions in chunks of at most this many operations,
 /// or bytes: about half of the shard goes, which in one batch would grow to
-/// the scale of GBs. Nothing reads through the batch, and the child doesn't
-/// serve yet, while the filter can run again.
+/// the scale of GBs. Nothing reads through the batch, nor the store meanwhile,
+/// which is of no use if the filter fails.
 const SPLIT_FILTER_MAX_BATCH_COUNT: u32 = 100_000;
 const SPLIT_FILTER_MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 
@@ -123,8 +123,8 @@ impl<F: Fs> Db<F> {
 }
 
 /// Deletes from `kv` the keys that don't belong to `hash_range`, as Go's
-/// `FilterDBForSplit`: a split child does it once it installed the snapshot of
-/// its parent.
+/// `FilterDBForSplit`: a split child does it with the snapshot of its parent,
+/// before that is its database.
 ///
 /// - A record goes by the hash of its partition key, or of its key without
 ///   one, or when its entry doesn't decode. Its secondary index entries and its

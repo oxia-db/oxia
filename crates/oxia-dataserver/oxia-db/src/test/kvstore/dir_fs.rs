@@ -28,6 +28,8 @@ use oxia_rt::Runtime;
 use roble::sim::{SimDisk, SimFs, SimLock};
 use roble::{Access, DirEntry, DiskUsage, Fs};
 
+use crate::DbError;
+
 /// roble's simulated filesystem, which renames files only, with the renames of
 /// directories of a filesystem on disk. The rename of a directory is done or
 /// not, and a crash undoes it until the directories that hold its two names are
@@ -197,6 +199,47 @@ impl Fs for DirFs {
 
     async fn lock(&self, path: &Path) -> roble::Result<SimLock> {
         self.sim.lock(&self.place(path)).await
+    }
+}
+
+/// How an installation stops.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Stop {
+    /// An operation of the filesystem fails.
+    Failure,
+    /// The process dies before the operation.
+    ProcessDeath,
+    /// The machine crashes before the operation, which loses what isn't synced.
+    MachineCrash,
+}
+
+impl Stop {
+    /// Each way.
+    pub(crate) const ALL: [Self; 3] = [Stop::Failure, Stop::ProcessDeath, Stop::MachineCrash];
+
+    /// Runs `installation`, and stops it so at its operation `n` of `fs`. Returns whether it got
+    /// there, and whether it completed.
+    pub(crate) async fn at(
+        self,
+        n: u64,
+        fs: &DirFs,
+        installation: impl Future<Output = Result<(), DbError>>,
+    ) -> (bool, bool) {
+        if self == Stop::Failure {
+            let end = fs.ops() + n;
+            fs.fail_at(n);
+            let installed = installation.await;
+            fs.stop_failing();
+            let reached = fs.ops() >= end;
+            assert!(reached || installed.is_ok(), "{installed:?}");
+            return (reached, installed.is_ok());
+        }
+        let installed = fs.stop_at(n, installation).await;
+        if self == Stop::MachineCrash {
+            fs.crash();
+        }
+        let completed = installed.map(Result::unwrap).is_some();
+        (!completed, completed)
     }
 }
 
