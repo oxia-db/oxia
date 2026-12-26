@@ -194,7 +194,8 @@ serde-saphyr = { version = "3.1", default-features = false, features = ["deseria
 # syncs of the log, and the reads of its files into a reused buffer, and from
 # 0.3.4, for nanometer 0.2.
 roble = { version = "0.3.4", default-features = false, features = ["opentelemetry"] }
-# The limit on a process's files, which a test of the transport lowers.
+# The limit on the files of a process, which a test of the transport lowers, and the
+# signals of the tests.
 rustix = { version = "1", default-features = false, features = ["process", "std"] }
 # The certificates of the tests of TLS, which Go's tests make with
 # crypto/x509, signed with ring, as rustls is here.
@@ -209,9 +210,9 @@ ring = "0.17"
 # configured, for rustls.
 rustls-native-certs = "0.8"
 # SIGINT and SIGTERM, caught as Go's signal.Notify: its handler only writes to a
-# pipe, which is safe in a signal handler, and it is installed before it
-# returns.
-signal-hook = "0.4.6"
+# socket, which is safe in a signal handler, and it is installed before it
+# returns. Its default features add iterators, which block a thread.
+signal-hook = { version = "0.4.6", default-features = false }
 # The options of a socket that std doesn't set: IPv4's clients on IPv6's, and in
 # tests, sharing a port. compio's version, with the features that compio turns on.
 socket2 = { version = "0.6", features = ["all"] }

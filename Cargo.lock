@@ -2570,6 +2570,7 @@ dependencies = [
  "oxia-tls",
  "rcgen",
  "roble",
+ "rustix",
  "serde",
  "serde_json",
  "tikv-jemallocator",
@@ -2941,6 +2942,7 @@ dependencies = [
  "compio",
  "compio-dst",
  "oxia-async",
+ "oxia-rt",
  "rustix",
  "signal-hook",
 ]

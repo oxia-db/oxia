@@ -322,6 +322,47 @@ fn test_standalone_stops_on_sigterm_during_its_start() {
     server.stop("TERM");
 }
 
+/// The signals that come as the server closes don't kill it: it ends as one that got the first alone.
+#[cfg(target_os = "linux")]
+#[test]
+fn test_standalone_closes_whatever_signals_follow_the_first() {
+    use rustix::process::{Pid, Signal, kill_process};
+
+    let dir = TempDir::new("standalone-signals");
+    let mut server = RunningServer::start(&[
+        "standalone",
+        "-p",
+        "127.0.0.1:0",
+        "-m",
+        "127.0.0.1:0",
+        "--wal-dir",
+        &dir.path("wal"),
+        "--data-dir",
+        &dir.path("db"),
+        "--shards",
+        "16",
+    ]);
+    server.wait_for("Started the standalone server");
+    let pid = Pid::from_child(&server.child);
+    kill_process(pid, Signal::TERM).unwrap();
+    let mut followed = 0;
+    let status = loop {
+        if let Some(status) = server.child.try_wait().unwrap() {
+            break status;
+        }
+        kill_process(pid, [Signal::INT, Signal::TERM][followed % 2]).unwrap();
+        followed += 1;
+        std::thread::sleep(std::time::Duration::from_millis(1));
+    };
+    assert!(
+        status.success(),
+        "{status}: {}",
+        server.output.lock().unwrap()
+    );
+    assert!(followed > 1, "it closed before the next signal");
+    server.wait_for("Shutting down the standalone server");
+}
+
 /// As [`test_server_names_the_client_of_a_call`], for the public port.
 #[cfg(target_os = "linux")]
 #[compio::test]

@@ -2366,6 +2366,8 @@ dependencies = [
 name = "oxia-async"
 version = "0.0.0-dev"
 dependencies = [
+ "compio",
+ "compio-dst",
  "oxia-rt",
  "thiserror",
  "tokio",
@@ -2436,12 +2438,12 @@ dependencies = [
  "oxia-panic",
  "oxia-proto",
  "oxia-rpc",
- "oxia-rt",
  "oxia-server",
  "oxia-signal",
  "oxia-tls",
  "rcgen",
  "roble",
+ "rustix",
  "serde",
  "serde_json",
  "tikv-jemallocator",
@@ -2482,13 +2484,14 @@ dependencies = [
 name = "oxia-ctl"
 version = "0.0.0-dev"
 dependencies = [
+ "compio",
+ "compio-dst",
  "grpc-compio",
  "oxia-async",
  "oxia-config",
  "oxia-db",
  "oxia-error",
  "oxia-proto",
- "oxia-rt",
  "roble",
  "serde",
  "serde_json",
@@ -2540,6 +2543,8 @@ dependencies = [
 name = "oxia-file"
 version = "0.0.0-dev"
 dependencies = [
+ "compio",
+ "compio-dst",
  "notify",
  "oxia-async",
  "oxia-rt",
@@ -2633,6 +2638,8 @@ dependencies = [
 name = "oxia-metrics"
 version = "0.0.0-dev"
 dependencies = [
+ "compio",
+ "compio-dst",
  "compio-dst-tls",
  "compio-tls",
  "grpc-compio",
@@ -2661,7 +2668,6 @@ dependencies = [
  "compio",
  "compio-dst",
  "grpc-compio",
- "oxia-rt",
  "socket2",
 ]
 
@@ -2680,6 +2686,8 @@ dependencies = [
  "buffa-build",
  "buffa-types",
  "bytes",
+ "compio",
+ "compio-dst",
  "futures-util",
  "grpc-compio",
  "grpc-compio-build",
@@ -2696,6 +2704,8 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "compio",
+ "compio-dst",
  "grpc-compio",
  "http",
  "oxia-error",
@@ -2726,6 +2736,8 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "compio",
+ "compio-dst",
  "compio-dst-tls",
  "compio-tls",
  "fanwal",
@@ -2772,6 +2784,8 @@ version = "0.0.0-dev"
 dependencies = [
  "buffa",
  "bytes",
+ "compio",
+ "compio-dst",
  "fanwal",
  "grpc-compio",
  "http",
@@ -2798,6 +2812,8 @@ dependencies = [
 name = "oxia-signal"
 version = "0.0.0-dev"
 dependencies = [
+ "compio",
+ "compio-dst",
  "oxia-async",
  "oxia-rt",
  "rustix",

@@ -78,6 +78,8 @@ oxia-error.workspace = true
 tracing-subscriber.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true
+# The signals that the tests send to a server
+rustix.workspace = true
 tokio = { workspace = true, features = ["macros", "sync"] }
 
 [lints]

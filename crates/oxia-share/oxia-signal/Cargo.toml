@@ -24,14 +24,21 @@ publish.workspace = true
 
 [dependencies]
 oxia-async.workspace = true
+oxia-rt.workspace = true
 signal-hook.workspace = true
+
+# compio, or under `--cfg compio_sim` the same release with compio-sim's hooks
+# (compio-dst, whose library is still `compio`).
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["io", "net"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["io", "net"] }
 
 [dev-dependencies]
 # The signals that the tests send to their own process
 rustix.workspace = true
 
-# The macro of the tests. compio, or under `--cfg compio_sim` the same release with
-# compio-sim's hooks (compio-dst, whose library is still `compio`).
 [target.'cfg(not(compio_sim))'.dev-dependencies]
 compio = { workspace = true, features = ["macros"] }
 
