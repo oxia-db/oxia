@@ -29,9 +29,11 @@ use super::actor::Actor;
 use super::call::{Answer, Call, Change};
 use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
+use crate::metrics::DirectorMetrics;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::{
     DirectorConfig, FencedHead, Leadership, NewFollower, NewTermConfig, Role, Shard, ShardStatus,
+    SplitRange,
 };
 
 /// A reader of the database of a shard, with the environment that names it.
@@ -70,12 +72,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for ShardHandle<F,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
-    /// The shard `id` of the director of `config`, which no call opened yet. `ctx` is its context.
-    pub(crate) fn new(id: i64, config: Rc<DirectorConfig<F, R>>, ctx: CancellationToken) -> Self {
+    /// The shard `id` of the director of `config` and `metrics`, which no call opened yet.
+    /// `ctx` is its context.
+    pub(crate) fn new(
+        id: i64,
+        config: Rc<DirectorConfig<F, R>>,
+        metrics: Rc<DirectorMetrics>,
+        ctx: CancellationToken,
+    ) -> Self {
         let (calls, to_take) = mpsc::unbounded_channel();
         let published = Rc::default();
         let tasks = Tasks::new(config.runtime.clone(), ctx.clone());
-        let actor = Actor::new(id, config, Rc::clone(&published), ctx, to_take);
+        let actor = Actor::new(id, config, metrics, Rc::clone(&published), ctx, to_take);
         let (resolver, closed) = promise();
         tasks.spawn(async move { resolver.resolve(actor.run().await) });
         ShardHandle {
@@ -285,12 +293,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         &self,
         namespace: &str,
         term: i64,
+        split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
         let replicated = self.change("Replicate", term, |answer| Change::Replicate {
             namespace: namespace.to_owned(),
             term,
+            split,
             stream: Stream { requests, replies },
             answer,
         });
@@ -303,12 +313,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         &self,
         namespace: &str,
         term: i64,
+        split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
         self.change("SendSnapshot", term, |answer| Change::InstallSnapshot {
             namespace: namespace.to_owned(),
             term,
+            split,
             stream: Stream { requests, replies },
             answer,
         })

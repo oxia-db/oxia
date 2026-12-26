@@ -24,6 +24,7 @@ use std::rc::Rc;
 
 use oxia_async::CancellationToken;
 use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::SnapshotResponse;
 use oxia_rt::Runtime;
 use roble::Fs;
@@ -38,7 +39,7 @@ use crate::rpc::{LocalClient, Replies, Requests};
 use crate::shard::{ShardEnv, ShardState};
 use crate::{
     Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardDirector,
-    ShardHandle, ShardStatus,
+    ShardHandle, ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -172,28 +173,46 @@ impl<F: Fs + 'static> Env<F> {
         self.open().await
     }
 
-    /// Opens the stream of a leader of `term`.
     pub(super) fn append_entries(&self, fc: &Rc<Fc<F>>, term: i64) -> ReplicateStream {
+        self.append_entries_of(fc, term, None)
+    }
+
+    /// Opens the stream of a leader of `term`, which `split` observes.
+    pub(super) fn append_entries_of(
+        &self,
+        fc: &Rc<Fc<F>>,
+        term: i64,
+        split: Option<SplitRange>,
+    ) -> ReplicateStream {
         let (caller, requests, replies) = LocalClient::open(AHEAD);
         let fc = Rc::clone(fc);
         let handler = self.runtime.spawn(async move {
-            let ended = fc.append_entries(NAMESPACE, term, requests, replies);
+            let ended = fc.append_entries(NAMESPACE, term, split, requests, replies);
             ended.await
         });
         ReplicateStream { caller, handler }
     }
 
-    /// Installs the snapshot of a leader.
     pub(super) async fn install_snapshot(
         &self,
         fc: &Rc<Fc<F>>,
+        chunks: &[SnapshotChunk],
+    ) -> Result<(), ShardError> {
+        self.install_snapshot_of(fc, None, chunks).await
+    }
+
+    /// Installs the snapshot of a leader, which `split` observes.
+    pub(super) async fn install_snapshot_of(
+        &self,
+        fc: &Rc<Fc<F>>,
+        split: Option<SplitRange>,
         chunks: &[SnapshotChunk],
     ) -> Result<(), ShardError> {
         let (caller, (requests, replies), sender) = self.send_snapshot(chunks);
         let handler = {
             let fc = Rc::clone(fc);
             self.runtime
-                .spawn(async move { install(&fc, requests, replies).await })
+                .spawn(async move { install(&fc, split, requests, replies).await })
         };
         let result = handler.await;
         drop(sender);
@@ -270,6 +289,37 @@ impl<F: Fs + 'static> Env<F> {
             });
         }
         chunks
+    }
+
+    pub(super) async fn install_split_test_snapshot(
+        &self,
+        fc: &Rc<Fc<F>>,
+        split: Option<SplitRange>,
+        term: i64,
+        config: &TermConfig,
+    ) {
+        let chunks = self.split_test_snapshot_chunks(term, config).await;
+        let installed = self.install_snapshot_of(fc, split, &chunks).await;
+        installed.unwrap();
+    }
+
+    pub(super) async fn split_test_snapshot_chunks(
+        &self,
+        term: i64,
+        config: &TermConfig,
+    ) -> Vec<SnapshotChunk> {
+        let mut db = self.open_leader_db().await;
+        for (offset, key) in SPLIT_TEST_KEYS.iter().enumerate() {
+            let value = format!("snapshot-{key}");
+            apply(
+                &mut db,
+                &write_entry(offset as i64, puts(vec![put(key, value)])),
+            )
+            .await;
+        }
+        record_term(&mut db, term, config, 0).await.unwrap();
+        db.close().await.unwrap();
+        self.leader_chunks(term).await
     }
 
     pub(super) async fn eventually(&self, condition: impl AsyncFn() -> bool) {
@@ -432,10 +482,11 @@ pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
 /// Installs the snapshot of `requests`, of a leader that doesn't say its term.
 pub(super) async fn install<F: Fs + 'static>(
     fc: &Fc<F>,
+    split: Option<SplitRange>,
     requests: Requests,
     replies: Replies,
 ) -> Result<(), ShardError> {
-    let installed = fc.install_snapshot(NAMESPACE, INVALID_TERM, requests, replies);
+    let installed = fc.install_snapshot(NAMESPACE, INVALID_TERM, split, requests, replies);
     installed.await
 }
 
@@ -461,6 +512,23 @@ pub(super) fn natural() -> NewTermConfig {
 
 pub(super) fn capture_logs() -> CapturedLogs {
     CapturedLogs::new(tracing::Level::DEBUG)
+}
+
+pub(super) const SPLIT_TEST_KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+pub(super) fn split_test_hash_range() -> HashRange {
+    HashRange {
+        min: 0,
+        max: 0x7fff_ffff,
+        ..HashRange::default()
+    }
+}
+
+pub(super) async fn assert_split_test_keys<F: Fs + 'static>(fc: &Fc<F>, expected: &[(&str, &str)]) {
+    for key in SPLIT_TEST_KEYS {
+        let value = expected.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        assert_eq!(read_value(fc, key).await.as_deref(), value, "{key}");
+    }
 }
 
 impl Env<DirFs> {
@@ -516,5 +584,14 @@ fn config<F: Fs + 'static>(
         log_config: wal.clone(),
         log_buffer: log_buffer.clone(),
         rpc: Rc::default(),
+        checksum_interval: None,
     }
+}
+
+/// The range that the split child keeps of the parent's.
+pub(super) fn split_test_range() -> Option<SplitRange> {
+    Some(SplitRange {
+        hash_range: split_test_hash_range(),
+        parent_hash_range: None,
+    })
 }

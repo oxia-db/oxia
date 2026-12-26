@@ -14,16 +14,16 @@
 
 //! The tests of the shards that a director holds.
 
+use std::future::pending;
 use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
-use oxia_db::INVALID_OFFSET;
 use oxia_db::tests::poll_now;
 
 use super::fixtures::{NAMESPACE, lead, simulate};
 use crate::error::ShardError;
-use crate::{Leadership, Role, Shard, ShardDirector};
+use crate::{INVALID_OFFSET, Leadership, Role, Shard, ShardDirector};
 
 /// The slot runs a shard once: it stays as its calls left it.
 #[test]
@@ -156,6 +156,7 @@ fn test_shard_director_close_closes_the_shards() {
                 for err in [
                     here.get_status().await.unwrap_err(),
                     here.open(NAMESPACE, None).await.unwrap_err(),
+                    here.freeze(1, true).await.unwrap_err(),
                     here.reading().await.unwrap_err(),
                 ] {
                     assert!(matches!(err, ShardError::Closed), "{err}");
@@ -170,18 +171,23 @@ fn test_shard_director_close_closes_the_shards() {
 }
 
 /// The shards close together: a client that reads from one holds that one up, and no other. All of
-/// them refuse their calls from the start: another member may lead them already.
+/// them refuse their calls from the start, and end the streams of their clients: another member may
+/// lead them already.
 #[test]
 fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
     simulate(async |env| {
         let first = lead(&env, 1, 1, None).await;
         let second = lead(&env, 2, 1, None).await;
         let reading = first.reading().await.unwrap();
+        let mut streaming = pin!(second.while_leading(pending::<()>()));
+        assert!(poll_now(streaming.as_mut()).is_pending());
         let mut closing = pin!(env.director.close());
         assert!(poll_now(closing.as_mut()).is_pending());
+        assert!(matches!(streaming.await, Ok(None)));
         for err in [
             second.new_term(NAMESPACE, 2, None).await.unwrap_err(),
             second.reading().await.unwrap_err(),
+            second.keep_alive(0).await.unwrap_err(),
             second.get_status().await.unwrap_err(),
         ] {
             assert!(matches!(err, ShardError::Closed), "{err}");

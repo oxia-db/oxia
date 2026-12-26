@@ -54,7 +54,7 @@ use crate::files::Files;
 use crate::leader::Leader;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, Leadership, NewTermConfig};
+use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
@@ -113,6 +113,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     async fn replicate(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
     ) -> Changed<F, R, oxia_async::Promise<Result<(), ShardError>>>;
 
@@ -121,6 +122,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     async fn install_snapshot(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()>;

@@ -27,7 +27,7 @@ use super::requests::{
 use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
 use crate::shard::{ShardRole, ShardState};
-use crate::{NewFollower, Observer, Role, Shard, ShardWriter};
+use crate::{Leadership, NewFollower, Observer, Role, Shard, ShardWriter};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{poll_now, put, puts};
 use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
@@ -51,18 +51,22 @@ fn test_leader_controller_close_waits_for_the_reads() {
 }
 
 /// The handles of a leader on the database go with its role: those of its apply, of the streams to
-/// its members, one of which gets a snapshot, and of what the clients see. The quorum has none: a
-/// call that still has it doesn't hold the files. Not in the Go tests.
+/// its members, one of which gets a snapshot, of its own tasks, and of what the clients see. The quorum has none: a call
+/// that still has it doesn't hold the files. Not in the Go tests.
 #[test]
 fn test_leader_controller_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
+        let env = env.with_checksum_interval(Duration::from_millis(10));
         *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.rpc.block_snapshot.set(true);
         let (state, ctx) = (env.open_files().await.into(), CancellationToken::new());
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
-        let leadership = become_leader_request(1, 2, &[("f1", invalid.0, invalid.1)]);
+        let leadership = Leadership {
+            features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
+            ..become_leader_request(1, 2, &[("f1", invalid.0, invalid.1)])
+        };
         let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
         led.unwrap();
         let state = state.unwrap();
@@ -82,9 +86,10 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         leader.add_follower(&observer, &ctx).await.unwrap();
         env.eventually(async || env.rpc.snapshot_sends.get() == 1)
             .await;
-        // The replica, its apply, what the clients see, and the two members
+        // The replica, its apply, what the clients see, the records of the checksum, and the two
+        // members
         let db = format!("{:?}", state.replica().reader());
-        assert_eq!(db, "DbReader { handles: 5, .. }");
+        assert_eq!(db, "DbReader { handles: 6, .. }");
 
         let files = state.stop().await;
         assert_eq!(

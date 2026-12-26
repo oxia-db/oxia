@@ -53,6 +53,7 @@ pub(crate) async fn open_on(
         log_config,
         log_buffer: log_buffer(),
         rpc,
+        checksum_interval: None,
     };
     let ctx = CancellationToken::new();
     let env = ShardEnv::new(NAMESPACE, shard, Rc::new(config), ctx, Rc::default());

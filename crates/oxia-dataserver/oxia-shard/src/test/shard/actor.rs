@@ -129,7 +129,7 @@ fn a_later_term_goes_ahead_of_the_calls_that_wait() {
         let electing = elect(&env, &lc).await;
         // The leader of term 2 sends no chunk
         let (_leader, requests, replies) = LocalClient::open(1);
-        let mut installing = Box::pin(lc.install_snapshot(NAMESPACE, 2, requests, replies));
+        let mut installing = Box::pin(lc.install_snapshot(NAMESPACE, 2, None, requests, replies));
         assert!(poll_now(installing.as_mut()).is_pending());
         let mut leading = Box::pin(become_leader(&lc, 2, 1, &[]));
         assert!(poll_now(leading.as_mut()).is_pending());
@@ -168,10 +168,12 @@ fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
         let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut streaming = pin!(lc.append_entries(NAMESPACE, INVALID_TERM, requests, replies));
+        let mut streaming =
+            pin!(lc.append_entries(NAMESPACE, INVALID_TERM, None, requests, replies));
         assert!(poll_now(streaming.as_mut()).is_pending());
         let (_deposed, requests, replies) = LocalClient::open(1);
-        let mut installing = pin!(lc.install_snapshot(NAMESPACE, INVALID_TERM, requests, replies));
+        let mut installing =
+            pin!(lc.install_snapshot(NAMESPACE, INVALID_TERM, None, requests, replies));
         assert!(poll_now(installing.as_mut()).is_pending());
         new_term(&lc, 3).await.unwrap();
         electing.await.unwrap_err();
@@ -511,10 +513,10 @@ fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
         let (lc, namespace) = (env.shard(), "../escaped");
         let stream = || LocalClient::open(1);
         let (_first, requests, replies) = stream();
-        let replicated = lc.append_entries(namespace, 1, requests, replies);
+        let replicated = lc.append_entries(namespace, 1, None, requests, replies);
         let replicated = replicated.await;
         let (_second, requests, replies) = stream();
-        let installed = lc.install_snapshot(namespace, 1, requests, replies);
+        let installed = lc.install_snapshot(namespace, 1, None, requests, replies);
         let installed = installed.await;
         for refused in [
             lc.open(namespace, None).await.map(drop),
@@ -684,10 +686,10 @@ fn a_checkpoint_ends_without_its_caller() {
 #[test]
 fn the_future_of_the_actor_is_small() {
     simulate(async |env| {
-        let config = Rc::new(env.config());
+        let (config, metrics) = (Rc::new(env.config()), Rc::new(DirectorMetrics::new()));
         let (_calls, to_take) = mpsc::unbounded_channel();
         let (published, ctx) = (Rc::default(), CancellationToken::new());
-        let actor = Actor::new(1, config, published, ctx, to_take);
+        let actor = Actor::new(1, config, metrics, published, ctx, to_take);
         let size = size_of_val(&actor.run());
         assert!(size <= 512, "{size}");
     });

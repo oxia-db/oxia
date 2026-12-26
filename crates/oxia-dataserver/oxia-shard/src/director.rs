@@ -22,6 +22,7 @@ use oxia_async::CancellationToken;
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
 use crate::{DirectorConfig, Role, Shard, ShardDirector, ShardHandle};
 
@@ -35,6 +36,7 @@ pub struct Director<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// The context of the shards, cancelled as the server closes.
     ctx: CancellationToken,
     config: Rc<DirectorConfig<F, R>>,
+    metrics: Rc<DirectorMetrics>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
@@ -45,6 +47,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
             shards: RefCell::default(),
             ctx: CancellationToken::new(),
             config: Rc::new(config),
+            metrics: Rc::new(DirectorMetrics::new()),
         }
     }
 }
@@ -75,8 +78,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
         }
         let mut shards = self.shards.borrow_mut();
         let shard = shards.entry(id).or_insert_with(|| {
-            let config = Rc::clone(&self.config);
-            Rc::new(ShardHandle::new(id, config, self.ctx.child_token()))
+            let (config, metrics) = (Rc::clone(&self.config), Rc::clone(&self.metrics));
+            Rc::new(ShardHandle::new(
+                id,
+                config,
+                metrics,
+                self.ctx.child_token(),
+            ))
         });
         Ok(Rc::clone(shard))
     }

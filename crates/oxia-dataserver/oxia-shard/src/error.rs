@@ -130,6 +130,16 @@ pub enum ShardError {
         /// The offset of the last entry that the leader made durable.
         head_offset: i64,
     },
+    /// A split of a shard that still holds records of its own split outside
+    /// its hash range, as Go's `errSplitFilterPending`: the children would
+    /// apply the steps of its deferred filter with their own filter, and keep
+    /// other records than the shard. The split can start once the filter
+    /// completed.
+    #[error(
+        "the shard still holds records outside its hash range since its split: {}",
+        ProtocolError::ResourceUnavailable
+    )]
+    SplitFilterPending,
     /// The snapshot that seeded a split child holds no entry of the parent: the database had
     /// not applied the committed one yet. The leader sends another.
     #[error("the snapshot sent to the split child holds no entry of the parent")]
@@ -278,6 +288,7 @@ impl ShardError {
     pub(crate) fn status(&self) -> Status {
         let protocol = match self {
             ShardError::Closed
+            | ShardError::SplitFilterPending
             | ShardError::Rewound
             | ShardError::NotApplied { .. }
             | ShardError::Unavailable { .. }

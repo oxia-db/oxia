@@ -80,6 +80,8 @@ pub(super) enum Call<F: Fs, R> {
     Freeze { frozen: bool, answer: Resolver<i64> },
     /// Answers once every entry proposed before is durable, or dropped by the log.
     Settle(Resolver<i64>),
+    /// Answers once a majority holds the entry at `offset`.
+    Hold { offset: i64, answer: Resolver<()> },
 }
 
 /// What is on its way to the disk, in the order of the log.
@@ -117,6 +119,8 @@ pub(super) struct Actor<F: Fs, R> {
     acks: mpsc::UnboundedReceiver<Ack>,
     /// For the voters of the followers.
     to_count: mpsc::UnboundedSender<Ack>,
+    /// Who waits for a majority to hold an entry, with its offset.
+    waiting: Vec<(i64, Resolver<()>)>,
     /// The members that get the entries.
     pub(super) downstreams: BTreeMap<Member, Downstream>,
     head_offset_gauge: SyncGauge,
@@ -162,6 +166,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
             to_apply: channels.to_apply,
             acks,
             to_count,
+            waiting: Vec::new(),
             downstreams: BTreeMap::new(),
             head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
             commit_offset_gauge: gauge(
@@ -230,6 +235,10 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
             Call::Settle(answer) => {
                 self.take_proposals();
                 self.in_flight.push_back(InFlight::Mark(answer));
+            }
+            Call::Hold { offset, answer } => {
+                self.waiting.push((offset, answer));
+                self.count();
             }
         }
     }
@@ -370,7 +379,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
         }
     }
 
-    /// Commits the entries of the term that a majority holds.
+    /// Commits the entries of the term that a majority holds, and tells those who wait for a
+    /// majority.
     fn count(&mut self) {
         if let Some(offset) = self.votes.committed() {
             self.log.commit_up_to(offset);
@@ -378,6 +388,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
         self.head_offset_gauge.record(self.votes.durable_offset());
         let quorum_commit_offset = self.log.reader().quorum_commit_offset();
         self.commit_offset_gauge.record(quorum_commit_offset);
+        let votes = &self.votes;
+        let is_held = |(offset, _): &mut (i64, _)| votes.majority_holds(*offset);
+        for (_, answer) in self.waiting.extract_if(.., is_held) {
+            answer.resolve(());
+        }
     }
 }
 

@@ -43,13 +43,9 @@ pub mod error;
 mod fenced;
 mod files;
 mod follower;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "what uses it comes in the next patches"
-)]
 mod leader;
 mod log;
+mod metrics;
 mod notmember;
 mod replica;
 pub mod rpc;
@@ -74,9 +70,9 @@ pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
 pub use oxia_db::feature;
 /// What the reads of a shard give, and what ends one before its database closes.
 pub use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records, SequenceUpdates};
-/// What the coordinator sets for a new term, beyond its number, the statistics of the database of a
-/// shard, and the offset of no entry.
-pub use oxia_db::{INVALID_OFFSET, NewTermConfig, Stats};
+/// What the coordinator sets for a new term, beyond its number, the range of a split child, the
+/// statistics of the database of a shard, and the offset of no entry.
+pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
 
 use self::error::ShardError;
 use self::rpc::{Replies, Requests};
@@ -256,6 +252,7 @@ pub trait Shard:
     /// - [`ShardError::FollowerMissingFeatures`]: the follower doesn't support the features that
     ///   the shard requires.
     /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for another one.
+    /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - Those of a follower that [`become_leader`](Self::become_leader) attaches.
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError>;
 
@@ -326,6 +323,8 @@ pub trait Shard:
     /// doesn't send its term when it is -1, as Go's `AppendEntries`: the shard appends the entries
     /// that the leader sends, and acks them once durable, until the stream ends. A stream of the
     /// leader of the term replaces the one it opened before. A leader of the term steps down first.
+    /// A stream of the parent of a split has the range of the child, `split`: the shard keeps what
+    /// is in it of the entries that it applies, until its next term.
     ///
     /// # Errors
     ///
@@ -340,6 +339,7 @@ pub trait Shard:
         &self,
         namespace: &str,
         term: i64,
+        split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError>;
@@ -348,6 +348,7 @@ pub trait Shard:
     /// last chunk is there, it replaces the log and the database, answers the commit offset of the
     /// snapshot, and makes the shard a follower. Until then, an install that fails leaves the shard
     /// fenced with all that it had, and after that with the database that is on disk, whole.
+    /// `split` is as for [`append_entries`](Self::append_entries).
     ///
     /// # Errors
     ///
@@ -359,6 +360,7 @@ pub trait Shard:
         &self,
         namespace: &str,
         term: i64,
+        split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError>;

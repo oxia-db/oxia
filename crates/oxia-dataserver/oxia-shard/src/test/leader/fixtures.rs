@@ -55,6 +55,7 @@ pub(crate) struct Env {
     pub(crate) wal_dir: Rc<TempDir>,
     pub(crate) runtime: Runtime,
     pub(crate) rpc: Rc<FakeReplicationRpc>,
+    pub(in crate::leader) checksum_interval: Option<Duration>,
 }
 
 impl Env {
@@ -65,6 +66,7 @@ impl Env {
             log_config: self.wal.clone(),
             log_buffer: self.log_buffer.clone(),
             rpc: Rc::clone(&self.rpc),
+            checksum_interval: self.checksum_interval,
         }
     }
 
@@ -258,6 +260,7 @@ impl Env {
             wal_dir,
             runtime,
             rpc: Rc::default(),
+            checksum_interval: None,
         }
     }
 }
@@ -397,6 +400,14 @@ impl Env {
         }
     }
 
+    /// The environment whose leaders record their checksums every `interval`.
+    pub(in crate::leader) fn with_checksum_interval(self, interval: Duration) -> Env {
+        Env {
+            checksum_interval: Some(interval),
+            ..self
+        }
+    }
+
     pub(crate) fn cold(&self) -> Env {
         Env {
             databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
@@ -406,6 +417,7 @@ impl Env {
             wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
             rpc: Rc::clone(&self.rpc),
+            checksum_interval: self.checksum_interval,
         }
     }
 

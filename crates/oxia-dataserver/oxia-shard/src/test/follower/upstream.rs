@@ -470,7 +470,7 @@ fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
 #[test]
 fn a_failed_append_does_not_end_the_next_stream() {
     simulate(async |env| {
-        let (mut upstream, mut actor) = Upstream::new(env.files.take().unwrap());
+        let (mut upstream, mut actor) = Upstream::new(env.files.take().unwrap(), None);
         let mut open = |actor: &mut Actor<_, _>| {
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             let ended = upstream.follow(Stream { requests, replies });
@@ -505,7 +505,7 @@ fn a_failed_append_does_not_end_the_next_stream() {
 #[test]
 fn the_future_of_the_loop_is_small() {
     simulate(async |env| {
-        let (upstream, actor) = Upstream::new(env.files.take().unwrap());
+        let (upstream, actor) = Upstream::new(env.files.take().unwrap(), None);
         let run = actor.run();
         let size = size_of_val(&run);
         assert!(size <= 1536, "{size}");
@@ -618,7 +618,7 @@ impl Leader {
 impl Env {
     async fn upstream(&self) -> Serving {
         let files = self.files.take().unwrap();
-        let mut upstream = Upstream::start(files);
+        let mut upstream = Upstream::start(files, None);
         let stream = self.end.borrow_mut().take().unwrap();
         let ended = upstream.follow(stream);
         Serving {
@@ -629,7 +629,7 @@ impl Env {
     }
 
     fn stepped(&self) -> Stepped {
-        let (upstream, actor) = Upstream::new(self.files.take().unwrap());
+        let (upstream, actor) = Upstream::new(self.files.take().unwrap(), None);
         Stepped {
             upstream,
             actor: Box::pin(actor.run()),

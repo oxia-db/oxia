@@ -15,14 +15,17 @@
 //! The tests of the metrics.
 
 use crate::Shard;
+use crate::log::tests::{append, entry_at};
 use oxia_db::kvstore::tests::{kv_metric, metric};
+use oxia_db::tests::control_entry;
 
 use super::fixtures::simulate;
 use super::requests::{
-    add_observer, become_leader, become_leader_request, become_leader_with, new_term,
-    remove_observer, write,
+    add_observer, become_leader, become_leader_request, become_leader_with, feature_enable_values,
+    new_term, remove_observer, write,
 };
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_proto::replication::Feature;
 
 #[test]
 fn test_leader_controller_reports_offset_gauges_while_leading() {
@@ -100,6 +103,52 @@ fn test_leader_controller_reports_the_follower_ack_offset_gauge() {
             metric("oxia_server_follower_ack_offset_count", &labels),
             None
         );
+        lc.close().await.unwrap();
+    });
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_reports_its_checksums_and_write_latency() {
+    simulate(async |env| {
+        let namespace = "leader-checksums";
+        let lc = env.open_in(namespace).await;
+        let checksum = [Feature::FEATURE_DB_CHECKSUM];
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &checksum).await.unwrap();
+        write(&lc, "a").await.unwrap();
+
+        let entry_crc = entry_at(&lc.wal().await, 0).await.meta().checksum.unwrap();
+        assert_eq!(
+            kv_metric("oxia_dataserver_wal_checksum_count", namespace),
+            Some(f64::from(entry_crc))
+        );
+        assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
+        let writes = kv_metric("oxia_server_leader_write_latency_seconds_count", namespace);
+        assert_eq!(writes, Some(2.0));
+        lc.close().await.unwrap();
+    });
+}
+
+/// Not in the Go tests.
+#[test]
+fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
+    simulate(async |env| {
+        let namespace = "leader-replayed-checksums";
+        let checksum = Feature::FEATURE_DB_CHECKSUM;
+        let entry = control_entry(0, feature_enable_values(&[checksum.into()]));
+        let wal = env.open_wal(namespace).await;
+        let entry_crc = append(&wal, &entry).await.unwrap().checksum.unwrap();
+        wal.close().await.unwrap();
+
+        let lc = env.open_in(namespace).await;
+        new_term(&lc, 2).await.unwrap();
+        become_leader(&lc, 2, 1, &[checksum]).await.unwrap();
+        assert_eq!(
+            kv_metric("oxia_dataserver_wal_checksum_count", namespace),
+            Some(f64::from(entry_crc))
+        );
+        assert!(kv_metric("oxia_dataserver_db_checksum_count", namespace).is_some());
         lc.close().await.unwrap();
     });
 }

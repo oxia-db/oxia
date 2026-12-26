@@ -16,6 +16,7 @@
 
 use std::path::PathBuf;
 use std::rc::Rc;
+use std::time::Duration;
 
 use fanwal::Buffer;
 use oxia_db::Factory;
@@ -35,6 +36,9 @@ pub struct DirectorConfig<F: Fs, R> {
     pub log_buffer: Buffer,
     /// The calls of the leaders to their followers.
     pub rpc: Rc<R>,
+    /// How often a leader has the members of its shard record the checksums of their databases,
+    /// or none if it doesn't.
+    pub checksum_interval: Option<Duration>,
 }
 
 /// The size of a segment of a log, as Go's default.

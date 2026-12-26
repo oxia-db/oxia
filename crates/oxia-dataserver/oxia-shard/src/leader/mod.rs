@@ -18,14 +18,18 @@
 //! It serves the clients, who take what they need of what it [publishes](Serving): it proposes their
 //! writes to the [`quorum`] of the term, which has what a majority of its members holds, keeps their
 //! sessions ([`session`]), and has them read its replica ([`ReplicaReader`]). For the coordinator,
-//! it attaches the followers and the observers, and freezes the writes.
+//! it attaches the followers and the observers, and freezes the writes. On its own, it has the
+//! members record the [checksums] of their databases, and deletes the records that a split child
+//! holds of the other one ([`split_filter`]).
 
 mod become_leader;
+mod checksums;
 mod leader;
 pub(crate) mod quorum;
 mod reader;
 mod serving;
 pub(crate) mod session;
+mod split_filter;
 
 pub use self::become_leader::Leadership;
 pub(crate) use self::become_leader::become_leader;

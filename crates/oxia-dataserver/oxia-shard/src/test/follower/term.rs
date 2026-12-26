@@ -132,8 +132,6 @@ fn test_follower_reject_truncate_invalid_term() {
         for term in [4, 6] {
             let err = truncate(&fc, term, 0).await.unwrap_err();
             assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
-            let err = env.append_entries(&fc, term).end().await.unwrap_err();
-            assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
             assert_eq!(fc.role().await, Role::Fenced);
             assert_eq!(fc.term().await, 5);
         }

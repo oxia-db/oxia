@@ -24,6 +24,7 @@ use bytes::Bytes;
 use fanwal::Append;
 use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 use tokio::sync::mpsc;
@@ -53,15 +54,16 @@ pub(super) struct Upstream<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
-    /// Takes `files`, whose role ended, for the entries of the leader of their term.
-    pub(super) fn start(files: Files<F, R>) -> Self {
-        let (upstream, actor) = Self::new(files);
+    /// Takes `files`, whose role ended, for the entries of the leader of their term. The replica
+    /// applies only what is in `hash_range` of them, if any.
+    pub(super) fn start(files: Files<F, R>, hash_range: Option<HashRange>) -> Self {
+        let (upstream, actor) = Self::new(files, hash_range);
         upstream.tasks.spawn(actor.run());
         upstream
     }
 
     /// The upstream of [`start`](Self::start), and its loop, which doesn't run yet.
-    fn new(files: Files<F, R>) -> (Self, Actor<F, R>) {
+    fn new(files: Files<F, R>, hash_range: Option<HashRange>) -> (Self, Actor<F, R>) {
         let Files { log, replica } = files;
         let env = Rc::clone(replica.env());
         let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
@@ -79,7 +81,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
             next: None,
             takes_cumulative_acks: false,
         };
-        let applying = Applying::new(&replica);
+        let applying = Applying::new(&replica).filter(hash_range);
         let upstream = Upstream {
             replica: replica.start(tasks.ctx().child_token(), applying),
             streams,

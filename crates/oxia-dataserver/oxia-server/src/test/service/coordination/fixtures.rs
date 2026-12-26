@@ -171,6 +171,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             log_config: log_config(&wal_dir.0),
             log_buffer: log_buffer(),
             rpc,
+            checksum_interval: None,
         });
         Env {
             fs,

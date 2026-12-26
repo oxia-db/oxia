@@ -29,7 +29,7 @@ use crate::leader;
 use crate::replica::{Applying, Replica};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole, ShardState};
-use crate::{Leadership, NewTermConfig, Role};
+use crate::{Leadership, NewTermConfig, Role, SplitRange};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -132,7 +132,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         }
         match self.files.truncate(head_offset).await {
             Ok(head_offset) => {
-                let follower = Follower::new(self.stop().await);
+                let follower = Follower::new(self.stop().await, None);
                 follower.join();
                 (Some(follower.into()), Ok(head_offset))
             }
@@ -143,6 +143,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
     async fn replicate(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
     ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         if term != INVALID_TERM
@@ -150,7 +151,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         {
             return (Some(self.into()), Err(error));
         }
-        let mut follower = Follower::new(self.stop().await);
+        let mut follower = Follower::new(self.stop().await, split);
         let ended = follower.follow(stream);
         (Some(follower.into()), Ok(ended))
     }
@@ -158,10 +159,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
     async fn install_snapshot(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        snapshot::install(self, term, stream, ctx).await
+        snapshot::install(self, term, split, stream, ctx).await
     }
 }
 

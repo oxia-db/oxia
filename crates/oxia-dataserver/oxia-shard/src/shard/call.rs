@@ -25,7 +25,7 @@ use super::{Changed, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::leader::Leader;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, Leadership, NewFollower, NewTermConfig};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
 
 /// What a call finds in a shard, which it doesn't change.
 type Look<F, R> = Box<dyn FnOnce(Option<&ShardState<F, R>>)>;
@@ -108,12 +108,14 @@ pub(super) enum Change {
     Replicate {
         namespace: String,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
         answer: Answer<Promise<Result<(), ShardError>>>,
     },
     InstallSnapshot {
         namespace: String,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
         answer: Answer<()>,
     },
@@ -278,17 +280,19 @@ impl Change {
             } => Ended::new(Box::pin(state.truncate(term, head_offset)).await, answer),
             Change::Replicate {
                 term,
+                split,
                 stream,
                 answer,
                 ..
-            } => Ended::new(Box::pin(state.replicate(term, stream)).await, answer),
+            } => Ended::new(Box::pin(state.replicate(term, split, stream)).await, answer),
             Change::InstallSnapshot {
                 term,
+                split,
                 stream,
                 answer,
                 ..
             } => {
-                let installed = Box::pin(state.install_snapshot(term, stream, ctx)).await;
+                let installed = Box::pin(state.install_snapshot(term, split, stream, ctx)).await;
                 Ended::new(installed, answer)
             }
             Change::AddFollower {

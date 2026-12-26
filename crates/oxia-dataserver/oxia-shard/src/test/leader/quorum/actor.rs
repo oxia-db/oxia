@@ -404,6 +404,41 @@ fn a_proposal_is_durable_once_the_disk_has_it() {
     });
 }
 
+/// Whoever waits for a majority to hold an entry, of any term, hears of it as it does: as a follower
+/// acknowledges it, or joins with it. Or it hears that the term ended first.
+#[test]
+fn a_majority_holds_an_entry_once_a_follower_does() {
+    simulate(async |env| {
+        env.append_writes(0..3).await;
+        let (mut term, voter) = Term::with_voter(&env).await;
+        let quorum = Rc::clone(&term.quorum);
+        let mut held = [0, 1, 2, 3].map(|offset| Box::pin(quorum.held(offset)));
+        for held in &mut held {
+            assert!(poll_now(held.as_mut()).is_pending());
+        }
+        term.run();
+        voter.ack(1);
+        term.run();
+        let [first, second, mut third, mut last] = held;
+        now(first).unwrap();
+        now(second).unwrap();
+        assert!(poll_now(third.as_mut()).is_pending());
+        // This one is held already
+        let mut held = Box::pin(quorum.held(1));
+        assert!(poll_now(held.as_mut()).is_pending());
+        term.run();
+        now(held).unwrap();
+
+        // With the entries that the leader started with
+        term.attach("f2", None).await.unwrap();
+        now(third).unwrap();
+        assert!(poll_now(last.as_mut()).is_pending());
+        assert_eq!(term.committed(), INVALID_OFFSET);
+        term.close().await;
+        assert_not_leader(now(last));
+    });
+}
+
 /// An entry that a segment has no room for takes no offset. The quorum says so at once, unless only
 /// the loop can tell: the offset takes a byte more than it looked, or a session is made with it.
 #[test]

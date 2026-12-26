@@ -44,7 +44,7 @@ pub(crate) async fn follow_with_entry(env: &Env, sd: &Rc<Sd>) {
     let replicating = {
         let sd = Rc::clone(sd);
         env.director.runtime().spawn(async move {
-            let ended = sd.append_entries(NAMESPACE, 1, requests, replies);
+            let ended = sd.append_entries(NAMESPACE, 1, None, requests, replies);
             ended.await
         })
     };
@@ -140,6 +140,7 @@ pub fn new_director<F: Fs>(
         log_config: log_config(wal_dir),
         log_buffer: log_buffer(),
         rpc: ReplicationRpcProvider::new(None, String::new),
+        checksum_interval: None,
     }))
 }
 

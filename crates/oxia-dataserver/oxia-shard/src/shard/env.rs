@@ -19,7 +19,10 @@ use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use oxia_async::CancellationToken;
-use oxia_metrics::{LatencyHistogram, labels_for_shard, new_latency_histogram};
+use oxia_checksum::Checksum;
+use oxia_metrics::{
+    LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
+};
 use roble::Fs;
 
 use super::Published;
@@ -96,12 +99,15 @@ impl<F: Fs, R> ShardEnv<F, R> {
     }
 }
 
-/// What a shard records, as Go's controllers.
+/// What a shard records in every role, as Go's controllers: a member that diverges
+/// shows in the checksums.
 pub(crate) struct ShardMetrics {
     /// The latency of the writes of a leader, from the proposal to the answer.
     pub(crate) write_latency: LatencyHistogram,
     /// The latency of the appends of a follower.
     pub(crate) append_latency: LatencyHistogram,
+    checksum: SyncGauge,
+    wal_checksum: SyncGauge,
 }
 
 impl ShardMetrics {
@@ -118,6 +124,25 @@ impl ShardMetrics {
                 "Latency for write operations in the follower",
                 &labels,
             ),
+            checksum: new_sync_gauge(
+                "oxia_dataserver_db_checksum_count",
+                "The current DB checksum value",
+                Unit::NONE,
+                &labels,
+            ),
+            wal_checksum: new_sync_gauge(
+                "oxia_dataserver_wal_checksum_count",
+                "The current WAL checksum value",
+                Unit::NONE,
+                &labels,
+            ),
         }
+    }
+
+    /// Records the checksum of the database once it applied a control request, and
+    /// the CRC of the request's record in the log.
+    pub(crate) fn record_checksums(&self, checksum: Checksum, entry_crc: u32) {
+        self.checksum.record(i64::from(checksum.0));
+        self.wal_checksum.record(i64::from(entry_crc));
     }
 }
