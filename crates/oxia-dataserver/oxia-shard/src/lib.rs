@@ -29,9 +29,8 @@
 //! the other members with the calls of [`rpc`]. The `Log` and the `Replica`, this member's copy of
 //! the shard with its [database](oxia_db), go from one role to the next, open.
 //!
-//! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data
-//! server (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders
-//! of other servers on the shards.
+//! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
+//! (`oxia-server`) runs their calls on the shards.
 
 #![allow(
     async_fn_in_trait,
@@ -104,8 +103,8 @@ pub trait ShardWriter {
 ///
 /// A read is a cursor, which reads on as its results are taken. It borrows nothing of the shard,
 /// and goes on while that changes its role. Dropping it ends the read, wherever it is. Until then
-/// it keeps the database open: the shard waits for it before it closes the database, or
-/// [ends](Self::end_on_close) it.
+/// it keeps the database open: the shard waits for it before it closes the database, and
+/// [ends](Self::end_on_close) it if that takes too long.
 ///
 /// The shard refuses every read with [`ShardError::NotLeader`] if it doesn't lead, and with
 /// [`ShardError::Closed`] once it is closed.
@@ -165,9 +164,9 @@ pub trait ShardReader {
         after: Option<i64>,
     ) -> Result<Notifications<Self::Fs>, ShardError>;
 
-    /// Has the shard [end](ReadInProgress::end) `read` before it closes its database, until what
-    /// this returns is dropped: for a client that may stop taking the results, as nothing runs its
-    /// read then, and the shard would wait for it. The database closes for a snapshot, for another
+    /// Has the shard [end](ReadInProgress::end) `read` if it lasts a few seconds after the shard has
+    /// to close its database, until what this returns is dropped: for a client that may stop taking
+    /// the results, as nothing runs its read then. The database closes for a snapshot, for another
     /// sorting of the keys, with the shard or with its server, not for a change of role alone.
     ///
     /// # Errors
@@ -471,7 +470,8 @@ pub trait ShardDirector {
     /// - [`ShardError::NotMember`]: the slot doesn't run the shard.
     /// - [`ShardError::NotLeader`]: `role` is the leader's: the shard has another, or isn't here.
     /// - [`ShardError::InvalidStatus`]: `role` is another one, which the shard doesn't have.
-    /// - [`ShardError::Closed`]: the server closes; or the shard is closed, for a call with a role.
+    /// - [`ShardError::Closed`]: the server closes, and the shard isn't here; or the shard is
+    ///   closed, for a call with a role.
     fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Self::Shard>, ShardError>;
 
     /// The shard `id`, which the slot runs from now on, if it didn't. The calls to it open its log

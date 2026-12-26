@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The readers of a database, and how its close ends them, or waits for them.
+//! The readers of a database, and how its close waits for them, or ends them.
 
 use std::cell::RefCell;
 use std::fmt;
@@ -78,20 +78,24 @@ impl<F: Fs> DbReader<F> {
     }
 
     /// Has the database [end](ReadInProgress::end) `read` as it closes, unless what this returns is
-    /// dropped by then. It waits for any other reader, however long that takes.
+    /// dropped by then: the read has the [grace](crate::FactoryConfig::close_grace) of a close to
+    /// end by itself. The database waits for any other reader, however long that takes.
     pub fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> EndOnClose {
         self.inner.in_progress.add(read)
     }
 
-    /// What the readers share, once every other one is dropped, those of the reads that it
-    /// [ends](Self::end_on_close) first.
+    /// What the readers share, once every other one is dropped. It [ends](Self::end_on_close) those
+    /// of the reads that last too long.
     pub(super) async fn into_inner(self) -> Inner<F> {
         let DbReader { mut inner, handle } = self;
-        inner.in_progress.end();
         let handles = handle.task_tracker().clone();
         drop(handle);
         // The tracker waits for more handles until it's closed
         handles.close();
+        let ended = oxia_rt::timeout(inner.close_grace, handles.wait());
+        if ended.await.is_err() {
+            inner.in_progress.end();
+        }
         loop {
             handles.wait().await;
             inner = match Rc::try_unwrap(inner) {

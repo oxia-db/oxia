@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Log as Wal, Permits};
-use oxia_db::tests::{follow, put, puts, write_entry};
+use oxia_db::tests::{CLOSE_GRACE, follow, put, puts, write_entry};
 use oxia_db::{Database, DatabaseReader, Db, Factory, FactoryConfig, INVALID_OFFSET, WeakDbReader};
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
@@ -95,6 +95,7 @@ pub fn databases<F: Fs>(fs: F, runtime: Runtime, data_dir: impl Into<PathBuf>) -
     let config = FactoryConfig {
         data_dir: data_dir.into(),
         cache_size_mb: 1,
+        close_grace: CLOSE_GRACE,
         ..FactoryConfig::default()
     };
     Rc::new(Factory::new(fs, runtime, config))

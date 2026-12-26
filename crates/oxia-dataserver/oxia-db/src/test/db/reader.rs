@@ -14,13 +14,16 @@
 
 use std::cell::Cell;
 use std::pin::pin;
+use std::time::Duration;
 
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::tests::{NAMESPACE, get, get_value, open, poll_now, put, puts, simulate, write};
+use crate::tests::{
+    CLOSE_GRACE, NAMESPACE, get, get_value, open, poll_now, put, puts, simulate, write,
+};
 use crate::{Database, Keys};
 
 async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
@@ -121,8 +124,8 @@ impl ReadInProgress for StalledList {
     }
 }
 
-/// A database that closes, or that is deleted, ends the reads that asked for it at once, and waits
-/// for the others.
+/// A database that closes, or that is deleted, gives the reads that asked for it a moment, then ends
+/// them. It waits for the others.
 #[test]
 fn a_close_ends_the_reads_of_those_who_may_stop() {
     for is_deleted in [false, true] {
@@ -147,6 +150,9 @@ fn a_close_ends_the_reads_of_those_who_may_stop() {
                 }
             });
             assert!(poll_now(closing.as_mut()).is_pending());
+            assert!(lists.iter().all(|list| list.has.borrow().is_some()));
+            let closed = oxia_rt::timeout(5 * CLOSE_GRACE, closing.as_mut()).await;
+            assert!(closed.is_err(), "it doesn't wait for the last reader");
             for list in lists {
                 assert!(list.has.borrow().is_none());
                 assert_eq!(list.ends.get(), 1);
@@ -156,6 +162,30 @@ fn a_close_ends_the_reads_of_those_who_may_stop() {
             closing.await.unwrap();
         });
     }
+}
+
+/// A read whose client still takes the results as the database closes goes on to its end.
+#[test]
+fn a_close_waits_for_a_read_that_goes_on() {
+    simulate(async |mut stores| {
+        stores.factory.config.close_grace = Duration::from_secs(60);
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = puts(vec![put("a", "1"), put("b", "1")]);
+        write(&mut db, &request, 0).await.unwrap();
+        let list = StalledList::of(db.reader()).await;
+        let mut closing = pin!(db.close());
+        assert!(poll_now(closing.as_mut()).is_pending());
+
+        let (mut keys, ends) = list.has.take().unwrap();
+        let mut listed = 0;
+        while keys.next().await.unwrap().is_some() {
+            listed += 1;
+        }
+        assert_eq!(listed, 2);
+        drop((keys, ends));
+        closing.await.unwrap();
+        assert_eq!(list.ends.get(), 0);
+    });
 }
 
 /// A read that is to end takes the place of one before it, and allocates nothing (D39).

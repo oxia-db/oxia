@@ -22,6 +22,9 @@ use crate::DbError;
 
 pub const NAMESPACE: &str = "default";
 
+/// How long the databases of the tests give the reads of clients that stopped to end, as they close.
+pub const CLOSE_GRACE: Duration = Duration::from_millis(20);
+
 /// The stores of a test, on a simulated filesystem.
 pub struct Stores {
     pub factory: Factory<SimFs>,
@@ -186,6 +189,7 @@ impl Stores {
         let fs = SimFs::new();
         let config = FactoryConfig {
             cache_size_mb: 1,
+            close_grace: CLOSE_GRACE,
             ..FactoryConfig::default()
         };
         let wal = if use_wal { Wal::Synced } else { Wal::Off };

@@ -13,8 +13,8 @@
 // limitations under the License.
 
 //! Scenarios of the close of a data server (docs/rust/5-testing.md §5): its shards
-//! close first, however long that takes, and then its ports, which give the calls
-//! left a moment to end.
+//! close first, however long that takes, and then its ports. The shards give the
+//! reads in progress a moment to end, and so do the ports the calls left.
 
 #![cfg(compio_sim)]
 
@@ -35,7 +35,8 @@ use oxia_rpc::client::{Client as Connection, build_endpoint};
 
 const CORES: NonZeroUsize = NonZeroUsize::new(2).expect("2 is not 0");
 
-/// How long the ports give the calls left, as `port.rs` has it.
+/// How long the ports give the calls left, as `port.rs` has it. A database that closes gives the
+/// reads in progress as long before.
 const GRACE: Duration = Duration::from_secs(5);
 
 /// How long the disk holds the flush of a database that closes: longer than both
@@ -99,17 +100,18 @@ fn test_close_closes_the_shards_before_the_ports() {
     );
 }
 
-/// A client stops reading a scan as the server closes. If it reads on while the ports
-/// wait, it gets what the server sent, and hears that it may try again. Otherwise the
-/// port cuts the call, and the server closes all the same. The internal port answers
-/// until the public one, which waits for the call, has stopped.
+/// A client scans as the server closes, and stops reading for a while, or for good. The database
+/// waits for it a moment, so one that reads on by then gets every record. It then ends the read,
+/// and the port waits a moment more: one that reads on by then gets what the server sent, and hears
+/// that it may try again. Otherwise the port cuts the call, and the server closes all the same. The
+/// internal port answers until the public one, which waits for the call, has stopped.
 #[test]
 fn test_close_gives_the_clients_a_moment_to_read_on() {
     scenario(
         "test_close_gives_the_clients_a_moment_to_read_on",
         |_| async move {
             let mut failures = Vec::new();
-            for reads_on in [true, false] {
+            for reads_after in [Duration::ZERO, GRACE / 2, GRACE * 3 / 2, 4 * GRACE] {
                 let cluster = Cluster::new(1, CORES);
                 let (coordinator, client) = (Coordinator::new(&cluster), Client::new(&cluster));
                 cluster.start_all().await.expect("the server starts");
@@ -133,27 +135,37 @@ fn test_close_gives_the_clients_a_moment_to_read_on() {
                     read_nothing(&cluster.internal_address(leader)).await
                 };
                 let reading = async {
-                    let waits = if reads_on { GRACE / 2 } else { 4 * GRACE };
-                    oxia_rt::sleep(waits).await;
+                    oxia_rt::sleep(reads_after).await;
                     scan.read_on().await
                 };
                 let (closed, (internal, read)) = join(closing, join(asking, reading)).await;
-                // It serves no such call, and says so
-                if !matches!(&internal, Err(status) if status.code() == Code::Unimplemented) {
+                // It serves no such call, and says so. With no scan to wait for, it stops sooner
+                let answers = matches!(&internal, Err(s) if s.code() == Code::Unimplemented);
+                if !answers && !reads_after.is_zero() {
                     failures.push(format!("the internal port gives {internal:?}"));
                 }
                 let ended = match &read {
-                    Err(status) if reads_on => status.code() == Code::Unavailable,
-                    Err(_) => !reads_on,
-                    Ok(_) => false,
+                    Ok(records) => reads_after < GRACE && records.len() == SCANNED,
+                    Err(status) if reads_after < 2 * GRACE => {
+                        reads_after > GRACE && status.code() == Code::Unavailable
+                    }
+                    Err(_) => true,
                 };
                 if !ended {
                     let read = read.map(|records| records.len());
-                    failures.push(format!("reads on: {reads_on}, the scan ends with {read:?}"));
+                    let after = reads_after;
+                    failures.push(format!(
+                        "reads on after {after:?}: the scan ends with {read:?}"
+                    ));
                 }
+                // Once the client is done, or the port cut its call
+                let expected = reads_after.min(2 * GRACE);
                 match closed {
-                    Ok(closed) if (closed < GRACE) == reads_on => {}
-                    closed => failures.push(format!("reads on: {reads_on}, closes in {closed:?}")),
+                    Ok(closed) if closed >= expected && closed < expected + GRACE / 2 => {}
+                    closed => {
+                        let after = reads_after;
+                        failures.push(format!("reads on after {after:?}: closes in {closed:?}"));
+                    }
                 }
             }
             failures

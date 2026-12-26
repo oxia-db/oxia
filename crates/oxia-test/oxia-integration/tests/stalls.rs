@@ -138,9 +138,11 @@ fn test_stalled_scan_does_not_hold_up_the_shutdown() {
         |_| async move {
             let cluster = Cluster::new(3, CORES);
             let stalled = Stalled::new(&cluster).await;
+            // The database gives the scan 5 s, then its port as long
+            let within = PROMPT * 3 / 2;
             let closed = cluster.close(stalled.leader);
-            if oxia_rt::timeout(PROMPT, closed).await.is_err() {
-                return vec![format!("the server doesn't close within {PROMPT:?}")];
+            if oxia_rt::timeout(within, closed).await.is_err() {
+                return vec![format!("the server doesn't close within {within:?}")];
             }
             let started = cluster.start(stalled.leader).await;
             started.expect("the server starts again");

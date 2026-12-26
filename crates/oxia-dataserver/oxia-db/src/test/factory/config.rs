@@ -34,6 +34,7 @@ fn test_factory_options_ensure_defaults_keeps_set_fields() {
         data_dir: PathBuf::from("/my/data"),
         cache_size_mb: 7,
         notifications_retention: Duration::from_secs(1),
+        close_grace: Duration::from_secs(2),
         meter_provider: None,
     };
     let set = format!("{config:?}");
@@ -42,6 +43,6 @@ fn test_factory_options_ensure_defaults_keeps_set_fields() {
     assert_eq!(
         set,
         "FactoryConfig { data_dir: \"/my/data\", cache_size_mb: 7, \
-         notifications_retention: 1s, metered: false }"
+         notifications_retention: 1s, close_grace: 2s, metered: false }"
     );
 }

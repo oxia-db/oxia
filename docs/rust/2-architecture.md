@@ -564,10 +564,10 @@ with those of the reads in progress: nothing reads a database that is closed.
 client takes the answer. So a client that stops reading stops the read too, with its
 cursor, and the close would wait for that client, as Go's does. The read wouldn't hear
 of a cancelled context either, as nothing runs it. So the call registers how to end its
-read, for as long as that runs (`end_on_close`), and the close first ends each of those
+read, for as long as that runs (`end_on_close`). The close gives the reads 5 s
+(`close_grace`), as most end by themselves, then ends each of those left
 (`ReadInProgress`): the call drops its handler, with the cursor, and fails with
-`Unavailable`, for the client to try again ([routing](3-routing.md) §8). It costs a read
-no allocation. What reads the database for no client, such as a snapshot for another
+`Unavailable` ([routing](3-routing.md) §8). It costs a read no allocation. What reads the database for no client, such as a snapshot for another
 member, doesn't register: it ends by itself, and the close waits for it.
 
 **One change at a time**, though everything runs on one thread. A change waits in the

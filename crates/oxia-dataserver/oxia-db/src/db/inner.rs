@@ -16,6 +16,7 @@
 
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
+use std::time::Duration;
 
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -102,9 +103,10 @@ pub(crate) struct Inner<F: Fs> {
     /// and they end when it drops, with the database. Each waiter borrows them,
     /// from the task that waits on it, until it drops.
     pub(super) sequence_waiters: SequenceWaiters,
-    /// The reads in progress that the database ends as it closes. Each adds
-    /// itself, and leaves as it ends.
+    /// The reads in progress that the database ends as it closes, if they last
+    /// longer than `close_grace`. Each adds itself, and leaves as it ends.
     pub(super) in_progress: Rc<InProgress>,
+    pub(super) close_grace: Duration,
     /// The reads of the database, as Go's `readOpsTotal`: the gets, the lists, the
     /// range scans, and the records that the iterators of a prefix read. The
     /// readers count them.

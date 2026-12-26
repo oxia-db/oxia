@@ -182,8 +182,9 @@ pub trait Database {
     fn next_trim(&self) -> Instant;
 
     /// Closes the database, which flushes it, once every reader is dropped, with the reads in
-    /// progress, which have one each. It [ends](DbReader::end_on_close) those that asked for it
-    /// first. The readers of its notifications and of its sequences hold none: they end.
+    /// progress, which have one each. Those of the clients have a
+    /// [moment](FactoryConfig::close_grace) to end, and it then [ends](DbReader::end_on_close) those
+    /// left. The readers of its notifications and of its sequences hold none: they end.
     ///
     /// # Errors
     ///

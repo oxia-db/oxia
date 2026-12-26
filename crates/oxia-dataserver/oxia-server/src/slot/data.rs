@@ -342,6 +342,7 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
         cache_size_mb: (cache_size_mb / config.data_slots).max(1),
         notifications_retention: storage.notification.retention.to_duration(),
         meter_provider: Some(Arc::new(metric::meter_provider().clone())),
+        ..FactoryConfig::default()
     };
     DirectorConfig {
         runtime: runtime.clone(),

@@ -285,9 +285,9 @@ the real compio. It appears in no test of theirs.
   | An election comes while both followers install a snapshot | No acknowledged write is lost, and the members hold the same records | `tests/split.rs` |
   | A follower dies at one of the steps that put a snapshot in the place of its files, and its leader too | No acknowledged write is lost: it has all that it had, or the snapshot | `tests/split.rs` |
   | Another coordinator takes over while a follower installs a snapshot | The follower tells its term and its role at once | `tests/stalls.rs` |
-  | A client stops reading a scan | A new term, a deletion, an install and the shutdown don't wait for it | `tests/stalls.rs` |
+  | A client stops reading a scan | A new term doesn't wait for it, and a deletion, an install and the shutdown a few seconds at most | `tests/stalls.rs` |
   | The disk holds the flush of a server that closes | Its ports answer until its shards are closed | `tests/close.rs` |
-  | A client stops reading as its server closes, for a while or for good | It gets what was sent to it if it reads on, and doesn't hold up the close if it never does | `tests/close.rs` |
+  | A client scans as its server closes, and stops reading for a while, or for good | It gets every record if it reads on within the grace of the database, and what was sent to it within that of the port. It doesn't hold up the close if it never does | `tests/close.rs` |
 
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the

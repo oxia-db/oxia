@@ -247,9 +247,9 @@ others of its connection.
 - **The server closes.** Its ports stop once every shard is closed, however long that
   takes, one port after the other, as in Go. Each gives the calls that are left 5 s to
   end. The shards have ended theirs by then, so what still runs only waits for its
-  client. One that is slow gets all that was sent to it, with the status of its call.
-  The port cuts the call of one that takes nothing, where Go's `GracefulStop` waits for
-  ever. grpc-compio bounds the close of the shards by the grace of the first server of
+  client. One that takes what was sent to it by then gets the status of its call too.
+  The port then cuts the call, which the client hears as `CANCELLED`, where Go's
+  `GracefulStop` waits for ever. grpc-compio bounds the close of the shards by the grace of the first server of
   their slot. So a server that has no port, and no grace, comes before the two ports.
 - **The shard goes away.** When a shard stops leading or closes, its handlers end their
   calls. A write stream gets `ErrNodeIsNotLeader`, which clients retry, as `WriteStream`
@@ -257,11 +257,14 @@ others of its connection.
   of sequences hold nothing of the shard while they wait, so a client that stops reading
   one holds up neither a deletion nor the shutdown.
 - **The database closes**, for the install of a snapshot, for another sorting of its
-  keys, for a deletion, or as the server closes. It first ends the calls that read it,
-  `Read`, `List`, `RangeScan`, and `GetNotifications` while it reads, even those of a
+  keys, for a deletion, or as the server closes. It gives the calls that read it, `Read`,
+  `List`, `RangeScan`, and `GetNotifications` while it reads, 5 s to end: a client that
+  goes on gets all of its records. It then ends those that are left, even the one of a
   client that stopped reading ([architecture](2-architecture.md) §5). They fail with
-  `ErrResourceUnavailable`, after what was sent already, and the client tries again. In
-  Go, the database waits for them. A change of role alone doesn't end them.
+  `ErrResourceUnavailable`, after what was sent already. A client library may not try
+  again by itself once it gave a part of a scan to its caller, as Go's doesn't. In Go,
+  the database waits for the calls, however long they take. A change of role alone
+  doesn't end them.
 
 ## 9. Requests with no shard
 
