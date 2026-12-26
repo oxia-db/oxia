@@ -525,9 +525,10 @@ fn test_kv_get_allocations() {
 
 /// A get fails, or finds what it finds when nothing fails, when one of the
 /// operations of the filesystem fails as it reads the store: Go makes a table
-/// unreadable, and the simulated filesystem fails each operation in turn.
+/// unreadable, and the simulated filesystem fails each operation in turn. The
+/// same for the batch's `find_lower`.
 #[test]
-fn test_kv_get_read_failure() {
+fn test_kv_get_and_find_lower_read_failure() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         for (comparison, key) in [
@@ -546,6 +547,44 @@ fn test_kv_get_read_failure() {
                 Ok(found.then(|| text(buf.key())))
             })
             .await;
+        }
+        assert_read_failures(&factory, &fs, async |kv: &Kv<SimFs>| {
+            kv.write_batch().find_lower(b"e").await
+        })
+        .await;
+    });
+}
+
+#[test]
+fn test_kv_compare_keys() {
+    let keys: [&[u8]; 9] = [
+        b"/",
+        b"a",
+        b"a.c",
+        b"a/",
+        b"a/y/z",
+        b"a0",
+        b"b/x",
+        b"__oxia/term",
+        b"__oxia/idx/i/a\x01a",
+    ];
+    simulate(async |factory, _| {
+        for (shard, encoder) in ENCODERS.into_iter().enumerate() {
+            let kv = factory
+                .new_kv(NAMESPACE, shard as i64, Some(encoder))
+                .await
+                .unwrap();
+            // The keys compare in the order the store returns them
+            put_all(&kv, &keys).await;
+            let sorted = scan_all_keys(&kv, SHOW_INTERNAL_KEYS).await;
+            assert_eq!(sorted.len(), keys.len());
+            for (i, a) in sorted.iter().enumerate() {
+                for (j, b) in sorted.iter().enumerate() {
+                    let context = format!("{} {} {}", encoder.name(), text(a), text(b));
+                    assert_eq!(compare(&kv, a, b), i.cmp(&j), "{context}");
+                }
+            }
+            kv.close().await.unwrap();
         }
     });
 }

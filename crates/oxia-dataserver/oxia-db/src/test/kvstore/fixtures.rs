@@ -170,6 +170,103 @@ pub(crate) async fn run_with_disk_waits<T>(
     }
 }
 
+/// The keys from the iterator's key on.
+pub(crate) async fn keys_of<F: Fs>(it: &mut KeyIter<F>) -> Vec<Vec<u8>> {
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        keys.push(it.key().to_vec());
+        it.next().await.unwrap();
+    }
+    keys
+}
+
+/// The keys from the iterator's key back.
+pub(crate) async fn keys_back(it: &mut KeyIter<SimFs>) -> Vec<Vec<u8>> {
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        keys.push(it.key().to_vec());
+        it.prev().await.unwrap();
+    }
+    keys
+}
+
+/// The keys and the values from the iterator's key on, as "key=value".
+pub(crate) async fn entries_of(it: &mut KeyIter<SimFs>) -> Vec<String> {
+    let mut entries = Vec::new();
+    while it.is_valid() {
+        entries.push(format!("{}={}", text(it.key()), text(it.value())));
+        it.next().await.unwrap();
+    }
+    entries
+}
+
+pub(crate) async fn scan_all_keys<F: Fs>(kv: &Kv<F>, config: IteratorConfig) -> Vec<Vec<u8>> {
+    keys_of(&mut kv.range_scan(b"", b"", config).await.unwrap()).await
+}
+
+/// The keys of Go's seek and scan tests. With the hierarchical encoding, a key
+/// with a 0xff byte decodes to a key with a separator instead, which encodes
+/// to another level: only its stored key keeps its position.
+pub(crate) fn seek_scan_keys(encoder: Encoder) -> Vec<Vec<u8>> {
+    let keys: &[&[u8]] = match encoder {
+        Encoder::Natural => &[
+            b"",
+            b"a",
+            b"c",
+            b"e",
+            KEY_BEFORE_INTERNAL_REGION,
+            KEY_AFTER_INTERNAL_REGION,
+        ],
+        Encoder::Hierarchical => &[
+            b"", b"/a", b"/a/b", b"/c", b"a\xff/", b"a\xff/b", b"b/x", b"c/y",
+        ],
+    };
+    keys.iter().map(|key| key.to_vec()).collect()
+}
+
+/// The store of `shard` with the keys of Go's seek and scan tests, and two
+/// internal keys.
+pub(crate) async fn new_seek_scan_kv(
+    factory: &Factory<SimFs>,
+    shard: usize,
+    encoder: Encoder,
+) -> Kv<SimFs> {
+    let kv = factory
+        .new_kv(NAMESPACE, shard as i64, Some(encoder))
+        .await
+        .unwrap();
+    put_all(&kv, &slices(&seek_scan_keys(encoder))).await;
+    put_all(&kv, &[b"__oxia/a", b"__oxia/z"]).await;
+    kv
+}
+
+/// The keys in the order of the store, as the store returns them: decoded from
+/// their stored keys.
+pub(crate) fn stored_order<K: AsRef<[u8]>>(encoder: Encoder, keys: &[K]) -> Vec<Vec<u8>> {
+    let mut stored: Vec<Vec<u8>> = keys
+        .iter()
+        .map(|key| encoded(encoder, key.as_ref()))
+        .collect();
+    stored.sort();
+    stored
+        .iter()
+        .map(|key| encoder.decode(key, &mut Vec::new()).to_vec())
+        .collect()
+}
+
+/// The keys as the store returns them, as text, in their order.
+pub(crate) fn stored_texts<K: AsRef<[u8]>>(encoder: Encoder, keys: &[K]) -> Vec<String> {
+    let decoded: Vec<Vec<u8>> = keys
+        .iter()
+        .map(|key| {
+            encoder
+                .decode(&encoded(encoder, key.as_ref()), &mut Vec::new())
+                .to_vec()
+        })
+        .collect();
+    texts(&decoded)
+}
+
 /// A store whose key "b" is in a table, and "c" and "d" in another, as Go's
 /// `newKVWithUnreadableSST`, closed.
 pub(crate) async fn new_kv_with_two_tables(factory: &Factory<SimFs>) {
@@ -225,6 +322,23 @@ pub(crate) async fn assert_read_failures<T: PartialEq + Debug>(
     assert!(failures > 0);
 }
 
+/// Asserts that the iterator is on the key `i` of `keys`, or on none if there
+/// is no such key.
+pub(crate) fn assert_iterator_at(
+    it: &PrefixIter<SimFs>,
+    keys: &[&Vec<u8>],
+    i: Option<usize>,
+    context: &str,
+) {
+    match i.and_then(|i| keys.get(i)) {
+        Some(key) => {
+            assert!(it.is_valid(), "{context}");
+            assert_eq!(text(it.key()), text(key), "{context}");
+        }
+        None => assert!(!it.is_valid(), "{context}"),
+    }
+}
+
 /// How the two keys compare in the order of the store.
 pub(crate) fn compare(kv: &Kv<SimFs>, a: &[u8], b: &[u8]) -> Ordering {
     encoded(kv.encoder(), a).cmp(&encoded(kv.encoder(), b))
@@ -234,9 +348,30 @@ pub(crate) fn encoded(encoder: Encoder, key: &[u8]) -> Vec<u8> {
     encoder.encode(key, &mut Vec::new()).to_vec()
 }
 
+pub(crate) fn slices(keys: &[Vec<u8>]) -> Vec<&[u8]> {
+    keys.iter().map(Vec::as_slice).collect()
+}
+
 /// A key, or a value, as text: its ASCII, and its other bytes escaped.
 pub(crate) fn text(bytes: &[u8]) -> String {
     bytes.escape_ascii().to_string()
+}
+
+pub(crate) fn texts<K: AsRef<[u8]>>(keys: &[K]) -> Vec<String> {
+    keys.iter().map(|key| text(key.as_ref())).collect()
+}
+
+/// The error of a visit of a scan, or of the scan.
+#[derive(Debug)]
+pub enum VisitError {
+    Failure,
+    Store,
+}
+
+impl From<DbError> for VisitError {
+    fn from(_: DbError) -> Self {
+        VisitError::Store
+    }
 }
 
 /// The value of the metric `name` of the shard 1 of `namespace`, as the

@@ -12,10 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_key::compare::{Encoder, PrefixRanges};
-use roble::{FileFs, Fs, Scan};
+//! The iterators over the keys of a store, or of a batch.
 
-use super::kv::IteratorOpts;
+use oxia_key::compare::{Encoder, PrefixRanges};
+use roble::{Fs, Scan};
+
+use super::kv::IteratorConfig;
 #[cfg(doc)]
 use super::kv::Kv;
 use crate::DbError;
@@ -29,9 +31,9 @@ use crate::kvstore::Comparison;
 struct InternalKeySkipper(Option<(&'static [u8], &'static [u8])>);
 
 impl InternalKeySkipper {
-    fn new(encoder: Encoder, opts: IteratorOpts) -> Self {
+    fn new(encoder: Encoder, config: IteratorConfig) -> Self {
         match encoder.internal_key_range() {
-            (start, Some(end)) if !opts.include_internal_keys => Self(Some((start, end))),
+            (start, Some(end)) if !config.include_internal_keys => Self(Some((start, end))),
             _ => Self(None),
         }
     }
@@ -65,36 +67,34 @@ impl InternalKeySkipper {
 /// that moves it returns whether it is on a key: it is on none past either end
 /// of the range, and after an error.
 #[derive(Debug)]
-pub struct KeyIter<F: Fs = FileFs> {
+pub(crate) struct KeyIter<F: Fs> {
     pub(super) scan: Scan<F>,
     encoder: Encoder,
     skipper: InternalKeySkipper,
     /// The key it is on, decoded.
     key: Vec<u8>,
-    /// The key of a seek, encoded, or else the key it is on, decoded.
+    /// The room of the decoding.
     buf: Vec<u8>,
 }
 
 impl<F: Fs> KeyIter<F> {
-    pub(super) fn new(scan: Scan<F>, encoder: Encoder, opts: IteratorOpts) -> Self {
+    pub(super) fn new(scan: Scan<F>, encoder: Encoder, config: IteratorConfig) -> Self {
         KeyIter {
             scan,
             encoder,
-            skipper: InternalKeySkipper::new(encoder, opts),
+            skipper: InternalKeySkipper::new(encoder, config),
             key: Vec::new(),
             buf: Vec::new(),
         }
     }
 
     /// Whether it is on a key.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.scan.is_valid()
     }
 
     /// The key it is on.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
+    pub(crate) fn key(&self) -> &[u8] {
         &self.key
     }
 
@@ -103,37 +103,20 @@ impl<F: Fs> KeyIter<F> {
     /// # Panics
     ///
     /// If the iterator is on no key.
-    #[must_use]
-    pub fn value(&self) -> &[u8] {
+    pub(crate) fn value(&self) -> &[u8] {
         self.scan.value()
     }
 
     /// Moves to the next key.
-    pub async fn next(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
         self.scan.next().await?;
         self.skipper.forward(&mut self.scan).await?;
         Ok(self.settle())
     }
 
     /// Moves to the previous key.
-    pub async fn prev(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn prev(&mut self) -> Result<bool, DbError> {
         self.scan.prev().await?;
-        self.skipper.backward(&mut self.scan).await?;
-        Ok(self.settle())
-    }
-
-    /// Moves to the first key at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        let encoded = self.encoder.encode(key, &mut self.buf);
-        self.scan.seek_ge(encoded).await?;
-        self.skipper.forward(&mut self.scan).await?;
-        Ok(self.settle())
-    }
-
-    /// Moves to the last key before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        let encoded = self.encoder.encode(key, &mut self.buf);
-        self.scan.seek_lt(encoded).await?;
         self.skipper.backward(&mut self.scan).await?;
         Ok(self.settle())
     }
@@ -166,7 +149,7 @@ impl<F: Fs> KeyIter<F> {
 /// The hierarchical encoding sorts them in one range for each level, with
 /// other keys in between: the iterator seeks from one range to the next.
 #[derive(Debug)]
-pub struct PrefixIter<F: Fs = FileFs> {
+pub(crate) struct PrefixIter<F: Fs> {
     /// The store as it was when the iterator was made, which the scan and the
     /// lookups read.
     pub(super) snapshot: roble::Snapshot<F>,
@@ -185,38 +168,36 @@ pub struct PrefixIter<F: Fs = FileFs> {
 
 impl<F: Fs> PrefixIter<F> {
     /// Whether it is on a key.
-    #[must_use]
-    pub fn is_valid(&self) -> bool {
+    pub(crate) fn is_valid(&self) -> bool {
         self.scan.is_valid()
     }
 
     /// The key it is on.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
+    pub(crate) fn key(&self) -> &[u8] {
         &self.key
     }
 
     /// Moves to the next key with the prefix.
-    pub async fn next(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
         self.scan.next().await?;
         self.forward().await
     }
 
     /// Moves to the previous key with the prefix.
-    pub async fn prev(&mut self) -> Result<bool, DbError> {
+    pub(crate) async fn prev(&mut self) -> Result<bool, DbError> {
         self.scan.prev().await?;
         self.backward().await
     }
 
     /// Moves to the first key with the prefix at or after `key`.
-    pub async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
+    pub(crate) async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_ge(encoded).await?;
         self.forward().await
     }
 
     /// Moves to the last key with the prefix before `key`.
-    pub async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
+    pub(crate) async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         self.scan.seek_lt(encoded).await?;
         self.backward().await
@@ -226,7 +207,7 @@ impl<F: Fs> PrefixIter<F> {
     /// iterator was made, or `None` if it held none. The iterator stays where
     /// it is. Once the buffers of the lookups have grown and the blocks they
     /// read are in the cache, a lookup allocates nothing (D39).
-    pub async fn lookup(&mut self, key: &[u8]) -> Result<Option<&[u8]>, DbError> {
+    pub(crate) async fn lookup(&mut self, key: &[u8]) -> Result<Option<&[u8]>, DbError> {
         let encoded = self.encoder.encode(key, &mut self.buf);
         let found = self
             .snapshot
