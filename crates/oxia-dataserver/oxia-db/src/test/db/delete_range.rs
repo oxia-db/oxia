@@ -35,8 +35,7 @@ fn test_db_delete_range() {
 }
 
 /// A range deletion that fails while it scans a table leaves the database to
-/// close. Go flushes with an update of the term, which is not ported yet: the
-/// test flushes the store.
+/// close. Go flushes with an update of the term: the test flushes the store.
 #[test]
 fn test_db_delete_range_error_closes_iterator() {
     simulate(async move |stores| {

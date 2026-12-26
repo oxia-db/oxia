@@ -36,7 +36,7 @@ use crate::tests::poll_now;
 
 /// The fields that are not set take their defaults, which put the stores in
 /// `data`. From `TestNewPebbleKVFactoryUsesDefaultOptions`, without the removal
-/// of the snapshots, which are not ported yet.
+/// of the snapshots, which the shard asks for before it opens its database.
 #[test]
 fn test_factory_uses_default_options() {
     simulate(async |factory, fs| {
