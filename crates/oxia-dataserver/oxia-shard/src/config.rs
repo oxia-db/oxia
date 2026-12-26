@@ -22,7 +22,7 @@ use oxia_db::Factory;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-/// What the director of a data slot is made from, which its shards run with.
+/// What a [`Director`](crate::Director) is made from, which its shards run with.
 #[derive(Debug)]
 pub struct DirectorConfig<F: Fs, R> {
     /// Runs the tasks of the shards, on the thread of their slot.
@@ -48,4 +48,13 @@ pub struct LogConfig {
     pub base_dir: PathBuf,
     /// The size of a segment file: whole blocks of 32 KiB, at least 64 KiB.
     pub segment_size: u64,
+}
+
+impl Default for LogConfig {
+    fn default() -> Self {
+        LogConfig {
+            base_dir: PathBuf::from("data/wal"),
+            segment_size: DEFAULT_SEGMENT_SIZE,
+        }
+    }
 }

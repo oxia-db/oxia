@@ -151,4 +151,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
     pub fn databases(&self) -> &Factory<F> {
         &self.config.databases
     }
+
+    /// What the leaders call their followers through.
+    pub fn rpc(&self) -> &R {
+        &self.config.rpc
+    }
 }

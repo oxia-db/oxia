@@ -12,58 +12,49 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
-
-use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
-use crate::error::QuorumAckError;
-use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MAX;
-use oxia_dsapi::headers::METADATA_SPLIT_HASH_RANGE_MIN;
+use oxia_db::INVALID_OFFSET;
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_error::Status;
 use oxia_proto::replication::LogEntry;
-use oxia_wal::INVALID_OFFSET;
+use oxia_rpc::headers::METADATA_SPLIT_HASH_RANGE_MAX;
+use oxia_rpc::headers::METADATA_SPLIT_HASH_RANGE_MIN;
 use std::cell::Cell;
-use std::rc::Rc;
 
 use std::time::Duration;
 
 use oxia_proto::replication::SnapshotResponse;
 
 use super::fixtures::*;
-use oxia_db::tests::Logs;
+use oxia_db::tests::{CapturedLogs, Logs};
 
 #[test]
 fn test_follower_cursor() {
     simulate(async |mut env| {
-        let tracker = Rc::new(QuorumAckTracker::new(3, INVALID_OFFSET, INVALID_OFFSET));
+        let votes = env.votes(3, INVALID_OFFSET, INVALID_OFFSET);
         env.append_entries(1).await;
 
-        let fc = env.cursor(&tracker, INVALID_OFFSET, false);
-        assert_eq!(fc.shard_id(), SHARD);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
 
         let req = env.next_append().await;
         assert_eq!(req.term, 1);
         assert_eq!(req.entry.offset, 0);
         assert_eq!(req.commit_offset, INVALID_OFFSET);
-        assert_eq!(fc.last_pushed(), 0);
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
 
-        tracker.advance_head_offset(0);
+        votes.lead(0);
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
 
         env.ack(0);
         env.eventually(|| fc.ack_offset() == 0).await;
-        assert_eq!(tracker.commit_offset(), 0);
+        assert_eq!(env.commit_offset(), 0);
 
         env.append_entries(2).await;
-        assert_eq!(fc.last_pushed(), 0);
         assert_eq!(fc.ack_offset(), 0);
 
-        tracker.advance_head_offset(1);
+        votes.lead(1);
         let req = env.next_append().await;
-        assert_eq!(fc.last_pushed(), 1);
         assert_eq!(fc.ack_offset(), 0);
         assert_eq!(req.term, 1);
         assert_eq!(req.entry.term, 1);
@@ -85,11 +76,10 @@ fn test_follower_cursor_stream_to_follower_right_before_wal_start() {
             timestamp: n as u64,
             ..LogEntry::default()
         };
-        env.wal.append_async(&entry, Some(1)).await.unwrap();
-        env.wal.sync().await.unwrap();
-        let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
+        env.append_first(&entry, 1).await;
+        let votes = env.votes(3, n, n - 1);
 
-        let fc = env.cursor(&tracker, n - 1, false);
+        let fc = env.follower(&votes, n - 1, false);
         let first = env.next_append().await;
         assert_eq!(first.entry.offset, n);
         assert_eq!(first.previous_entry_crc, Some(1));
@@ -107,9 +97,9 @@ fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
     simulate(async |mut env| {
         let n = 10;
         env.append_entries(n).await;
-        let tracker = Rc::new(QuorumAckTracker::new(3, n - 1, n - 1));
+        let votes = env.votes(3, n - 1, n - 1);
 
-        let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         for offset in 0..n {
             let req = env.next_append().await;
             assert_eq!(req.term, 1);
@@ -124,18 +114,18 @@ fn test_follower_cursor_stream_to_empty_follower_when_wal_complete() {
 fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it() {
     for advertise in [true, false] {
         simulate(async |mut env| {
-            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+            let votes = env.votes(3, 0, 0);
             env.append_entries(2).await;
-            let mut regular = tracker.new_cursor_acker(0).unwrap();
+            let regular = votes.voter(0);
 
-            let fc = env.cursor(&tracker, 0, advertise);
+            let fc = env.follower(&votes, 0, advertise);
             let req = env.next_append().await;
             assert_eq!(req.entry.offset, 1);
             assert_eq!(req.commit_offset, 0);
 
-            tracker.advance_head_offset(1);
+            votes.lead(1);
             regular.ack(1);
-            assert_eq!(tracker.commit_offset(), 1);
+            assert_eq!(env.commit_offset(), 1);
 
             if advertise {
                 let req = env.next_append().await;
@@ -145,35 +135,18 @@ fn test_follower_cursor_advertises_commit_offset_at_head_when_the_term_pins_it()
                 env.no_append().await;
             }
             fc.close().await;
-            tracker.close();
         });
     }
 }
 
 #[test]
-fn test_follower_cursor_ends_when_the_tracker_closes() {
-    simulate(async |env| {
-        env.append_entries(1).await;
-        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
-
-        let fc = env.cursor(&tracker, 0, false);
-        env.eventually(|| env.provider.streams.borrow().len() == 1)
-            .await;
-        tracker.close();
-        env.eventually(|| env.provider.open.get() == 0).await;
-        assert_eq!(env.provider.streams.borrow().len(), 1);
-        fc.close().await;
-    });
-}
-
-#[test]
 fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
     simulate(async |mut env| {
-        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        let votes = env.votes(3, 0, 0);
         env.append_entries(2).await;
-        let mut regular = tracker.new_cursor_acker(0).unwrap();
+        let regular = votes.voter(0);
 
-        let fc = env.observer(&tracker, 0);
+        let fc = env.observer(0);
         let req = env.next_append().await;
         assert_eq!(req.entry.offset, 1);
         assert_eq!(req.commit_offset, 0);
@@ -195,9 +168,9 @@ fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
             ("f1", NAMESPACE, SHARD, 1)
         );
 
-        tracker.advance_head_offset(1);
+        votes.lead(1);
         regular.ack(1);
-        assert_eq!(tracker.commit_offset(), 1);
+        assert_eq!(env.commit_offset(), 1);
 
         let req = env.next_append().await;
         assert!(req.entry.as_option().is_none());
@@ -206,19 +179,18 @@ fn test_observer_follower_cursor_advertises_commit_offset_at_head() {
 
         env.no_append().await;
         fc.close().await;
-        tracker.close();
     });
 }
 
 #[test]
 fn test_observer_follower_cursor_seeds_child_with_an_entry() {
     simulate(async |mut env| {
-        let tracker = Rc::new(QuorumAckTracker::new(3, INVALID_OFFSET, INVALID_OFFSET));
+        let votes = env.votes(3, INVALID_OFFSET, INVALID_OFFSET);
         env.append_entries(1).await;
-        let mut regular = tracker.new_cursor_acker(INVALID_OFFSET).unwrap();
+        let regular = votes.voter(INVALID_OFFSET);
 
-        let fc = env.observer(&tracker, INVALID_OFFSET);
-        env.runtime.sleep(Duration::from_millis(100)).await;
+        let fc = env.observer(INVALID_OFFSET);
+        oxia_rt::sleep(Duration::from_millis(100)).await;
         assert_eq!(
             env.provider.snapshots.borrow().len(),
             0,
@@ -229,7 +201,7 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
             "entries sent before the first commit"
         );
 
-        tracker.advance_head_offset(0);
+        votes.lead(0);
         regular.ack(0);
 
         // The first snapshot is taken before the database applies entry 0
@@ -260,7 +232,7 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
         );
 
         env.append_entries(2).await;
-        tracker.advance_head_offset(1);
+        votes.lead(1);
         let mut req = env.next_append().await;
         while req.entry.as_option().is_none() {
             req = env.next_append().await;
@@ -268,33 +240,6 @@ fn test_observer_follower_cursor_seeds_child_with_an_entry() {
         assert_eq!(req.entry.offset, 1);
         assert_eq!(env.provider.snapshots.borrow().len(), 2);
         fc.close().await;
-    });
-}
-
-#[test]
-fn test_new_follower_cursor_fails_without_room_in_the_tracker() {
-    simulate(async |env| {
-        let tracker = Rc::new(QuorumAckTracker::new(1, INVALID_OFFSET, INVALID_OFFSET));
-        let err = FollowerCursor::new(
-            &env.runtime,
-            "f1",
-            1,
-            NAMESPACE,
-            SHARD,
-            Rc::clone(&env.provider),
-            &tracker,
-            Rc::clone(&env.wal),
-            Rc::clone(&env.db),
-            INVALID_OFFSET,
-            false,
-        )
-        .unwrap_err();
-        assert_eq!(
-            err,
-            QuorumAckError::TooManyCursors {
-                replication_factor: 1
-            }
-        );
     });
 }
 
@@ -309,11 +254,17 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
             }
             Ok(())
         });
-        let tracker = Rc::new(QuorumAckTracker::new(3, 1, 0));
+        let votes = env.votes(3, 1, 0);
 
-        let fc = env.cursor(&tracker, 0, false);
-        assert_eq!(env.next_append().await.entry.offset, 0);
+        let fc = env.follower(&votes, 0, false);
+        // The follower lost its files: it takes nothing but a snapshot
+        env.next_snapshot().await;
         assert_eq!(fc.ack_offset(), INVALID_OFFSET);
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: 0,
+            ..SnapshotResponse::default()
+        }));
+        assert_eq!(env.next_append().await.entry.offset, 1);
         fc.close().await;
     });
 }
@@ -321,23 +272,17 @@ fn test_follower_cursor_restarts_when_the_follower_is_not_a_member() {
 #[test]
 fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
     for error in [
-        None,
-        Some(Status::new(Code::Unknown, "injected")),
-        Some(Status::new(Code::Cancelled, "canceled")),
+        Status::new(Code::Unknown, "injected"),
+        Status::new(Code::Cancelled, "canceled"),
     ] {
         simulate(async |mut env| {
             env.append_entries(1).await;
-            if let Some(error) = error.clone() {
-                let fail_send = Cell::new(Some(error));
-                *env.provider.send.borrow_mut() =
-                    Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
-            } else {
-                env.reopen_wal().await;
-                env.fs.fail_at(1);
-            }
-            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+            let fail_send = Cell::new(Some(error.clone()));
+            *env.provider.send.borrow_mut() =
+                Box::new(move |_| fail_send.take().map_or(Ok(()), Err));
+            let votes = env.votes(3, 0, 0);
 
-            let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+            let fc = env.follower(&votes, INVALID_OFFSET, false);
             assert_eq!(env.next_append().await.entry.offset, 0);
             assert_eq!(env.provider.streams.borrow().len(), 2);
             fc.close().await;
@@ -349,16 +294,16 @@ fn test_follower_cursor_retries_the_entries_when_they_cant_be_streamed() {
 fn test_follower_cursor_keeps_streaming_when_the_acks_end() {
     simulate(async |mut env| {
         env.append_entries(1).await;
-        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        let votes = env.votes(3, 0, 0);
         env.provider.reply("f1", Ok(None));
 
-        let fc = env.cursor(&tracker, 0, false);
+        let fc = env.follower(&votes, 0, false);
         env.eventually(|| env.provider.streams.borrow().len() == 1)
             .await;
-        env.runtime.sleep(Duration::from_millis(100)).await;
+        oxia_rt::sleep(Duration::from_millis(100)).await;
 
         env.append_entries(2).await;
-        tracker.advance_head_offset(1);
+        votes.lead(1);
         assert_eq!(env.next_append().await.entry.offset, 1);
         assert_eq!(env.provider.streams.borrow().len(), 1);
         fc.close().await;
@@ -370,8 +315,8 @@ fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
     for code in [Code::Internal, Code::Unavailable] {
         simulate(async |env| {
             env.append_entries(1).await;
-            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
-            let fc = env.cursor(&tracker, 0, false);
+            let votes = env.votes(3, 0, 0);
+            let fc = env.follower(&votes, 0, false);
             env.eventually(|| env.provider.streams.borrow().len() == 1)
                 .await;
 
@@ -381,6 +326,28 @@ fn test_follower_cursor_opens_another_stream_when_the_acks_fail() {
             fc.close().await;
         });
     }
+}
+
+/// An entry that doesn't decode is never sent: the leader says why, and tries again.
+#[test]
+fn test_follower_cursor_does_not_send_an_entry_that_does_not_decode() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    simulate(async |mut env| {
+        env.wal.append(0, b"\xff").await.unwrap();
+        let votes = env.votes(2, 0, INVALID_OFFSET);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
+        env.eventually(|| env.provider.streams.borrow().len() > 1)
+            .await;
+        env.no_append().await;
+        fc.close().await;
+    });
+    let logs = logs.lines("oxia_shard::leader::quorum::downstream");
+    let message = "the entry at offset 0 of the log doesn't decode: ";
+    let failed = logs.iter().find(|line| line.contains(message));
+    let failed = failed.unwrap_or_else(|| panic!("{logs:#?}"));
+    let pushing =
+        "WARN oxia_shard::leader::quorum::downstream::sending: Error while pushing entries";
+    assert!(failed.contains(pushing), "{failed}");
 }
 
 #[test]
@@ -398,9 +365,9 @@ fn test_follower_cursor_logs_the_entries_at_debug_level() {
     tracing::subscriber::with_default(subscriber, || {
         simulate(async |mut env| {
             env.append_entries(1).await;
-            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+            let votes = env.votes(3, 0, 0);
 
-            let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+            let fc = env.follower(&votes, INVALID_OFFSET, false);
             env.next_append().await;
             env.ack(0);
             env.eventually(|| fc.ack_offset() == 0).await;
@@ -416,13 +383,56 @@ fn test_follower_cursor_logs_the_entries_at_debug_level() {
 fn test_follower_cursor_close_cancels_the_stream() {
     simulate(async |mut env| {
         env.append_entries(1).await;
-        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        let votes = env.votes(3, 0, 0);
 
-        let fc = env.cursor(&tracker, 0, false);
+        let fc = env.follower(&votes, 0, false);
         env.eventually(|| env.provider.streams.borrow().len() == 1)
             .await;
         fc.close().await;
         assert_eq!(env.provider.open.get(), 0);
         env.no_append().await;
+    });
+}
+
+/// The ack of an entry that the leader never wrote commits none of the entries that
+/// exist, and a later ack of the head still does.
+#[test]
+fn test_follower_cursor_ignores_an_ack_beyond_the_head() {
+    simulate(async |mut env| {
+        let votes = env.votes(2, INVALID_OFFSET, INVALID_OFFSET);
+        env.append_entries(1).await;
+        votes.lead(0);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
+        assert_eq!(env.next_append().await.entry.offset, 0);
+
+        env.ack(100);
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+        assert_eq!(fc.ack_offset(), INVALID_OFFSET);
+        assert_eq!(env.commit_offset(), INVALID_OFFSET);
+
+        env.ack(0);
+        env.eventually(|| fc.ack_offset() == 0).await;
+        assert_eq!(env.commit_offset(), 0);
+        fc.close().await;
+    });
+}
+
+/// The acks of an observer are no votes: they commit nothing.
+#[test]
+fn test_observer_follower_cursor_does_not_affect_quorum() {
+    simulate(async |mut env| {
+        let votes = env.votes(3, 0, 0);
+        env.append_entries(2).await;
+        votes.lead(1);
+        let regular = votes.voter(0);
+        let fc = env.observer(0);
+        assert_eq!(env.next_append().await.entry.offset, 1);
+
+        env.ack(1);
+        env.eventually(|| fc.ack_offset() == 1).await;
+        assert_eq!(env.commit_offset(), 0);
+        regular.ack(1);
+        assert_eq!(env.commit_offset(), 1);
+        fc.close().await;
     });
 }

@@ -17,13 +17,16 @@
 //! - it takes the [`Proposal`]s, and appends the entry of each at the next offset. The
 //!   [`Promise`](crate::Promise) of each tells what the entry did, once it is applied;
 //! - it commits an entry once a [majority](majority()) of the members holds it, by their votes
-//!   (`votes`).
+//!   (`votes`);
+//! - a [`Downstream`](downstream::Downstream) sends the entries to another member: to a follower,
+//!   which votes, or to an observer, which doesn't. No quorum has one yet.
 //!
 //! One task has all of it, the loop of its `actor`, and the `Quorum` is the handle on that.
 //!
 //! It has the log until it [closes](Quorum::close), and nothing of the database.
 
 mod actor;
+mod downstream;
 mod majority;
 mod proposal;
 mod quorum;
@@ -32,6 +35,7 @@ mod votes;
 use self::majority::majority;
 pub(crate) use self::proposal::Proposal;
 pub(crate) use self::quorum::Quorum;
+use self::votes::Voter;
 
 // What the tests of the leader look for in its log
 #[cfg(test)]

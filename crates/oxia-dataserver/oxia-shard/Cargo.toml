@@ -43,6 +43,7 @@ tokio = { workspace = true, features = ["macros", "sync"] }
 tracing.workspace = true
 grpc-compio = { workspace = true, optional = true }
 oxia-config = { workspace = true, optional = true }
+tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
 grpc-compio.workspace = true
@@ -52,6 +53,7 @@ oxia-checksum.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }
+tracing-subscriber.workspace = true
 
 [lints]
 workspace = true
@@ -59,4 +61,4 @@ workspace = true
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["dep:grpc-compio", "dep:oxia-config", "oxia-rpc/test-util", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]
+test-util = ["dep:grpc-compio", "dep:oxia-config", "oxia-rpc/test-util", "dep:tracing-subscriber", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]

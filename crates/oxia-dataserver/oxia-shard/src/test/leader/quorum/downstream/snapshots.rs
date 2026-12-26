@@ -12,14 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::lead::follower_cursor::follower_cursor::FollowerCursor;
+use oxia_db::{DatabaseReader, INVALID_OFFSET};
+use std::cell::Cell;
 
-use crate::controller::lead::quorum_ack_tracker::QuorumAckTracker;
-use oxia_error::Code;
-use oxia_error::Status;
+use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::LogEntry;
-use oxia_wal::INVALID_OFFSET;
-use std::rc::Rc;
 
 use std::path::Path;
 
@@ -29,19 +26,14 @@ use roble::Fs;
 
 use super::fixtures::*;
 use oxia_db::kvstore::tests::metric;
-use oxia_db::tests::{put, puts, write};
+use oxia_db::tests::{put, puts};
 
 #[test]
 fn test_follower_cursor_send_snapshot() {
-    simulate(async |mut env| {
-        let n = 10;
-        for offset in 0..n {
-            let key = format!("key-{offset}");
-            let value = format!("value-{offset}");
-            write(&env.db, &puts(vec![put(&key, &value)]), offset)
-                .await
-                .unwrap();
-        }
+    let n = 10;
+    let writes = (0..n).map(|i| puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
+    let writes: Vec<_> = writes.collect();
+    simulate_after(&writes, async |mut env| {
         let entry = LogEntry {
             term: 1,
             offset: n,
@@ -49,11 +41,10 @@ fn test_follower_cursor_send_snapshot() {
             timestamp: n as u64,
             ..LogEntry::default()
         };
-        env.wal.append_async(&entry, Some(7)).await.unwrap();
-        env.wal.sync().await.unwrap();
-        let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
+        env.append_first(&entry, 7).await;
+        let votes = env.votes(3, n, n - 1);
 
-        let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         let chunks = env.next_snapshot().await;
         assert!(chunks.iter().all(|chunk| chunk.term == 1));
         assert!(
@@ -77,14 +68,13 @@ fn test_follower_cursor_send_snapshot() {
 
 #[test]
 fn test_follower_cursor_close_waits_for_in_flight_snapshot() {
-    simulate(async |env| {
-        write(&env.db, &puts(vec![put("key", "value")]), 0)
-            .await
-            .unwrap();
+    let written = [puts(vec![put("key", "value")])];
+    simulate_after(&written, async |env| {
+        env.start_after(0).await;
         env.provider.block_snapshot.set(true);
-        let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+        let votes = env.votes(3, 0, 0);
 
-        let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+        let fc = env.follower(&votes, INVALID_OFFSET, false);
         env.eventually(|| env.provider.snapshot_sends.get() == 1)
             .await;
         assert!(!env.snapshot_files().await.is_empty());
@@ -104,11 +94,10 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
             value: b"v".to_vec(),
             ..LogEntry::default()
         };
-        env.wal.append_async(&entry, Some(1)).await.unwrap();
-        env.wal.sync().await.unwrap();
-        let tracker = Rc::new(QuorumAckTracker::new(3, n, n - 1));
+        env.append_first(&entry, 1).await;
+        let votes = env.votes(3, n, n - 1);
 
-        let fc = env.cursor(&tracker, n - 5, false);
+        let fc = env.follower(&votes, n - 5, false);
         let chunks = env.next_snapshot().await;
         assert_eq!(chunks[0].term, 1);
         env.provider.respond_snapshot(Ok(SnapshotResponse {
@@ -123,12 +112,12 @@ fn test_follower_cursor_sends_snapshot_to_a_follower_behind_the_wal() {
 #[test]
 fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
     for fail_read in [false, true] {
-        simulate(async |env| {
-            write(&env.db, &puts(vec![put("a", "a")]), 0).await.unwrap();
-            env.db.flush().await.unwrap();
+        let written = [puts(vec![put("a", "a")])];
+        simulate_after(&written, async |env| {
+            env.start_after(0).await;
             if fail_read {
                 let before = env.fs.ops();
-                let snapshot = env.db.snapshot().await.unwrap();
+                let snapshot = env.replica.reader().snapshot().await.unwrap();
                 let ops = env.fs.ops() - before;
                 snapshot.close().await.unwrap();
                 env.fs.fail_at(ops + 1);
@@ -144,9 +133,9 @@ fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
                         .unwrap();
                 }
             }
-            let tracker = Rc::new(QuorumAckTracker::new(3, 0, 0));
+            let votes = env.votes(3, 0, 0);
 
-            let fc = env.cursor(&tracker, INVALID_OFFSET, false);
+            let fc = env.follower(&votes, INVALID_OFFSET, false);
             env.eventually(|| env.provider.snapshots.borrow().len() >= 2)
                 .await;
             assert_eq!(fc.ack_offset(), INVALID_OFFSET);
@@ -161,49 +150,21 @@ fn test_follower_cursor_retries_the_snapshot_when_it_cant_be_read() {
 #[test]
 fn test_follower_cursor_records_its_snapshots() {
     for observer in [false, true] {
-        simulate(async |mut env| {
-            write(&env.db, &puts(vec![put("key", "value")]), 0)
-                .await
-                .unwrap();
+        let written = [puts(vec![put("key", "value")])];
+        simulate_after(&written, async |mut env| {
             let entry = LogEntry {
                 term: 1,
                 offset: 1,
                 value: b"post-snapshot".to_vec(),
                 ..LogEntry::default()
             };
-            env.wal.append(&entry).await.unwrap();
-            let tracker = Rc::new(QuorumAckTracker::new(3, 1, 0));
+            env.append_first(&entry, 0).await;
+            let votes = env.votes(3, 1, 0);
             let follower = format!("snapshot-metrics-{observer}");
             let fc = if observer {
-                FollowerCursor::new_observer(
-                    &env.runtime,
-                    &follower,
-                    1,
-                    NAMESPACE,
-                    SHARD,
-                    Rc::clone(&env.provider),
-                    &tracker,
-                    Rc::clone(&env.wal),
-                    Rc::clone(&env.db),
-                    INVALID_OFFSET,
-                    None,
-                    None,
-                )
+                env.observer_named(&follower, INVALID_OFFSET, None)
             } else {
-                FollowerCursor::new(
-                    &env.runtime,
-                    &follower,
-                    1,
-                    NAMESPACE,
-                    SHARD,
-                    Rc::clone(&env.provider),
-                    &tracker,
-                    Rc::clone(&env.wal),
-                    Rc::clone(&env.db),
-                    INVALID_OFFSET,
-                    false,
-                )
-                .unwrap()
+                env.follower_named(&follower, &votes, INVALID_OFFSET, false)
             };
             env.next_snapshot().await;
             let failure = Status::new(Code::Unavailable, "unavailable");
@@ -231,4 +192,41 @@ fn test_follower_cursor_records_its_snapshots() {
             fc.close().await;
         });
     }
+}
+
+/// A member that lost its files gets a snapshot that can be older than its last ack: the
+/// leader sends the entries after the snapshot, and no longer counts the member for those
+/// that it lost. Not in the Go tests.
+#[test]
+fn test_follower_cursor_sends_the_entries_after_a_snapshot_older_than_an_ack() {
+    simulate(async |mut env| {
+        env.append_entries(4).await;
+        let votes = env.votes(5, 3, 0);
+        let fc = env.follower(&votes, 0, false);
+        for offset in 1..4 {
+            assert_eq!(env.next_append().await.entry.offset, offset);
+        }
+        env.ack(3);
+        env.eventually(|| votes.members_with(3) == 2).await;
+
+        let lost = Cell::new(true);
+        *env.provider.get_replicate_stream.borrow_mut() = Box::new(move |_| {
+            if lost.replace(false) {
+                return Err(ProtocolError::NodeIsNotMember.into());
+            }
+            Ok(())
+        });
+        let restarted = Status::new(Code::Unavailable, "restarted");
+        env.provider.reply("f1", Err(restarted));
+        env.next_snapshot().await;
+        assert_eq!(votes.members_with(0), 1);
+        env.provider.respond_snapshot(Ok(SnapshotResponse {
+            ack_offset: 1,
+            ..SnapshotResponse::default()
+        }));
+
+        assert_eq!(env.next_append().await.entry.offset, 2);
+        assert_eq!((votes.members_with(1), votes.members_with(2)), (2, 1));
+        fc.close().await;
+    });
 }
