@@ -15,6 +15,7 @@
 use std::rc::Rc;
 
 use buffa::Message;
+use buffa::view::OwnedView;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
@@ -123,7 +124,7 @@ fn test_internal_truncate() {
             .into(),
             ..TruncateRequest::default()
         };
-        let message = request.encode_to_vec();
+        let message = OwnedView::from_owned(&request).unwrap();
         let response = truncate(&*env.director, &message).await.unwrap();
         let response = TruncateResponse::decode_from_slice(&response).unwrap();
         assert_eq!(response.head_entry_id.offset, -1);
@@ -142,7 +143,7 @@ fn test_internal_truncate() {
             shard: 3,
             ..request
         };
-        let message = request.encode_to_vec();
+        let message = OwnedView::from_owned(&request).unwrap();
         let status = truncate(&*env.director, &message).await.unwrap_err();
         assert_eq!(
             ProtocolError::from_status(&status),
@@ -180,7 +181,7 @@ fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
             term: 1,
             ..TruncateRequest::default()
         };
-        let truncated = truncate(&*env.director, &request.encode_to_vec()).await;
+        let truncated = truncate(&*env.director, &OwnedView::from_owned(&request).unwrap()).await;
         let head = headers(&[
             (METADATA_NAMESPACE, NAMESPACE),
             (METADATA_SHARD_ID, "1"),

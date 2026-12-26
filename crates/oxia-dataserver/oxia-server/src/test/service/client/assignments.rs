@@ -27,8 +27,7 @@ use oxia_db::tests::poll_now;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 
-use super::fixtures::next_reply;
-use crate::error::decode_error;
+use super::fixtures::{next_reply, view};
 use crate::route::CalledAuthority;
 use crate::service::client::get_shard_assignments;
 use crate::service::stream::{ReplyStream, stream_replies};
@@ -50,7 +49,7 @@ impl Asking {
 
     fn start_with(dispatcher: &Rc<ShardAssignmentsDispatcher>, message: Bytes) -> Self {
         let dispatcher = Rc::clone(dispatcher);
-        let mut request = Request::new(message);
+        let mut request = Request::new(view(message));
         let authority = CalledAuthority(Some("a:1".to_owned()));
         request.extensions_mut().insert(authority);
         let mut asking = Asking {
@@ -123,7 +122,7 @@ fn test_get_shard_assignments_skips_authority_validation_when_disabled() {
     assert_eq!(client.next(), Some(leading("server1")));
 }
 
-/// The errors of the registration, and of a message that doesn't decode.
+/// The errors of the registration.
 #[test]
 fn test_get_shard_assignments_converts_register_error() {
     let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
@@ -146,9 +145,6 @@ fn test_get_shard_assignments_converts_register_error() {
         format!("{status:?}"),
         expected(ProtocolError::NamespaceNotFound)
     );
-    let error = ShardAssignmentsRequest::decode_from_slice(b"\xff").unwrap_err();
-    let status = get(b"\xff");
-    assert_eq!(format!("{status:?}"), format!("{:?}", decode_error(error)));
 }
 
 /// Go's TestShardAssignmentDispatcher_AddClient.

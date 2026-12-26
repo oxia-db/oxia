@@ -12,15 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The error of the data server, and the answer to a request that doesn't decode.
+//! The error of the data server.
 
 use std::io;
 use std::path::PathBuf;
 
-use buffa::DecodeError;
 use grpc_compio::transport;
 use oxia_ctl::error::CtlError;
-use oxia_error::{Code, Status};
+use oxia_error::Status;
 use oxia_tls::TlsError;
 use oxia_yaml::CodecError;
 
@@ -102,13 +101,4 @@ pub enum DataServerError {
     /// Slots stopped without a failure, though nothing told them to.
     #[error("the data server has stopped")]
     Stopped,
-}
-
-/// The status of a request message that doesn't decode, as grpc-go answers it.
-#[must_use]
-pub(crate) fn decode_error(error: DecodeError) -> Status {
-    Status::new(
-        Code::Internal,
-        format!("error decoding the request message: {error}"),
-    )
 }

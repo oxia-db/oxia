@@ -38,7 +38,8 @@ quote.workspace = true
 
 [dev-dependencies]
 futures-util.workspace = true
-oxia-rt.workspace = true
+# The counter of the bytes that the decode of a request allocates (D39)
+oxia-rt = { workspace = true, features = ["test-util"] }
 
 [lints]
 workspace = true

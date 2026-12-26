@@ -19,7 +19,8 @@ use std::sync::Arc;
 use std::task::{Context, Poll, Waker};
 
 use crate::slot::ShardAssignmentsDispatcher;
-use buffa::Message;
+use buffa::view::OwnedView;
+use buffa::{Message, MessageView};
 use bytes::Bytes;
 use futures_util::Stream;
 use grpc_compio::{Code, Request, Response, Status};
@@ -31,10 +32,10 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus::{
 };
 use oxia_proto::grpc::health::v1::{HealthCheckRequest, HealthCheckResponse, HealthListResponse};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::services::RequestView;
 use oxia_proto::services::health::health_server::Health;
 
 use super::{HealthService, READINESS};
-use crate::error::decode_error;
 use crate::service::stream::ReplyStream;
 
 #[test]
@@ -57,26 +58,6 @@ fn test_check() {
     }
     let response = answer(health.check(request(b"\x0a\x05other")));
     assert_unknown(response);
-}
-
-/// The name of a service is UTF-8, as in Go.
-#[test]
-fn test_serve_refuses_a_message_that_does_not_decode() {
-    let (_, health) = start();
-    let garbled = b"\xff";
-    let name = b"\x0a\x01\xff";
-    let error = |message| {
-        let error = HealthCheckRequest::decode_from_slice(message).unwrap_err();
-        format!("{:?}", decode_error(error))
-    };
-    for message in [&garbled[..], name] {
-        let checked = answer(health.check(request(message))).unwrap_err();
-        assert_eq!(format!("{checked:?}"), error(message));
-        let watched = answer(health.watch(request(message))).unwrap_err();
-        assert_eq!(format!("{watched:?}"), error(message));
-    }
-    let listed = answer(health.list(request(garbled))).unwrap_err();
-    assert_eq!(format!("{listed:?}"), error(garbled));
 }
 
 #[test]
@@ -193,16 +174,17 @@ fn assign(dispatcher: &ShardAssignmentsDispatcher) {
     dispatcher.update(Arc::new(ShardAssignments::default().into()));
 }
 
-fn request(message: &[u8]) -> Request<Bytes> {
-    Request::new(Bytes::copy_from_slice(message))
+fn request<V: MessageView<'static>>(message: &[u8]) -> Request<OwnedView<V>> {
+    let message = Bytes::copy_from_slice(message);
+    Request::new(OwnedView::decode(message).unwrap())
 }
 
-fn request_for(service: &str) -> Request<Bytes> {
+fn request_for(service: &str) -> Request<RequestView<HealthCheckRequest>> {
     let request = HealthCheckRequest {
         service: service.to_owned(),
         ..Default::default()
     };
-    Request::new(request.encode_to_bytes())
+    Request::new(OwnedView::from_owned(&request).unwrap())
 }
 
 /// The answer to `call`, which waits for nothing.

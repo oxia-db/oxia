@@ -18,13 +18,14 @@
 
 use std::rc::Rc;
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
 use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use http::HeaderMap;
-use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
+use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
+use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
 use oxia_rpc::headers::{
     METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
@@ -36,7 +37,6 @@ use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::{Shard, ShardDirector, SplitRange};
 
 use super::stream::{ReplyStream, stream_apart};
-use crate::error::decode_error;
 use crate::slot::DataSlot;
 
 /// The entries of a leader that wait for the log, besides the one that it
@@ -64,7 +64,10 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
 }
 
 impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
-    async fn truncate(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+    async fn truncate(
+        &self,
+        request: Request<RequestView<TruncateRequest>>,
+    ) -> Result<Response<Bytes>, Status> {
         // The shard truncates its log even if the leader gives up on the call
         let truncated = truncate(&*self.director, request.get_ref()).await;
         truncated.map(Response::new)
@@ -103,9 +106,12 @@ impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
 }
 
 /// Serves `Truncate`: the shard, which it opens if no call did, truncates its log to the
-/// head of the leader, as `message` asks.
-async fn truncate(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
-    let request = TruncateRequestView::decode_view(message).map_err(decode_error)?;
+/// head of the leader, as `request` asks.
+async fn truncate(
+    director: &impl ShardDirector,
+    request: &RequestView<TruncateRequest>,
+) -> Result<Bytes, Status> {
+    let request = request.reborrow();
     let (shard, term) = (request.shard, request.term);
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard, term, "Received Truncate request");

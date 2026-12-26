@@ -15,13 +15,10 @@
 //! `Handshake`, `GetInfo` and `PushShardAssignments`, from a client to the ctl
 //! slot.
 
-use buffa::Message;
 use bytes::Bytes;
 use oxia_error::{Code, ProtocolError, Status};
-use oxia_proto::replication::HandshakeRequest;
 
 use super::test_server::run;
-use crate::error::decode_error;
 
 /// The features that the server announces, as their encoding lists them.
 const FEATURES: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
@@ -49,7 +46,7 @@ fn assert_refused(answer: Result<Bytes, Status>, expected: &Status) {
 
 /// The status of a call whose message is `\xff`.
 fn not_decoded() -> Status {
-    decode_error(HandshakeRequest::decode_from_slice(b"\xff").unwrap_err())
+    Status::internal("error decoding the request message: unexpected end of buffer")
 }
 
 /// The first handshake binds the server, and the instance stays.
