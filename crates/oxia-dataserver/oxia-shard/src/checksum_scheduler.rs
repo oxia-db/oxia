@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 
 use roble::Fs;
 
-use crate::director::ShardDirector;
+use crate::Director;
 use crate::rpc::ReplicationRpc;
 
 #[cfg(test)]
@@ -33,12 +33,12 @@ mod tests;
 #[derive(Debug)]
 pub(crate) struct ChecksumScheduler<F: Fs + 'static, R: ReplicationRpc + 'static> {
     interval: Duration,
-    shard_director: Weak<ShardDirector<F, R>>,
+    shard_director: Weak<Director<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ChecksumScheduler<F, R> {
     /// The scheduler of the leaders of `shard_director`, every `interval`.
-    pub(crate) fn new(interval: Duration, shard_director: &Rc<ShardDirector<F, R>>) -> Self {
+    pub(crate) fn new(interval: Duration, shard_director: &Rc<Director<F, R>>) -> Self {
         ChecksumScheduler {
             interval,
             shard_director: Rc::downgrade(shard_director),

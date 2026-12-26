@@ -26,13 +26,12 @@ use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
 
 use super::requests::{become_leader, get, new_term, write};
-use crate::director::ShardDirector;
-use crate::director::tests::TestShard;
 use crate::error::ShardError;
 use crate::lead::WrapperUpdateCallback;
 use crate::sm::apply_log_entry;
 use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
 use crate::wal::{INVALID_OFFSET, ShardLog, WalOptions};
+use crate::{Director, Shard, ShardDirector};
 use buffa::MessageView;
 use fanwal::{Buffer, Log};
 use oxia_db::{Db, TermOptions};
@@ -47,7 +46,7 @@ pub(crate) const NAMESPACE: &str = "default";
 
 pub(crate) const SHARD: i64 = 1;
 
-pub(crate) type Lc<F = SimFs> = TestShard<F, FakeReplicationRpc>;
+pub(crate) type Lc<F = SimFs> = Shard<F, FakeReplicationRpc>;
 
 pub(crate) struct Env {
     pub(crate) kv: Rc<Factory<SimFs>>,
@@ -63,14 +62,14 @@ pub(crate) struct Env {
 impl Env {
     /// The shard, of a new director, which no call opened yet.
     pub(crate) fn shard(&self) -> Rc<Lc> {
-        let director = ShardDirector::new(
+        let director = Director::new(
             self.runtime.clone(),
             Rc::clone(&self.kv),
             self.wal.clone(),
             self.wal_buffer.clone(),
             Rc::clone(&self.rpc),
         );
-        TestShard::create(&director, SHARD)
+        director.create(SHARD).unwrap()
     }
 
     pub(crate) async fn open(&self) -> Rc<Lc> {

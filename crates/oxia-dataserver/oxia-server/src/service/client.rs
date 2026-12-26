@@ -38,17 +38,17 @@ use oxia_proto::replication::Feature;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_rt::Runtime;
-use oxia_shard::ShardDirector;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::stream::{Replies, Requests};
 use oxia_shard::term::Role;
+use oxia_shard::{Director, Shard};
 use roble::Fs;
 use tokio::sync::mpsc;
 
 use crate::assignment::ShardAssignmentsDispatcher;
 use crate::error::decode_error;
-use crate::route::{CalledAuthority, refuse_authority};
+use crate::route::{CalledAuthority, find_leader, refuse_authority};
 use crate::slot::Data;
 use crate::stream::{
     Batches, ReplySink, ReplyStream, TaskReplies, change, stream_apart, stream_replies,
@@ -198,16 +198,21 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
 /// The handlers of the calls, which outlive them.
 #[derive(Debug)]
 struct Handlers<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    director: Rc<ShardDirector<F, R>>,
+    director: Rc<Director<F, R>>,
     /// They name the leaders of the shards that the slot doesn't lead.
     assignments: Rc<ShardAssignmentsDispatcher>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
+    /// The shard `id`, for a call to its leader.
+    fn leader(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
+        find_leader(&*self.director, id)
+    }
+
     async fn write(&self, message: &[u8]) -> Result<Bytes, Status> {
         let request = decode_write(message)?;
         let shard = require_shard(request.shard)?;
-        let written = async { self.director.propose_write(shard, request).await?.await };
+        let written = async { self.leader(shard)?.propose_write(request).await?.await };
         let failed = |error| self.complain("Failed to perform write operation", shard, error);
         Ok(written.await.map_err(failed)?.encode_to_bytes())
     }
@@ -222,8 +227,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
         replies: Replies,
     ) -> Result<(), Status> {
         let failed = "Failed to perform write operation";
-        let reader = self.director.reader(shard).await;
-        let reader = reader.map_err(|error| self.complain(failed, shard, error))?;
+        let refused = |error| self.complain(failed, shard, error);
+        let leader = self.leader(shard).map_err(refused)?;
+        let reader = leader.reader().await.map_err(refused)?;
         let (slots, mut written) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
         let receiving = async move {
             loop {
@@ -233,7 +239,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
                     break;
                 };
                 let request = decode_write(&message)?;
-                slot.send(self.director.propose_write(shard, request).await?);
+                slot.send(leader.propose_write(request).await?);
             }
             // The stream ends with the last response
             drop(slots);
@@ -266,7 +272,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
         let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let read = async {
-            let reader = self.director.reader(shard).await?;
+            let reader = self.leader(shard)?.reader().await?;
             let rest = ReadResponse::default();
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
             let mut gets = reader.read(&request);
@@ -284,7 +290,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
         let mut request = ListRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let listed = async {
-            let reader = self.director.reader(shard).await?;
+            let reader = self.leader(shard)?.reader().await?;
             // The responses say whether they include the end: only a shard with the feature does
             request.end_inclusive &= reader.has_feature(Feature::FEATURE_RANGE_END_INCLUSIVE);
             let rest = ListResponse {
@@ -306,7 +312,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
         let mut request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let scanned = async {
-            let reader = self.director.reader(shard).await?;
+            let reader = self.leader(shard)?.reader().await?;
             request.end_inclusive &= reader.has_feature(Feature::FEATURE_RANGE_END_INCLUSIVE);
             let rest = RangeScanResponse {
                 end_inclusive: request.end_inclusive,
@@ -337,7 +343,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
         let shard = request.shard;
         tracing::debug!(shard, "Get sequence update request");
         let served: Result<(), ShardError> = async {
-            let reader = self.director.reader(shard).await?;
+            let reader = self.leader(shard)?.reader().await?;
             let mut waiter = reader.sequence_updates(request.key).await?;
             let updates = async {
                 let mut response = GetSequenceUpdatesResponse::default();
@@ -364,7 +370,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
         let shard = request.shard;
         tracing::debug!(shard, "Get notifications");
         let served: Result<(), ShardError> = async {
-            let reader = self.director.reader(shard).await?;
+            let reader = self.leader(shard)?.reader().await?;
             let mut subscription = reader.subscribe(request.start_offset_exclusive)?;
             let notified = async {
                 loop {
@@ -384,11 +390,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
     async fn create_session(&self, message: &[u8]) -> Result<Bytes, Status> {
         let request = CreateSessionRequestView::decode_view(message).map_err(decode_error)?;
         let (shard, timeout_ms) = (request.shard, request.session_timeout_ms);
-        let (director, identity) = (&self.director, request.client_identity);
-        let created = director.create_session(shard, timeout_ms, identity).await;
         let failed = |error| self.complain("Failed to create session", shard, error);
+        let leader = self.leader(shard).map_err(failed)?;
+        let created = leader.create_session(timeout_ms, request.client_identity);
         let response = CreateSessionResponse {
-            session_id: created.map_err(failed)?,
+            session_id: created.await.map_err(failed)?,
             ..CreateSessionResponse::default()
         };
         Ok(response.encode_to_bytes())
@@ -398,15 +404,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
         let request = SessionHeartbeatView::decode_view(message).map_err(decode_error)?;
         let (shard, session) = (request.shard, request.session_id);
         tracing::debug!(shard, session, "Session keep alive");
-        let kept = self.director.keep_alive(shard, session).await;
+        let kept = async { self.leader(shard)?.keep_alive(session).await }.await;
         kept.map_err(|error| self.complain("Failed to listen to heartbeats", shard, error))?;
         Ok(KeepAliveResponse::default().encode_to_bytes())
     }
 
     async fn close_session(&self, message: &[u8]) -> Result<Bytes, Status> {
         let request = CloseSessionRequestView::decode_view(message).map_err(decode_error)?;
-        let shard = request.shard;
-        let closed = self.director.close_session(shard, request.session_id).await;
+        let (shard, session) = (request.shard, request.session_id);
+        let closed = async { self.leader(shard)?.close_session(session).await }.await;
         closed.map_err(|error| match error {
             ShardError::SessionNotFound => Status::from(error),
             error => self.complain("Failed to close session", shard, error),
@@ -419,20 +425,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
     /// assignments name: not those of one that has no leader yet, or whose writes are frozen
     /// for a split, as they wait for the next assignments.
     fn complain(&self, message: &str, shard: i64, error: ShardError) -> Status {
-        let ShardError::NotLeader {
-            role: Role::NotMember | Role::Follower,
-        } = error
-        else {
-            return complain(message, error);
-        };
-        let leader = self.assignments.leader(shard).unwrap_or_default();
-        let leader = String::from_utf8_lossy(&leader);
-        let hint = LeaderHint {
-            shard,
-            leader: &leader,
-        };
-        let error = ProtocolError::NodeIsNotLeader;
-        error.status(error.to_string(), Some(hint))
+        if let ShardError::NotLeader { role } = &error
+            && matches!(role, Role::NotMember | Role::Follower)
+        {
+            let leader = self.assignments.leader(shard).unwrap_or_default();
+            let leader = &String::from_utf8_lossy(&leader);
+            let error = ProtocolError::NodeIsNotLeader;
+            return error.status(error.to_string(), Some(LeaderHint { shard, leader }));
+        }
+        complain(message, error)
     }
 }
 

@@ -29,8 +29,7 @@ use super::fixtures::{
 #[test]
 fn test_internal_remove_observer() {
     simulate(async |env| {
-        let director = env.leader(1, 1).await;
-        let leader = Rc::clone(&director);
+        let leader = env.leader(1, 1).await;
         let add = NewFollower {
             term: 1,
             head: FollowerHead {
@@ -57,7 +56,7 @@ fn test_internal_remove_observer() {
             target_shard: 2,
             ..RemoveObserverRequest::default()
         };
-        let (response, status) = env.call(&director, REMOVE_OBSERVER, &request).await;
+        let (response, status) = env.call(REMOVE_OBSERVER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
 
@@ -66,18 +65,18 @@ fn test_internal_remove_observer() {
             term: 2,
             ..RemoveObserverRequest::default()
         };
-        let (_, status) = env.call(&director, REMOVE_OBSERVER, &request).await;
+        let (_, status) = env.call(REMOVE_OBSERVER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
 
-        let not_leader = env.shard(3);
+        env.shard(3);
         let request = RemoveObserverRequest {
             shard: 3,
             ..request
         };
-        let (_, status) = env.call(&not_leader, REMOVE_OBSERVER, &request).await;
+        let (_, status) = env.call(REMOVE_OBSERVER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
@@ -97,7 +96,7 @@ fn test_internal_add_follower() {
             follower_name: b"follower:6649".to_vec(),
             ..AddFollowerRequest::default()
         };
-        let (_, status) = env.call(&follower, ADD_FOLLOWER, &request).await;
+        let (_, status) = env.call(ADD_FOLLOWER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
@@ -109,7 +108,7 @@ fn test_internal_add_follower() {
             term: 2,
             ..request
         };
-        let (_, status) = env.call(&leader, ADD_FOLLOWER, &request).await;
+        let (_, status) = env.call(ADD_FOLLOWER, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
@@ -127,13 +126,13 @@ fn test_internal_add_follower_to_the_leader() {
         move |_| fake
     };
     simulate_with(rpc, async |env| {
-        let director = env.shard(1);
-        env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let shard = env.shard(1);
+        env.call(NEW_TERM, &new_term(1, 1)).await;
         let request = BecomeLeaderRequest {
             replication_factor: 2,
             ..become_leader(1, 1)
         };
-        let (_, status) = env.call(&director, BECOME_LEADER, &request).await;
+        let (_, status) = env.call(BECOME_LEADER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         let request = AddFollowerRequest {
             shard: 1,
@@ -147,9 +146,9 @@ fn test_internal_add_follower_to_the_leader() {
             .into(),
             ..AddFollowerRequest::default()
         };
-        let (response, status) = env.call(&director, ADD_FOLLOWER, &request).await;
+        let (response, status) = env.call(ADD_FOLLOWER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shards of a core, and what they share.
+//! The shards of a data slot, and what they share.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
@@ -29,31 +29,20 @@ use roble::Fs;
 use crate::checksum_scheduler::ChecksumScheduler;
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
-use crate::shard::Gate;
-use crate::term::Role;
 use crate::wal::WalOptions;
-use crate::{ShardEnv, ShardMetrics};
+use crate::{Shard, ShardDirector, ShardEnv, ShardMetrics};
 
-/// The shards of a core, by their id, as Go's director keeps those of the server. Every
-/// call to a shard goes through it.
+/// The [`ShardDirector`] of a data slot, which owns it.
 ///
-/// The calls of the coordinator and of the leaders of other servers open a shard, as Go's
-/// `GetOrCreateLeader` and `GetOrCreateFollower` do, and move it from one role to the next,
-/// one at a time. Each of them must run to its end: dropped halfway, it takes the shard with
-/// it, until another one opens it. The calls of the clients go to the leader, together, once
-/// the change that is under way ends.
-///
-/// The core owns it. Its tasks run one at a time, and none holds a borrow of the shards
-/// across a wait.
+/// The tasks of the slot run one at a time, and none holds a borrow of the shards across a
+/// wait.
 #[derive(Debug)]
-pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    shards: RefCell<BTreeMap<i64, Rc<Gate<F, R>>>>,
-    deleted: Cell<u64>,
-    /// Whether the server closes: the director makes no more shards.
-    closed: Cell<bool>,
-    /// The context of the shards.
+pub struct Director<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    shards: RefCell<BTreeMap<i64, Rc<Shard<F, R>>>>,
+    removed: Cell<u64>,
+    /// The context of the shards, cancelled as the server closes.
     ctx: CancellationToken,
-    pub(crate) shared: Rc<Shared<F, R>>,
+    shared: Rc<Shared<F, R>>,
 }
 
 /// What the shards of a core share: the factories of their databases and of
@@ -122,7 +111,7 @@ impl<F: Fs, R> Shared<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
     /// The director of the shards of a core, whose databases and logs the
     /// factories open, whose tasks `runtime` runs, and whose leaders call their
     /// followers through `rpc`.
@@ -134,79 +123,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
         rpc: Rc<R>,
     ) -> Rc<Self> {
         let shared = Shared::new(runtime, kv_factory, wal_options, wal_buffer, rpc);
-        Rc::new(ShardDirector {
+        Rc::new(Director {
             shards: RefCell::default(),
-            deleted: Cell::new(0),
-            closed: Cell::new(false),
+            removed: Cell::new(0),
             ctx: CancellationToken::new(),
             shared: Rc::new(shared),
         })
-    }
-
-    /// What the leaders call their followers through.
-    pub fn rpc(&self) -> &R {
-        &self.shared.rpc
-    }
-
-    /// Whether the core runs `shard`.
-    pub fn contains(&self, shard: i64) -> bool {
-        self.shards.borrow().contains_key(&shard)
-    }
-
-    /// Has the core run `shard`, if it doesn't yet. The calls to the shard open its log and
-    /// its database.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`] once the server closes.
-    pub fn create(&self, shard: i64) -> Result<(), ShardError> {
-        if self.closed.get() {
-            return Err(ShardError::Closed);
-        }
-        let mut shards = self.shards.borrow_mut();
-        shards.entry(shard).or_insert_with(|| {
-            let shared = Rc::clone(&self.shared);
-            Rc::new(Gate::new(shared, shard, self.ctx.child_token()))
-        });
-        Ok(())
-    }
-
-    /// The gate of `shard`. Without it, the error is `missing`, or [`ShardError::Closed`]
-    /// once the server closes.
-    pub(crate) fn gate(
-        &self,
-        shard: i64,
-        missing: ShardError,
-    ) -> Result<Rc<Gate<F, R>>, ShardError> {
-        match self.shards.borrow().get(&shard) {
-            Some(gate) => Ok(Rc::clone(gate)),
-            None if self.closed.get() => Err(ShardError::Closed),
-            None => Err(missing),
-        }
-    }
-
-    /// The gate of `shard`, for a call to its leader, as Go's `GetLeader`.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::NotLeader`] if the core doesn't run the shard, and
-    /// [`ShardError::Closed`] once the server closes.
-    pub(super) fn leader_gate(&self, shard: i64) -> Result<Rc<Gate<F, R>>, ShardError> {
-        let role = Role::NotMember;
-        self.gate(shard, ShardError::NotLeader { role })
-    }
-
-    /// Forgets `shard`, once it is [deleted](Self::delete).
-    pub fn remove(&self, shard: i64) {
-        self.shards.borrow_mut().remove(&shard);
-        self.deleted.set(self.deleted.get() + 1);
-    }
-
-    /// How many times a shard was [removed](Self::remove). If it changed while
-    /// a task waited to learn that a shard is on this core, the shard may have
-    /// left since.
-    pub fn deleted(&self) -> u64 {
-        self.deleted.get()
     }
 
     /// Records, every `interval`, the checksum of the database of each shard that leads and
@@ -219,22 +141,55 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
 
     /// Has the leaders of the core record the checksums of their databases.
     pub(crate) fn record_checksums(&self) {
-        for gate in self.shards.borrow().values() {
-            let gate = Rc::clone(gate);
-            let record = async move { gate.record_checksum().await };
+        for shard in self.shards.borrow().values() {
+            let shard = Rc::clone(shard);
+            let record = async move { shard.record_checksum().await };
             self.shared.runtime.spawn(record).detach();
         }
     }
+}
 
-    /// Closes the shards, one at a time, in the order of their ids, as Go's
-    /// `Close`. The director makes none after. A shard that fails to close is logged, and
-    /// is closed all the same.
-    pub async fn close(&self) {
-        self.closed.set(true);
-        self.ctx.cancel();
-        for gate in self.shards.take().into_values() {
-            let _ = gate.close().await;
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F, R> {
+    type Fs = F;
+    type Rpc = R;
+
+    fn get(&self, id: i64) -> Option<Rc<Shard<F, R>>> {
+        self.shards.borrow().get(&id).cloned()
+    }
+
+    fn create(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
+        if self.is_closed() {
+            return Err(ShardError::Closed);
         }
+        let mut shards = self.shards.borrow_mut();
+        let shard = shards.entry(id).or_insert_with(|| {
+            let shared = Rc::clone(&self.shared);
+            Rc::new(Shard::new(id, shared, self.ctx.child_token()))
+        });
+        Ok(Rc::clone(shard))
+    }
+
+    fn remove(&self, id: i64) {
+        self.shards.borrow_mut().remove(&id);
+        self.removed.set(self.removed.get() + 1);
+    }
+
+    fn removed(&self) -> u64 {
+        self.removed.get()
+    }
+
+    fn is_closed(&self) -> bool {
+        self.ctx.is_cancelled()
+    }
+
+    async fn close(&self) {
+        self.ctx.cancel();
+        let shards: Vec<_> = self.shards.borrow().values().cloned().collect();
+        for shard in shards {
+            // It logs why, and is closed all the same
+            let _ = shard.close().await;
+        }
+        self.shared.rpc.close().await;
     }
 }
 

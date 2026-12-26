@@ -12,18 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shards of a core, from `shards_director.go`.
-//!
-//! The [`ShardDirector`] keeps them, as Go's keeps those of the server, and every call to a
-//! shard goes through it: those that move the shard from one role to the next (`changes`),
-//! and those of the clients to its leader (`clients`). Each shard is behind its `Gate`,
-//! which nothing else sees.
+//! The shards of a data slot, from `shards_director.go`: a [`Director`], which is a
+//! [`ShardDirector`](crate::ShardDirector), and what the shards share.
 
-mod changes;
-mod clients;
 mod director;
 
-pub use self::director::ShardDirector;
+pub use self::director::Director;
 pub(crate) use self::director::Shared;
 
 // The tests of the director, whose core the tests of other modules run on

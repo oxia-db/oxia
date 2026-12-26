@@ -31,11 +31,11 @@ use oxia_db::kvstore::{self, StoreEnv};
 use oxia_metrics as metric;
 use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
-use oxia_shard::ShardDirector;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::term::{Leadership, TermConfig};
 use oxia_shard::wal::WalOptions;
+use oxia_shard::{Director, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -72,7 +72,7 @@ pub(crate) struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static, C> {
     /// Runs the tasks of the slot: those of its shards, and of their handlers.
     runtime: Runtime,
     status: Cell<SlotStatus>,
-    director: Rc<ShardDirector<F, R>>,
+    director: Rc<Director<F, R>>,
     /// The slot's copy of the assignments.
     assignments: Rc<ShardAssignmentsDispatcher>,
     /// The instance that the ctl slot named with its answers: a slot can't
@@ -98,7 +98,7 @@ where
     /// the `assignments` and the `instance_id` that they read up to date.
     pub(crate) fn new(
         runtime: Runtime,
-        director: Rc<ShardDirector<F, R>>,
+        director: Rc<Director<F, R>>,
         assignments: Rc<ShardAssignmentsDispatcher>,
         instance_id: InstanceId,
     ) -> Self {
@@ -120,7 +120,7 @@ where
     }
 
     /// The shards that the slot runs.
-    pub(crate) fn director(&self) -> &Rc<ShardDirector<F, R>> {
+    pub(crate) fn director(&self) -> &Rc<Director<F, R>> {
         &self.director
     }
 
@@ -160,7 +160,7 @@ where
         let state = slot_ctx.local();
         let director = &state.director;
         loop {
-            let (deleted, left) = (director.deleted(), state.left.get());
+            let (removed, left) = (director.removed(), state.left.get());
             let owner = Self::ask_ctl(slot_ctx, shard, may_open, instance_id.clone()).await?;
             if owner != slot_ctx.id() {
                 if state.left.get() == left {
@@ -170,10 +170,10 @@ where
             }
             // The answer waited for this task to run: look here again. From
             // here on, nothing waits
-            if director.contains(shard) {
+            if director.get(shard).is_some() {
                 return Some(owner);
             }
-            if director.deleted() != deleted {
+            if director.removed() != removed {
                 // The shard may have left since the ctl slot answered
                 continue;
             }
@@ -283,7 +283,7 @@ where
                     key_sorting: key_encoder(key_sorting.into()),
                     features: Vec::new(),
                 };
-                let led = lead_shards(&self.director, shards, &config).await;
+                let led = lead_shards(&*self.director, shards, &config).await;
                 // The ctl slot may have stopped
                 let _ = reply.send(led);
             }
@@ -292,19 +292,18 @@ where
 
     /// Refuses the calls from now on, ends the streams of the assignments and
     /// the watches of the health, and closes the shards, which ends their
-    /// calls: the ports then wait for the few calls left.
+    /// calls, and then the connections to the followers: the ports then wait
+    /// for the few calls left.
     async fn on_shutdown(&self, _: &SlotContext<Self>) {
         self.status.set(SlotStatus::Closing);
         self.assignments.close();
         self.director.close().await;
     }
 
-    /// Closes the connections to the followers, last, as Go's server closes
-    /// its `ReplicationRpcProvider`.
+    /// Closes the shards that are left, as those of a standalone server that
+    /// failed to start.
     async fn stop(&self, _: &SlotContext<Self>) {
-        // A standalone server that failed to start has shards left
         self.director.close().await;
-        self.director.rpc().close().await;
     }
 }
 
@@ -370,7 +369,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
 
     /// The director of the shards of the data slot of `runtime`, whose leaders call their
     /// followers through `rpc`.
-    fn new_director(&self, runtime: &Runtime, rpc: Rc<R>) -> Rc<ShardDirector<F, R>> {
+    fn new_director(&self, runtime: &Runtime, rpc: Rc<R>) -> Rc<Director<F, R>> {
         let storage = &self.options.storage;
         let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
         let kv_factory = kvstore::Factory::new(
@@ -389,7 +388,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
             base_dir: storage.wal.dir.clone(),
             ..WalOptions::default()
         };
-        ShardDirector::new(
+        Director::new(
             runtime.clone(),
             Rc::new(kv_factory),
             wal_options,
@@ -436,8 +435,8 @@ const FEATURES: [Feature; 10] = [
 
 /// Leads `shards` on the slot of `director`, in their order, each in a new
 /// term with `config`, as Go's `initializeShards`, until one fails.
-async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+async fn lead_shards(
+    director: &impl ShardDirector,
     shards: Vec<i64>,
     config: &TermConfig,
 ) -> Result<(), CtlError> {
@@ -453,22 +452,21 @@ async fn lead_shards<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// The term is the one after the shard's, with a replication factor of one and
 /// the features of [`FEATURES`].
-async fn lead_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+async fn lead_shard(
+    director: &impl ShardDirector,
     shard: i64,
     config: &TermConfig,
 ) -> Result<(), ShardError> {
-    director.create(shard)?;
-    let opened = director.open(NAMESPACE, shard, config.key_sorting).await;
-    let term = opened?.wrapping_add(1);
-    let fenced = director.new_term(NAMESPACE, shard, term, Some(config));
-    fenced.await?;
+    let shard = director.create(shard)?;
+    let term = shard.open(NAMESPACE, config.key_sorting).await?;
+    let term = term.wrapping_add(1);
+    shard.new_term(NAMESPACE, term, Some(config)).await?;
     let leadership = Leadership {
         term,
         replication_factor: 1,
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
     };
-    let led = director.become_leader(NAMESPACE, shard, &leadership, pending());
+    let led = shard.become_leader(NAMESPACE, &leadership, pending());
     led.await
 }

@@ -83,7 +83,7 @@ fn test_shards_director_delete_shard_twice_at_once() {
         let sd = lead(&env, 1, 1, None).await;
         let mut first = pin!(sd.delete(NAMESPACE, 1));
         let mut second = pin!(sd.delete(NAMESPACE, 1));
-        // The first passes the gate, and the second waits for it
+        // The first has the lock, and the second waits for it
         poll_fn(|cx| {
             assert!(first.as_mut().poll(cx).is_pending());
             assert!(second.as_mut().poll(cx).is_pending());

@@ -18,52 +18,18 @@
 use std::path::Path;
 
 use oxia_db::Checkpoint;
-use oxia_key::compare::Encoder;
 use roble::Fs;
 
-use super::ShardDirector;
+use super::{Shard, ShardRole, ShardState};
+use crate::Leader;
 use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::stream::{Replies, Requests};
 use crate::term::{FencedHead, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig};
-use crate::{Change, Shard, ShardRole};
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
-    /// Has `change` move `shard`, which opens first if no call did.
-    ///
-    /// The core [created](Self::create) the shard for the call, and another call may have
-    /// deleted it since: the caller tries again.
-    async fn change<T>(
-        &self,
-        namespace: &str,
-        shard: i64,
-        key_sorting: Option<Encoder>,
-        change: impl AsyncFnOnce(Shard<F, R>) -> Change<F, R, T>,
-    ) -> Result<T, ShardError> {
-        let gate = self.gate(shard, ShardError::Closed)?;
-        gate.change(namespace, key_sorting, change).await
-    }
-
-    /// Opens `shard`, if no call did yet, and returns its term, or -1 without one.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`], and those of the database and of the log.
-    pub async fn open(
-        &self,
-        namespace: &str,
-        shard: i64,
-        key_sorting: Option<Encoder>,
-    ) -> Result<i64, ShardError> {
-        self.change(namespace, shard, key_sorting, async |shard| {
-            let term = shard.storage().term;
-            (Some(shard), Ok(term))
-        })
-        .await
-    }
-
-    /// Fences `shard` in `term`, as Go's `NewTerm`: it stops leading or following the
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
+    /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the
     /// term before, records the term, with the options of `config`, if the call has some,
     /// and returns where its log ends and its commit offset, for the election.
     ///
@@ -80,18 +46,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     pub async fn new_term(
         &self,
         namespace: &str,
-        shard: i64,
         term: i64,
         config: Option<&TermConfig>,
     ) -> Result<FencedHead, ShardError> {
         let key_sorting = config.and_then(|config| config.key_sorting);
-        self.change(namespace, shard, key_sorting, async |shard| {
-            shard.new_term(term, config).await
+        self.change(namespace, key_sorting, async |state| {
+            state.new_term(term, config).await
         })
         .await
     }
 
-    /// Leads `shard` in the term of `leadership`, as Go's `BecomeLeader`: it attaches
+    /// Leads the shard in the term of `leadership`, as Go's `BecomeLeader`: it attaches
     /// each of its followers, once it truncates the follower's log where it diverges from
     /// its own, commits the entries of its log, applies those that its database doesn't
     /// hold, and serves the clients from then on. The shard stays fenced on a failure.
@@ -115,19 +80,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     pub async fn become_leader(
         &self,
         namespace: &str,
-        shard: i64,
         leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
     ) -> Result<(), ShardError> {
-        self.change(namespace, shard, None, async |shard| {
-            shard.become_leader(leadership, cancelled).await
+        self.change(namespace, None, async |state| {
+            state.become_leader(leadership, cancelled).await
         })
         .await
     }
 
-    /// Truncates the log of `shard` after `head_offset`, which the leader of `term` chose,
-    /// as Go's `Truncate`, and makes the fenced shard a follower. Returns the offset of the
-    /// last entry left. A leader of the term steps down first.
+    /// Truncates the log after `head_offset`, which the leader of `term` chose, as Go's
+    /// `Truncate`, and makes the fenced shard a follower. Returns the offset of the last
+    /// entry left. A leader of the term steps down first.
     ///
     /// # Errors
     ///
@@ -141,17 +105,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     pub async fn truncate(
         &self,
         namespace: &str,
-        shard: i64,
         term: i64,
         head_offset: i64,
     ) -> Result<i64, ShardError> {
-        self.change(namespace, shard, None, async |shard| {
-            shard.truncate(term, head_offset).await
+        self.change(namespace, None, async |state| {
+            state.truncate(term, head_offset).await
         })
         .await
     }
 
-    /// Serves the replication stream of the leader of `shard` in `term`, or of a leader that
+    /// Serves the replication stream of the leader of the shard in `term`, or of a leader that
     /// doesn't send its term when it is -1, as Go's `AppendEntries`: the shard appends the
     /// entries that the leader sends, and acks them once durable, until the stream ends. A
     /// stream of the leader of the term replaces the one it opened before. A leader of the
@@ -174,7 +137,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     pub async fn append_entries(
         &self,
         namespace: &str,
-        shard: i64,
         term: i64,
         split: Option<SplitRange>,
         requests: Requests,
@@ -182,19 +144,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ) -> Result<(), ShardError> {
         let stream = Stream { requests, replies };
         let ended = self
-            .change(namespace, shard, None, async |shard| {
-                shard.replicate(term, split, stream).await
+            .change(namespace, None, async |state| {
+                state.replicate(term, split, stream).await
             })
             .await?;
         // Served by the shard, which changes meanwhile
         ended.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
-    /// Installs the snapshot of `shard` that the leader of `term` sends, as Go's
-    /// `InstallSnapshot`: it replaces the log and the database, answers the commit offset of
-    /// the snapshot, and makes the shard a follower. If the install fails, the shard goes on
-    /// with the database that is on disk: its own until the last chunk is there, whole.
-    /// `split` is as for [`append_entries`](Self::append_entries).
+    /// Installs the snapshot that the leader of `term` sends, as Go's `InstallSnapshot`: it
+    /// replaces the log and the database, answers the commit offset of the snapshot, and
+    /// makes the shard a follower. If the install fails, the shard goes on with the database
+    /// that is on disk: its own until the last chunk is there, whole. `split` is as for
+    /// [`append_entries`](Self::append_entries).
     ///
     /// # Errors
     ///
@@ -206,38 +168,25 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     pub async fn install_snapshot(
         &self,
         namespace: &str,
-        shard: i64,
         term: i64,
         split: Option<SplitRange>,
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
         let stream = Stream { requests, replies };
-        self.change(namespace, shard, None, async |shard| {
-            shard.install_snapshot(term, split, stream).await
+        self.change(namespace, None, async |state| {
+            state.install_snapshot(term, split, stream).await
         })
         .await
     }
 
-    /// Deletes `shard` in `term`, as Go's `DeleteShard`, with its log and its database. It
-    /// refuses every call from then on, until the caller [removes](Self::remove) it.
-    ///
-    /// # Errors
-    ///
-    /// - [`ShardError::Closed`]: the server shut down, or another call deleted the shard.
-    /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
-    /// - Those of the log and of the database. What is left opens again for the next call.
-    pub async fn delete(&self, namespace: &str, shard: i64, term: i64) -> Result<(), ShardError> {
-        let gate = self.gate(shard, ShardError::Closed)?;
-        gate.delete(namespace, term).await
-    }
-
-    /// Attaches `new_follower` to `shard`, which leads its term, as Go's `AddFollower`: once
+    /// Attaches `new_follower` to the shard, which leads its term, as Go's `AddFollower`: once
     /// the leader truncates the follower's log where it diverges from its own, it sends the
     /// follower the entries it misses. A follower already attached is left as it is.
     ///
     /// # Errors
     ///
+    /// - [`ShardError::Closed`]: the shard is closed.
     /// - [`ShardError::NotLeader`]: the shard doesn't lead.
     /// - [`ShardError::InvalidTerm`]: the term isn't the shard's, or the follower's head
     ///   entry has a later term than the leader's.
@@ -250,39 +199,32 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - [`ShardError::Rpc`]: the truncation of the follower failed.
     /// - Those of the log.
-    pub async fn add_follower(
-        &self,
-        shard: i64,
-        new_follower: &NewFollower,
-    ) -> Result<(), ShardError> {
-        let gate = self.leader_gate(shard)?;
-        let place = gate.place.write().await;
-        let leader = place.leader_in(new_follower.term)?;
+    pub async fn add_follower(&self, new_follower: &NewFollower) -> Result<(), ShardError> {
+        let state = self.state.write().await;
+        let leader = self.leader_in(state.as_ref(), new_follower.term)?;
         leader.add_follower(new_follower).await
     }
 
-    /// Detaches from `shard`, which leads `term`, the observer `follower` of `target_shard`,
-    /// as Go's `RemoveObserver`. One not attached is left as it is.
+    /// Detaches from the shard, which leads `term`, the observer `follower` of
+    /// `target_shard`, as Go's `RemoveObserver`. One not attached is left as it is.
     ///
     /// # Errors
     ///
-    /// [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the term isn't the
-    /// shard's.
+    /// [`ShardError::Closed`], [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the
+    /// term isn't the shard's.
     pub async fn remove_observer(
         &self,
-        shard: i64,
         term: i64,
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        let gate = self.leader_gate(shard)?;
-        let place = gate.place.write().await;
-        let quorum = place.leader_in(term)?.quorum();
+        let state = self.state.write().await;
+        let quorum = self.leader_in(state.as_ref(), term)?.quorum();
         quorum.remove_observer(follower, target_shard).await;
         Ok(())
     }
 
-    /// Sets the write-freeze of `shard`, which leads `term`, to `frozen`, as Go's `Freeze`. A
+    /// Sets the write-freeze of the shard, which leads `term`, to `frozen`, as Go's `Freeze`. A
     /// frozen leader refuses the new proposals, with [`ShardError::NotLeader`] so that the
     /// clients route their writes again, without fencing itself: its followers and observers
     /// still get its log, while its head stops advancing. A split freezes its parent so that
@@ -293,77 +235,87 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     ///
     /// # Errors
     ///
-    /// [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the term isn't the
-    /// shard's.
-    pub async fn freeze(&self, shard: i64, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        let gate = self.leader_gate(shard)?;
-        let place = gate.place.write().await;
-        Ok(place.leader_in(term)?.freeze(frozen).await)
+    /// [`ShardError::Closed`], [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the
+    /// term isn't the shard's.
+    pub async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
+        let state = self.state.write().await;
+        Ok(self.leader_in(state.as_ref(), term)?.freeze(frozen).await)
     }
 
-    /// The status of `shard`, as Go's `GetStatus`.
+    /// The leader of the shard in `term`, which `state` holds, for a call of the coordinator.
+    /// A call of an earlier term is told so whatever the role of the shard: it isn't to be
+    /// tried again.
+    fn leader_in<'a>(
+        &self,
+        state: Option<&'a ShardState<F, R>>,
+        term: i64,
+    ) -> Result<&'a Leader<F, R>, ShardError> {
+        if let Some(state) = state
+            && term < state.storage().term
+        {
+            state.storage().check_term(term)?;
+        }
+        let leader = self.leader(state)?;
+        leader.storage().check_term(term)?;
+        Ok(leader)
+    }
+
+    /// The status of the shard, as Go's `GetStatus`.
     ///
     /// # Errors
     ///
-    /// [`ShardError::Closed`], and [`ShardError::NotMember`]: the core doesn't run the shard,
-    /// or no call opened it.
-    pub async fn get_status(&self, shard: i64) -> Result<ShardStatus, ShardError> {
-        let gate = self.gate(shard, ShardError::NotMember)?;
-        let place = gate.place.read().await;
-        Ok(place.shard()?.status().await)
+    /// [`ShardError::Closed`], and [`ShardError::NotMember`]: no call opened the shard.
+    pub async fn get_status(&self) -> Result<ShardStatus, ShardError> {
+        let state = self.state.read().await;
+        Ok(self.opened(state.as_ref())?.status().await)
     }
 
-    /// The offset of the last entry applied to the database of `shard`, as Go's
-    /// `CommitOffset`.
+    /// The offset of the last entry applied to the database, as Go's `CommitOffset`.
     ///
     /// # Errors
     ///
-    /// As [`get_status`](Self::get_status).
-    pub async fn commit_offset(&self, shard: i64) -> Result<i64, ShardError> {
-        let gate = self.gate(shard, ShardError::NotMember)?;
-        let place = gate.place.read().await;
-        Ok(place.shard()?.storage().watches.applied_offset())
+    /// Those of [`get_status`](Self::get_status).
+    pub async fn commit_offset(&self) -> Result<i64, ShardError> {
+        let state = self.state.read().await;
+        let storage = self.opened(state.as_ref())?.storage();
+        Ok(storage.watches.applied_offset())
     }
 
-    /// Takes a checkpoint of the database of `shard`, for a backup, as Go's `Checkpoint`,
-    /// whatever the role of the shard.
+    /// Takes a checkpoint of the database, for a backup, as Go's `Checkpoint`, whatever the
+    /// role of the shard.
     ///
     /// # Errors
     ///
-    /// As [`get_status`](Self::get_status), and those of the database.
-    pub async fn checkpoint(&self, shard: i64) -> Result<Checkpoint<F>, ShardError> {
-        let gate = self.gate(shard, ShardError::NotMember)?;
-        let place = gate.place.read().await;
-        let storage = place.shard()?.storage();
+    /// Those of [`get_status`](Self::get_status), and of the database.
+    pub async fn checkpoint(&self) -> Result<Checkpoint<F>, ShardError> {
+        let state = self.state.read().await;
+        let storage = self.opened(state.as_ref())?.storage();
         let snapshot = storage.sm.snapshot().await?;
         let factory = &self.shared.kv_factory;
         Ok(Checkpoint {
             snapshot,
-            generation: factory.database_generation(&storage.env.namespace, shard),
+            generation: factory.database_generation(&storage.env.namespace, self.id()),
         })
     }
 
-    /// Runs `f` with the directory of the database of `shard`, as Go's `WithDatabase`: the
-    /// shard doesn't change meanwhile, so the database stays the one of the checkpoint of
-    /// `generation`.
+    /// Runs `f` with the directory of the database, as Go's `WithDatabase`: the shard doesn't
+    /// change meanwhile, so the database stays the one of the checkpoint of `generation`.
     ///
     /// # Errors
     ///
-    /// As [`get_status`](Self::get_status), and [`ShardError::DatabaseReplaced`]: the
+    /// Those of [`get_status`](Self::get_status), and [`ShardError::DatabaseReplaced`]: the
     /// database isn't the one of `generation` any more.
     pub async fn with_database<T>(
         &self,
-        shard: i64,
         generation: u64,
         f: impl AsyncFnOnce(&Path) -> T,
     ) -> Result<T, ShardError> {
-        let gate = self.gate(shard, ShardError::NotMember)?;
-        let place = gate.place.read().await;
-        let namespace = &place.shard()?.storage().env.namespace;
+        let state = self.state.read().await;
+        let namespace = &self.opened(state.as_ref())?.storage().env.namespace;
         let factory = &self.shared.kv_factory;
-        if factory.database_generation(namespace, shard) != generation {
+        if factory.database_generation(namespace, self.id()) != generation {
             return Err(ShardError::DatabaseReplaced);
         }
-        Ok(f(&factory.database_dir(namespace, shard)).await)
+        Ok(f(&factory.database_dir(namespace, self.id())).await)
     }
 }

@@ -20,18 +20,18 @@ use std::future::pending;
 use std::path::Path;
 
 use super::*;
-use crate::director::tests::TestShard;
 use crate::rpc::ReplicationRpcProvider;
 use crate::term::{Leadership, TermConfig};
 use crate::wal::tests::TempDir;
+use crate::{Shard, ShardDirector};
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_proto::replication::Feature;
 
 const NAMESPACE: &str = "default";
 const INTERVAL: Duration = Duration::from_millis(20);
 
-type Director = ShardDirector<SimFs, ReplicationRpcProvider>;
-type Leader = TestShard<SimFs, ReplicationRpcProvider>;
+type Core = Director<SimFs, ReplicationRpcProvider>;
+type Leader = Shard<SimFs, ReplicationRpcProvider>;
 
 /// Each tick proposes a record of the checksum to the leaders whose database
 /// has `FEATURE_DB_CHECKSUM` enabled, and to no other.
@@ -100,7 +100,7 @@ fn test_checksum_scheduler_run_ends_with_the_director() {
     });
 }
 
-fn simulate(test: impl AsyncFn(Runtime, Rc<Director>) + Sync) {
+fn simulate(test: impl AsyncFn(Runtime, Rc<Core>) + Sync) {
     let test = &test;
     Runtime::block_on_compio(|runtime| async move {
         let wal_dir = TempDir::new("checksums");
@@ -110,7 +110,7 @@ fn simulate(test: impl AsyncFn(Runtime, Rc<Director>) + Sync) {
     .expect("compio starts");
 }
 
-fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Director> {
+fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Core> {
     let fs = SimFs::new();
     let kv = Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
@@ -123,7 +123,7 @@ fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Director> {
     );
     let wal = crate::wal::tests::wal_options(wal_dir);
     let rpc = ReplicationRpcProvider::new(None, String::new);
-    ShardDirector::new(
+    Director::new(
         runtime.clone(),
         Rc::new(kv),
         wal,
@@ -132,8 +132,8 @@ fn director(runtime: &Runtime, wal_dir: &Path) -> Rc<Director> {
     )
 }
 
-async fn lead(director: &Rc<Director>, shard: i64, features: &[Feature]) -> Rc<Leader> {
-    let leader = TestShard::create(director, shard);
+async fn lead(director: &Rc<Core>, shard: i64, features: &[Feature]) -> Rc<Leader> {
+    let leader = director.create(shard).unwrap();
     let features: Vec<_> = features.iter().map(|f| (*f).into()).collect();
     let config = TermConfig {
         features: features.clone(),
@@ -156,8 +156,8 @@ async fn head(leader: &Leader) -> i64 {
     leader.get_status().await.unwrap().head_offset
 }
 
-async fn close(director: &Rc<Director>, ids: &[i64]) {
+async fn close(director: &Rc<Core>, ids: &[i64]) {
     for id in ids {
-        TestShard::of(director, *id).close().await.unwrap();
+        director.get(*id).unwrap().close().await.unwrap();
     }
 }

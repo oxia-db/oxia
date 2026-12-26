@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use oxia_error::Code;
-use oxia_proto::replication::{FreezeShardRequest, RemoveObserverRequest};
+use buffa::Message;
+use oxia_error::{Code, ProtocolError};
+use oxia_proto::replication::{
+    AddFollowerRequest, DeleteShardRequest, FreezeShardRequest, GetStatusRequest,
+    RemoveObserverRequest,
+};
+use oxia_shard::ShardDirector;
 
 use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, NEW_TERM, REMOVE_OBSERVER,
@@ -25,7 +30,7 @@ use super::fixtures::{
 #[test]
 fn test_internal_call_with_a_request_that_does_not_decode() {
     simulate(async |env| {
-        let director = env.shard(1);
+        let shard = env.shard(1);
         let methods = [
             NEW_TERM,
             BECOME_LEADER,
@@ -45,7 +50,73 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
                 "{path}: {status}"
             );
         }
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
+    });
+}
+
+/// A call that opens its shard, and finds that another call deleted it since, is to be tried
+/// again. The others are told that no leader, or no member, of the shard is here. Once the
+/// server closes, each is to be tried again.
+#[test]
+fn test_internal_calls_for_a_shard_that_is_not_here() {
+    simulate(async |env| {
+        let add_follower = AddFollowerRequest {
+            shard: 1,
+            term: 1,
+            ..AddFollowerRequest::default()
+        };
+        let remove_observer = RemoveObserverRequest {
+            shard: 1,
+            term: 1,
+            ..RemoveObserverRequest::default()
+        };
+        let freeze = FreezeShardRequest {
+            shard: 1,
+            term: 1,
+            ..FreezeShardRequest::default()
+        };
+        let delete = DeleteShardRequest {
+            shard: 1,
+            term: 1,
+            ..DeleteShardRequest::default()
+        };
+        let get_status = GetStatusRequest {
+            shard: 1,
+            ..GetStatusRequest::default()
+        };
+        let calls = [
+            (NEW_TERM, new_term(1, 1).encode_to_vec()),
+            (BECOME_LEADER, become_leader(1, 1).encode_to_vec()),
+            (DELETE_SHARD, delete.encode_to_vec()),
+            (ADD_FOLLOWER, add_follower.encode_to_vec()),
+            (REMOVE_OBSERVER, remove_observer.encode_to_vec()),
+            (FREEZE_SHARD, freeze.encode_to_vec()),
+            (GET_STATUS, get_status.encode_to_vec()),
+        ];
+        let missing = [
+            ProtocolError::ResourceUnavailable,
+            ProtocolError::ResourceUnavailable,
+            ProtocolError::ResourceUnavailable,
+            ProtocolError::NodeIsNotLeader,
+            ProtocolError::NodeIsNotLeader,
+            ProtocolError::NodeIsNotLeader,
+            ProtocolError::NodeIsNotMember,
+        ];
+        for ((path, message), expected) in calls.iter().zip(missing) {
+            let status = env.answer(path, message).await.expect_err(path);
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(expected),
+                "{path}"
+            );
+        }
+        env.director.close().await;
+        for (path, message) in calls {
+            let status = env.answer(path, &message).await.expect_err(path);
+            let expected = Some(ProtocolError::ResourceUnavailable);
+            assert_eq!(ProtocolError::from_status(&status), expected, "{path}");
+        }
+        assert!(env.director.get(1).is_none());
     });
 }
 
@@ -54,23 +125,22 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
 fn test_internal_calls_log_their_requests() {
     let logs = capture_logs(|| {
         simulate(async |env| {
-            let director = env.shard(1);
-            env.call(&director, NEW_TERM, &new_term(1, 1)).await;
-            env.call(&director, BECOME_LEADER, &become_leader(1, 1))
-                .await;
+            let shard = env.shard(1);
+            env.call(NEW_TERM, &new_term(1, 1)).await;
+            env.call(BECOME_LEADER, &become_leader(1, 1)).await;
             let request = RemoveObserverRequest {
                 shard: 1,
                 term: 1,
                 ..RemoveObserverRequest::default()
             };
-            env.call(&director, REMOVE_OBSERVER, &request).await;
+            env.call(REMOVE_OBSERVER, &request).await;
             let request = FreezeShardRequest {
                 shard: 1,
                 term: 1,
                 ..FreezeShardRequest::default()
             };
-            env.call(&director, FREEZE_SHARD, &request).await;
-            director.close().await.unwrap();
+            env.call(FREEZE_SHARD, &request).await;
+            shard.close().await.unwrap();
         });
     });
     for message in [

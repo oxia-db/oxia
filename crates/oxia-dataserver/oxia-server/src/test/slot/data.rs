@@ -192,9 +192,11 @@ fn test_data_slot_find_slot_races() {
         assert!(poll_now(second.as_mut()).is_pending());
         answers.add_permits(2);
         assert_eq!(first.await, here);
-        director.new_term(NAMESPACE, 1, 1, None).await.unwrap();
+        let made = director.get(1).unwrap();
+        made.new_term(NAMESPACE, 1, None).await.unwrap();
         assert_eq!(second.await, here);
-        assert_eq!(director.get_status(1).await.unwrap().term, 1);
+        assert!(Rc::ptr_eq(&director.get(1).unwrap(), &made));
+        assert_eq!(made.get_status().await.unwrap().term, 1);
 
         // A shard was deleted since the question: the call asks again
         let mut call = pin!(find(2));
@@ -202,13 +204,13 @@ fn test_data_slot_find_slot_races() {
         director.remove(1);
         answers.add_permits(2);
         assert_eq!(call.await, here);
-        assert!(director.contains(2));
+        assert!(director.get(2).is_some());
         assert_eq!(answers.available_permits(), 0);
 
         // It left since, and the call opens nothing
         answers.add_permits(1);
         assert_eq!(Slot::find_slot(slot_ctx, 3, false, None).await, here);
-        assert!(!director.contains(3));
+        assert!(director.get(3).is_none());
     });
 }
 
@@ -229,7 +231,7 @@ fn test_data_slot_find_slot_remembers_the_other_slots() {
         assert_eq!(state.recall_slot(FAR), None);
         assert_eq!(find().await, far);
         assert_eq!(state.recall_slot(FAR), far);
-        assert!(!state.director().contains(FAR));
+        assert!(state.director().get(FAR).is_none());
         leave().await;
         assert_eq!(state.recall_slot(FAR), None);
 
@@ -279,13 +281,13 @@ fn test_data_slot_fetch_instance_id_asks_once() {
 fn test_data_slot_release_shard() {
     on_data_slot(async |slot_ctx, script| {
         let director = slot_ctx.local().director();
-        director.create(1).unwrap();
-        director.delete(NAMESPACE, 1, -1).await.unwrap();
-        assert!(director.contains(1));
+        let deleted = director.create(1).unwrap();
+        deleted.delete(NAMESPACE, -1).await.unwrap();
+        assert!(director.get(1).is_some());
 
         Slot::release_shard(slot_ctx, 1).await;
-        assert!(!director.contains(1));
-        assert_eq!(director.deleted(), 1);
+        assert!(director.get(1).is_none());
+        assert_eq!(director.removed(), 1);
         assert_eq!(script.left.lock().await.recv().await, Some(1));
     });
 }
@@ -310,15 +312,16 @@ fn test_data_slot_takes_the_assignments() {
 fn test_data_slot_leads_the_shards_of_a_standalone_server() {
     on_data_slot(async |slot_ctx, _| {
         let director = slot_ctx.local().director();
-        let term_of = async |shard| director.get_status(shard).await.unwrap().term;
+        let shard = |id| director.get(id).unwrap();
+        let term_of = async |id| shard(id).get_status().await.unwrap().term;
         lead(slot_ctx, vec![1, 2]).await.unwrap();
         let term = term_of(1).await;
         assert_eq!(term_of(2).await, term);
         lead(slot_ctx, vec![1]).await.unwrap();
         assert_eq!(term_of(1).await, term + 1);
 
-        let fenced = director.new_term(NAMESPACE, 2, i64::MAX, None);
-        fenced.await.unwrap();
+        let second = shard(2);
+        second.new_term(NAMESPACE, i64::MAX, None).await.unwrap();
         let error = lead(slot_ctx, vec![1, 2, 3]).await.unwrap_err();
         let CtlError::Lead { shard, source } = &error else {
             panic!("{error}")
@@ -329,24 +332,34 @@ fn test_data_slot_leads_the_shards_of_a_standalone_server() {
         let message = error.to_string();
         assert!(message.starts_with("failed to lead shard 2: "), "{message}");
         assert_eq!(term_of(1).await, term + 2);
-        assert!(!director.contains(3));
+        assert!(director.get(3).is_none());
     });
 }
 
-/// A slot that shuts down makes no shard, and ends what would keep the ports
-/// from closing. Its connections close last, here one to a follower that
-/// doesn't answer.
+/// A slot that shuts down makes no shard, closes those that it has, and ends what would keep
+/// the ports from closing, with its connections, here one to a follower that doesn't answer. To
+/// stop it then does nothing.
 #[test]
 fn test_data_slot_shuts_down() {
     on_data_slot(async |slot_ctx, script| {
         let state = slot_ctx.local();
         lead(slot_ctx, vec![1]).await.unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let follower = listener.local_addr().unwrap().to_string();
+        let rpc = state.director().rpc();
+        let replicate = rpc.get_replicate_stream(&follower, NAMESPACE, 1, 1, &[]);
+        let mut replicate = pin!(replicate);
+        assert!(poll_now(replicate.as_mut()).is_pending());
+
         state.on_shutdown(slot_ctx).await;
         assert_eq!(state.status(), SlotStatus::Closing);
         assert!(state.assignments().is_closed());
-        assert!(!state.director().contains(1));
+        assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
+        let closed = state.director().get(1).unwrap();
+        let error = closed.get_status().await.unwrap_err();
+        assert!(matches!(error, ShardError::Closed), "{error}");
         script.answers.add_permits(1);
-        assert_eq!(Slot::find_slot(slot_ctx, 1, true, None).await, None);
+        assert_eq!(Slot::find_slot(slot_ctx, 2, true, None).await, None);
         // The answer of the ctl slot doesn't have it serve again
         assert_eq!(state.status(), SlotStatus::Closing);
         let error = lead(slot_ctx, vec![1]).await.unwrap_err();
@@ -354,15 +367,7 @@ fn test_data_slot_shuts_down() {
             matches!(&error, CtlError::Lead { source, .. } if source.code() == Code::Unavailable),
             "{error}"
         );
-
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
-        let follower = listener.local_addr().unwrap().to_string();
-        let rpc = state.director().rpc();
-        let replicate = rpc.get_replicate_stream(&follower, NAMESPACE, 1, 1, &[]);
-        let mut replicate = pin!(replicate);
-        assert!(poll_now(replicate.as_mut()).is_pending());
         state.stop(slot_ctx).await;
-        assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
     });
 }
 

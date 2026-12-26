@@ -23,7 +23,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
 use crate::term::{FencedHead, TermConfig};
-use crate::{Change, Fenced, NotMember, Shard, Storage};
+use crate::{Change, Fenced, NotMember, ShardState, Storage};
 
 /// What is left of a shard once the parts of its role ended: nothing reads or writes its
 /// log and its database, until it takes another role.
@@ -45,7 +45,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Stopped<F, R> {
 
     /// The shard, fenced in the term that its database recorded, or no member of it
     /// without one.
-    pub(crate) fn into_shard(self) -> Shard<F, R> {
+    pub(crate) fn into_shard(self) -> ShardState<F, R> {
         if self.storage.term == INVALID_TERM {
             NotMember::new(self.storage).into()
         } else {

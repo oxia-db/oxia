@@ -23,11 +23,11 @@ use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
 use oxia_rt::Runtime;
 
-use crate::director::ShardDirector;
-use crate::director::tests::{NAMESPACE, TestShard, new_director};
+use crate::director::tests::{NAMESPACE, new_director};
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpcProvider;
 use crate::term::Leadership;
+use crate::{Director, Shard, ShardDirector};
 
 /// A shard removes the snapshots that a previous run left of it, and of no
 /// other shard, before it first opens, and leaves those that it makes later as it
@@ -37,7 +37,7 @@ fn test_shards_director_removes_its_old_snapshots_once() {
     on_disk("old-snapshots", async |director, _, dir| {
         let own = old_snapshot(dir, 1);
         let other = old_snapshot(dir, 2);
-        let sd = TestShard::create(&director, 1);
+        let sd = director.create(1).unwrap();
         assert_eq!(files(&own), ["a"]);
         sd.open(NAMESPACE, None).await.unwrap();
         assert!(files(&own).is_empty());
@@ -62,7 +62,7 @@ fn test_shards_director_removes_its_old_snapshots_once() {
 fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
     on_disk("snapshots-kept", async |director, fs, dir| {
         let own = old_snapshot(dir, 1);
-        let sd = TestShard::create(&director, 1);
+        let sd = director.create(1).unwrap();
         fs.fail_when(|op, _| op == Op::Remove);
         let err = sd.open(NAMESPACE, None).await.unwrap_err();
         fs.heal();
@@ -96,7 +96,7 @@ fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path))
     });
 }
 
-type DiskDirector = ShardDirector<FaultFs, ReplicationRpcProvider>;
+type DiskDirector = Director<FaultFs, ReplicationRpcProvider>;
 
 /// Leaves a snapshot of `shard` in `dir`, as a previous run does: its
 /// directory, with the file `a`.
@@ -116,7 +116,7 @@ fn files(dir: &Path) -> Vec<OsString> {
 }
 
 /// Has the shard lead `term` alone.
-async fn lead(sd: &TestShard<FaultFs, ReplicationRpcProvider>, term: i64) {
+async fn lead(sd: &Shard<FaultFs, ReplicationRpcProvider>, term: i64) {
     let leadership = Leadership {
         term,
         replication_factor: 1,

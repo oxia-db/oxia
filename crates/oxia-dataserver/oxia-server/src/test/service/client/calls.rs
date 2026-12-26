@@ -26,6 +26,7 @@ use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
+use oxia_shard::ShardDirector;
 use oxia_shard::error::ShardError;
 use oxia_shard::stream::LocalClient;
 use oxia_shard::term::Role;
@@ -125,6 +126,43 @@ fn test_public_rpc_server_call_with_a_request_that_does_not_decode() {
             );
         }
         led.close().await.unwrap();
+    });
+}
+
+/// A slot without the shard sends the clients to its leader. One that closes has them try
+/// again.
+#[test]
+fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
+    simulate(async |env| {
+        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
+        // The shard is the field 1 of each request
+        let request = b"\x08\x01";
+        let calls = async || {
+            let (_client, requests, replies) = LocalClient::open(1);
+            [
+                handlers.write(request).await.map(drop),
+                handlers.read(request, &replies).await,
+                handlers.list(request, &replies).await,
+                handlers.range_scan(request, &replies).await,
+                handlers.get_notifications(request, &replies).await,
+                handlers.get_sequence_updates(request, &replies).await,
+                handlers.create_session(request).await.map(drop),
+                handlers.keep_alive(request).await.map(drop),
+                handlers.close_session(request).await.map(drop),
+                handlers.write_stream(SHARD, requests, replies).await,
+            ]
+        };
+        for refused in calls().await {
+            let status = refused.unwrap_err();
+            let error = ProtocolError::from_status(&status);
+            assert_eq!(error, Some(ProtocolError::NodeIsNotLeader), "{status}");
+        }
+        env.director.close().await;
+        for refused in calls().await {
+            let status = refused.unwrap_err();
+            let error = ProtocolError::from_status(&status);
+            assert_eq!(error, Some(ProtocolError::ResourceUnavailable), "{status}");
+        }
     });
 }
 

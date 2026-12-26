@@ -23,11 +23,10 @@ use oxia_db::tests::{Logs, poll_now};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
-use oxia_shard::ShardDirector;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_shard::term::Leadership;
-use oxia_shard::tests::TestShard;
 use oxia_shard::wal::tests::{TempDir, wal_buffer, wal_options};
+use oxia_shard::{Director, Shard, ShardDirector};
 use roble::sim::SimFs;
 
 use crate::service::coordination;
@@ -81,49 +80,49 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
         .collect()
 }
 
-pub(super) type Sd<R = ReplicationRpcProvider> = TestShard<SimFs, R>;
+pub(super) type Sd<R = ReplicationRpcProvider> = Shard<SimFs, R>;
 
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
-    pub(super) director: Rc<ShardDirector<SimFs, R>>,
+    pub(super) director: Rc<Director<SimFs, R>>,
     /// The directory of the logs, on the disk.
     pub(super) wal_dir: TempDir,
 }
 
 impl<R: ReplicationRpc + 'static> Env<R> {
-    /// The shard `shard`, which the core runs.
-    pub(super) fn shard(&self, shard: i64) -> Rc<Sd<R>> {
-        TestShard::create(&self.director, shard)
+    /// The shard `id`, which the core runs.
+    pub(super) fn shard(&self, id: i64) -> Rc<Sd<R>> {
+        self.director.create(id).unwrap()
     }
 
-    /// The shard `shard`, which leads `term` alone.
-    pub(super) async fn leader(&self, shard: i64, term: i64) -> Rc<Sd<R>> {
-        let director = self.shard(shard);
-        director.new_term(NAMESPACE, term, None).await.unwrap();
+    /// The shard `id`, which leads `term` alone.
+    pub(super) async fn leader(&self, id: i64, term: i64) -> Rc<Sd<R>> {
+        let shard = self.shard(id);
+        shard.new_term(NAMESPACE, term, None).await.unwrap();
         let leadership = Leadership {
             term,
             replication_factor: 1,
             ..Leadership::default()
         };
-        let led = director.become_leader(NAMESPACE, &leadership, pending());
+        let led = shard.become_leader(NAMESPACE, &leadership, pending());
         led.await.unwrap();
-        director
+        shard
     }
 
-    /// Calls `path` of the shard of `director` with `request` while the shard takes
-    /// `term`, with its gate: the call waits for it.
+    /// Calls `path` of `shard` with `request` while the shard takes `term`, with its lock: the
+    /// call waits for it.
     pub(super) async fn call_during_a_new_term(
         &self,
-        director: &Rc<Sd<R>>,
+        shard: &Sd<R>,
         term: i64,
         path: &str,
         request: &impl Message,
     ) -> (Option<Bytes>, Status) {
-        let mut fencing = pin!(director.new_term(NAMESPACE, term, None));
+        let mut fencing = pin!(shard.new_term(NAMESPACE, term, None));
         assert!(poll_now(fencing.as_mut()).is_pending());
-        assert!(!director.is_open(), "the new term passed the gate");
-        let mut call = pin!(self.call(director, path, request));
+        assert!(!shard.is_open(), "the new term ended");
+        let mut call = pin!(self.call(path, request));
         assert!(poll_now(call.as_mut()).is_pending());
         fencing.await.unwrap();
         call.await
@@ -136,7 +135,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             NEW_TERM => coordination::new_term(director, message).await,
             BECOME_LEADER => coordination::become_leader(director, message, pending()).await,
             DELETE_SHARD => {
-                let leave = async |shard| director.remove(shard);
+                let leave = async |id| director.remove(id);
                 coordination::delete_shard(director, message, leave).await
             }
             ADD_FOLLOWER => coordination::add_follower(director, message).await,
@@ -149,12 +148,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
 
     /// Calls `path` with `request`, which names the shard: its response, if
     /// any, and the status it ends with.
-    pub(super) async fn call(
-        &self,
-        _: &Rc<Sd<R>>,
-        path: &str,
-        request: &impl Message,
-    ) -> (Option<Bytes>, Status) {
+    pub(super) async fn call(&self, path: &str, request: &impl Message) -> (Option<Bytes>, Status) {
         match self.answer(path, &request.encode_to_vec()).await {
             Ok(response) => (Some(response), Status::ok("")),
             Err(status) => (None, status),
@@ -202,7 +196,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         ));
         let wal_dir = TempDir::new("handler");
         let wal = wal_options(&wal_dir.0);
-        let director = ShardDirector::new(runtime.clone(), kv, wal, wal_buffer(), rpc);
+        let director = Director::new(runtime.clone(), kv, wal, wal_buffer(), rpc);
         Env {
             runtime,
             fs,

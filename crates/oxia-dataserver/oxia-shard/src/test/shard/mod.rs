@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the gate of a shard, one file per behavior, and a shard of a director for
-//! the tests of the other modules, which look at it behind its gate.
+//! The tests of a shard, one file per behavior, and what the tests of the other modules look at
+//! behind its lock.
 
 #[cfg(test)]
 mod close;
@@ -24,5 +24,3 @@ mod fixtures;
 mod roles;
 #[cfg(test)]
 mod snapshots;
-
-pub use self::fixtures::TestShard;

@@ -31,64 +31,60 @@ use crate::service::coordination;
 #[test]
 fn test_internal_new_term_follower_error() {
     simulate(async |env| {
-        let director = env.shard(1);
-        director.open(NAMESPACE, None).await.unwrap();
-        let (response, status) = env.call(&director, NEW_TERM, &new_term(1, 2)).await;
+        let shard = env.shard(1);
+        shard.open(NAMESPACE, None).await.unwrap();
+        let (response, status) = env.call(NEW_TERM, &new_term(1, 2)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
 
-        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let (_, status) = env.call(NEW_TERM, &new_term(1, 1)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_internal_new_term_leader_error() {
     simulate(async |env| {
-        let director = env.leader(1, 2).await;
-        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let shard = env.leader(1, 2).await;
+        let (_, status) = env.call(NEW_TERM, &new_term(1, 1)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_internal_become_leader_error() {
     simulate(async |env| {
-        let director = env.shard(1);
-        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let shard = env.shard(1);
+        let (_, status) = env.call(NEW_TERM, &new_term(1, 1)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
 
-        let (_, status) = env
-            .call(&director, BECOME_LEADER, &become_leader(1, 2))
-            .await;
+        let (_, status) = env.call(BECOME_LEADER, &become_leader(1, 2)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
         );
 
-        let (response, status) = env
-            .call(&director, BECOME_LEADER, &become_leader(1, 1))
-            .await;
+        let (response, status) = env.call(BECOME_LEADER, &become_leader(1, 1)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_internal_new_term_get_or_create_leader_error() {
     simulate(async |env| {
-        let director = env.shard(1);
-        director.close().await.unwrap();
-        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let shard = env.shard(1);
+        shard.close().await.unwrap();
+        let (_, status) = env.call(NEW_TERM, &new_term(1, 1)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
@@ -117,8 +113,8 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         };
         append_all(&log, [entry]).await;
         log.close().await.unwrap();
-        let director = env.shard(1);
-        let (_, status) = env.call(&director, NEW_TERM, &new_term(1, 2)).await;
+        let shard = env.shard(1);
+        let (_, status) = env.call(NEW_TERM, &new_term(1, 2)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         let empty_head = EntryId {
             term: -1,
@@ -136,33 +132,31 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
         let served = {
             let director = Rc::clone(&env.director);
             env.runtime.spawn(async move {
-                let served = coordination::become_leader(&director, &request, gone);
+                let served = coordination::become_leader(&*director, &request, gone);
                 served.await
             })
         };
         fake.append("f1", 0).await;
         oxia_rt::sleep(Duration::from_millis(10)).await;
         assert_eq!(fake.open.get(), 1);
-        assert!(!director.is_open(), "the election ended");
+        assert!(!shard.is_open(), "the election ended");
 
         drop(client);
         let status = served.await.unwrap_err();
         assert_eq!(status.code(), Code::Cancelled, "{status}");
 
-        assert_eq!(director.role(), oxia_shard::term::Role::Fenced);
+        assert_eq!(shard.role(), oxia_shard::term::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_internal_become_leader_get_or_create_leader_error() {
     simulate(async |env| {
-        let director = env.shard(1);
-        director.close().await.unwrap();
-        let (_, status) = env
-            .call(&director, BECOME_LEADER, &become_leader(1, 1))
-            .await;
+        let shard = env.shard(1);
+        shard.close().await.unwrap();
+        let (_, status) = env.call(BECOME_LEADER, &become_leader(1, 1)).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
@@ -175,15 +169,15 @@ fn test_internal_become_leader_get_or_create_leader_error() {
 #[test]
 fn test_internal_new_term_while_the_shard_becomes_a_follower() {
     simulate(async |env| {
-        let director = env.shard(1);
-        env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let shard = env.shard(1);
+        env.call(NEW_TERM, &new_term(1, 1)).await;
 
         let (_, status) = env
-            .call_during_a_new_term(&director, 2, NEW_TERM, &new_term(1, 3))
+            .call_during_a_new_term(&shard, 2, NEW_TERM, &new_term(1, 3))
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
-        assert_eq!(director.term(), 3);
-        director.close().await.unwrap();
+        assert_eq!(shard.term(), 3);
+        shard.close().await.unwrap();
     });
 }
 
@@ -191,13 +185,13 @@ fn test_internal_new_term_while_the_shard_becomes_a_follower() {
 #[test]
 fn test_internal_new_term_leader_open_error() {
     simulate(async |env| {
-        let director = env.shard(1);
+        let shard = env.shard(1);
         env.fs.fail_at(1);
-        let (response, status) = env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let (response, status) = env.call(NEW_TERM, &new_term(1, 1)).await;
         env.fs.stop_failing();
         assert!(response.is_none());
         assert_ne!(status.code(), Code::Ok, "{status}");
-        assert!(!director.is_open());
-        director.close().await.unwrap();
+        assert!(!shard.is_open());
+        shard.close().await.unwrap();
     });
 }

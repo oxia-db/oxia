@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. Their
-//! [`ShardDirector`] keeps them, and every call to a shard goes through it: the arguments and
-//! the results of the calls that move a shard from one role to the next are in [`term`], and
-//! a client reads from a leader with a [`Reader`].
+//! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
+//! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls
+//! it. The arguments and the results of the calls that move a shard from one role to the next
+//! are in [`term`], and a client reads from a leader with a [`Reader`].
 //!
-//! A `Shard` is in the role that it has in its term, as Go's leader and follower
+//! A [`Shard`] is in the role that it has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
 //! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`), which has the
 //! `Quorum`. Every role has the same log ([`wal`]) and database, the state machine that the
@@ -46,20 +46,74 @@ pub mod stream;
 pub mod term;
 pub mod wal;
 
-pub use self::director::ShardDirector;
+use std::rc::Rc;
+
+use roble::Fs;
+
+pub use self::director::Director;
 pub use self::lead::{Gets, Keys, Reader, Records, Subscription};
+pub use self::shard::Shard;
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;
 
 use self::env::{ShardEnv, ShardMetrics};
+use self::error::ShardError;
 use self::fenced::Fenced;
 use self::follow::Follower;
 use self::lead::Leader;
 use self::not_member::NotMember;
-use self::shard::{Change, Shard, ShardRole};
+use self::rpc::ReplicationRpc;
+use self::shard::{Change, ShardRole, ShardState};
 use self::stopped::Stopped;
 use self::storage::Storage;
+
+/// A shard, as its director `D` gives it.
+pub type ShardOf<D> = Rc<Shard<<D as ShardDirector>::Fs, <D as ShardDirector>::Rpc>>;
+
+/// The shards of a data slot, by their id, as Go's `ShardsDirector`. It only holds them: a call
+/// gets its shard here, and then calls it.
+pub trait ShardDirector {
+    /// The file system of the databases.
+    type Fs: Fs + 'static;
+    /// The calls of the leaders to their followers.
+    type Rpc: ReplicationRpc + 'static;
+
+    /// The shard `id`, if the slot runs it.
+    #[must_use]
+    fn get(&self, id: i64) -> Option<ShardOf<Self>>;
+
+    /// The shard `id`, which the slot runs from now on. The calls to it open its log and its
+    /// database.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::Closed`] once the server closes.
+    fn create(&self, id: i64) -> Result<ShardOf<Self>, ShardError>;
+
+    /// Forgets the shard `id`, once it is [deleted](Shard::delete).
+    fn remove(&self, id: i64);
+
+    /// How many times a shard was [removed](Self::remove). If it changed while a task waited
+    /// to learn that a shard is on this slot, the shard may have left since.
+    #[must_use]
+    fn removed(&self) -> u64;
+
+    /// Whether the server closes: a call for a shard that isn't here is then to be tried
+    /// again, as one for a shard that is.
+    #[must_use]
+    fn is_closed(&self) -> bool;
+
+    /// Closes the shards, one at a time, in the order of their ids, then the calls to the
+    /// followers, as Go's `Close`. A shard that fails to close is logged, and is closed all the
+    /// same. They stay here, for the late calls to hear that they are closed, and no other
+    /// comes. Closing them again does nothing.
+    #[allow(
+        async_fn_in_trait,
+        reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
+    )]
+    async fn close(&self);
+}
 
 // The tests of the director, whose core the tests of the server run on too
 #[cfg(any(test, feature = "test-util"))]

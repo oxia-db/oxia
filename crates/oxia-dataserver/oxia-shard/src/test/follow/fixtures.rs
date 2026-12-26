@@ -33,9 +33,6 @@ use oxia_proto::replication::SnapshotResponse;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::Shard;
-use crate::director::ShardDirector;
-use crate::director::tests::TestShard;
 use crate::error::ShardError;
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::sm::apply_log_entry;
@@ -46,6 +43,7 @@ use crate::wal::tests::{
     TempDir as WalDir, append_all, open_watched, wal_buffer, wal_options_with,
 };
 use crate::wal::{INVALID_OFFSET, WalOptions};
+use crate::{Director, Shard, ShardDirector, ShardState};
 use fanwal::Buffer;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -58,7 +56,7 @@ use oxia_db::{Db, INVALID_TERM, TermOptions};
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
 
-pub(super) type Fc<F = DirFs> = TestShard<F, FakeReplicationRpc>;
+pub(super) type Fc<F = DirFs> = Shard<F, FakeReplicationRpc>;
 
 /// The messages that wait for either end of a call: those of a test that reads the acks
 /// once it has sent every entry.
@@ -489,7 +487,7 @@ pub(super) fn poll_now<T>(future: impl Future<Output = T>) -> Option<T> {
 
 /// Whether a stream of the leader is open.
 pub(super) fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
-    let streaming = fc.peek(|shard| matches!(shard, Shard::Follower(f) if f.is_streaming()));
+    let streaming = fc.peek(|state| matches!(state, ShardState::Follower(f) if f.is_streaming()));
     streaming.unwrap_or(false)
 }
 
@@ -612,14 +610,14 @@ fn shard<F: Fs + 'static>(
     wal: &WalOptions,
     wal_buffer: &Buffer,
 ) -> Rc<Fc<F>> {
-    let director = ShardDirector::new(
+    let director = Director::new(
         runtime.clone(),
         Rc::clone(kv),
         wal.clone(),
         wal_buffer.clone(),
         Rc::default(),
     );
-    TestShard::create(&director, SHARD)
+    director.create(SHARD).unwrap()
 }
 
 /// The range that the split child keeps of the parent's.

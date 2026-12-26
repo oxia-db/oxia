@@ -24,6 +24,7 @@ use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MIN, METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
     METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
 };
+use oxia_shard::ShardDirector;
 use oxia_shard::stream::LocalClient;
 use oxia_shard::term::Leadership;
 use oxia_shard::tests::{Env, NAMESPACE, Sd, simulate};
@@ -125,12 +126,12 @@ fn test_internal_truncate() {
             ..TruncateRequest::default()
         };
         let message = request.encode_to_vec();
-        let response = truncate(&env.director, &message).await.unwrap();
+        let response = truncate(&*env.director, &message).await.unwrap();
         let response = TruncateResponse::decode_from_slice(&response).unwrap();
         assert_eq!(response.head_entry_id.offset, -1);
 
         // The follower truncates once, when it is fenced
-        let status = truncate(&env.director, &message).await.unwrap_err();
+        let status = truncate(&*env.director, &message).await.unwrap_err();
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidStatus)
@@ -144,7 +145,7 @@ fn test_internal_truncate() {
             ..request
         };
         let message = request.encode_to_vec();
-        let status = truncate(&env.director, &message).await.unwrap_err();
+        let status = truncate(&*env.director, &message).await.unwrap_err();
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::InvalidTerm)
@@ -168,6 +169,38 @@ fn test_internal_replicate_follower_error() {
             led.close().await.unwrap();
         });
     }
+}
+
+/// The leader tries again when its call finds that another one deleted the shard, which it was to
+/// open.
+#[test]
+fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
+    simulate(async |env| {
+        let request = TruncateRequest {
+            namespace: NAMESPACE.into(),
+            shard: 1,
+            term: 1,
+            ..TruncateRequest::default()
+        };
+        let truncated = truncate(&*env.director, &request.encode_to_vec()).await;
+        let head = headers(&[
+            (METADATA_NAMESPACE, NAMESPACE),
+            (METADATA_SHARD_ID, "1"),
+            (METADATA_TERM, "1"),
+        ]);
+        for status in [
+            truncated.unwrap_err(),
+            stream_with(&env, REPLICATE, &head).await,
+            stream_with(&env, SEND_SNAPSHOT, &head).await,
+        ] {
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::ResourceUnavailable),
+                "{status}"
+            );
+        }
+        assert!(env.director.get(1).is_none());
+    });
 }
 
 /// A follower that refuses the stream of the leader of a former term ends
@@ -256,7 +289,7 @@ async fn lead(env: &Env, id: i64, term: i64) -> Rc<Sd> {
 /// Serves a stream of `method` to `shard`, of the leader of term 1, with `fields` too in its
 /// headers, which the leader ends at once: the status it ends with.
 async fn stream(env: &Env, shard: &Sd, method: &str, fields: &[(&'static str, &str)]) -> Status {
-    let id = shard.shard().to_string();
+    let id = shard.id().to_string();
     let head = [
         (METADATA_NAMESPACE, NAMESPACE),
         (METADATA_SHARD_ID, &id),
@@ -271,8 +304,8 @@ async fn stream_with(env: &Env, method: &str, headers: &HeaderMap) -> Status {
     let (leader, requests, replies) = LocalClient::open(1);
     leader.finish().await;
     let served = match method {
-        REPLICATE => replicate(&env.director, headers, requests, replies).await,
-        SEND_SNAPSHOT => send_snapshot(&env.director, headers, requests, replies).await,
+        REPLICATE => replicate(&*env.director, headers, requests, replies).await,
+        SEND_SNAPSHOT => send_snapshot(&*env.director, headers, requests, replies).await,
         method => unreachable!("{method} is not a stream"),
     };
     served.err().unwrap_or_else(|| Status::ok(""))

@@ -19,8 +19,7 @@ use std::rc::Rc;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
-use super::ShardDirector;
-use crate::ShardRole;
+use super::{Shard, ShardRole};
 use crate::error::ShardError;
 use crate::lead::quorum::Quorum;
 use crate::lead::session_manager::Sessions;
@@ -30,33 +29,28 @@ use crate::rpc::ReplicationRpc;
 /// The sessions of a term, and the quorum that they write to.
 type TermSessions<F, R> = (Rc<Sessions>, Rc<Quorum<F, R>>);
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
-    /// What `take` takes from the leader of `shard`. The call goes on with it past the gate:
-    /// a change of the shard doesn't wait for the call.
-    async fn leader<T>(
-        &self,
-        shard: i64,
-        take: impl FnOnce(&Leader<F, R>) -> T,
-    ) -> Result<T, ShardError> {
-        let gate = self.leader_gate(shard)?;
-        let place = gate.place.read().await;
-        Ok(take(place.leader()?))
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
+    /// What `take` takes from the leader of the shard. The call goes on with it past the
+    /// lock: a change of the shard doesn't wait for the call.
+    async fn ask_leader<T>(&self, take: impl FnOnce(&Leader<F, R>) -> T) -> Result<T, ShardError> {
+        let state = self.state.read().await;
+        Ok(take(self.leader(state.as_ref())?))
     }
 
-    /// The database of `shard`, which leads, for the reads of a client.
+    /// The database of the shard, which leads, for the reads of a client.
     ///
     /// # Errors
     ///
     /// - [`ShardError::NotLeader`]: the shard doesn't lead.
     /// - [`ShardError::Closed`]: the shard is closed.
-    pub async fn reader(&self, shard: i64) -> Result<Reader<F>, ShardError> {
+    pub async fn reader(&self) -> Result<Reader<F>, ShardError> {
         let reader = |leader: &Leader<F, R>| Reader::new(leader.storage());
-        self.leader(shard, reader).await
+        self.ask_leader(reader).await
     }
 
-    /// Appends `request`, a write of a client, to the log of `shard`, as Go's `Write`, and
-    /// returns what waits for it to be applied to the database. The writes proposed one
-    /// after the other are applied, and answered, in that order.
+    /// Appends `request`, a write of a client, to the log, as Go's `Write`, and returns what
+    /// waits for it to be applied to the database. The writes proposed one after the other are
+    /// applied, and answered, in that order.
     ///
     /// # Errors
     ///
@@ -73,17 +67,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// [`DbError::WriteRejected`]: oxia_db::DbError::WriteRejected
     pub async fn propose_write(
         &self,
-        shard: i64,
         request: WriteRequest,
     ) -> Result<impl Future<Output = Result<WriteResponse, ShardError>> + use<F, R>, ShardError>
     {
-        self.leader(shard, |leader| leader.propose_write(request))
+        self.ask_leader(|leader| leader.propose_write(request))
             .await?
     }
 
-    /// Creates a session of the client `identity` on `shard`, as Go's `CreateSession`, and
-    /// returns its id. Its key, which holds its metadata, is written in the entry whose
-    /// offset is its id, and it expires unless it gets a keep-alive within `timeout_ms`.
+    /// Creates a session of the client `identity`, as Go's `CreateSession`, and returns its
+    /// id. Its key, which holds its metadata, is written in the entry whose offset is its id,
+    /// and it expires unless it gets a keep-alive within `timeout_ms`.
     ///
     /// # Errors
     ///
@@ -91,41 +84,40 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
     /// - Those of [`propose_write`](Self::propose_write).
     pub async fn create_session(
         &self,
-        shard: i64,
         timeout_ms: u32,
         identity: &[u8],
     ) -> Result<i64, ShardError> {
-        let (sessions, quorum) = self.sessions(shard).await?;
+        let (sessions, quorum) = self.sessions().await?;
         sessions.create_session(&quorum, timeout_ms, identity).await
     }
 
-    /// Keeps the session `session_id` of `shard` alive, as Go's `KeepAlive`.
+    /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
     ///
     /// # Errors
     ///
     /// Those of [`reader`](Self::reader), and [`ShardError::SessionNotFound`]: the session
     /// isn't live.
-    pub async fn keep_alive(&self, shard: i64, session_id: i64) -> Result<(), ShardError> {
-        let (sessions, _) = self.sessions(shard).await?;
+    pub async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
+        let (sessions, _) = self.sessions().await?;
         sessions.keep_alive(session_id)
     }
 
-    /// Closes the session `session_id` of `shard`, as Go's `CloseSession`: its key is
-    /// deleted, which deletes its ephemeral records.
+    /// Closes the session `session_id`, as Go's `CloseSession`: its key is deleted, which
+    /// deletes its ephemeral records.
     ///
     /// # Errors
     ///
     /// Those of [`keep_alive`](Self::keep_alive) and [`propose_write`](Self::propose_write).
-    pub async fn close_session(&self, shard: i64, session_id: i64) -> Result<(), ShardError> {
-        let (sessions, quorum) = self.sessions(shard).await?;
+    pub async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
+        let (sessions, quorum) = self.sessions().await?;
         sessions.close_session(&quorum, session_id).await
     }
 
-    /// The sessions of the term that `shard` leads, as Go's `currentSessionManager`: they
+    /// The sessions of the term that the shard leads, as Go's `currentSessionManager`: they
     /// refuse the calls once the term ends.
-    async fn sessions(&self, shard: i64) -> Result<TermSessions<F, R>, ShardError> {
+    async fn sessions(&self) -> Result<TermSessions<F, R>, ShardError> {
         let sessions =
             |leader: &Leader<F, R>| (Rc::clone(leader.sessions()), Rc::clone(leader.quorum()));
-        self.leader(shard, sessions).await
+        self.ask_leader(sessions).await
     }
 }

@@ -15,19 +15,20 @@
 use buffa::Message;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
+use oxia_shard::ShardDirector;
 
 use super::fixtures::{GET_STATUS, NAMESPACE, NEW_TERM, new_term, simulate};
 
 #[test]
 fn test_internal_get_status_follower_error() {
     simulate(async |env| {
-        let director = env.shard(1);
-        director.close().await.unwrap();
+        let shard = env.shard(1);
+        shard.close().await.unwrap();
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
         };
-        let (_, status) = env.call(&director, GET_STATUS, &request).await;
+        let (_, status) = env.call(GET_STATUS, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
@@ -40,18 +41,18 @@ fn test_internal_get_status_follower_error() {
 #[test]
 fn test_internal_get_status_while_the_shard_becomes_a_follower() {
     simulate(async |env| {
-        let director = env.shard(1);
-        env.call(&director, NEW_TERM, &new_term(1, 1)).await;
+        let shard = env.shard(1);
+        env.call(NEW_TERM, &new_term(1, 1)).await;
 
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
         };
         let (_, status) = env
-            .call_during_a_new_term(&director, 2, GET_STATUS, &request)
+            .call_during_a_new_term(&shard, 2, GET_STATUS, &request)
             .await;
         assert_eq!(status.code(), Code::Ok, "{status}");
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
@@ -59,54 +60,54 @@ fn test_internal_get_status_while_the_shard_becomes_a_follower() {
 fn test_internal_get_status_director_error() {
     simulate(async |env| {
         // Neither a follower nor a leader
-        let director = env.shard(1);
+        let shard = env.shard(1);
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
         };
-        let (_, status) = env.call(&director, GET_STATUS, &request).await;
+        let (_, status) = env.call(GET_STATUS, &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotMember)
         );
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_internal_get_status_of_the_leader() {
     simulate(async |env| {
-        let director = env.leader(1, 1).await;
+        let shard = env.leader(1, 1).await;
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
         };
-        let (response, status) = env.call(&director, GET_STATUS, &request).await;
+        let (response, status) = env.call(GET_STATUS, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
         assert_eq!(response.term, 1);
         assert_eq!(response.status.as_known(), Some(ServingStatus::LEADER));
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 
 #[test]
 fn test_internal_get_status_of_a_closed_follower() {
     simulate(async |env| {
-        let director = env.shard(1);
-        director.open(NAMESPACE, None).await.unwrap();
-        director.close().await.unwrap();
+        let shard = env.shard(1);
+        shard.open(NAMESPACE, None).await.unwrap();
+        shard.close().await.unwrap();
         let request = GetStatusRequest {
             shard: 1,
             ..GetStatusRequest::default()
         };
-        let (response, status) = env.call(&director, GET_STATUS, &request).await;
+        let (response, status) = env.call(GET_STATUS, &request).await;
         assert!(response.is_none());
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
-        director.close().await.unwrap();
+        shard.close().await.unwrap();
     });
 }
 

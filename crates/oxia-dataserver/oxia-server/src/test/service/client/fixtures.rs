@@ -42,8 +42,7 @@ pub(super) const SHARD: i64 = 1;
 /// The messages that wait for either end of a call.
 pub(super) const AHEAD: usize = 2;
 
-/// The director of [`SHARD`], whose leader leads term 1 alone, with
-/// `features`.
+/// The shard [`SHARD`], which leads term 1 alone, with `features`.
 pub(super) async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
     lead_with(env, features, 1).await
 }
@@ -188,7 +187,7 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
         status,
     } = end;
     let served = if method == "WriteStream" {
-        handlers.write_stream(led.shard(), requests, replies).await
+        handlers.write_stream(led.id(), requests, replies).await
     } else {
         let request = request.unwrap();
         let handled = async {
@@ -267,7 +266,7 @@ impl Calls {
     ) -> (CallerEnd, CallEnd) {
         let (client, requests, replies) = LocalClient::open(ahead);
         let (status, ended) = oneshot::channel();
-        let request = request.map(|request| name_shard(led.shard(), &request));
+        let request = request.map(|request| name_shard(led.id(), &request));
         let caller = CallerEnd {
             client,
             status: RefCell::new(ended),
@@ -287,14 +286,14 @@ impl Calls {
     /// meanwhile: until the returned task ends.
     pub(super) fn stream(
         &self,
-        director: &Rc<Sd>,
+        led: &Rc<Sd>,
         method: &str,
         request: Option<Bytes>,
     ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
-        let (caller, end) = self.open(director, method, request);
-        let director = Rc::clone(director);
-        let runtime = director.runtime().clone();
-        let served = runtime.spawn(async move { serve(&director, end).await });
+        let (caller, end) = self.open(led, method, request);
+        let led = Rc::clone(led);
+        let runtime = led.runtime().clone();
+        let served = runtime.spawn(async move { serve(&led, end).await });
         (caller, served)
     }
 
@@ -310,11 +309,11 @@ impl Calls {
     /// with.
     pub(super) async fn call(
         &self,
-        director: &Rc<Sd>,
+        led: &Rc<Sd>,
         method: &str,
         request: &impl Message,
     ) -> (Vec<Bytes>, Status) {
-        let (caller, served) = self.stream(director, method, Some(message(request)));
+        let (caller, served) = self.stream(led, method, Some(message(request)));
         let answer = finish(&caller).await;
         served.await;
         answer

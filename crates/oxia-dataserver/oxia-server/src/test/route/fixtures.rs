@@ -35,6 +35,7 @@ use oxia_error::{Code, Status};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
+use oxia_shard::ShardDirector;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_shard::tests::{Env, NAMESPACE};
 use roble::sim::SimFs;
@@ -334,10 +335,11 @@ impl Service for Whereabouts {
             if call.path() == DELETE_SHARD {
                 let method = find_method(DELETE_SHARD).unwrap();
                 let shard = method.find_shard(call.headers(), &message).unwrap();
-                director.delete(NAMESPACE, shard, -1).await.unwrap();
+                let deleted = director.get(shard).unwrap();
+                deleted.delete(NAMESPACE, -1).await.unwrap();
                 TestData::release_shard(&self.0, shard).await;
             }
-            let shards = (0..10).filter(|&shard| director.contains(shard));
+            let shards = (0..10).filter(|&shard| director.get(shard).is_some());
             let shards: Vec<_> = shards.collect();
             let mut answer = format!("slot {} runs {shards:?}", self.0.id().index());
             if let Some(called) = call.extensions_mut().get::<CalledAuthority>() {

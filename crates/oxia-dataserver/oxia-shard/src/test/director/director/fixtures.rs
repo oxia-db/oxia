@@ -30,11 +30,11 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::director::director::ShardDirector;
-use crate::director::tests::TestShard;
-use crate::rpc::ReplicationRpcProvider;
+use crate::director::director::Director;
+use crate::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use crate::sm::tests::write_entry;
 use crate::term::{Leadership, TermConfig};
+use crate::{Shard, ShardDirector};
 
 pub const NAMESPACE: &str = "default";
 
@@ -67,9 +67,9 @@ pub(crate) async fn follow_with_entry(sd: &Rc<Sd>) {
     let _ = replicating.await;
 }
 
-/// The shard `shard`, a new one, which leads `term` alone, with the store of `key_sorting`.
-pub(crate) async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<Encoder>) -> Rc<Sd> {
-    let sd = env.shard(shard);
+/// The shard `id`, a new one, which leads `term` alone, with the store of `key_sorting`.
+pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Rc<Sd> {
+    let sd = env.shard(id);
     let config = TermConfig {
         key_sorting,
         notifications_enabled: true,
@@ -87,21 +87,20 @@ pub(crate) async fn lead(env: &Env, shard: i64, term: i64, key_sorting: Option<E
     sd
 }
 
-pub type Sd = TestShard<SimFs, ReplicationRpcProvider>;
+pub type Sd = Shard<SimFs, ReplicationRpcProvider>;
 
 pub struct Env {
     pub fs: SimFs,
     /// The directory of the logs, on the disk.
     pub wal_dir: crate::wal::tests::TempDir,
-    pub director: Rc<ShardDirector<SimFs, ReplicationRpcProvider>>,
+    pub director: Rc<Director<SimFs, ReplicationRpcProvider>>,
 }
 
 impl Env {
-    /// The shard `shard` of the core: a new one each time, as after the last one
-    /// was deleted.
-    pub fn shard(&self, shard: i64) -> Rc<Sd> {
-        self.director.remove(shard);
-        TestShard::create(&self.director, shard)
+    /// The shard `id` of the core: a new one each time, as after the last one was deleted.
+    pub fn shard(&self, id: i64) -> Rc<Sd> {
+        self.director.remove(id);
+        self.director.create(id).unwrap()
     }
 }
 
@@ -142,7 +141,7 @@ pub fn new_director<F: Fs + Clone + 'static>(
     runtime: Runtime,
     dir: &Path,
     wal_dir: &Path,
-) -> Rc<ShardDirector<F, ReplicationRpcProvider>> {
+) -> Rc<Director<F, ReplicationRpcProvider>> {
     let kv = Rc::new(kvstore::Factory::new(
         StoreEnv::new(fs.clone(), runtime.clone()),
         FactoryOptions {
@@ -154,5 +153,12 @@ pub fn new_director<F: Fs + Clone + 'static>(
     ));
     let wal = crate::wal::tests::wal_options(wal_dir);
     let rpc = ReplicationRpcProvider::new(None, String::new);
-    ShardDirector::new(runtime, kv, wal, crate::wal::tests::wal_buffer(), rpc)
+    Director::new(runtime, kv, wal, crate::wal::tests::wal_buffer(), rpc)
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
+    /// What the leaders call their followers through.
+    pub fn rpc(&self) -> &R {
+        &self.shared.rpc
+    }
 }

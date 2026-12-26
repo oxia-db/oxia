@@ -32,14 +32,15 @@ use oxia_rpc::headers::{
     read_split_parent_hash_range, read_term,
 };
 use oxia_rt::Runtime;
-use oxia_shard::ShardDirector;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::stream::{Replies, Requests};
 use oxia_shard::term::SplitRange;
+use oxia_shard::{Director, ShardDirector};
 use roble::Fs;
 
 use crate::error::decode_error;
+use crate::route::find_shard;
 use crate::stream::{ReplyStream, change, stream_apart};
 
 /// The entries of a leader that wait for the log, besides the one that it
@@ -51,7 +52,7 @@ const ENTRIES_AHEAD: usize = 64;
 pub(crate) struct ReplicationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// Runs the handlers.
     runtime: Runtime,
-    director: Rc<ShardDirector<F, R>>,
+    director: Rc<Director<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ReplicationService<F, R> {
@@ -84,7 +85,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for Replic
             &self.runtime,
             entries,
             ENTRIES_AHEAD,
-            |requests, replies| async move { replicate(&director, &headers, requests, replies).await },
+            |requests, replies| async move { replicate(&*director, &headers, requests, replies).await },
         )))
     }
 
@@ -97,7 +98,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for Replic
         let chunks = request.into_inner();
         // One chunk at a time: they are large
         let installed = stream_apart(&self.runtime, chunks, 1, |requests, replies| async move {
-            send_snapshot(&director, &headers, requests, replies).await
+            send_snapshot(&*director, &headers, requests, replies).await
         });
         installed.into_single().await.map(Response::new)
     }
@@ -105,15 +106,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for Replic
 
 /// Serves `Truncate`: the shard, which it opens if no call did, truncates its log to the
 /// head of the leader, as `message` asks.
-async fn truncate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    message: &[u8],
-) -> Result<Bytes, Status> {
+async fn truncate(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = TruncateRequestView::decode_view(message).map_err(decode_error)?;
     let (shard, term) = (request.shard, request.term);
     let namespace = String::from_utf8_lossy(request.namespace);
     tracing::info!(%namespace, shard, term, "Received Truncate request");
-    let truncated = director.truncate(&namespace, shard, term, request.head_entry_id.offset);
+    let truncated = async {
+        let follower = find_shard(director, shard, ShardError::Closed)?;
+        let head_offset = request.head_entry_id.offset;
+        follower.truncate(&namespace, term, head_offset).await
+    };
     let offset = truncated.await.inspect_err(|error| {
         tracing::warn!(shard, term, %error, "Truncate failed");
     })?;
@@ -162,8 +164,8 @@ impl Head {
 /// Serves `Replicate`: the shard appends the entries of `requests`, and
 /// replies with its acknowledgements. The split headers of an observer make
 /// the shard a member of a split child.
-async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+async fn replicate(
+    director: &impl ShardDirector,
     headers: &HeaderMap,
     requests: Requests,
     replies: Replies,
@@ -175,7 +177,11 @@ async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
         split,
     } = Head::read(headers)?;
     tracing::info!(%namespace, shard, "Received Replicate request");
-    let replicated = director.append_entries(&namespace, shard, term, split, requests, replies);
+    let replicated = async {
+        let follower = find_shard(director, shard, ShardError::Closed)?;
+        let ended = follower.append_entries(&namespace, term, split, requests, replies);
+        ended.await
+    };
     replicated.await.map_err(|error| {
         if !matches!(error, ShardError::StreamEnded) {
             tracing::warn!(%namespace, shard, %error, "Replicate failed");
@@ -186,8 +192,8 @@ async fn replicate<F: Fs + 'static, R: ReplicationRpc + 'static>(
 
 /// Serves `SendSnapshot`: the shard installs the snapshot whose chunks
 /// `requests` hold, and replies once it has.
-async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+async fn send_snapshot(
+    director: &impl ShardDirector,
     headers: &HeaderMap,
     requests: Requests,
     replies: Replies,
@@ -199,7 +205,11 @@ async fn send_snapshot<F: Fs + 'static, R: ReplicationRpc + 'static>(
         split,
     } = Head::read(headers)?;
     tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
-    let installed = director.install_snapshot(&namespace, shard, term, split, requests, replies);
+    let installed = async {
+        let follower = find_shard(director, shard, ShardError::Closed)?;
+        let installed = follower.install_snapshot(&namespace, term, split, requests, replies);
+        installed.await
+    };
     installed.await.map_err(|error| {
         tracing::warn!(%namespace, shard, term, %error, "SendSnapshot failed");
         error.into()

@@ -40,7 +40,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
         }
         assert_eq!(led.commit_offset().await.unwrap(), 1);
         let checkpoint = led.checkpoint().await.unwrap();
-        let kv = &env.director.shared.kv_factory;
+        let kv = &led.shared.kv_factory;
         let read = read_checkpoint(kv.env(), checkpoint.snapshot.base_path()).await;
         assert_eq!(read.unwrap().0, 1);
         checkpoint.snapshot.close().await.unwrap();
@@ -229,7 +229,7 @@ fn test_shards_director_debug() {
     simulate(async |env| {
         let sd = env.shard(1);
         let director = format!("{:?}", env.director);
-        assert!(director.contains("Gate { shard: 1, .. }"), "{director}");
+        assert!(director.contains("Shard { id: 1, .. }"), "{director}");
         sd.close().await.unwrap();
     });
 }

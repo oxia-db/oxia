@@ -237,7 +237,7 @@ fn test_leader_controller_reads_wait_for_a_new_term() {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
 
-        // The new term waits for the tasks of the term it ends, with the gate: it
+        // The new term waits for the tasks of the term it ends, with the lock: it
         // stays there until polled again
         let mut taking = pin!(new_term(&lc, 2));
         assert!(poll_now(taking.as_mut()).is_pending());

@@ -46,17 +46,18 @@ use oxia_proto::replication::{
     RemoveObserverRequestView, RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
 };
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use oxia_shard::ShardDirector;
-use oxia_shard::feature;
+use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::term::{
     FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardStatus, Stats,
     TermConfig,
 };
+use oxia_shard::{Director, ShardDirector, feature};
 use roble::Fs;
 use tokio::sync::oneshot;
 
 use crate::error::decode_error;
+use crate::route::{find_leader, find_shard};
 use crate::slot::{Data, DataSlot};
 use crate::stream::{change, run_to_end, run_to_end_with};
 
@@ -80,7 +81,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
         handler: H,
     ) -> Result<Response<Bytes>, Status>
     where
-        H: AsyncFnOnce(&ShardDirector<F, R>, &[u8]) -> Result<Bytes, Status> + 'static,
+        H: AsyncFnOnce(&Director<F, R>, &[u8]) -> Result<Bytes, Status> + 'static,
     {
         let slot = self.slot_ctx.local();
         change(slot.runtime(), slot.director(), request, handler).await
@@ -189,7 +190,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
         let slot = self.slot_ctx.local();
         let (director, message) = (Rc::clone(slot.director()), request.into_inner());
         let led = run_to_end_with(slot.runtime(), |client_gone| async move {
-            become_leader(&director, &message, client_gone).await
+            become_leader(&*director, &message, client_gone).await
         });
         led.await.map(Response::new)
     }
@@ -212,13 +213,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for Coordina
             // Both steps, so that no client that goes away leaves a deleted shard
             // in its slot
             let leave = async |shard| DataSlot::release_shard(&slot_ctx, shard).await;
-            delete_shard(slot_ctx.local().director(), &message, leave).await
+            delete_shard(&**slot_ctx.local().director(), &message, leave).await
         });
         deleted.await.map(Response::new)
     }
 
     async fn get_status(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let director = self.slot_ctx.local().director();
+        let director = &**self.slot_ctx.local().director();
         let status = get_status(director, request.get_ref());
         status.await.map(Response::new)
     }
@@ -231,16 +232,16 @@ fn list_features() -> Vec<EnumValue<Feature>> {
 }
 
 /// The shard, which it opens if no call did, takes the term.
-async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    message: &[u8],
-) -> Result<Bytes, Status> {
+async fn new_term(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = NewTermRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
     tracing::info!(%namespace, shard, term, "Received NewTerm request");
     let config = request.options.as_option().map(term_config);
-    let fenced = director.new_term(&namespace, shard, term, config.as_ref());
+    let fenced = async {
+        let shard = find_shard(director, shard, ShardError::Closed)?;
+        shard.new_term(&namespace, term, config.as_ref()).await
+    };
     let head = fenced
         .await
         .inspect_err(|error| tracing::warn!(shard, term, %error, "NewTerm failed"))?;
@@ -250,8 +251,8 @@ async fn new_term<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The shard, which it opens if no call did, leads its term, unless `client_gone` completes
 /// first: the coordinator cancelled the call, and Go's leader waits for its followers with the
 /// context of the call.
-async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+async fn become_leader(
+    director: &impl ShardDirector,
     message: &[u8],
     client_gone: impl Future<Output = ()>,
 ) -> Result<Bytes, Status> {
@@ -260,38 +261,42 @@ async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let (shard, term) = (request.shard, request.term);
     tracing::info!(shard, term, "Received BecomeLeader request");
     let leadership = leadership(&request);
-    let led = director.become_leader(&namespace, shard, &leadership, client_gone);
-    let led = led.await;
-    led.inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;
+    let led = async {
+        let shard = find_shard(director, shard, ShardError::Closed)?;
+        let led = shard.become_leader(&namespace, &leadership, client_gone);
+        led.await
+    };
+    led.await
+        .inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;
     Ok(BecomeLeaderResponse::default().encode_to_bytes())
 }
 
 /// The leader of the shard replicates to one more follower.
-async fn add_follower<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    message: &[u8],
-) -> Result<Bytes, Status> {
+async fn add_follower(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = AddFollowerRequestView::decode_view(message).map_err(decode_error)?;
     let follower = String::from_utf8_lossy(request.follower_name);
     let (shard, term) = (request.shard, request.term);
     tracing::info!(shard, term, %follower, "Received AddFollower request");
-    let added = director.add_follower(shard, &new_follower(&request)).await;
-    added.inspect_err(|error| {
+    let added = async {
+        let leader = find_leader(director, shard)?;
+        leader.add_follower(&new_follower(&request)).await
+    };
+    added.await.inspect_err(|error| {
         tracing::warn!(shard, term, %follower, %error, "AddFollower failed");
     })?;
     Ok(AddFollowerResponse::default().encode_to_bytes())
 }
 
 /// The leader of the shard stops replicating to an observer, the follower of a split child.
-async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    message: &[u8],
-) -> Result<Bytes, Status> {
+async fn remove_observer(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = RemoveObserverRequestView::decode_view(message).map_err(decode_error)?;
     let follower = String::from_utf8_lossy(request.follower_name);
     let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
     tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
-    let removed = director.remove_observer(shard, term, &follower, target_shard);
+    let removed = async {
+        let leader = find_leader(director, shard)?;
+        leader.remove_observer(term, &follower, target_shard).await
+    };
     removed.await.inspect_err(|error| {
         tracing::warn!(shard, term, %follower, %error, "RemoveObserver failed");
     })?;
@@ -299,15 +304,16 @@ async fn remove_observer<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// The leader of the shard stops taking writes, or takes them again.
-async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    message: &[u8],
-) -> Result<Bytes, Status> {
+async fn freeze_shard(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = FreezeShardRequestView::decode_view(message).map_err(decode_error)?;
     let (shard, term, frozen) = (request.shard, request.term, request.frozen);
     tracing::info!(shard, term, frozen, "Received FreezeShard request");
-    let head_offset = director.freeze(shard, term, frozen).await;
+    let head_offset = async {
+        let leader = find_leader(director, shard)?;
+        leader.freeze(term, frozen).await
+    };
     let head_offset = head_offset
+        .await
         .inspect_err(|error| tracing::warn!(shard, term, %error, "FreezeShard failed"))?;
     let response = FreezeShardResponse {
         head_offset,
@@ -319,26 +325,25 @@ async fn freeze_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The shard is deleted, and then leaves its slot with `leave`, before the answer: the caller
 /// must have the director [remove](ShardDirector::remove) it there. A call dropped in between
 /// leaves a shard that refuses every call, so this one must run to its end.
-async fn delete_shard<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
+async fn delete_shard(
+    director: &impl ShardDirector,
     message: &[u8],
     leave: impl AsyncFnOnce(i64),
 ) -> Result<Bytes, Status> {
     let request = DeleteShardRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
-    director.delete(&namespace, shard, term).await?;
+    let deleted = find_shard(director, shard, ShardError::Closed)?;
+    deleted.delete(&namespace, term).await?;
     leave(shard).await;
     Ok(DeleteShardResponse::default().encode_to_bytes())
 }
 
 /// The status of the shard, whatever its role.
-async fn get_status<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    director: &ShardDirector<F, R>,
-    message: &[u8],
-) -> Result<Bytes, Status> {
+async fn get_status(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = GetStatusRequestView::decode_view(message).map_err(decode_error)?;
-    let status = director.get_status(request.shard).await?;
+    let shard = find_shard(director, request.shard, ShardError::NotMember)?;
+    let status = shard.get_status().await?;
     Ok(get_status_response(status).encode_to_bytes())
 }
 
