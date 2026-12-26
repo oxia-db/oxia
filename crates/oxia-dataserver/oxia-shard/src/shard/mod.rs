@@ -18,12 +18,12 @@
 //!
 //! - The [`Shard`] is the handle on it, that its [director](crate::ShardDirector) holds: every call
 //!   to the shard is a method of it.
-//! - Those that move the shard from one role to the next (`changes`), or that ask what it is, are
-//!   messages (`call`) to its main loop (`actor`), which takes them one at a time, in the order in
-//!   which they come. A change runs in a task of its own, with the state of the shard, and gives it
-//!   back in its next role: the loop never waits for anything but the next message.
-//! - Those of the clients (`clients`) don't go through the loop: they take what the leader
-//!   [publishes](Published).
+//! - Those that move the shard from one role to the next (`changes`), or that need its database in
+//!   any role, are messages (`call`) to its main loop (`actor`), which takes them one at a time, in
+//!   the order in which they come. A change runs in a task of its own, with the state of the shard,
+//!   and gives it back in its next role: the loop never waits for anything but the next message.
+//! - Those of the clients (`clients`), and the status, don't go through the loop, nor wait for a
+//!   change: they take what the shard [publishes](Published).
 //!
 //! The shard closes with its context, which the loop waits for too: the change that is under way
 //! ends, then the role, and then the files close.
@@ -89,9 +89,6 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
         Err(ShardError::NotLeader { role: self.role() })
     }
-
-    /// The status of the shard, without the statistics of its database, which take a while.
-    fn status(&self) -> ShardStatus;
 
     /// Fences the shard in `term`, with `config`, if the call has one, and returns where its
     /// log ends, for the election.

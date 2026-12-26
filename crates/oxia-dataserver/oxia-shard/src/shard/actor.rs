@@ -214,7 +214,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
     fn put(&mut self, state: Option<ShardState<F, R>>) {
         let role = state.as_ref().map(ShardRole::role);
         if role.is_none() {
-            self.published.set_role(Role::NotMember);
+            self.published.close();
         }
         if let Some(before) = mem::replace(&mut self.counted, role) {
             self.metrics.count_of(before).dec();

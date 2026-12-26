@@ -296,7 +296,7 @@ pub(crate) fn follower_head(
     }
 }
 
-pub(super) async fn add_observer(
+pub(crate) async fn add_observer(
     lc: &Lc,
     term: i64,
     follower: &str,

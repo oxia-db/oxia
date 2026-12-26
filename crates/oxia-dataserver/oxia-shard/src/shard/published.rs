@@ -12,35 +12,45 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard publishes for its clients, who don't wait for its changes.
+//! What a shard publishes, for the calls that don't wait for its changes.
 
 use std::cell::RefCell;
 
 use roble::Fs;
 
-use crate::Role;
 use crate::error::ShardError;
 use crate::leader::Serving;
+use crate::replica::ShardLog;
+use crate::{Role, ShardStatus};
 
-/// What a shard publishes for its clients, who don't wait for its changes.
+/// What a shard publishes, for the calls that don't wait for its changes: its status, for the
+/// coordinator, and what its leader serves the clients with.
 ///
-/// The roles own it, one at a time, through their [`ShardEnv`](super::ShardEnv): each publishes
-/// itself as it starts, and a leader withdraws before anything else as it stops. The
-/// [`Shard`](super::Shard) only reads it.
+/// The roles own it, one at a time, through their [`ShardEnv`](super::ShardEnv). Each publishes
+/// itself as it starts, and stays there until the next one does: the status of a shard that
+/// changes is the one from before the change. A leader is the exception. It withdraws before
+/// anything else as it stops, for its clients, and for a coordinator that checks that the shard
+/// has one. The [`Shard`](super::Shard) only reads it.
 pub(crate) struct Published<F: Fs, R>(RefCell<Seen<F, R>>);
 
-/// What the clients see.
+/// What the calls see.
 enum Seen<F: Fs, R> {
-    /// The shard leads, and serves them with this.
+    /// The files of the shard aren't open: it has no member here.
+    Closed,
+    /// A member that doesn't lead, with its log.
+    Member {
+        role: Role,
+        term: i64,
+        log: ShardLog,
+    },
+    /// The leader, which serves the clients.
     Leader(Serving<F, R>),
-    /// The shard has this role, which tells them where to go.
-    NotLeader(Role),
 }
 
 impl<F: Fs, R> Default for Published<F, R> {
-    /// Of a shard that no call opened: it has no member here.
+    /// Of a shard that no call opened.
     fn default() -> Self {
-        Published(RefCell::new(Seen::NotLeader(Role::NotMember)))
+        Published(RefCell::new(Seen::Closed))
     }
 }
 
@@ -50,15 +60,28 @@ impl<F: Fs, R> Published<F, R> {
         self.0.replace(Seen::Leader(serving));
     }
 
-    /// The shard has `role`, which isn't the leader's.
-    pub(crate) fn set_role(&self, role: Role) {
-        self.0.replace(Seen::NotLeader(role));
+    /// The shard has `role` in `term`, which isn't the leader's, with `log`.
+    pub(crate) fn join(&self, role: Role, term: i64, log: ShardLog) {
+        self.0.replace(Seen::Member { role, term, log });
+    }
+
+    /// The member has something of the leader of its term, which it follows from now on.
+    pub(crate) fn follow(&self) {
+        if let Seen::Member { role, .. } = &mut *self.0.borrow_mut() {
+            *role = Role::Follower;
+        }
+    }
+
+    /// The files of the shard are closed.
+    pub(crate) fn close(&self) {
+        self.0.replace(Seen::Closed);
     }
 
     pub(crate) fn role(&self) -> Role {
         match *self.0.borrow() {
+            Seen::Closed => Role::NotMember,
+            Seen::Member { role, .. } => role,
             Seen::Leader(_) => Role::Leader,
-            Seen::NotLeader(role) => role,
         }
     }
 
@@ -67,14 +90,37 @@ impl<F: Fs, R> Published<F, R> {
     ///
     /// # Errors
     ///
-    /// [`ShardError::NotLeader`], with the role of the shard.
+    /// [`ShardError::NotLeader`], with the role of the shard, which tells the client where to go.
     pub(crate) fn ask_leader<T>(
         &self,
         take: impl FnOnce(&Serving<F, R>) -> T,
     ) -> Result<T, ShardError> {
+        if let Seen::Leader(serving) = &*self.0.borrow() {
+            return Ok(take(serving));
+        }
+        Err(ShardError::NotLeader { role: self.role() })
+    }
+}
+
+impl<F: Fs + 'static, R: 'static> Published<F, R> {
+    /// The status of the shard, without the statistics of its database, which take a while.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotMember`]: the files of the shard aren't open.
+    pub(crate) fn status(&self) -> Result<ShardStatus, ShardError> {
         match &*self.0.borrow() {
-            Seen::Leader(serving) => Ok(take(serving)),
-            Seen::NotLeader(role) => Err(ShardError::NotLeader { role: *role }),
+            Seen::Closed => Err(ShardError::NotMember),
+            Seen::Member { role, term, log } => Ok(ShardStatus {
+                term: *term,
+                role: *role,
+                head_offset: log.next_offset() - 1,
+                commit_offset: log.offsets().applied_offset(),
+                // Only a leader reports them
+                stats: None,
+                term_features: None,
+            }),
+            Seen::Leader(serving) => Ok(serving.status()),
         }
     }
 }

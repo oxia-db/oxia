@@ -12,7 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::pin::pin;
+use std::task::Poll;
+
 use buffa::Message;
+use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{GetStatusRequest, GetStatusResponse, ServingStatus};
 use oxia_shard::ShardDirector;
@@ -36,8 +40,8 @@ fn test_internal_get_status_follower_error() {
     });
 }
 
-/// A status asked while the shard changes waits for the change, as Go's `GetFollower`
-/// waits for the lock of the director: the shard is never seen in between.
+/// A status asked while the shard changes doesn't wait for the change, as that of Go's follower: it
+/// is the one from before it.
 #[test]
 fn test_internal_get_status_while_the_shard_becomes_a_follower() {
     simulate(async |env| {
@@ -48,10 +52,19 @@ fn test_internal_get_status_while_the_shard_becomes_a_follower() {
             shard: 1,
             ..GetStatusRequest::default()
         };
-        let (_, status) = env
-            .call_during_a_new_term(&shard, 2, GET_STATUS, &request)
-            .await;
+        let mut fencing = pin!(shard.new_term(NAMESPACE, 2, None));
+        assert!(poll_now(fencing.as_mut()).is_pending());
+        let Poll::Ready((response, status)) = poll_now(env.call(GET_STATUS, &request)) else {
+            panic!("it waits for the change");
+        };
         assert_eq!(status.code(), Code::Ok, "{status}");
+        let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
+        assert_eq!(response.term, 1);
+
+        fencing.await.unwrap();
+        let (response, _) = env.call(GET_STATUS, &request).await;
+        let response = GetStatusResponse::decode_from_slice(&response.unwrap()).unwrap();
+        assert_eq!(response.term, 2);
         shard.close().await.unwrap();
     });
 }

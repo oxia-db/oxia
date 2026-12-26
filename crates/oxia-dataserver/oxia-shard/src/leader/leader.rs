@@ -29,7 +29,7 @@ use crate::leader::quorum::Quorum;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, ShardStatus, SplitRange};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, which its replica answers once it applied them, and reads from the
@@ -140,7 +140,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             sessions,
             tasks,
         } = self;
-        replica.env().published.set_role(Role::Fenced);
+        replica.publish(Role::Fenced);
         sessions.stop();
         tasks.ctx().cancel();
         quorum.close().await;
@@ -176,18 +176,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
 
     fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
         Ok(self)
-    }
-
-    fn status(&self) -> ShardStatus {
-        let (replica, term) = (&self.replica, self.replica.term());
-        ShardStatus {
-            term: term.number,
-            role: Role::Leader,
-            head_offset: self.quorum.head_offset(),
-            commit_offset: replica.log().offsets().commit_offset(),
-            stats: None,
-            term_features: Some(term.config.features.clone()),
-        }
     }
 
     async fn new_term(

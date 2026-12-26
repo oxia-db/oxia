@@ -22,7 +22,7 @@ use oxia_db::{Checkpoint, Database, Db};
 use roble::Fs;
 
 use super::call::Change;
-use super::{Shard, ShardEnv, ShardRole, ShardState};
+use super::{Shard, ShardEnv, ShardRole};
 use crate::error::ShardError;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus, SplitRange};
@@ -269,19 +269,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         .await
     }
 
-    /// The status of the shard, as Go's `GetStatus`.
+    /// The status of the shard, as Go's `GetStatus`. It doesn't wait for a change, as Go's
+    /// follower: while one is under way, it is the status from before it, but that a leader that
+    /// ends doesn't say that it leads. A coordinator that takes over gives a member 3 s to say that
+    /// it is in its place, and elects a leader otherwise, for which the shard would leave the
+    /// install of a snapshot halfway.
     ///
     /// # Errors
     ///
-    /// [`ShardError::Closed`], and [`ShardError::NotMember`]: no call opened the shard.
+    /// [`ShardError::Closed`], and [`ShardError::NotMember`]: the files of the shard aren't open.
     pub async fn get_status(&self) -> Result<ShardStatus, ShardError> {
-        let look = |state: &ShardState<F, R>| {
-            let leader = state.leader().ok();
-            let db = leader.map(|leader| leader.replica().db().clone());
-            (state.status(), db)
-        };
-        let (mut status, db) = self.look(look).await?;
-        if let Some(db) = db {
+        self.check_open()?;
+        let mut status = self.published.status()?;
+        if let Ok(db) = self.published.ask_leader(|leader| leader.db.clone()) {
             status.stats = Some(db.stats().await);
         }
         Ok(status)
@@ -291,7 +291,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`get_status`](Self::get_status).
+    /// [`ShardError::Closed`], and [`ShardError::NotMember`]: no call opened the shard.
     pub async fn commit_offset(&self) -> Result<i64, ShardError> {
         self.look(|state| state.replica().log().offsets().applied_offset())
             .await
@@ -302,7 +302,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`get_status`](Self::get_status), and of the database.
+    /// Those of [`commit_offset`](Self::commit_offset), and of the database.
     pub async fn checkpoint(&self) -> Result<Checkpoint<F>, ShardError> {
         let (env, db) = self.database().await?;
         let snapshot = db.snapshot().await?;
@@ -319,7 +319,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`get_status`](Self::get_status), and [`ShardError::DatabaseReplaced`]: the
+    /// Those of [`commit_offset`](Self::commit_offset), and [`ShardError::DatabaseReplaced`]: the
     /// database isn't the one of `generation` any more.
     pub async fn with_database<T>(
         &self,

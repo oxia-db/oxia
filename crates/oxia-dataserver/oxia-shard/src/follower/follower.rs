@@ -28,7 +28,7 @@ use crate::leader;
 use crate::replica::{Applying, Replica};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
@@ -47,7 +47,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
         // Another member leads: the streams that the clients opened here end
         replica.env().end_streams();
         // A stream alone makes no follower, as in Go, but its first entry does
-        replica.env().published.set_role(Role::Fenced);
+        replica.publish(Role::Fenced);
         let ctx = replica.env().ctx.child_token();
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
         let applying = Applying::new(&replica).filter(hash_range);
@@ -61,7 +61,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
 
     /// The leader truncated the log, or sent a snapshot: the shard reports that it follows.
     pub(crate) fn join(&self) {
-        self.replica.env().published.set_role(Role::Follower);
+        self.replica.env().published.follow();
     }
 
     /// Takes the entries of `stream`, once the one before has ended.
@@ -95,10 +95,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         }
         self.replica.stop().await;
         self.replica
-    }
-
-    fn status(&self) -> ShardStatus {
-        self.replica.status()
     }
 
     async fn new_term(

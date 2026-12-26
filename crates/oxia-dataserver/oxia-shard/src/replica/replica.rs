@@ -25,7 +25,7 @@ use super::log::ShardHooks;
 use super::{Applying, ShardLog};
 use crate::error::ShardError;
 use crate::shard::ShardEnv;
-use crate::{NewTermConfig, ShardStatus};
+use crate::{NewTermConfig, Role};
 
 /// This member's copy of a shard, in its term: its log, its database, and the task that applies
 /// the committed entries of the one to the other. While it runs, nothing else changes the
@@ -75,17 +75,10 @@ impl<F: Fs, R> Replica<F, R> {
         }
     }
 
-    /// The status of a shard that doesn't lead: only a leader reports its statistics and its
-    /// features.
-    pub(crate) fn status(&self) -> ShardStatus {
-        ShardStatus {
-            term: self.term.number,
-            role: self.env.published.role(),
-            head_offset: self.log.next_offset() - 1,
-            commit_offset: self.log.offsets().applied_offset(),
-            stats: None,
-            term_features: None,
-        }
+    /// Publishes that the shard has `role`, which isn't the leader's, with this copy of it.
+    pub(crate) fn publish(&self, role: Role) {
+        let (term, log) = (self.term.number, self.log.clone());
+        self.env.published.join(role, term, log);
     }
 }
 

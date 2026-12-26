@@ -54,7 +54,7 @@ impl<F: Fs + 'static> Reader<F> {
             shard: env.shard,
             db: serving.db.clone(),
             streams: env.streams(),
-            notifications_enabled: serving.notifications_enabled,
+            notifications_enabled: serving.term.config.notifications_enabled,
             commit_offset: serving.offsets.commit_offset(),
         }
     }

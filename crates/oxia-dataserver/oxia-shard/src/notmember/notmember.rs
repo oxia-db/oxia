@@ -23,7 +23,7 @@ use crate::follower::snapshot;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
@@ -33,7 +33,7 @@ pub(crate) struct NotMember<F: Fs, R> {
 
 impl<F: Fs, R> NotMember<F, R> {
     pub(crate) fn new(replica: Replica<F, R>) -> Self {
-        replica.env().published.set_role(Role::NotMember);
+        replica.publish(Role::NotMember);
         NotMember { replica }
     }
 }
@@ -45,10 +45,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
 
     async fn stop(self) -> Replica<F, R> {
         self.replica
-    }
-
-    fn status(&self) -> ShardStatus {
-        self.replica.status()
     }
 
     async fn new_term(

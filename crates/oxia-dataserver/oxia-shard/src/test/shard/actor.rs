@@ -24,9 +24,10 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_rt::{JoinHandle, Runtime};
 
 use super::*;
+use crate::ShardStatus;
 use crate::leader::tests::{
-    Env, Lc, NAMESPACE, add_follower, become_leader, become_leader_request, become_leader_with,
-    freeze, new_term, read_all, simulate, write,
+    Env, Lc, NAMESPACE, add_follower, add_observer, become_leader, become_leader_request,
+    become_leader_with, freeze, new_term, read_all, simulate, write,
 };
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
@@ -137,7 +138,7 @@ fn the_calls_that_wait_start_in_their_order() {
                             lc.truncate(NAMESPACE, 2, 1).await.unwrap();
                             None
                         }
-                        _ => Some(lc.get_status().await.unwrap().role),
+                        _ => Some(lc.role().await),
                     };
                     ended.borrow_mut().push((call, role));
                 })
@@ -184,7 +185,7 @@ fn a_change_goes_on_without_its_caller() {
         }
         drop(deleting);
         drop(reading);
-        let err = lc.get_status().await.unwrap_err();
+        let err = lc.commit_offset().await.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
         assert_eq!(env.open().await.term().await, INVALID_TERM);
     });
@@ -225,6 +226,77 @@ fn a_change_that_is_refused_does_not_interrupt_the_clients() {
         tokio::join!(changes, clients);
         write(&lc, "b").await.unwrap();
         lc.close().await.unwrap();
+    });
+}
+
+/// The status of a shard never waits for a change, even one that waits for another server: it is
+/// the one from before it. That of a leader that goes on meanwhile is up to date.
+#[test]
+fn the_status_does_not_wait_for_a_change() {
+    let status = |lc: &Lc| match poll_now(lc.get_status()) {
+        Poll::Ready(status) => status.unwrap(),
+        Poll::Pending => panic!("it waits"),
+    };
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let before = ShardStatus {
+            term: 2,
+            role: Role::Fenced,
+            head_offset: 1,
+            commit_offset: INVALID_OFFSET,
+            stats: None,
+            term_features: None,
+        };
+        assert_eq!(status(&lc), before);
+        commit(&env);
+        electing.await.unwrap();
+
+        // The next follower never truncates its log
+        env.rpc.block_truncate.set(true);
+        let adding = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { add_observer(&lc, 2, "f2", (0, 5), None).await }
+        });
+        env.eventually(async || !env.rpc.truncates.borrow().is_empty())
+            .await;
+        let written = lc.write(puts(vec![put("b", "b")])).await.unwrap();
+        env.rpc.append("f1", 2).await;
+        env.rpc.ack("f1", 2);
+        written.await.unwrap();
+        let leading = lc.get_status().await.unwrap();
+        assert_eq!((leading.role, leading.term), (Role::Leader, 2));
+        assert_eq!((leading.head_offset, leading.commit_offset), (2, 2));
+        assert_eq!(leading.term_features, Some(Vec::new()));
+        assert!(leading.stats.is_some());
+
+        lc.close().await.unwrap();
+        adding.await.unwrap_err();
+        let closed = poll_now(lc.get_status());
+        assert!(matches!(closed, Poll::Ready(Err(ShardError::Closed))));
+    });
+}
+
+/// A leader that ends doesn't say that it leads: a coordinator that checks the shard would take it
+/// for a healthy one.
+#[test]
+fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        let reading = lc.reader().await.unwrap();
+        let deleting = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { lc.delete(NAMESPACE, 1).await }
+        });
+        env.eventually(async || lc.reader().await.is_err()).await;
+        let status = lc.get_status().await.unwrap();
+        assert_eq!((status.role, status.term), (Role::Fenced, 1));
+        assert_eq!((status.head_offset, status.commit_offset), (0, 0));
+        assert!(status.stats.is_none(), "it holds up the database");
+
+        drop(reading);
+        deleting.await.unwrap();
     });
 }
 
@@ -288,7 +360,7 @@ fn a_change_that_panics_does_not_hold_up_the_close() {
         assert!(matches!(err, ShardError::Closed), "{err}");
 
         // The files went with it
-        let err = lc.get_status().await.unwrap_err();
+        let err = lc.commit_offset().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
         closed.expect("it waits for the change").unwrap();

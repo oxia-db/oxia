@@ -26,10 +26,10 @@ use tokio::sync::mpsc;
 use super::actor::Actor;
 use super::call::{Answer, Call, Change};
 use super::{Published, ShardState};
+use crate::DirectorConfig;
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
-use crate::{DirectorConfig, Role};
 
 /// A shard of a data slot on this member, as Go's leader and follower controllers: a handle on
 /// its actor, the task that alone changes it.
@@ -41,7 +41,7 @@ use crate::{DirectorConfig, Role};
 /// early for a [new term](Self::new_term) after its own.
 ///
 /// The calls of the clients don't wait for those: they go to the leader, or hear at once that
-/// there is none.
+/// there is none. Nor does [`get_status`](Self::get_status).
 ///
 /// Once it is [closed](Self::close), or [deleted](Self::delete), or once the server closes, it
 /// refuses every call, with [`ShardError::Closed`]. It closes as its last handle is dropped too.
@@ -49,7 +49,7 @@ pub struct Shard<F: Fs + 'static, R: ReplicationRpc + 'static> {
     id: i64,
     /// The calls to the actor, which takes them in their order.
     calls: mpsc::UnboundedSender<Call<F, R>>,
-    /// What the calls of the clients take, without the actor.
+    /// What the calls that don't wait for the actor take.
     pub(super) published: Rc<Published<F, R>>,
     /// The task of the actor, in the context of the shard: once it is cancelled, the shard is
     /// closed, or closes.
@@ -63,7 +63,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Drop for Shard<F, R> {
     /// the quorum, whose environment has a handle on it: nothing else would free them if the actor
     /// goes before it closes the shard, as when its server fails to start.
     fn drop(&mut self) {
-        self.published.set_role(Role::NotMember);
+        self.published.close();
     }
 }
 

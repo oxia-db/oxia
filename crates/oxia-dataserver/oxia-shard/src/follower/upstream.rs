@@ -25,7 +25,6 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 
-use crate::Role;
 use crate::error::ShardError;
 use crate::replica::ShardLog;
 use crate::rpc::Stream;
@@ -183,7 +182,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             offset = entry.offset,
             "Add entry"
         );
-        env.published.set_role(Role::Follower);
+        env.published.follow();
 
         let next = self.log.next_offset();
         if entry.offset < next {

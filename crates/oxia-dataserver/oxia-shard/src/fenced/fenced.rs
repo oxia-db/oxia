@@ -28,7 +28,7 @@ use crate::leader;
 use crate::replica::{Applying, Replica};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole, ShardState};
-use crate::{Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
+use crate::{Leadership, NewTermConfig, Role, SplitRange};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -53,7 +53,7 @@ pub(crate) struct Fenced<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
     /// The shard of `replica`, whose role ended, or that just opened.
     pub(crate) fn new(mut replica: Replica<F, R>) -> Self {
-        replica.env().published.set_role(Role::Fenced);
+        replica.publish(Role::Fenced);
         let ctx = replica.env().ctx.child_token();
         replica.start(ctx, Applying::new(&replica));
         Fenced { replica }
@@ -97,10 +97,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
     async fn stop(mut self) -> Replica<F, R> {
         self.replica.stop().await;
         self.replica
-    }
-
-    fn status(&self) -> ShardStatus {
-        self.replica.status()
     }
 
     async fn new_term(

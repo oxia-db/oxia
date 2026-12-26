@@ -16,13 +16,14 @@
 
 use std::rc::Rc;
 
-use oxia_db::Db;
+use oxia_db::{Db, Term};
 use roble::Fs;
 
 use super::Leader;
 use super::session::Sessions;
 use crate::leader::quorum::Quorum;
 use crate::replica::Offsets;
+use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [publishes](crate::shard::Published) while it
 /// leads. A call takes the handles that it needs, and goes on with them while the shard changes:
@@ -33,12 +34,12 @@ pub(crate) struct Serving<F: Fs, R> {
     pub(crate) quorum: Rc<Quorum<F, R>>,
     pub(crate) sessions: Rc<Sessions>,
     /// For the reads: what a [`Reader`](super::Reader) is made of.
-    pub(super) db: Db<F>,
+    pub(crate) db: Db<F>,
     pub(super) offsets: Offsets,
-    pub(super) notifications_enabled: bool,
+    pub(super) term: Term,
 }
 
-impl<F: Fs, R> Serving<F, R> {
+impl<F: Fs + 'static, R: 'static> Serving<F, R> {
     /// What `leader` serves its clients with.
     pub(super) fn new(leader: &Leader<F, R>) -> Self {
         let replica = &leader.replica;
@@ -47,7 +48,19 @@ impl<F: Fs, R> Serving<F, R> {
             sessions: Rc::clone(&leader.sessions),
             db: replica.db().clone(),
             offsets: replica.log().offsets().clone(),
-            notifications_enabled: replica.term().config.notifications_enabled,
+            term: replica.term().clone(),
+        }
+    }
+
+    /// The status of the shard, without the statistics of its database, which take a while.
+    pub(crate) fn status(&self) -> ShardStatus {
+        ShardStatus {
+            term: self.term.number,
+            role: Role::Leader,
+            head_offset: self.quorum.head_offset(),
+            commit_offset: self.offsets.commit_offset(),
+            stats: None,
+            term_features: Some(self.term.config.features.clone()),
         }
     }
 }

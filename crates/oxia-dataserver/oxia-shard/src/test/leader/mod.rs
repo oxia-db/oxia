@@ -34,6 +34,7 @@ mod write;
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
 pub(super) use self::requests::entries;
 pub(crate) use self::requests::{
-    add_follower, become_leader, become_leader_request, become_leader_with, capture_logs,
-    capture_logs_at, follower_head, freeze, get, new_term, new_term_with_features, read_all, write,
+    add_follower, add_observer, become_leader, become_leader_request, become_leader_with,
+    capture_logs, capture_logs_at, follower_head, freeze, get, new_term, new_term_with_features,
+    read_all, write,
 };

@@ -26,6 +26,7 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::Role;
 use crate::replica::open_in;
 use crate::replica::tests::{TempDir, append_all, entry_at};
 use crate::rpc::tests::FakeReplicationRpc;
@@ -394,6 +395,7 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
         async move {
             let wal_dir = TempDir::new("upstream");
             let replica = open_in(runtime.clone(), &wal_dir.0, 0).await;
+            replica.publish(Role::Fenced);
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             test(Env {
                 runtime,

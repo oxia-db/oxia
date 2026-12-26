@@ -19,6 +19,7 @@ use bytes::Bytes;
 use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
+use std::task::Poll;
 use std::time::Duration;
 
 use oxia_async::CancellationToken;
@@ -211,6 +212,13 @@ fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
             };
             leader.send(chunks[0].encode_to_vec()).await;
             a_chunk_is_loaded(&env).await;
+            // The status is the one from before the install: the member still follows
+            let status = poll_now(get_status(&fc));
+            let Poll::Ready(Ok(status)) = status else {
+                panic!("{status:?}");
+            };
+            assert_eq!((status.term, status.role), (1, Role::Follower));
+            assert_eq!((status.head_offset, status.commit_offset), (2, applied));
             let _leader = is_cut.then_some(leader);
 
             let fenced = new_term(&fc, 2).await.unwrap();
