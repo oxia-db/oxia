@@ -31,7 +31,8 @@ use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, NewTermConfig, Role};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
-/// writes to its quorum, which its replica answers once it applied them.
+/// writes to its quorum, which its replica answers once it applied them, and reads from the
+/// database.
 pub(crate) struct Leader<F: Fs, R> {
     pub(super) replica: Replica<F, R>,
     pub(super) quorum: Rc<Quorum<F, R>>,

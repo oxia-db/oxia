@@ -18,19 +18,37 @@ use crate::log::tests::entry_at;
 use crate::shard::{ShardRole, ShardState};
 use crate::{Leadership, NewTermConfig, Role, Shard, ShardWriter};
 use oxia_async::CancellationToken;
+use oxia_proto::io::oxia::proto::v1::Status;
 
-use oxia_db::tests::{commit_offset, control_entry, feature_enable, put, puts, write_entry};
+use oxia_db::tests::{
+    commit_offset, control_entry, feature_enable, get_value, put, puts, write_entry,
+};
 
 use super::fixtures::{NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{
     become_leader, become_leader_request, become_leader_with, get, give_up_on, head, new_term,
-    read_value, write,
+    read_all, read_value, write,
 };
 use crate::error::ShardError;
 use crate::leader::quorum::NO_OP_VALUE;
 use buffa::{EnumValue, MessageView};
 use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};
+
+#[test]
+fn test_leader_controller_not_initialized() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        assert_eq!(lc.term().await, INVALID_TERM);
+        assert_eq!(lc.role().await, Role::NotMember);
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        assert_eq!(err.to_string(), "oxia: node is not leader");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        lc.close().await.unwrap();
+    });
+}
 
 #[test]
 fn test_leader_controller_become_leader_no_fencing() {
@@ -47,6 +65,49 @@ fn test_leader_controller_become_leader_no_fencing() {
             "{err}"
         );
         assert_eq!(err.to_string(), "oxia: invalid status");
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_become_leader_rf1() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        let response = new_term(&lc, 1).await.unwrap();
+        assert_eq!(head(&response), (INVALID_TERM, INVALID_OFFSET));
+        assert_eq!(response.commit_offset, INVALID_OFFSET);
+        assert_eq!(lc.role().await, Role::Fenced);
+
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.term().await, 1);
+        assert_eq!(lc.log().await.last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.log().await.next_offset(), 0);
+
+        let response = lc
+            .write_and_wait(puts(vec![put("a", "value-a")]))
+            .await
+            .unwrap();
+        assert_eq!(response.puts.len(), 1);
+        assert_eq!(response.puts[0].status, Status::OK);
+        let version = response.puts[0].version.as_option().unwrap();
+        assert_eq!(version.version_id, 0);
+        assert_ne!(version.created_timestamp, 0);
+        assert_eq!(version.created_timestamp, version.modified_timestamp);
+        let results = read_all(&lc, vec![get_value("a")]).await.unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].status, Status::OK);
+        assert_eq!(results[0].value.as_deref(), Some(&b"value-a"[..]));
+        assert_eq!(lc.applied_offset().await, 0);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 0));
+        assert_eq!(lc.term().await, 2);
+        assert_eq!(lc.role().await, Role::Fenced);
+        let err = write(&lc, "a").await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        let err = read_all(&lc, vec![get_value("a")]).await.unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         lc.close().await.unwrap();
     });
 }
@@ -234,7 +295,10 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         assert_eq!(lc.applied_offset().await, 3);
         assert_eq!(lc.log().await.next_offset(), 4);
         for key in ["key-0", "key-1", "key-2"] {
-            assert_eq!(read_value(&lc, key).await, Some(b"v".to_vec()), "{key}");
+            let results = read_all(&lc, vec![get_value(key)]).await.unwrap();
+            assert_eq!(results.len(), 1);
+            assert_eq!(results[0].status, Status::OK, "{key}");
+            assert_eq!(results[0].value.as_deref(), Some(&b"v"[..]));
         }
 
         let response = new_term(&lc, 3).await.unwrap();

@@ -14,9 +14,12 @@
 
 //! The tests of the shards that a director holds.
 
+use std::pin::pin;
 use std::rc::Rc;
+use std::time::Duration;
 
 use oxia_db::INVALID_OFFSET;
+use oxia_db::tests::poll_now;
 
 use super::fixtures::{NAMESPACE, lead, simulate};
 use crate::error::ShardError;
@@ -153,6 +156,7 @@ fn test_shard_director_close_closes_the_shards() {
                 for err in [
                     here.get_status().await.unwrap_err(),
                     here.open(NAMESPACE, None).await.unwrap_err(),
+                    here.reading().await.unwrap_err(),
                 ] {
                     assert!(matches!(err, ShardError::Closed), "{err}");
                 }
@@ -162,5 +166,30 @@ fn test_shard_director_close_closes_the_shards() {
                 assert!(matches!(err, ShardError::Closed), "{err}");
             }
         }
+    });
+}
+
+/// The shards close together: a client that reads from one holds that one up, and no other. All of
+/// them refuse their calls from the start: another member may lead them already.
+#[test]
+fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
+    simulate(async |env| {
+        let first = lead(&env, 1, 1, None).await;
+        let second = lead(&env, 2, 1, None).await;
+        let reading = first.reading().await.unwrap();
+        let mut closing = pin!(env.director.close());
+        assert!(poll_now(closing.as_mut()).is_pending());
+        for err in [
+            second.new_term(NAMESPACE, 2, None).await.unwrap_err(),
+            second.reading().await.unwrap_err(),
+            second.get_status().await.unwrap_err(),
+        ] {
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        }
+        let closed = oxia_rt::timeout(Duration::from_secs(10), second.close()).await;
+        closed.expect("the first holds it up").unwrap();
+        assert!(poll_now(closing.as_mut()).is_pending());
+        drop(reading);
+        closing.await;
     });
 }

@@ -180,6 +180,7 @@ fn test_follower_get_status() {
                 role: Role::Follower,
                 head_offset: 2,
                 commit_offset: 1,
+                stats: None,
                 term_features: None,
             }
         );

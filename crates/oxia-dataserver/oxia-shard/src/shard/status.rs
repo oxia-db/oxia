@@ -15,6 +15,7 @@
 //! What a shard is in its term, and what it reports of it.
 
 use buffa::EnumValue;
+use oxia_db::Stats;
 use oxia_proto::replication::Feature;
 
 /// The role of a shard on this server, as Go's serving status.
@@ -42,6 +43,9 @@ pub struct ShardStatus {
     pub head_offset: i64,
     /// The offset of the last entry committed.
     pub commit_offset: i64,
+    /// The statistics of the database, which only a leader with a database
+    /// reports.
+    pub stats: Option<Stats>,
     /// The features pinned by the term, which only a leader reports.
     pub term_features: Option<Vec<EnumValue<Feature>>>,
 }

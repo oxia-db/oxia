@@ -172,8 +172,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
 /// Those that move the shard from one role to the next, or that need its database in any role, are
 /// messages to its actor. The others don't wait for it.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
-    type Fs = F;
-
     fn id(&self) -> i64 {
         self.id
     }
@@ -208,10 +206,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         .await
     }
 
-    /// As Go's follower, it doesn't wait for a change.
+    /// As Go's follower, it doesn't wait for a change. A coordinator that takes over gives a member
+    /// 3 s to say that it is in its place, and elects a leader otherwise, for which the shard would
+    /// leave the install of a snapshot halfway.
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         self.check_open()?;
-        self.published.status()
+        let mut status = self.published.status()?;
+        if let Ok(replica) = self
+            .published
+            .ask_leader(|leader| Rc::clone(&leader.replica))
+        {
+            status.stats = Some(replica.stats().await);
+        }
+        Ok(status)
     }
 
     async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {

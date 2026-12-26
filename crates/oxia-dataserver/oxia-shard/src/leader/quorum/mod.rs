@@ -33,6 +33,6 @@ use self::majority::majority;
 pub(crate) use self::proposal::Proposal;
 pub(crate) use self::quorum::Quorum;
 
-// What the tests of the leader look for in its log
+// What the tests of the leader look for in its log, or append to it
 #[cfg(test)]
-pub(in crate::leader) use self::proposal::NO_OP_VALUE;
+pub(in crate::leader) use self::{proposal::NO_OP_VALUE, quorum::tests::append_value};

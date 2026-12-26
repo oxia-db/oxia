@@ -15,7 +15,7 @@
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
 //! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls it.
 //!
-//! The clients write to it as to a [`ShardWriter`].
+//! The clients write to it as to a [`ShardWriter`], and read from it as from a [`ShardReader`].
 //! The arguments and the results of the coordinator's calls, such as [`Leadership`] and
 //! [`FencedHead`], are of the crate: the data server decodes the calls into them, and encodes the
 //! results into the responses.
@@ -67,7 +67,9 @@ use std::rc::Rc;
 
 use oxia_db::Checkpoint;
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::{
+    ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
+};
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
@@ -75,8 +77,11 @@ pub use self::director::Director;
 pub use self::fenced::FencedHead;
 pub use self::leader::Leadership;
 pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
-/// What the coordinator sets for a new term, beyond its number.
-pub use oxia_db::NewTermConfig;
+/// What the reads of a shard give, and what ends one before its database closes.
+pub use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records};
+/// What the coordinator sets for a new term, beyond its number, and the statistics of the database
+/// of a shard.
+pub use oxia_db::{NewTermConfig, Stats};
 
 use self::error::ShardError;
 use self::rpc::{Replies, Requests};
@@ -102,6 +107,61 @@ pub trait ShardWriter {
     async fn write(&self, request: Self::Request) -> Result<Promise<Self::Response>, ShardError>;
 }
 
+/// What the clients of a shard read it with: the replica of its leader, and the shard itself, which
+/// passes their reads on to it.
+///
+/// A read is a cursor, which reads on as its results are taken. It borrows nothing of the shard,
+/// and goes on while that changes its role. Dropping it ends the read, wherever it is. Until then
+/// it keeps the database open: the shard waits for it before it closes the database, and
+/// [ends](Self::end_on_close) it if that takes too long.
+///
+/// The shard refuses every read with [`ShardError::NotLeader`] if it doesn't lead, and with
+/// [`ShardError::Closed`] once it is closed.
+pub trait ShardReader {
+    /// The file system of the database.
+    type Fs: Fs + 'static;
+
+    /// The records of the gets of `request`, in their order, as Go's `Read`.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it.
+    async fn read<'request>(
+        &self,
+        request: &'request ReadRequestView<'request>,
+    ) -> Result<Gets<'request, Self::Fs>, ShardError>;
+
+    /// The keys in the range of `request`, as Go's `List`, through the index that it names, if any:
+    /// those of the records as they are when it starts. The cursor
+    /// [says](Keys::is_end_inclusive) whether the end that the request asks to include is one.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it, and those of the database.
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<Self::Fs>, ShardError>;
+
+    /// The records in the range of `request`, as Go's `RangeScan`, and as [`list`](Self::list)
+    /// gives their keys.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it, and those of the database.
+    async fn range_scan(
+        &self,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<Records<Self::Fs>, ShardError>;
+
+    /// Has the shard [end](ReadInProgress::end) `read` if it lasts a few seconds after the shard has
+    /// to close its database, until what this returns is dropped: for a client that may stop taking
+    /// the results, as nothing runs its read then. The database closes for a snapshot, for another
+    /// sorting of the keys, with the shard or with its server, not for a change of role alone.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses its reads.
+    fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError>;
+}
+
 /// A shard of a data slot on this member, as Go's leader and follower controllers.
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
@@ -113,10 +173,9 @@ pub trait ShardWriter {
 ///
 /// Once it is [closed](Self::close), or [deleted](Self::delete), or once the server closes, it
 /// refuses every call, with [`ShardError::Closed`].
-pub trait Shard: ShardWriter<Request = WriteRequest, Response = WriteResponse> {
-    /// The file system of the database.
-    type Fs: Fs + 'static;
-
+pub trait Shard:
+    ShardWriter<Request = WriteRequest, Response = WriteResponse> + ShardReader
+{
     /// The id of the shard.
     #[must_use]
     fn id(&self) -> i64;

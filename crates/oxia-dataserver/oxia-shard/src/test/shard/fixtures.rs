@@ -12,22 +12,69 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests ask a shard, and the writes of a client.
+//! What the tests ask a shard, and the reads and the writes of a client.
+
+use std::rc::Rc;
 
 use fanwal::Log as Wal;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM};
-use oxia_proto::io::oxia::proto::v1::{GetRequest, Status, WriteRequest, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequest, GetResponse, ListRequestView, RangeScanRequestView, ReadRequestView, Status,
+    WriteRequest, WriteResponse,
+};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::leader::quorum::Quorum;
 use crate::log::LogReader;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{ShardHandle, ShardRole, ShardState};
-use crate::{Role, ShardWriter};
+use crate::{Keys, Role, ShardReader, ShardWriter};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
+    pub async fn read_each(
+        &self,
+        request: &ReadRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let mut gets = self.read(request).await?;
+        while let Some(response) = gets.next().await? {
+            on_next(response).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn list_each(
+        &self,
+        request: &ListRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&[u8]) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let mut keys = self.list(request).await?;
+        while let Some(key) = keys.next().await? {
+            on_next(key).await?;
+        }
+        Ok(())
+    }
+
+    pub async fn scan_each(
+        &self,
+        request: &RangeScanRequestView<'_>,
+        mut on_next: impl AsyncFnMut(&GetResponse) -> Result<(), ShardError>,
+    ) -> Result<(), ShardError> {
+        let mut records = self.range_scan(request).await?;
+        while let Some(record) = records.next().await? {
+            on_next(record).await?;
+        }
+        Ok(())
+    }
+
+    /// A read in progress of a client, unless the shard refuses it, as it does any other.
+    pub async fn reading(&self) -> Result<Keys<F>, ShardError> {
+        self.list(&ListRequestView::default()).await
+    }
+
     /// Writes `request`, and waits for its answer.
     pub async fn write_and_wait(&self, request: WriteRequest) -> Result<WriteResponse, ShardError> {
         self.write(request).await?.await
@@ -77,6 +124,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     pub async fn has_feature(&self, feature: Feature) -> bool {
         let db = self.db().await;
         db.is_some_and(|db| db.features().contains(feature))
+    }
+
+    /// The quorum of the term that the shard leads.
+    pub(crate) async fn quorum(&self) -> Rc<Quorum<F, R>> {
+        let quorum = self.ask(|state| {
+            let published = &state.replica().env().published;
+            published.ask_leader(|leader| Rc::clone(&leader.quorum))
+        });
+        let quorum = quorum.await.expect("the shard is open");
+        quorum.expect("the shard leads")
     }
 
     /// Closes the log under the shard: its writes then fail, and its close.
