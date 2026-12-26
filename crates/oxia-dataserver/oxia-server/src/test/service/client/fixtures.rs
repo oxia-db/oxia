@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use crate::assignment::ShardAssignmentsDispatcher;
+use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;

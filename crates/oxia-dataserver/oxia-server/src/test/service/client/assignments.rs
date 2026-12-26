@@ -20,7 +20,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Poll;
 
-use crate::assignment::ShardAssignmentsDispatcher;
+use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_db::tests::poll_now;

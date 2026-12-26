@@ -20,7 +20,6 @@
 //! A [`DataServer`] is a [`Server`]: a member of a cluster, whose coordinator gives it its
 //! shards, or a [standalone](ServerConfig::standalone) one, which leads every shard itself.
 
-mod assignment;
 pub mod error;
 pub mod option;
 pub mod port;

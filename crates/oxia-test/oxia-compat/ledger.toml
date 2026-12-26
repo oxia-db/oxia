@@ -656,20 +656,20 @@ TestNewStandaloneFailsWhenMetricsPortIsInUse = { ported = "oxia_server::server::
 TestNoOpReplicationRpcProvider = { not_applicable = "Go's standalone server gives its shards a replication provider whose calls panic. The Rust one gives them the provider of the data server, which a leader with a replication factor of one never calls: test_standalone_leads_every_shard_on_every_core leads every shard with it." }
 
 ["oxiad/dataserver/assignment"]
-TestUninitializedAssignmentDispatcher = { ported = "oxia_server::assignment::tests::test_uninitialized_assignment_dispatcher" }
-TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
-TestShardAssignmentDispatcher_Initialized = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_initialized" }
+TestUninitializedAssignmentDispatcher = { ported = "oxia_server::slot::assignment::tests::test_uninitialized_assignment_dispatcher" }
+TestShardAssignmentDispatcher_StandaloneRegisterWithoutAuthority = { ported = "oxia_server::slot::assignment::tests::test_shard_assignment_dispatcher_standalone_register_without_authority" }
+TestShardAssignmentDispatcher_Initialized = { ported = "oxia_server::slot::assignment::tests::test_shard_assignment_dispatcher_initialized" }
 TestShardAssignmentDispatcher_ReadinessProbe = { ported = "oxia_server::service::health::tests::test_shard_assignment_dispatcher_readiness_probe" }
 TestShardAssignmentDispatcher_AddClient = { ported = "oxia_server::service::client::tests::assignments::test_get_shard_assignments_sends_each_version" }
 TestShardAssignmentDispatcher_MultipleNamespaces = { ported = "oxia_server::service::client::tests::assignments::test_get_shard_assignments_of_a_namespace" }
-TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_get_leader" }
-TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_has_authority" }
+TestShardAssignmentDispatcher_GetLeader = { ported = "oxia_server::slot::assignment::tests::test_shard_assignment_dispatcher_get_leader" }
+TestShardAssignmentDispatcher_HasAuthority = { ported = "oxia_server::slot::assignment::tests::test_shard_assignment_dispatcher_has_authority" }
 TestShardAssignmentDispatcher_ClientAssignmentsDoNotIncludeAuthorities = { ported = "oxia_server::service::client::tests::assignments::test_get_shard_assignments_of_a_namespace" }
 TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments = { ported = "oxia_server::service::client::tests::assignments::test_get_shard_assignments_busy_client_gets_latest_assignments" }
-TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
+TestShardAssignmentDispatcherRegisterForUpdatesInvalidAuthority = { ported = "oxia_server::slot::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_invalid_authority" }
 TestShardAssignmentDispatcherRegisterForUpdatesInitialSendError = { not_applicable = "Go's send to a client that is gone fails, and its error ends the stream, which leaves the clients. The Rust transport drops the call of such a client, so there is no error to return. test_client_updates_dropped_leaves_the_clients checks that the stream leaves the clients." }
 TestShardAssignmentDispatcherRegisterForUpdatesUpdateSendError = { not_applicable = "As for the first assignments, the Rust transport drops the call of a client that is gone, so there is no error to return, or to warn about. test_get_shard_assignments_client_gone has a client go away while the server sends it an update, and checks that the others get theirs." }
-TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_server::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
+TestShardAssignmentDispatcherRegisterForUpdatesReturnsOnClose = { ported = "oxia_server::slot::assignment::tests::test_shard_assignment_dispatcher_register_for_updates_returns_on_close" }
 TestShardAssignmentDispatcherUpdateShardAssignmentDebugLog = { ported = "oxia_ctl::ctl::ctl::tests::test_ctl_assign_logs" }
 TestValidateAuthorityAddress = { ported = "oxia_rpc::authority::tests::test_validate_authority_address" }
 TestStripAuthorityScheme = { ported = "oxia_rpc::authority::tests::test_strip_authority_scheme" }

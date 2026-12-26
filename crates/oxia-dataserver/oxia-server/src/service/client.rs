@@ -46,10 +46,9 @@ use oxia_shard::{Director, ShardDirector};
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use crate::assignment::ShardAssignmentsDispatcher;
 use crate::error::decode_error;
 use crate::route::{CalledAuthority, refuse_authority};
-use crate::slot::Data;
+use crate::slot::{Data, ShardAssignmentsDispatcher};
 use crate::stream::{
     Batches, ReplySink, ReplyStream, TaskReplies, change, stream_apart, stream_replies,
 };

@@ -37,8 +37,7 @@ use roble::Fs;
 use tokio::sync::oneshot;
 
 use super::standalone::lead_shards;
-use super::{Data, ToCtl, ToData};
-use crate::assignment::ShardAssignmentsDispatcher;
+use super::{Data, ShardAssignmentsDispatcher, ToCtl, ToData};
 use crate::option::Options;
 
 #[cfg(test)]

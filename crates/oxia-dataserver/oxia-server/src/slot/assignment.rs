@@ -318,5 +318,5 @@ impl Drop for ClientUpdates {
 }
 
 #[cfg(test)]
-#[path = "test/assignment.rs"]
+#[path = "../test/slot/assignment.rs"]
 mod tests;

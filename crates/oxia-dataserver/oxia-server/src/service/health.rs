@@ -23,7 +23,6 @@
 
 use std::rc::Rc;
 
-use crate::assignment::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
@@ -35,6 +34,7 @@ use oxia_proto::grpc::health::v1::{
 use oxia_proto::services::health::health_server::Health;
 
 use crate::error::decode_error;
+use crate::slot::ShardAssignmentsDispatcher;
 use crate::stream::{ReplySink, ReplyStream, stream_replies};
 
 /// The service whose status says whether the server is ready for the clients,

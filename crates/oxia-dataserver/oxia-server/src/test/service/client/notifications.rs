@@ -31,7 +31,7 @@ use oxia_shard::tests::{simulate, simulate_once};
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, fence, finish, handlers, lead, lead_cold, message, serve,
 };
-use crate::assignment::ShardAssignmentsDispatcher;
+use crate::slot::ShardAssignmentsDispatcher;
 
 #[test]
 fn test_public_rpc_server_get_notifications() {

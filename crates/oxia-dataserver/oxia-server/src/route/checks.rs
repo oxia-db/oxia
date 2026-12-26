@@ -20,9 +20,6 @@
 
 use std::rc::Rc;
 
-use crate::assignment::ShardAssignmentsDispatcher;
-use crate::slot::Data;
-use crate::slot::DataSlot;
 use grpc_compio::Request;
 use grpc_compio::server::{Call, SlotContext};
 use grpc_compio::service::{Layer, Next};
@@ -34,6 +31,7 @@ use oxia_shard::rpc::ReplicationRpc;
 use roble::Fs;
 
 use super::route::{ShardIn, ShardMethod, find_method};
+use crate::slot::{Data, DataSlot, ShardAssignmentsDispatcher};
 
 /// The authority that a call was sent to, if it names one, which the request of
 /// a `GetShardAssignments` carries: no other service needs it.

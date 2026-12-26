@@ -14,7 +14,7 @@
 
 use std::rc::Rc;
 
-use crate::assignment::ShardAssignmentsDispatcher;
+use crate::slot::ShardAssignmentsDispatcher;
 use buffa::{Message, MessageView};
 use oxia_db::tests::{get_value, put, puts};
 use oxia_error::{Code, ProtocolError};

@@ -18,11 +18,13 @@
 //! nothing but the assignments, which the ctl slot gives and each data slot watches: a bridge of
 //! grpc-compio passes their messages ([`ToCtl`], [`ToData`]).
 
+mod assignment;
 mod ctl;
 mod data;
 mod messages;
 mod standalone;
 
+pub(crate) use self::assignment::ShardAssignmentsDispatcher;
 pub(crate) use self::ctl::CtlSlot;
 #[cfg(test)]
 pub(crate) use self::data::SlotStatus;
