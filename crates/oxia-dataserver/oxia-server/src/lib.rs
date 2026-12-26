@@ -12,10 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The Oxia data server, as `oxiad/dataserver` is in Go: its [configuration](config).
+//! The Oxia data server, as `oxiad/dataserver` is in Go: its [configuration](config), and the gRPC
+//! servers of its [ports](port).
 
 pub mod config;
 pub mod error;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "what uses it comes in the next patches"
+)]
+pub mod port;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
