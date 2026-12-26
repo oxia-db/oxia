@@ -14,7 +14,7 @@
 
 //! The tests of the notifications and the sequence updates.
 
-use crate::{NewTermConfig, Shard};
+use crate::{NewTermConfig, Shard, ShardReader};
 use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetSequenceUpdatesRequestView, NotificationType, PutRequest,
@@ -222,6 +222,33 @@ fn test_leader_controller_notifications_close_leader() {
             ProtocolError::from_status(&GrpcStatus::from(err)),
             Some(ProtocolError::ResourceUnavailable)
         );
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_end_with_the_database() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let mut notifications = lc.notifications(None).await.unwrap();
+        assert_eq!(notifications.next().await.unwrap().len(), 1);
+        lc.close().await.unwrap();
+        let err = notifications.next().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_leader_controller_notifications_end_as_a_term_disables_them() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let mut notifications = lc.notifications(None).await.unwrap();
+        assert_eq!(notifications.next().await.unwrap().len(), 1);
+        let config = NewTermConfig::default();
+        lc.new_term(NAMESPACE, 2, Some(config)).await.unwrap();
+        let err = notifications.next().await.unwrap_err();
+        let disabled = matches!(err, ShardError::Db(DbError::NotificationsDisabled));
+        assert!(disabled, "{err}");
+        lc.close().await.unwrap();
     });
 }
 
