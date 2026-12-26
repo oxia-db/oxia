@@ -142,7 +142,6 @@ oxia-dataserver = { path = "crates/oxia-dataserver/oxia-dataserver" }
 oxia-dsapi = { path = "crates/oxia-dataserver/oxia-dsapi" }
 oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
 oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp" }
-oxia-db = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
 oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }

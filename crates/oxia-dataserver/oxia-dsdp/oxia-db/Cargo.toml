@@ -13,7 +13,7 @@
 # limitations under the License.
 
 [package]
-name = "oxia-db"
+name = "oxia-dsdp-db"
 description = "The database of a shard of the Oxia data server: its records, notifications, sequences and splits"
 version.workspace = true
 edition.workspace = true
