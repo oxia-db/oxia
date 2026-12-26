@@ -72,14 +72,22 @@ pub(super) struct DbConversion<'a, F: Fs> {
     env: &'a StoreEnv<F>,
     caches: &'a Caches<F>,
     db_path: &'a Path,
+    /// Where the snapshots of the shard wait to be its store.
+    staged_dir: &'a Path,
 }
 
 impl<'a, F: Fs> DbConversion<'a, F> {
-    pub(super) fn new(env: &'a StoreEnv<F>, caches: &'a Caches<F>, db_path: &'a Path) -> Self {
+    pub(super) fn new(
+        env: &'a StoreEnv<F>,
+        caches: &'a Caches<F>,
+        db_path: &'a Path,
+        staged_dir: &'a Path,
+    ) -> Self {
         DbConversion {
             env,
             caches,
             db_path,
+            staged_dir,
         }
     }
 
@@ -151,7 +159,7 @@ impl<'a, F: Fs> DbConversion<'a, F> {
                 "Database backup found alongside primary database, indicating incomplete cleanup \
                  after it was replaced"
             );
-            remove_stale_backup(fs, self.db_path)
+            remove_stale_backup(fs, self.staged_dir, self.db_path)
                 .await
                 .map_err(self.failed("failed to remove the backup"))?;
         }
@@ -269,16 +277,10 @@ impl<'a, F: Fs> DbConversion<'a, F> {
     }
 }
 
-/// Renames the directory `from` to `to`, and [syncs](sync_rename) that before
-/// the next step relies on it.
+/// Renames the directory `from` to `to`, and syncs the directories that hold
+/// them, which makes the rename durable before the next step relies on it.
 pub(super) async fn rename_durably<F: Fs>(fs: &F, from: &Path, to: &Path) -> roble::Result<()> {
     fs.rename(from, to).await?;
-    sync_rename(fs, from, to).await
-}
-
-/// Syncs the directories that hold `from` and `to`, which makes the rename of the
-/// one to the other durable.
-pub(super) async fn sync_rename<F: Fs>(fs: &F, from: &Path, to: &Path) -> roble::Result<()> {
     fs.sync_dir(parent(to)).await?;
     if parent(from) != parent(to) {
         fs.sync_dir(parent(from)).await?;
@@ -286,10 +288,31 @@ pub(super) async fn sync_rename<F: Fs>(fs: &F, from: &Path, to: &Path) -> roble:
     Ok(())
 }
 
-/// Removes the backup that a replacement of the store `db_path` left beside it
-/// when it stopped, maybe before the rename of the store was durable.
-pub(super) async fn remove_stale_backup<F: Fs>(fs: &F, db_path: &Path) -> roble::Result<()> {
+/// Makes sure that the store `db_path` is there for good. What replaced the one
+/// before can have died between its rename and the syncs of that: the install of a
+/// snapshot, from `staged_dir`, or a conversion, from beside the store.
+pub(crate) async fn sync_replacement<F: Fs>(
+    fs: &F,
+    staged_dir: &Path,
+    db_path: &Path,
+) -> roble::Result<()> {
     fs.sync_dir(parent(db_path)).await?;
+    match fs.sync_dir(parent(staged_dir)).await {
+        // The shard had no snapshot, or a Go server that ran since removed their
+        // directory
+        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        synced => synced,
+    }
+}
+
+/// Removes the backup that a replacement of the store `db_path` left beside it
+/// when it stopped, once the store is [there for good](sync_replacement).
+pub(super) async fn remove_stale_backup<F: Fs>(
+    fs: &F,
+    staged_dir: &Path,
+    db_path: &Path,
+) -> roble::Result<()> {
+    sync_replacement(fs, staged_dir, db_path).await?;
     remove_all(fs, &make_db_backup_path(db_path)).await
 }
 

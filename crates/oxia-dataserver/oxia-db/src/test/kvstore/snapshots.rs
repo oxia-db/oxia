@@ -24,7 +24,7 @@ use super::super::*;
 use super::dir_fs::{DirFs, Stop};
 use super::fixtures::*;
 use crate::kvstore::Comparison::Equal;
-use crate::kvstore::formats::make_db_backup_path;
+use crate::kvstore::formats::{make_db_backup_path, rename_durably};
 use crate::{DbError, Factory, FactoryConfig};
 
 /// A snapshot of a store replaces the store of another, as Go's
@@ -283,6 +283,35 @@ fn test_finish_install_fails_as_the_removal_of_the_log_does() {
     });
 }
 
+/// A Go server marks no install. The backup that one left, as it died right after its last rename,
+/// goes once the snapshot is in its place for good: a crash brings no missing store.
+#[test]
+fn test_open_after_an_install_of_a_go_server_survives_a_crash() {
+    simulate_on(DirFs::default(), async |factory, fs| {
+        let files = snapshot_files(&factory, &fs, 100).await;
+        let kv = new_kv(&factory, Encoder::Natural).await;
+        put_all(&kv, &[b"old"]).await;
+        kv.close().await.unwrap();
+        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
+        for (name, content) in &files {
+            loader.add_chunk(name, 0, 1, content).await.unwrap();
+        }
+        loader.finish().await.unwrap();
+        let (dir, staged) = (factory.dir(NAMESPACE, 1), factory.staged_dir(1));
+        remove_install_mark(&fs, &staged).await.unwrap();
+        let backup = make_db_backup_path(&dir);
+        rename_durably(&fs, &dir, &backup).await.unwrap();
+        fs.rename(&staged, &dir).await.unwrap();
+
+        let factory = cold(&factory);
+        assert!(!finish_install(&factory).await);
+        assert!(holds_snapshot(&factory).await);
+        assert!(fs.list(&backup).await.unwrap().is_empty());
+        fs.crash();
+        assert!(holds_snapshot(&cold(&factory)).await);
+    });
+}
+
 /// A Go server removes the directory of the snapshots as it starts. One that didn't open the shard
 /// leaves the end of its install to this server.
 #[test]
@@ -341,8 +370,9 @@ fn test_snapshot_loader_syncs_each_step_before_the_next() {
                 (Op::SyncDir, data),
                 (Op::SyncDir, staged.clone()),
                 // The backup that an earlier replacement left goes once its
-                // store is durable
+                // store is durable, which can have been a snapshot
                 (Op::SyncDir, namespace.clone()),
+                (Op::SyncDir, snapshots.clone()),
                 (Op::Remove, backup.clone()),
                 (Op::Rename, dir.clone()),
                 (Op::SyncDir, namespace.clone()),

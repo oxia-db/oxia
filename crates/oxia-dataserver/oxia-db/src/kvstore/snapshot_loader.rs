@@ -22,9 +22,7 @@ use std::{fmt, io};
 
 use roble::{Access, Disk, FileFs, Fs, WriteBuf};
 
-use super::formats::{
-    holds_files, make_db_backup_path, remove_stale_backup, rename_durably, sync_rename,
-};
+use super::formats::{holds_files, make_db_backup_path, remove_stale_backup, rename_durably};
 use super::{database_replaced, remove_all};
 use crate::DbError;
 
@@ -203,7 +201,7 @@ impl<F: Fs> SnapshotLoader<F> {
         // With no database in its place, a backup is the one of the shard, and
         // stays until the snapshot is there
         if holds_files(&self.fs, &self.dir).await? {
-            remove_stale_backup(&self.fs, &self.dir).await?;
+            remove_stale_backup(&self.fs, &self.staged_dir, &self.dir).await?;
             rename_durably(&self.fs, &self.dir, &backup).await?;
         }
         rename_durably(&self.fs, &self.staged_dir, &self.dir).await?;
@@ -237,20 +235,6 @@ pub(crate) async fn has_install_mark<F: Fs>(fs: &F, dir: &Path) -> roble::Result
         Ok(mark) => mark.close().await.map(|()| true),
         Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
-    }
-}
-
-/// Makes sure that the snapshot in `dir` is there for good: the process that moved it
-/// from `staged_dir` can have died before it was.
-pub(crate) async fn sync_install<F: Fs>(
-    fs: &F,
-    staged_dir: &Path,
-    dir: &Path,
-) -> roble::Result<()> {
-    match sync_rename(fs, staged_dir, dir).await {
-        // A Go server that ran since removed the directory of the snapshots
-        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
-        synced => synced,
     }
 }
 

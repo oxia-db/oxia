@@ -26,7 +26,7 @@ use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
 
 use super::FactoryConfig;
 use crate::kvstore::{
-    StoreEnv, generation_key, has_install_mark, remove_all, remove_install_mark, sync_install,
+    StoreEnv, generation_key, has_install_mark, remove_all, remove_install_mark, sync_replacement,
 };
 use crate::{Database, Db, DbError, SnapshotLoader, SplitRange};
 
@@ -94,7 +94,7 @@ impl<F: Fs> Factory<F> {
         }
         // The install can have stopped before the snapshot was in its place for good: a crash would
         // bring the former database back, without its log
-        let in_place = sync_install(fs, &self.staged_dir(shard), &dir).await;
+        let in_place = sync_replacement(fs, &self.staged_dir(shard), &dir).await;
         in_place.map_err(DbError::from)?;
         remove_log().await?;
         Ok(remove_install_mark(fs, &dir).await.map_err(DbError::from)?)
@@ -225,7 +225,7 @@ impl<F: Fs> Factory<F> {
 
     /// The directory of the snapshot being installed of a shard, until it takes the place of its
     /// database.
-    fn staged_dir(&self, shard: i64) -> PathBuf {
+    pub(crate) fn staged_dir(&self, shard: i64) -> PathBuf {
         self.snapshots_dir(shard).join("install")
     }
 }
