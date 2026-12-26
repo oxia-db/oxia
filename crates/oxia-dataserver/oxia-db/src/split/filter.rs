@@ -31,7 +31,7 @@ use crate::db::{
     CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, Inner, LAST_VERSION_ID_KEY, PointReader,
     decode_entry, put_internal,
 };
-use crate::kvstore::{GetBuf, IteratorOpts, Kv, WriteBatch};
+use crate::kvstore::{GetBuf, IteratorConfig, Kv, WriteBatch};
 use crate::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};
 use crate::sec_indexes::delete_entries;
 use crate::session::delete_shadow_key;
@@ -169,7 +169,7 @@ pub(super) async fn filter_in_chunks<F: Fs>(
     // The scan reads the store as it was when it started, across the commits
     // of the chunks
     let mut it = kv
-        .range_scan(b"", b"", IteratorOpts::SHOW_INTERNAL_KEYS)
+        .range_scan(b"", b"", IteratorConfig::SHOW_INTERNAL_KEYS)
         .await?;
     let mut batch = kv.write_batch();
     let mut buf = Vec::new();

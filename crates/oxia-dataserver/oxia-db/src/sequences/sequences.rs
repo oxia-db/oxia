@@ -23,7 +23,7 @@ use roble::Fs;
 
 use crate::DbError;
 use crate::feature::Features;
-use crate::kvstore::{IteratorOpts, Kv, WriteBatch};
+use crate::kvstore::{IteratorConfig, Kv, WriteBatch};
 
 /// Whether a sequential put has a key.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -117,7 +117,7 @@ pub(crate) async fn read_last_key<F: Fs>(
     let mut upper = sequence.to_vec();
     push_value(&mut upper, u64::MAX);
     let it = kv
-        .key_range_scan_reverse(&lower, &upper, IteratorOpts::NO_INTERNAL_KEYS)
+        .key_range_scan_reverse(&lower, &upper, IteratorConfig::NO_INTERNAL_KEYS)
         .await?;
     if !it.is_valid() {
         return Ok(false);

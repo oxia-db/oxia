@@ -24,7 +24,7 @@ use roble::Fs;
 use super::inner::Inner;
 use super::iter::{ListIter, ListTimer, PrefixIter, RangeScanIter, skip_records};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
-use crate::kvstore::{Comparison, GetBuf, IteratorOpts};
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::Cursor;
 use crate::{DbError, NotificationBatches, SequenceUpdates, sequences, split};
 
@@ -73,7 +73,12 @@ impl<F: Fs> Inner<F> {
         }
         if !self
             .kv
-            .get(request.key, comparison, IteratorOpts::NO_INTERNAL_KEYS, buf)
+            .get(
+                request.key,
+                comparison,
+                IteratorConfig::NO_INTERNAL_KEYS,
+                buf,
+            )
             .await?
         {
             set_not_found(response, None, None);
@@ -94,11 +99,11 @@ impl<F: Fs> Inner<F> {
     ) -> Result<ListIter<'_, F>, DbError> {
         self.metrics.lists.inc();
         let (start, end) = (request.start_inclusive, request.end_exclusive);
-        let opts = IteratorOpts {
+        let config = IteratorConfig {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
         };
-        self.kept_records(start, end, opts).await
+        self.kept_records(start, end, config).await
     }
 
     /// The records that `request` scans by their keys, as [`list_records`](Self::list_records)
@@ -109,12 +114,12 @@ impl<F: Fs> Inner<F> {
     ) -> Result<RangeScanIter<'_, F>, DbError> {
         self.metrics.range_scans.inc();
         let (start, end) = (request.start_inclusive, request.end_exclusive);
-        let opts = IteratorOpts {
+        let config = IteratorConfig {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
         };
         Ok(RangeScanIter {
-            it: self.kept_records(start, end, opts).await?,
+            it: self.kept_records(start, end, config).await?,
             // Unset is true: the clients that don't know the field want them
             include_values: request.include_values.unwrap_or(true),
         })
@@ -124,11 +129,11 @@ impl<F: Fs> Inner<F> {
         &self,
         start: &[u8],
         end: &[u8],
-        opts: IteratorOpts,
+        config: IteratorConfig,
     ) -> Result<ListIter<'_, F>, DbError> {
         add_one(&self.read_ops_total);
         let filter = self.deferred_split_filter();
-        let mut it = self.kv.range_scan(start, end, opts).await?;
+        let mut it = self.kv.range_scan(start, end, config).await?;
         skip_records(&mut it, filter.as_deref()).await?;
         Ok(ListIter {
             it,

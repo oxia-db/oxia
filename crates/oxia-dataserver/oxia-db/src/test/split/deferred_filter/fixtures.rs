@@ -25,7 +25,7 @@ use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::super::*;
-use crate::kvstore::IteratorOpts;
+use crate::kvstore::IteratorConfig;
 use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{
@@ -170,7 +170,7 @@ pub async fn held_keys(db: &Db<SimFs>) -> Vec<String> {
     let mut it = db
         .inner
         .kv
-        .range_scan(b"", b"", IteratorOpts::NO_INTERNAL_KEYS)
+        .range_scan(b"", b"", IteratorConfig::NO_INTERNAL_KEYS)
         .await
         .unwrap();
     let mut keys = Vec::new();

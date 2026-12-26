@@ -17,7 +17,7 @@
 use oxia_key::compare::{Encoder, PrefixRanges};
 use roble::{Fs, Scan};
 
-use super::kv::IteratorOpts;
+use super::kv::IteratorConfig;
 #[cfg(doc)]
 use super::kv::Kv;
 use crate::DbError;
@@ -31,9 +31,9 @@ use crate::kvstore::Comparison;
 struct InternalKeySkipper(Option<(&'static [u8], &'static [u8])>);
 
 impl InternalKeySkipper {
-    fn new(encoder: Encoder, opts: IteratorOpts) -> Self {
+    fn new(encoder: Encoder, config: IteratorConfig) -> Self {
         match encoder.internal_key_range() {
-            (start, Some(end)) if !opts.include_internal_keys => Self(Some((start, end))),
+            (start, Some(end)) if !config.include_internal_keys => Self(Some((start, end))),
             _ => Self(None),
         }
     }
@@ -78,11 +78,11 @@ pub(crate) struct KeyIter<F: Fs> {
 }
 
 impl<F: Fs> KeyIter<F> {
-    pub(super) fn new(scan: Scan<F>, encoder: Encoder, opts: IteratorOpts) -> Self {
+    pub(super) fn new(scan: Scan<F>, encoder: Encoder, config: IteratorConfig) -> Self {
         KeyIter {
             scan,
             encoder,
-            skipper: InternalKeySkipper::new(encoder, opts),
+            skipper: InternalKeySkipper::new(encoder, config),
             key: Vec::new(),
             buf: Vec::new(),
         }

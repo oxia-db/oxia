@@ -45,8 +45,8 @@ use crate::{DbError, Factory, FactoryConfig};
 /// The namespace of the stores of the tests.
 pub(crate) const NAMESPACE: &str = "default";
 
-pub(crate) const NO_INTERNAL_KEYS: IteratorOpts = IteratorOpts::NO_INTERNAL_KEYS;
-pub(crate) const SHOW_INTERNAL_KEYS: IteratorOpts = IteratorOpts::SHOW_INTERNAL_KEYS;
+pub(crate) const NO_INTERNAL_KEYS: IteratorConfig = IteratorConfig::NO_INTERNAL_KEYS;
+pub(crate) const SHOW_INTERNAL_KEYS: IteratorConfig = IteratorConfig::SHOW_INTERNAL_KEYS;
 
 pub(crate) const ENCODERS: [Encoder; 2] = [Encoder::Natural, Encoder::Hierarchical];
 
@@ -144,7 +144,7 @@ pub(crate) async fn assert_keys<F: Fs>(kv: &Kv<F>, count: usize) {
             .get(
                 key.as_bytes(),
                 Equal,
-                IteratorOpts::NO_INTERNAL_KEYS,
+                IteratorConfig::NO_INTERNAL_KEYS,
                 &mut buf,
             )
             .await
@@ -198,10 +198,10 @@ pub(crate) async fn get_key(
     kv: &Kv<SimFs>,
     key: &[u8],
     comparison: Comparison,
-    opts: IteratorOpts,
+    config: IteratorConfig,
 ) -> Option<String> {
     let mut buf = GetBuf::new();
-    let found = kv.get(key, comparison, opts, &mut buf).await.unwrap();
+    let found = kv.get(key, comparison, config, &mut buf).await.unwrap();
     found.then(|| text(buf.key()))
 }
 
@@ -296,8 +296,8 @@ pub(crate) async fn entries_of(it: &mut KeyIter<SimFs>) -> Vec<String> {
     entries
 }
 
-pub(crate) async fn scan_all_keys<F: Fs>(kv: &Kv<F>, opts: IteratorOpts) -> Vec<Vec<u8>> {
-    keys_of(&mut kv.range_scan(b"", b"", opts).await.unwrap()).await
+pub(crate) async fn scan_all_keys<F: Fs>(kv: &Kv<F>, config: IteratorConfig) -> Vec<Vec<u8>> {
+    keys_of(&mut kv.range_scan(b"", b"", config).await.unwrap()).await
 }
 
 /// The keys of Go's seek and scan tests. With the hierarchical encoding, a key

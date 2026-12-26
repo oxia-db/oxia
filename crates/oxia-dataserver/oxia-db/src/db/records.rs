@@ -27,7 +27,7 @@ use roble::Fs;
 use super::inner::{FEATURE_FLAG_PREFIX, INVALID_OFFSET};
 use crate::DbError;
 use crate::feature::{self, Features};
-use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, SnapshotReader, WriteBatch};
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, SnapshotReader, WriteBatch};
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
 /// the version of the entry, its value if `include_value`, and the `key` and
@@ -138,8 +138,13 @@ pub(crate) trait PointReader {
 
 impl<F: Fs> PointReader for Kv<F> {
     async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
-        self.get(key, Comparison::Equal, IteratorOpts::NO_INTERNAL_KEYS, buf)
-            .await
+        self.get(
+            key,
+            Comparison::Equal,
+            IteratorConfig::NO_INTERNAL_KEYS,
+            buf,
+        )
+        .await
     }
 }
 
@@ -179,7 +184,7 @@ pub(super) async fn read_features<F: Fs>(kv: &Kv<F>) -> Result<Features, DbError
     // A prefix break rather than an upper bound: the bound that is safe
     // differs between the key encodings
     let mut it = kv
-        .range_scan(FEATURE_FLAG_PREFIX, b"", IteratorOpts::SHOW_INTERNAL_KEYS)
+        .range_scan(FEATURE_FLAG_PREFIX, b"", IteratorConfig::SHOW_INTERNAL_KEYS)
         .await?;
     while it.is_valid() {
         let Some(digits) = it.key().strip_prefix(FEATURE_FLAG_PREFIX) else {

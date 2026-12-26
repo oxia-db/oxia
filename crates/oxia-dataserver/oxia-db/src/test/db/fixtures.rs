@@ -420,7 +420,7 @@ pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut it = db
         .inner
         .kv
-        .range_scan(b"", b"", IteratorOpts::SHOW_INTERNAL_KEYS)
+        .range_scan(b"", b"", IteratorConfig::SHOW_INTERNAL_KEYS)
         .await
         .unwrap();
     let mut records = Vec::new();
@@ -447,12 +447,12 @@ pub async fn key_exists(db: &Db<SimFs>, key: &[u8]) -> bool {
 /// The value of `key` as it is stored, or `None` if the store doesn't hold
 /// it.
 pub async fn stored_value(db: &Db<SimFs>, key: &[u8]) -> Option<Vec<u8>> {
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
+    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
     let mut buf = GetBuf::new();
     let found = db
         .inner
         .kv
-        .get(key, Comparison::Equal, opts, &mut buf)
+        .get(key, Comparison::Equal, config, &mut buf)
         .await
         .unwrap();
     found.then(|| buf.value().to_vec())
@@ -468,12 +468,12 @@ pub fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
 /// stored, as Go's `readNotificationBatch`.
 pub async fn notification_batch<F: Fs>(db: &Db<F>, offset: i64) -> Option<NotificationBatch> {
     let mut buf = GetBuf::new();
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
+    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
     let key = batch_key(offset);
     let found = db
         .inner
         .kv
-        .get(&key, Comparison::Equal, opts, &mut buf)
+        .get(&key, Comparison::Equal, config, &mut buf)
         .await
         .unwrap();
     found.then(|| NotificationBatch::decode_from_slice(buf.value()).unwrap())

@@ -29,7 +29,7 @@ use super::notifications::{
     parse_notification_batch,
 };
 use crate::DbError;
-use crate::kvstore::{IteratorOpts, Kv};
+use crate::kvstore::{IteratorConfig, Kv};
 
 /// The target of the logs here, which the filters on them name: the module,
 /// whichever file they are in.
@@ -250,8 +250,8 @@ async fn scan<F: Fs>(
     batches: &mut NotificationBatches,
 ) -> Result<(), DbError> {
     notification_key(start, key);
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
-    let mut it = kv.range_scan(key, LAST_NOTIFICATION_KEY, opts).await?;
+    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
+    let mut it = kv.range_scan(key, LAST_NOTIFICATION_KEY, config).await?;
     while batches.len() < MAX_READ_BATCHES && it.is_valid() {
         let value = it.value();
         let (offset, notifications) =

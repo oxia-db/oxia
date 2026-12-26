@@ -32,7 +32,7 @@ use crate::kvstore::{Comparison, Snapshot, snapshot};
 
 /// Which keys a read returns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) struct IteratorOpts {
+pub(crate) struct IteratorConfig {
     /// Whether the internal keys are returned, the keys that Oxia keeps for
     /// itself.
     pub(crate) include_internal_keys: bool,
@@ -41,15 +41,15 @@ pub(crate) struct IteratorOpts {
     pub(crate) include_upper_bound: bool,
 }
 
-impl IteratorOpts {
+impl IteratorConfig {
     /// The regular keys only.
-    pub(crate) const NO_INTERNAL_KEYS: IteratorOpts = IteratorOpts {
+    pub(crate) const NO_INTERNAL_KEYS: IteratorConfig = IteratorConfig {
         include_internal_keys: false,
         include_upper_bound: false,
     };
 
     /// The internal keys too.
-    pub(crate) const SHOW_INTERNAL_KEYS: IteratorOpts = IteratorOpts {
+    pub(crate) const SHOW_INTERNAL_KEYS: IteratorConfig = IteratorConfig {
         include_internal_keys: true,
         include_upper_bound: false,
     };
@@ -133,7 +133,7 @@ impl<F: Fs> Kv<F> {
     /// [`GetBuf::value`] hold the key found and its value.
     ///
     /// `Equal` and the exact match of `Floor` find an internal key too.
-    /// Otherwise, the internal keys are left out unless `opts` shows them.
+    /// Otherwise, the internal keys are left out unless `config` shows them.
     /// The comparison is roble's: one read, at one point in time, which
     /// allocates nothing once `buf` has grown (D39). A read that lands on an
     /// internal key it leaves out, with regular keys on their other side, is
@@ -144,12 +144,12 @@ impl<F: Fs> Kv<F> {
         &self,
         key: &[u8],
         comparison: Comparison,
-        opts: IteratorOpts,
+        config: IteratorConfig,
         buf: &mut GetBuf,
     ) -> Result<bool, DbError> {
         let _timer = self.read_latency.timer();
         self.read_count.inc();
-        let found = self.get_into(key, comparison, opts, buf).await;
+        let found = self.get_into(key, comparison, config, buf).await;
         match &found {
             Ok(true) => self.read_bytes.add(buf.value().len() as u64),
             Ok(false) => {}
@@ -162,7 +162,7 @@ impl<F: Fs> Kv<F> {
         &self,
         key: &[u8],
         comparison: Comparison,
-        opts: IteratorOpts,
+        config: IteratorConfig,
         buf: &mut GetBuf,
     ) -> Result<bool, DbError> {
         let GetBuf {
@@ -174,7 +174,7 @@ impl<F: Fs> Kv<F> {
         let mut k = self.encoder.encode(key, encoded);
         if let (start, None) = self.encoder.internal_key_range()
             && comparison == Comparison::Lower
-            && !opts.include_internal_keys
+            && !config.include_internal_keys
         {
             // They run to the end of the keyspace: below their start
             k = k.min(start);
@@ -186,12 +186,12 @@ impl<F: Fs> Kv<F> {
             found.extend_from_slice(key);
             return Ok(true);
         }
-        if !self.leaves_out(read.key(), k, comparison, opts) {
+        if !self.leaves_out(read.key(), k, comparison, config) {
             found.extend_from_slice(self.encoder.decode(read.key(), encoded));
             return Ok(true);
         }
         if !self
-            .get_past_internal_keys(k, comparison, opts, read)
+            .get_past_internal_keys(k, comparison, config, read)
             .await?
         {
             return Ok(false);
@@ -201,16 +201,16 @@ impl<F: Fs> Kv<F> {
     }
 
     /// Whether a read with `comparison` from the encoded key `k` leaves out
-    /// the key `found`: an internal key, unless `opts` shows them or it is the
+    /// the key `found`: an internal key, unless `config` shows them or it is the
     /// exact match of `Floor`.
     fn leaves_out(
         &self,
         found: &[u8],
         k: &[u8],
         comparison: Comparison,
-        opts: IteratorOpts,
+        config: IteratorConfig,
     ) -> bool {
-        !opts.include_internal_keys
+        !config.include_internal_keys
             && self.encoder.is_internal_key(found)
             && !(comparison == Comparison::Floor && found == k)
     }
@@ -226,7 +226,7 @@ impl<F: Fs> Kv<F> {
         &self,
         k: &[u8],
         comparison: Comparison,
-        opts: IteratorOpts,
+        config: IteratorConfig,
         buf: &mut roble::GetBuf,
     ) -> roble::Result<bool> {
         let (start, end) = self.encoder.internal_key_range();
@@ -241,7 +241,7 @@ impl<F: Fs> Kv<F> {
         };
         let snapshot = self.db.snapshot()?;
         let found = snapshot.get_into(k, comparison, buf).await?;
-        if found && self.leaves_out(buf.key(), k, comparison, opts) {
+        if found && self.leaves_out(buf.key(), k, comparison, config) {
             return snapshot.get_into(past, how, buf).await;
         }
         Ok(found)
@@ -249,12 +249,12 @@ impl<F: Fs> Kv<F> {
 
     /// The keys from `lower` up to `upper`, with their values, positioned on
     /// the first. An empty bound is no bound, except for an upper bound that
-    /// `opts` includes, which can be the empty key.
+    /// `config` includes, which can be the empty key.
     pub(crate) async fn range_scan(
         &self,
         lower: &[u8],
         upper: &[u8],
-        opts: IteratorOpts,
+        config: IteratorConfig,
     ) -> Result<KeyIter<F>, DbError> {
         let mut lower_buf = Vec::new();
         let lower = if lower.is_empty() {
@@ -264,7 +264,7 @@ impl<F: Fs> Kv<F> {
         };
         let mut upper_buf = Vec::new();
         let successor;
-        let upper = if opts.include_upper_bound {
+        let upper = if config.include_upper_bound {
             // The smallest key after the bound's. Appending to the key rather
             // than to its encoding wouldn't do: with the hierarchical encoding,
             // a key ending in "//" would move to the next level
@@ -275,7 +275,8 @@ impl<F: Fs> Kv<F> {
         } else {
             Some(self.encoder.encode(upper, &mut upper_buf))
         };
-        let mut it = KeyIter::new(self.bounded_scan(lower, upper, opts)?, self.encoder, opts);
+        let scan = self.bounded_scan(lower, upper, config)?;
+        let mut it = KeyIter::new(scan, self.encoder, config);
         it.first().await?;
         Ok(it)
     }
@@ -286,7 +287,7 @@ impl<F: Fs> Kv<F> {
         &self,
         lower: &[u8],
         upper: &[u8],
-        opts: IteratorOpts,
+        config: IteratorConfig,
     ) -> Result<KeyIter<F>, DbError> {
         let mut lower_buf = Vec::new();
         let lower = if lower.is_empty() {
@@ -300,7 +301,8 @@ impl<F: Fs> Kv<F> {
         } else {
             Some(self.encoder.encode(upper, &mut upper_buf))
         };
-        let mut it = KeyIter::new(self.bounded_scan(lower, upper, opts)?, self.encoder, opts);
+        let scan = self.bounded_scan(lower, upper, config)?;
+        let mut it = KeyIter::new(scan, self.encoder, config);
         it.last().await?;
         Ok(it)
     }
@@ -362,8 +364,9 @@ impl<F: Fs> Kv<F> {
             Comparison::Lower => (None, Some(k)),
             Comparison::Equal => return Err(DbError::UnsupportedSeek(comparison)),
         };
-        let opts = IteratorOpts::NO_INTERNAL_KEYS;
-        let mut it = KeyIter::new(self.bounded_scan(lower, upper, opts)?, self.encoder, opts);
+        let config = IteratorConfig::NO_INTERNAL_KEYS;
+        let scan = self.bounded_scan(lower, upper, config)?;
+        let mut it = KeyIter::new(scan, self.encoder, config);
         match comparison {
             Comparison::Ceiling | Comparison::Higher => {
                 // The lower bound is the key itself, which Higher steps over
@@ -388,11 +391,11 @@ impl<F: Fs> Kv<F> {
         start: &[u8],
         mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
     ) -> Result<Option<Vec<u8>>, E> {
-        let opts = IteratorOpts::NO_INTERNAL_KEYS;
+        let config = IteratorConfig::NO_INTERNAL_KEYS;
         let scan = self
-            .bounded_scan(Some(start), None, opts)
+            .bounded_scan(Some(start), None, config)
             .map_err(DbError::from)?;
-        let mut it = KeyIter::new(scan, self.encoder, opts);
+        let mut it = KeyIter::new(scan, self.encoder, config);
         let mut valid = it.first().await?;
         while valid {
             if !visit(it.key(), it.value())? {
@@ -448,7 +451,7 @@ impl<F: Fs> Kv<F> {
         snapshot::new_snapshot(self).await
     }
 
-    /// A scan of the encoded keys from `lower` up to `upper`. Unless `opts`
+    /// A scan of the encoded keys from `lower` up to `upper`. Unless `config`
     /// shows them, it leaves out the internal keys with the hierarchical
     /// encoding, where they run to the end of the keyspace: the regular keys
     /// all sort before them.
@@ -456,10 +459,10 @@ impl<F: Fs> Kv<F> {
         &self,
         lower: Option<&[u8]>,
         mut upper: Option<&[u8]>,
-        opts: IteratorOpts,
+        config: IteratorConfig,
     ) -> roble::Result<Scan<F>> {
         if let (start, None) = self.encoder.internal_key_range()
-            && !opts.include_internal_keys
+            && !config.include_internal_keys
             && upper.is_none_or(|upper| start < upper)
         {
             upper = Some(start);

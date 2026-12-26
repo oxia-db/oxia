@@ -333,19 +333,19 @@ fn test_kv_get_floor_of_internal_key() {
                 if let Some(key) = below {
                     put_all(&kv, &[key]).await;
                 }
-                for (key, opts, expected) in [
+                for (key, config, expected) in [
                     (FIRST, NO_INTERNAL_KEYS, Some(FIRST)),
                     (MISSING, NO_INTERNAL_KEYS, below),
                     (MISSING, SHOW_INTERNAL_KEYS, Some(FIRST)),
                 ] {
                     let context = format!(
-                        "{} {} {opts:?}, below: {:?}",
+                        "{} {} {config:?}, below: {:?}",
                         encoder.name(),
                         text(key),
                         below.map(text)
                     );
                     assert_eq!(
-                        get_key(&kv, key, Floor, opts).await,
+                        get_key(&kv, key, Floor, config).await,
                         expected.map(text),
                         "{context}"
                     );
@@ -504,14 +504,14 @@ fn test_kv_get_allocations() {
             let keys: [&[u8]; 4] = [b"b", b"c", b"__oxia/b", b"\xff\xffy"];
             for key in keys {
                 for comparison in [Equal, Floor, Ceiling, Lower, Higher] {
-                    for opts in [NO_INTERNAL_KEYS, SHOW_INTERNAL_KEYS] {
-                        kv.get(key, comparison, opts, &mut buf).await.unwrap();
+                    for config in [NO_INTERNAL_KEYS, SHOW_INTERNAL_KEYS] {
+                        kv.get(key, comparison, config, &mut buf).await.unwrap();
                         let (n, poll) =
-                            allocated_bytes(|| poll_now(kv.get(key, comparison, opts, &mut buf)));
+                            allocated_bytes(|| poll_now(kv.get(key, comparison, config, &mut buf)));
                         let context =
-                            format!("{} {comparison:?} {} {opts:?}", encoder.name(), text(key));
+                            format!("{} {comparison:?} {} {config:?}", encoder.name(), text(key));
                         assert!(matches!(poll, Poll::Ready(Ok(_))), "{context}");
-                        let snapshot = opts == NO_INTERNAL_KEYS
+                        let snapshot = config == NO_INTERNAL_KEYS
                             && on_snapshot.contains(&(encoder, key, comparison));
                         let expected = if snapshot { made } else { 0 };
                         assert_eq!(n, expected, "{context}: bytes allocated");

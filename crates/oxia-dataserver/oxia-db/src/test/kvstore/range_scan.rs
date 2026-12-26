@@ -123,9 +123,9 @@ fn test_kv_range_scan_include_upper_bound() {
             put_all(&kv, &keys).await;
             put_all(&kv, &[b"__oxia/a", b"__oxia/z"]).await;
             let stored = stored_order(encoder, &keys);
-            let opts = IteratorOpts {
+            let config = IteratorConfig {
                 include_upper_bound: true,
-                ..IteratorOpts::default()
+                ..IteratorConfig::default()
             };
 
             for lower in &keys {
@@ -136,7 +136,7 @@ fn test_kv_range_scan_include_upper_bound() {
                             compare(&kv, lower, key).is_le() && compare(&kv, key, upper).is_le()
                         })
                         .collect();
-                    let mut it = kv.range_scan(lower, upper, opts).await.unwrap();
+                    let mut it = kv.range_scan(lower, upper, config).await.unwrap();
                     let context = format!("{} [{}, {}]", encoder.name(), text(lower), text(upper));
                     assert_eq!(
                         texts(&keys_of(&mut it).await),

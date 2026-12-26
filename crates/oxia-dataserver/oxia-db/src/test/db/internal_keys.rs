@@ -33,7 +33,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::Database;
 use crate::feature::SUPPORTED;
-use crate::kvstore::{IteratorOpts, Kv};
+use crate::kvstore::{IteratorConfig, Kv};
 use crate::tests::{
     GO_BATCH_FEATURES, NAMESPACE, Stores, Write, apply, assert_writes, compute, control_entry,
     feature_enable, go_batches, index, index_key_of, keys, new_kv, open, poll_now, put,
@@ -480,8 +480,8 @@ async fn put_and_commit(
 
 /// The keys of the entries of the indexes in `kv`, as text, sorted.
 async fn index_entries(kv: &Kv<SimFs>) -> Vec<String> {
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
-    let mut it = kv.range_scan(b"", b"", opts).await.unwrap();
+    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
+    let mut it = kv.range_scan(b"", b"", config).await.unwrap();
     let mut entries = Vec::new();
     while it.is_valid() {
         if it.key().starts_with(b"__oxia/idx/") {

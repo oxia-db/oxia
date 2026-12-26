@@ -56,7 +56,12 @@ fn test_snapshot_loader() {
         assert_keys(&kv, 100).await;
         let mut buf = GetBuf::new();
         let found = kv
-            .get(b"my-key-2", Equal, IteratorOpts::NO_INTERNAL_KEYS, &mut buf)
+            .get(
+                b"my-key-2",
+                Equal,
+                IteratorConfig::NO_INTERNAL_KEYS,
+                &mut buf,
+            )
             .await
             .unwrap();
         assert!(!found);

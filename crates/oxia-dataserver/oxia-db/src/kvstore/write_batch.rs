@@ -22,7 +22,7 @@ use oxia_key::compare::Encoder;
 use roble::{Fs, IndexedBatch};
 
 use super::iterators::KeyIter;
-use super::kv::{IteratorOpts, Kv, bound};
+use super::kv::{IteratorConfig, Kv, bound};
 use crate::DbError;
 use crate::kvstore::Comparison;
 
@@ -116,7 +116,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     ) -> Result<KeyIter<F>, DbError> {
         let (lower, upper) = scan_bounds(self.encoder, lower, upper, &mut self.key, &mut self.end);
         let scan = self.batch.range((Bound::Included(lower), bound(upper)))?;
-        let mut it = KeyIter::new(scan, self.encoder, IteratorOpts::SHOW_INTERNAL_KEYS);
+        let mut it = KeyIter::new(scan, self.encoder, IteratorConfig::SHOW_INTERNAL_KEYS);
         it.first().await?;
         Ok(it)
     }

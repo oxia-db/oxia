@@ -28,7 +28,7 @@ use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 
 use crate::db::push_hex16;
-use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, WriteBatch};
 use crate::split::deferred_filter::DeferredSplitFilter;
 use crate::{DbError, INVALID_OFFSET};
 
@@ -339,9 +339,9 @@ pub(crate) fn decode_notification_batch(data: &[u8]) -> Result<NotificationBatch
 /// The offset of the last notification batch that `kv` stores, or -1 if it
 /// stores none.
 pub(crate) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Result<i64, DbError> {
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
+    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
     if !kv
-        .get(LAST_NOTIFICATION_KEY, Comparison::Floor, opts, buf)
+        .get(LAST_NOTIFICATION_KEY, Comparison::Floor, config, buf)
         .await?
     {
         return Ok(INVALID_OFFSET);

@@ -37,7 +37,7 @@ use super::notifications::{
 };
 use crate::DbError;
 use crate::db::{Inner, Scratch, decode_entry, put_internal, set_found, set_not_found};
-use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, WriteBatch};
 use crate::sec_indexes::keys::index_key;
 
 pub(crate) const DEFERRED_SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-deferred-filter";
@@ -246,7 +246,12 @@ impl<F: Fs> Inner<F> {
         if comparison == Comparison::Equal {
             let found = self
                 .kv
-                .get(request.key, comparison, IteratorOpts::NO_INTERNAL_KEYS, buf)
+                .get(
+                    request.key,
+                    comparison,
+                    IteratorConfig::NO_INTERNAL_KEYS,
+                    buf,
+                )
                 .await?;
             if !found || !filter.keeps_value(buf.key(), buf.value()) {
                 set_not_found(response, None, None);
@@ -325,7 +330,7 @@ pub(crate) async fn read_deferred_split_filter<F: Fs>(
         .get(
             DEFERRED_SPLIT_FILTER_KEY,
             Comparison::Equal,
-            IteratorOpts::NO_INTERNAL_KEYS,
+            IteratorConfig::NO_INTERNAL_KEYS,
             buf,
         )
         .await?;
@@ -346,7 +351,7 @@ pub(crate) async fn read_inherited_notifications<F: Fs>(
         .get(
             INHERITED_NOTIFICATIONS_KEY,
             Comparison::Equal,
-            IteratorOpts::NO_INTERNAL_KEYS,
+            IteratorConfig::NO_INTERNAL_KEYS,
             buf,
         )
         .await?;

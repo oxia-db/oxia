@@ -22,7 +22,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::Factory;
 use crate::kvstore::tests::{FaultFs, NAMESPACE, Op, cold, on_disk, put_all, simulate};
-use crate::kvstore::{IteratorOpts, Kv};
+use crate::kvstore::{IteratorConfig, Kv};
 
 /// The keys of Go's `TestPebbleDbConversion`, in the hierarchical order.
 const KEYS: [&str; 14] = [
@@ -751,7 +751,7 @@ async fn scan_all_keys<F: Fs>(kv: &Kv<F>) -> Vec<String> {
 
 async fn scan_keys<F: Fs>(kv: &Kv<F>, lower: &[u8], upper: &[u8]) -> Vec<String> {
     let mut it = kv
-        .range_scan(lower, upper, IteratorOpts::NO_INTERNAL_KEYS)
+        .range_scan(lower, upper, IteratorConfig::NO_INTERNAL_KEYS)
         .await
         .unwrap();
     let mut keys = Vec::new();

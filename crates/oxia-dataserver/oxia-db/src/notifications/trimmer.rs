@@ -28,7 +28,7 @@ use super::{
     offset_of,
 };
 use crate::db::{Inner, put_number};
-use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv};
+use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv};
 use crate::{DbError, WeakDb};
 
 const MIN_NOTIFICATION_TRIMMING_INTERVAL: Duration = Duration::from_millis(500);
@@ -129,9 +129,9 @@ impl<F: Fs> Inner<F> {
 /// time of the first one, or `None` if it stores none, as Go's `getFirstLast`
 /// and `readFrom` read them.
 async fn first_and_last<F: Fs>(kv: &Kv<F>) -> Result<Option<(i64, i64, u64)>, DbError> {
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
+    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
     let first = kv
-        .range_scan(FIRST_NOTIFICATION_KEY, LAST_NOTIFICATION_KEY, opts)
+        .range_scan(FIRST_NOTIFICATION_KEY, LAST_NOTIFICATION_KEY, config)
         .await?;
     if !first.is_valid() {
         return Ok(None);
@@ -140,7 +140,7 @@ async fn first_and_last<F: Fs>(kv: &Kv<F>) -> Result<Option<(i64, i64, u64)>, Db
     // It finds the first batch at least: nothing deletes it in the meantime,
     // as the pass holds the database
     let last = kv
-        .key_range_scan_reverse(FIRST_NOTIFICATION_KEY, LAST_NOTIFICATION_KEY, opts)
+        .key_range_scan_reverse(FIRST_NOTIFICATION_KEY, LAST_NOTIFICATION_KEY, config)
         .await?;
     let last_offset = batch_offset(last.key())?;
     let first_timestamp = batch_timestamp(first.key(), first.value())?;
@@ -182,8 +182,8 @@ async fn read_from<F: Fs>(
     buf: &mut GetBuf,
 ) -> Result<(i64, u64), DbError> {
     notification_key(offset, key);
-    let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
-    kv.get(key, Comparison::Ceiling, opts, buf).await?;
+    let config = IteratorConfig::SHOW_INTERNAL_KEYS;
+    kv.get(key, Comparison::Ceiling, config, buf).await?;
     let found = batch_offset(buf.key())?;
     Ok((found, batch_timestamp(buf.key(), buf.value())?))
 }
