@@ -550,8 +550,8 @@ fn a_change_that_panics_does_not_hold_up_the_close() {
     });
 }
 
-/// Every shard of a server has the future of its actor, all the time: those of the changes, and
-/// that of its close, are apart.
+/// Every shard of a server has the future of its actor, all the time: those of the changes, that of
+/// its close, and what the shard has in its role, are apart.
 #[test]
 fn the_future_of_the_actor_is_small() {
     simulate(async |env| {
@@ -560,7 +560,7 @@ fn the_future_of_the_actor_is_small() {
         let (published, ctx) = (Rc::default(), CancellationToken::new());
         let actor = Actor::new(1, config, metrics, published, ctx, to_take);
         let size = size_of_val(&actor.run());
-        assert!(size <= 1024, "{size}");
+        assert!(size <= 512, "{size}");
     });
 }
 

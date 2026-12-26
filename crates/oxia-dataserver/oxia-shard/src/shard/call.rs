@@ -107,7 +107,7 @@ pub(super) enum Change {
 /// A change that ended.
 pub(super) struct Ended<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// The shard in its next role, or none if its files are closed.
-    pub(super) state: Option<ShardState<F, R>>,
+    pub(super) state: Option<Box<ShardState<F, R>>>,
     /// Gives the answer, once the actor has the shard back: whoever hears it finds the shard in
     /// its next role.
     pub(super) answer: Box<dyn FnOnce()>,
@@ -115,6 +115,7 @@ pub(super) struct Ended<F: Fs + 'static, R: ReplicationRpc + 'static> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Ended<F, R> {
     fn new<T: 'static>((state, result): Changed<F, R, T>, answer: Answer<T>) -> Self {
+        let state = state.map(Box::new);
         let answer = Box::new(move || answer.resolve(result));
         Ended { state, answer }
     }

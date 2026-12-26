@@ -52,8 +52,9 @@ pub(super) struct Actor<F: Fs + 'static, R: ReplicationRpc + 'static> {
     ctx: CancellationToken,
     calls: mpsc::UnboundedReceiver<Call<F, R>>,
     /// None while a change has it, or while the files of the shard aren't open: no call opened it
-    /// yet, or they didn't open again after a failure.
-    state: Option<ShardState<F, R>>,
+    /// yet, or they didn't open again after a failure. It is boxed for the loop to be small, which
+    /// every shard has all the time.
+    state: Option<Box<ShardState<F, R>>>,
     under_way: Option<UnderWay<F, R>>,
     /// The calls that wait for what is under way, in the order in which they came.
     waiting: VecDeque<Call<F, R>>,
@@ -97,7 +98,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> UnderWay<F, R> {
 /// What a task that is under way ends with.
 enum Event<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// The files are open, for the change that waits ahead of the others, or don't open.
-    Opened(Result<ShardState<F, R>, ShardError>),
+    Opened(Result<Box<ShardState<F, R>>, ShardError>),
     Changed(Ended<F, R>),
 }
 
@@ -176,7 +177,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
             && let Some(call) = self.next()
         {
             match call {
-                Call::Look(look) => look(self.state.as_ref()),
+                Call::Look(look) => look(self.state.as_deref()),
                 Call::Change(change) => match self.state.take() {
                     Some(state) => self.change(state, change),
                     None => self.open_for(change),
@@ -212,12 +213,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         }
     }
 
-    fn change(&mut self, state: ShardState<F, R>, change: Box<Change>) {
+    fn change(&mut self, state: Box<ShardState<F, R>>, change: Box<Change>) {
         let ctx = self.ctx.child_token();
         let term = change.term().max(state.replica().term().number);
         let is_install = matches!(*change, Change::InstallSnapshot { .. });
         self.start(ctx.clone(), term, is_install, async move {
-            Event::Changed(change.run(state, &ctx).await)
+            Event::Changed(change.run(*state, &ctx).await)
         });
     }
 
@@ -260,8 +261,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
     }
 
     /// Takes the shard back, in its next role, or without its files.
-    fn put(&mut self, state: Option<ShardState<F, R>>) {
-        let role = state.as_ref().map(ShardRole::role);
+    fn put(&mut self, state: Option<Box<ShardState<F, R>>>) {
+        let role = state.as_deref().map(ShardRole::role);
         if role.is_none() {
             self.published.close();
         }
@@ -316,7 +317,7 @@ async fn open<F: Fs + 'static, R: ReplicationRpc + 'static>(
     env: ShardEnv<F, R>,
     key_sorting: Option<Encoder>,
     has_opened: bool,
-) -> Result<ShardState<F, R>, ShardError> {
+) -> Result<Box<ShardState<F, R>>, ShardError> {
     if !has_opened {
         let removed = env.config.databases.remove_snapshots(env.shard).await;
         removed.map_err(ShardError::Snapshots)?;
@@ -330,7 +331,7 @@ async fn open<F: Fs + 'static, R: ReplicationRpc + 'static>(
         commit_offset = files.log.offsets().commit_offset(),
         "Opened the shard"
     );
-    Ok(files.into())
+    Ok(Box::new(files.into()))
 }
 
 #[cfg(test)]
