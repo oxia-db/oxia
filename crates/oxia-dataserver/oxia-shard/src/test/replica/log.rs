@@ -157,32 +157,46 @@ pub fn entry(term: i64, offset: i64, size: usize) -> LogEntry {
     }
 }
 
+pub fn entry_id(term: i64, offset: i64) -> EntryId {
+    EntryId {
+        term,
+        offset,
+        ..EntryId::default()
+    }
+}
+
 /// Runs `test` on a runtime of compio, with a directory of its own.
 pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBuf) -> F) {
     let dir = TempDir::new(name);
     Runtime::block_on_compio(|runtime| test(runtime, dir.0.clone())).unwrap();
 }
 
+impl ShardLog {
+    /// fanwal's own handle, for a test that does with the log what no part of the shard does.
+    pub(crate) fn wal(&self) -> &Log {
+        &self.log
+    }
+}
+
 /// The log of `shard` of `namespace` in `config`, whose database applied the entries up to
-/// `applied_offset`, with its offsets.
-pub(crate) async fn open_watched(
+/// `applied_offset`.
+pub(crate) async fn open_log(
     config: &LogConfig,
     namespace: &str,
     shard: i64,
     applied_offset: i64,
-) -> Result<(Log, Offsets), ShardError> {
-    let offsets = Offsets::at(applied_offset);
+) -> Result<ShardLog, ShardError> {
     let hooks = ShardHooks::new(namespace, shard, closed_db().await);
-    let log = super::open(config, &log_buffer(), hooks, &offsets).await?;
-    Ok((log, offsets))
+    ShardLog::open(config, &log_buffer(), hooks, applied_offset).await
 }
 
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
 /// to `applied_offset`.
 pub async fn open(dir: &Path, shard: i64, applied_offset: i64) -> Result<Log, ShardError> {
     let config = log_config_with(dir, SEGMENT_SIZE);
-    let (log, _) = open_watched(&config, NAMESPACE, shard, applied_offset).await?;
-    Ok(log)
+    Ok(open_log(&config, NAMESPACE, shard, applied_offset)
+        .await?
+        .log)
 }
 
 /// Appends `entry` to `wal`, at its own offset.
@@ -361,18 +375,18 @@ fn test_shard_log_chains_the_crcs() {
 fn test_shard_log_truncate_keeps_the_committed_entries() {
     run("truncate", async |_, dir| {
         let config = log_config_with(&dir, SEGMENT_SIZE);
-        let opened = open_watched(&config, NAMESPACE, 0, INVALID_OFFSET).await;
-        let (wal, offsets) = opened.unwrap();
-        append_all(&wal, (0..10).map(|o| entry(1, o, 10))).await;
-        offsets.set_commit(5);
-        let below = wal.truncate(4).await.unwrap_err();
+        let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
+        let log = opened.unwrap();
+        append_all(log.wal(), (0..10).map(|o| entry(1, o, 10))).await;
+        log.offsets().set_commit(5);
+        let below = log.truncate(3).await.unwrap_err();
         assert!(matches!(below, fanwal::Error::BelowCommit { commit: 5 }));
-        assert_eq!(wal.head(), 10);
-        wal.truncate(7).await.unwrap();
-        assert_eq!(wal.head(), 7);
-        let past = wal.truncate(10).await.unwrap_err();
+        assert_eq!(log.last_offset(), 9);
+        log.truncate(6).await.unwrap();
+        assert_eq!(log.last_offset(), 6);
+        let past = log.truncate(9).await.unwrap_err();
         assert!(matches!(past, fanwal::Error::OutOfRange { .. }));
-        wal.close().await.unwrap();
+        log.close().await.unwrap();
     });
 }
 
@@ -385,35 +399,34 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
             let config = log_config_with(&dir, SEGMENT_SIZE);
             let fs = SimFs::new();
             let db = open_db(&runtime, &fs).await;
-            let (buffer, offsets) = (log_buffer(), Offsets::at(INVALID_OFFSET));
             let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
-            let opened = super::open(&config, &buffer, hooks, &offsets);
-            let wal = opened.await.unwrap();
+            let opened = ShardLog::open(&config, &log_buffer(), hooks, INVALID_OFFSET).await;
+            let log = opened.unwrap();
             for offset in 0..40 {
                 let entry = write_entry(offset, puts(vec![put("k", "v".repeat(8 * 1024))]));
-                append_all(&wal, [entry.clone()]).await;
+                append_all(log.wal(), [entry.clone()]).await;
                 follow(&db, &entry).await.unwrap();
             }
-            assert_eq!(wal.first_offset(), 0);
+            assert_eq!(log.start_offset(), 0);
             if fails {
                 fs.fail_at(1);
             }
-            offsets.set_applied(39);
+            log.offsets().set_applied(39);
             for _ in 0..100 {
-                if wal.first_offset() > 0 {
+                if log.start_offset() > 0 {
                     break;
                 }
                 oxia_rt::sleep(Duration::from_millis(10)).await;
             }
             if fails {
-                assert_eq!(wal.first_offset(), 0);
+                assert_eq!(log.start_offset(), 0);
             } else {
-                assert!(wal.first_offset() > 0, "{wal:?}");
+                assert!(log.start_offset() > 0, "{:?}", log.wal());
                 fs.crash();
                 drop(db);
                 assert_eq!(open_db(&runtime, &fs).await.applied_offset(), 39);
             }
-            wal.close().await.unwrap();
+            log.close().await.unwrap();
         });
     }
 }
@@ -537,5 +550,105 @@ fn test_shard_hooks_flush_nothing_once_the_database_closed() {
         let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
         db.close().await.unwrap();
         hooks.before_trim(0).await.unwrap();
+    });
+}
+
+#[test]
+fn test_shard_log_offsets_of_an_empty_log() {
+    run("empty", async |_, dir| {
+        let config = log_config_with(&dir, SEGMENT_SIZE);
+        let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
+        let log = opened.unwrap();
+        log.reset(42, 0).await.unwrap();
+        assert_eq!((log.start_offset(), log.end_offset()), (42, 42));
+        assert_eq!(log.first_offset(), INVALID_OFFSET);
+        assert_eq!(log.last_offset(), INVALID_OFFSET);
+        assert_eq!(log.next_offset(), 42);
+        let last = log.last_entry_id().await.unwrap();
+        assert_eq!(last, entry_id(INVALID_TERM, INVALID_OFFSET));
+        log.close().await.unwrap();
+    });
+}
+
+/// The offsets and the terms of the entries are those of the log, also of one that Go wrote.
+#[test]
+fn test_shard_log_offsets_of_a_go_wal() {
+    run("go-offsets", async |_, dir| {
+        for (shard, entries) in [(0, 20), (1, 12)] {
+            copy_go_wal(shard, &shard_dir(&dir, shard));
+            let config = log_config_with(&dir, SEGMENT_SIZE);
+            let opened = open_log(&config, NAMESPACE, shard, INVALID_OFFSET).await;
+            let log = opened.unwrap();
+            assert_eq!(
+                (log.start_offset(), log.end_offset()),
+                (0, entries),
+                "shard {shard}"
+            );
+            assert_eq!(log.first_offset(), 0, "shard {shard}");
+            assert_eq!(log.last_offset(), entries - 1, "shard {shard}");
+            assert_eq!(log.next_offset(), entries, "shard {shard}");
+            assert_eq!(log.entry_id(9).await.unwrap(), entry_id(1, 9));
+            let last = log.last_entry_id().await.unwrap();
+            assert_eq!(last, entry_id(2, entries - 1));
+            log.close().await.unwrap();
+        }
+    });
+}
+
+/// The log refuses an entry at another offset than its own: one before it failed,
+/// or is missing. It takes no offset, and the next one is as it was.
+#[test]
+fn test_shard_log_append_refuses_another_offset_than_the_next() {
+    run("out-of-order", async |_, dir| {
+        let config = log_config_with(&dir, SEGMENT_SIZE);
+        let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
+        let log = opened.unwrap();
+        let mut buf = Vec::new();
+        let error = log.append(&entry(1, 1, 10), &mut buf).await.unwrap_err();
+        let expected = fanwal::Error::OutOfOrder {
+            offset: 1,
+            expected: 0,
+        };
+        assert_eq!(error.to_string(), expected.to_string());
+        log.append(&entry(1, 0, 10), &mut buf).await.unwrap();
+        assert_eq!(log.last_offset(), 0);
+        log.close().await.unwrap();
+    });
+}
+
+/// An entry that isn't a `LogEntry` has no term.
+#[test]
+fn test_shard_log_entry_id_fails_on_an_undecodable_entry() {
+    run("undecodable", async |_, dir| {
+        let config = log_config_with(&dir, SEGMENT_SIZE);
+        let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
+        let log = opened.unwrap();
+        log.wal().append(0, &[0xff]).await.unwrap();
+        let error = log.last_entry_id().await.unwrap_err();
+        assert!(
+            matches!(error, ShardError::InvalidEntry { offset: 0, .. }),
+            "{error}"
+        );
+        log.close().await.unwrap();
+    });
+}
+
+/// The files of a log go with it, also those of one that can't delete itself any more.
+#[test]
+fn test_delete_log_removes_its_files() {
+    use crate::replica::open_in;
+
+    run("delete", async |runtime: Runtime, dir| {
+        for (shard, closed) in [(0, false), (1, true)] {
+            let replica = open_in(runtime.clone(), &dir, shard).await;
+            let log = replica.log().clone();
+            append_all(log.wal(), (0..3).map(|o| entry(1, o, 10))).await;
+            if closed {
+                log.clone().close().await.unwrap();
+            }
+            assert!(shard_dir(&dir, shard).exists());
+            log.delete(replica.env()).await.unwrap();
+            assert!(!shard_dir(&dir, shard).exists(), "closed: {closed}");
+        }
     });
 }

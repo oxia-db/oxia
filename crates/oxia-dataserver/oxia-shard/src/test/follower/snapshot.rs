@@ -59,7 +59,7 @@ fn test_follower_handle_snapshot() {
             let value = read_value(&fc, &format!("key-{i}")).await;
             assert_eq!(value, Some(format!("value-{i}")));
         }
-        assert_eq!(fc.storage().unwrap().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.log().last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
 
         let fc = env.open().await;
@@ -81,13 +81,13 @@ fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
         let dir = shard_dir(&env.wal_dir.0, SHARD);
         copy_go_wal(SHARD, &dir);
         let fc = env.open().await;
-        assert_eq!(fc.storage().unwrap().last_offset(), 19);
+        assert_eq!(fc.log().last_offset(), 19);
         new_term(&fc, 1).await.unwrap();
         let chunks = env.snapshot_chunks(1).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
         // Empty, at the entry after the snapshot
-        assert_eq!(fc.storage().unwrap().next_offset(), 100);
-        assert_eq!(fc.storage().unwrap().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.log().next_offset(), 100);
+        assert_eq!(fc.log().last_offset(), INVALID_OFFSET);
 
         let stream = env.append_entries(&fc, 1);
         stream

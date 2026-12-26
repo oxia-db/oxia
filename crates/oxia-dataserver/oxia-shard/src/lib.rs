@@ -22,8 +22,8 @@
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
 //! `Follower` of the leader of its term (`follower`), or its `Leader` (`leader`), which has the
 //! `Quorum`, and sends the entries to the other members with the calls of [`rpc`]. Every role
-//! has this member's copy of the shard (`replica`): its log, and the [database](oxia_db) that
-//! the log is applied to, which stay open from one role to the next.
+//! has the `Replica`, this member's copy of the shard: its log, and the [database](oxia_db) that
+//! the log is applied to. It goes from one role to the next, with both open.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data
 //! server (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders

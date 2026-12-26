@@ -311,7 +311,7 @@ fn test_follower_crash_after_wal_trim() {
         let crashed = env.crash(fc);
         let fc = crashed.open().await;
         // The database has every entry that the log no longer has
-        let first = fc.storage().unwrap().first_offset();
+        let first = fc.log().first_offset();
         let commit = fc.applied_offset();
         assert!(first > 0 && commit >= first - 1, "{first} {commit}");
 

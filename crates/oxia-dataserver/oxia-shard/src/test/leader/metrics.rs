@@ -37,7 +37,7 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
                 kv_metric("oxia_server_leader_commit_offset", namespace),
             )
         };
-        let wal_last_offset = || Some(lc.storage().unwrap().last_offset() as f64);
+        let wal_last_offset = || Some(lc.log().last_offset() as f64);
 
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();

@@ -24,7 +24,7 @@ use crate::fenced::Fenced;
 use crate::follower::Follower;
 use crate::leader::Leader;
 use crate::notmember::NotMember;
-use crate::replica::Storage;
+use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::{FencedHead, Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
 
@@ -52,14 +52,14 @@ macro_rules! from_role {
 
 from_role!(NotMember, Fenced, Follower, Leader);
 
-/// The shard of `storage`, which no part of a role uses: fenced in the term that its database
-/// recorded, or no member of it without one.
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> From<Storage<F, R>> for ShardState<F, R> {
-    fn from(storage: Storage<F, R>) -> Self {
-        if storage.term == INVALID_TERM {
-            NotMember::new(storage).into()
+/// The shard of `replica`, which has no role: fenced in the term that its database recorded, or no
+/// member of it without one.
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> From<Replica<F, R>> for ShardState<F, R> {
+    fn from(replica: Replica<F, R>) -> Self {
+        if replica.term().number == INVALID_TERM {
+            NotMember::new(replica).into()
         } else {
-            Fenced::new(storage).into()
+            Fenced::new(replica).into()
         }
     }
 }
@@ -81,11 +81,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         in_role!(self, role => role.role())
     }
 
-    fn storage(&self) -> &Storage<F, R> {
-        in_role!(self, role => role.storage())
+    fn replica(&self) -> &Replica<F, R> {
+        in_role!(self, role => role.replica())
     }
 
-    async fn stop(self) -> Storage<F, R> {
+    async fn stop(self) -> Replica<F, R> {
         in_role!(self, role => role.stop().await)
     }
 

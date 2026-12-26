@@ -24,6 +24,7 @@ use roble::Fs;
 use super::Quorum;
 use super::downstream::{Downstream, Target, split_metadata};
 use crate::error::ShardError;
+use crate::replica::Replica;
 use crate::rpc::ReplicationRpc;
 
 /// A follower of a new leader, with the head of its log when it was fenced.
@@ -85,8 +86,9 @@ pub(super) enum Member {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
-    /// Attaches `follower`, once its log ends where it matches the one of the leader. One
-    /// already attached is left as it is.
+    /// Attaches `follower`, once its log ends where it matches the one of the leader: it gets the
+    /// entries of `replica`, the leader's, and a snapshot of its database first if it needs one.
+    /// One already attached is left as it is.
     ///
     /// # Errors
     ///
@@ -95,12 +97,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// - [`ShardError::Rpc`]: its truncation failed.
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for it.
     /// - Those of the log.
-    pub(crate) async fn add_follower(&self, follower: &FollowerHead) -> Result<(), ShardError> {
+    pub(crate) async fn add_follower(
+        &self,
+        follower: &FollowerHead,
+        replica: &Replica<F, R>,
+    ) -> Result<(), ShardError> {
         let member = Member::Follower(follower.name.clone());
         if self.downstreams.borrow().contains_key(&member) {
             return Ok(());
         }
-        let env = &self.storage.env;
+        let env = &self.env;
         let (name, head) = (&follower.name, &follower.head_entry_id);
         let agreed = self.agree(name, env.shard, head, follower.commit_offset);
         let ack_offset = agreed.await.inspect_err(|error| {
@@ -110,12 +116,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 follower = name,
                 follower_head_term = head.term,
                 follower_head_offset = head.offset,
-                term = self.storage.term,
+                term = self.term,
                 %error,
                 "Failed to truncate follower"
             );
         })?;
-        let features = &self.storage.term_config.features;
+        let features = &replica.term().config.features;
         let advertise_commit = Feature::FEATURE_COMMIT_ADVERTISEMENT;
         let target = Target::Follower {
             voter: self.votes.join(ack_offset)?,
@@ -128,11 +134,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             env.shard,
             name.clone(),
         );
-        self.attach(member, name, target, ack_offset, gauge);
+        self.attach(member, name, target, ack_offset, gauge, replica);
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
-            term = self.storage.term,
+            term = self.term,
             leader_election_head_term = self.leader_head.term,
             leader_election_head_offset = self.leader_head.offset,
             follower = name,
@@ -155,8 +161,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
 
     /// Attaches `member`, which observes the shard for `observer`, once its log ends
     /// where it matches the one of the leader. One already attached is left as it is. It
-    /// gets the entries in the term of the leader, which the coordinator fences a split
-    /// child in.
+    /// gets the entries of `replica`, the leader's, in its term, which the coordinator
+    /// fences a split child in, or a snapshot first, as a follower does.
     ///
     /// # Errors
     ///
@@ -165,8 +171,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         &self,
         observer: &Observer,
         member: &FollowerHead,
+        replica: &Replica<F, R>,
     ) -> Result<(), ShardError> {
-        let env = &self.storage.env;
+        let env = &self.env;
         let (name, head) = (&member.name, &member.head_entry_id);
         let shard = observer.target_shard.unwrap_or(env.shard);
         let member = Member::Observer {
@@ -186,7 +193,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 follower = name,
                 follower_head_term = head.term,
                 follower_head_offset = head.offset,
-                term = self.storage.term,
+                term = self.term,
                 %error,
                 "Failed to truncate observer follower"
             );
@@ -203,11 +210,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             env.shard,
             format!("{name}:{shard}"),
         );
-        self.attach(member, name, target, ack_offset, gauge);
+        self.attach(member, name, target, ack_offset, gauge, replica);
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
-            term = self.storage.term,
+            term = self.term,
             follower = name,
             follower_ack_offset = ack_offset,
             head_offset = self.head_offset(),
@@ -226,9 +233,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         let Some(observer) = observer else { return };
         observer.close().await;
         tracing::info!(
-            namespace = self.storage.env.namespace,
-            shard = self.storage.env.shard,
-            term = self.storage.term,
+            namespace = self.env.namespace,
+            shard = self.env.shard,
+            term = self.term,
             observer = name,
             target_shard = shard,
             "Removed observer follower"
@@ -242,10 +249,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         target: Target,
         ack_offset: i64,
         gauge: SyncGauge,
+        replica: &Replica<F, R>,
     ) {
         let downstream = Downstream::new(
             self.tasks.ctx().child_token(),
-            self.storage.clone(),
+            replica,
             name.to_owned(),
             target,
             ack_offset,

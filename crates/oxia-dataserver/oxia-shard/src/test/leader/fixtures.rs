@@ -32,7 +32,7 @@ use roble::sim::SimFs;
 use super::requests::{become_leader, get, new_term, write};
 use crate::error::ShardError;
 use crate::replica::tests::{
-    TempDir, append, databases, log_buffer, log_config, log_config_with, open_watched,
+    TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector};
@@ -112,7 +112,7 @@ impl Env {
     pub(super) async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<SimFs> {
         let key_sorting = Some(Encoder::Hierarchical);
         let db = oxia_db::tests::open(&self.databases, follower, SHARD, key_sorting).await;
-        let last = lc.storage().unwrap().last_offset();
+        let last = lc.log().last_offset();
         self.apply_sent(follower, &db, last).await;
         db
     }
@@ -193,8 +193,8 @@ impl Env {
 
     /// Opens the log of the shard of `namespace`, which starts at 0.
     pub(crate) async fn open_wal(&self, namespace: &str) -> Log {
-        let opened = open_watched(&self.wal, namespace, SHARD, INVALID_OFFSET);
-        opened.await.unwrap().0
+        let opened = open_log(&self.wal, namespace, SHARD, INVALID_OFFSET);
+        opened.await.unwrap().wal().clone()
     }
 
     /// Appends `entry` to the log of the shard: a log that ends before it

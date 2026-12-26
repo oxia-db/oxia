@@ -18,24 +18,26 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use oxia_db::Database;
+use oxia_db::{Database, Db};
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::leader::quorum::{Proposal, Quorum};
 
-/// Records the checksum of the database every `interval`, if it has the feature, while `quorum`
-/// leads.
-pub(super) async fn run<F: Fs + 'static, R: 'static>(quorum: Rc<Quorum<F, R>>, interval: Duration) {
+/// Records the checksum of `db` every `interval`, if it has the feature, while `quorum` leads.
+pub(super) async fn run<F: Fs + 'static, R: 'static>(
+    quorum: Rc<Quorum<F, R>>,
+    db: Db<F>,
+    interval: Duration,
+) {
     let mut tick = Instant::now() + interval;
     loop {
         let sleep = oxia_rt::sleep_until(tick);
         if quorum.ctx().run_until_cancelled(sleep).await.is_none() {
             return;
         }
-        let features = quorum.storage().db.features();
-        if features.contains(Feature::FEATURE_DB_CHECKSUM) {
+        if db.features().contains(Feature::FEATURE_DB_CHECKSUM) {
             record(&quorum).await;
         }
         // As Go's ticker, which drops the ticks that a slow receiver misses
@@ -50,7 +52,7 @@ pub(super) async fn run<F: Fs + 'static, R: 'static>(quorum: Rc<Quorum<F, R>>, i
 /// Has each member record the checksum of its database at the same offset, that of an entry of
 /// `quorum`, as Go's `ProposeRecordChecksum`. It logs whether the entry was applied.
 async fn record<F: Fs + 'static, R: 'static>(quorum: &Quorum<F, R>) {
-    let (shard, term) = (quorum.storage().env.shard, quorum.storage().term);
+    let (shard, term) = (quorum.env().shard, quorum.term());
     let request = ControlRequest {
         value: RecordChecksumRequest::default().into(),
         ..ControlRequest::default()

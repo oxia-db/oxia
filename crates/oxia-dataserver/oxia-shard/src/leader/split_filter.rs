@@ -22,7 +22,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::Database;
+use oxia_db::{Database, Db};
 use oxia_proto::proto::{ControlRequest, SplitFilterRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -39,20 +39,20 @@ pub(super) const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_m
 const SPLIT_FILTER_STEP_RECORDS: u32 = 1000;
 const SPLIT_FILTER_STEP_BYTES: u32 = 4 * 1024 * 1024;
 
-/// Deletes the records that the shard holds outside its hash range since its split, if any,
-/// while `quorum` leads. It first waits for a majority of the shard to hold the entries up
-/// to `offset`, the last one applied when the member became the leader.
+/// Deletes the records that `db`, the database of the shard, holds outside its hash range since
+/// its split, if any, while `quorum` leads. It first waits for a majority of the shard to hold the
+/// entries up to `offset`, the last one applied when the member became the leader.
 pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
     quorum: Rc<Quorum<F, R>>,
+    db: Db<F>,
     offset: i64,
 ) {
-    let storage = quorum.storage();
-    if !storage.db.is_split_pending() {
+    if !db.is_split_pending() {
         return;
     }
-    let (env, term) = (&storage.env, storage.term);
+    let (env, term) = (quorum.env(), quorum.term());
     let feature = Feature::FEATURE_SPLIT_DEFERRED_FILTER;
-    if !storage.db.features().contains(feature) {
+    if !db.features().contains(feature) {
         // Only the members that support the feature can apply the steps: the child of a
         // split holds the records of its parent only when the term of the parent pins it
         tracing::error!(
@@ -76,18 +76,18 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return;
         }
     }
-    delete_records(&quorum).await;
+    delete_records(&quorum, &db).await;
 }
 
-/// Deletes the records, as Go's `applyDeferredSplitFilter`: each step goes through a batch
+/// Deletes the records of `db`, as Go's `applyDeferredSplitFilter`: each step goes through a batch
 /// of them, from where the previous one stopped, and the next one starts once it is
 /// applied, until one reaches the last record. It stops with the term: the leader of a
 /// later one goes on from there. A step that fails is retried, with a backoff.
 pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>(
     quorum: &Quorum<F, R>,
+    db: &Db<F>,
 ) {
-    let storage = quorum.storage();
-    let (env, term) = (&storage.env, storage.term);
+    let (env, term) = (quorum.env(), quorum.term());
     tracing::info!(
         namespace = env.namespace,
         shard = env.shard,
@@ -96,7 +96,7 @@ pub(super) async fn delete_records<F: Fs + 'static, R: ReplicationRpc + 'static>
     );
     // From the first failure of a step until one applies
     let mut back_off = None;
-    while storage.db.is_split_pending() {
+    while db.is_split_pending() {
         let Err(error) = delete_next_records(quorum).await else {
             back_off = None;
             continue;

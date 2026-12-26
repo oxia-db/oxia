@@ -100,7 +100,7 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
 
         oxia_rt::sleep(10 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
         assert_eq!(
-            lc.storage().unwrap().last_offset(),
+            lc.log().last_offset(),
             -1,
             "the leader proposed a step of the filter"
         );
@@ -140,7 +140,7 @@ fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() 
         assert_eq!(lc.term(), 3);
         assert!(lc.db().unwrap().is_split_pending());
         assert_eq!(
-            lc.storage().unwrap().last_offset(),
+            lc.log().last_offset(),
             -1,
             "the leader proposed a step of the filter"
         );
@@ -159,7 +159,7 @@ fn test_leader_controller_start_deferred_split_filter_without_feature() {
         oxia_rt::sleep(Duration::from_millis(500)).await;
         assert!(lc.db().unwrap().is_split_pending());
         assert_eq!(
-            lc.storage().unwrap().last_offset(),
+            lc.log().last_offset(),
             -1,
             "the leader proposed a step of the filter"
         );
@@ -176,7 +176,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             new_term(&lc, 2).await.unwrap();
             become_leader(&lc, 2, 1, &[]).await.unwrap();
 
-            let quorum = lc.quorum();
+            let (quorum, db) = (lc.quorum(), lc.db().unwrap());
             let failure = append_value(&quorum, vec![0xff]);
             quorum.settled().await;
 
@@ -184,7 +184,7 @@ fn test_leader_controller_apply_deferred_split_filter() {
             let deletion = {
                 let stopped = Rc::clone(&stopped);
                 env.runtime.spawn(async move {
-                    delete_records(&quorum).await;
+                    delete_records(&quorum, &db).await;
                     stopped.set(true);
                 })
             };
@@ -218,17 +218,17 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
             become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
                 .await
                 .unwrap();
-            let last_offset = lc.storage().unwrap().last_offset();
+            let last_offset = lc.log().last_offset();
 
             freeze(&lc, 2, true).await.unwrap();
-            let quorum = lc.quorum();
+            let (quorum, db) = (lc.quorum(), lc.db().unwrap());
             let err = delete_next_records(&quorum).await.unwrap_err();
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
             let stopped = Rc::new(Cell::new(false));
             let deletion = {
                 let stopped = Rc::clone(&stopped);
                 env.runtime.spawn(async move {
-                    delete_records(&quorum).await;
+                    delete_records(&quorum, &db).await;
                     stopped.set(true);
                 })
             };
@@ -239,7 +239,7 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
 
             assert!(stopped.get());
             assert_eq!(
-                lc.storage().unwrap().last_offset(),
+                lc.log().last_offset(),
                 last_offset,
                 "a step of the filter was proposed"
             );

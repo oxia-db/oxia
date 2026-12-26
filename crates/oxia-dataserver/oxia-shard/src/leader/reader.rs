@@ -30,7 +30,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replica::Storage;
+use crate::replica::Replica;
 
 /// The database of a shard that leads, for the reads of a client. A change of the shard
 /// doesn't wait for them, but the close of the database does.
@@ -47,13 +47,14 @@ pub struct Reader<F: Fs> {
 }
 
 impl<F: Fs> Reader<F> {
-    pub(crate) fn new<R>(storage: &Storage<F, R>) -> Self {
+    /// Reads the database of `replica`, the leader's.
+    pub(crate) fn new<R>(replica: &Replica<F, R>) -> Self {
         Reader {
-            shard: storage.env.shard,
-            db: storage.db.clone(),
-            streams: storage.env.streams(),
-            notifications_enabled: storage.term_config.notifications_enabled,
-            commit_offset: storage.offsets.commit_offset(),
+            shard: replica.env().shard,
+            db: replica.db().clone(),
+            streams: replica.env().streams(),
+            notifications_enabled: replica.term().config.notifications_enabled,
+            commit_offset: replica.log().offsets().commit_offset(),
         }
     }
 

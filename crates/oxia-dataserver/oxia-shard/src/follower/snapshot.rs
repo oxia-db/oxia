@@ -25,8 +25,7 @@ use roble::Fs;
 use super::Follower;
 use crate::SplitRange;
 use crate::error::ShardError;
-use crate::replica::Storage;
-use crate::replica::delete_log;
+use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 
@@ -52,41 +51,41 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         mut requests,
         replies,
     } = stream;
-    let env = Rc::clone(&role.storage().env);
+    let env = Rc::clone(role.replica().env());
     tracing::info!(
         namespace = env.namespace,
         shard = env.shard,
-        term = role.storage().term,
+        term = role.replica().term().number,
         "Installing snapshot..."
     );
-    let first = match first_chunk(role.storage(), &mut requests).await {
+    let first = match first_chunk(role.replica(), &mut requests).await {
         Ok(Some(first)) => first,
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
     };
     let replaced = replace(role.stop().await, &first, &mut requests).await;
-    let storage = match replaced {
-        Ok(storage) => storage,
+    let replica = match replaced {
+        Ok(replica) => replica,
         Err(error) => {
-            let recovered = Storage::recover(env).await;
+            let recovered = Replica::recover(env).await;
             return (recovered.map(ShardState::from), Err(error));
         }
     };
-    if let Err(error) = take(&storage, split.as_ref(), &replies).await {
-        return (Some(storage.into()), Err(error));
+    if let Err(error) = take(&replica, split.as_ref(), &replies).await {
+        return (Some(replica.into()), Err(error));
     }
-    let follower = Follower::new(storage, split);
+    let follower = Follower::new(replica, split);
     follower.join();
     (Some(follower.into()), Ok(()))
 }
 
-/// The first chunk of a snapshot, if the leader sends one: the shard of `storage` stays as
+/// The first chunk of a snapshot, if the leader sends one: the shard of `replica` stays as
 /// it is until then.
 async fn first_chunk<F: Fs, R>(
-    storage: &Storage<F, R>,
+    replica: &Replica<F, R>,
     requests: &mut Requests,
 ) -> Result<Option<Bytes>, ShardError> {
-    let (env, term) = (&storage.env, storage.term);
+    let (env, term) = (replica.env(), replica.term().number);
     let first = next_chunk(env, requests, "failed to read first snapshot chunk");
     let Some(first) = first.await? else {
         return Ok(None);
@@ -101,18 +100,14 @@ async fn first_chunk<F: Fs, R>(
     Ok(Some(first))
 }
 
-/// Removes the log and the database of `storage`, and opens those of the snapshot.
-async fn replace<F: Fs + 'static, R>(
-    storage: Storage<F, R>,
+/// Removes the log and the database of `replica`, and opens those of the snapshot.
+async fn replace<F: Fs + 'static, R: 'static>(
+    replica: Replica<F, R>,
     first: &Bytes,
     requests: &mut Requests,
-) -> Result<Storage<F, R>, ShardError> {
-    let Storage { env, log, db, .. } = storage;
-    let deleted = delete_log(&env, log).await;
-    // Closed in any case: what is on disk opens again
-    let closed = db.close().await;
-    deleted.map_err(|error| error.unavailable("failed to delete WAL"))?;
-    closed.map_err(failed("failed to close Database"))?;
+) -> Result<Replica<F, R>, ShardError> {
+    let env = Rc::clone(replica.env());
+    replica.delete_log().await?;
     let databases = &env.config.databases;
     let loader = databases.load_snapshot(&env.namespace, env.shard).await;
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
@@ -125,29 +120,29 @@ async fn replace<F: Fs + 'static, R>(
     let loaded = loaded.await;
     let _ = loader.close().await;
     let snapshot_size = loaded?;
-    let opened = Storage::open(env, None).await;
-    let storage = opened.map_err(|error| error.unavailable("failed to initialize database"))?;
+    let opened = Replica::open(env, None).await;
+    let replica = opened.map_err(|error| error.unavailable("failed to initialize database"))?;
     tracing::info!(
-        namespace = storage.env.namespace,
-        shard = storage.env.shard,
-        term = storage.term,
+        namespace = replica.env().namespace,
+        shard = replica.env().shard,
+        term = replica.term().number,
         snapshot_size,
-        commit_offset = storage.offsets.commit_offset(),
+        commit_offset = replica.log().offsets().commit_offset(),
         "Successfully installed snapshot"
     );
-    Ok(storage)
+    Ok(replica)
 }
 
 /// Keeps only the records of the range of `split`, if any, and tells the leader what the
 /// snapshot holds.
 async fn take<F: Fs + 'static, R>(
-    storage: &Storage<F, R>,
+    replica: &Replica<F, R>,
     split: Option<&SplitRange>,
     replies: &Replies,
 ) -> Result<(), ShardError> {
     if let Some(split) = split {
-        let timestamp = storage.env.now_millis();
-        let filtered = storage.db.write(Change::Split {
+        let timestamp = replica.env().now_millis();
+        let filtered = replica.db().write(Change::Split {
             range: split,
             timestamp,
         });
@@ -155,7 +150,7 @@ async fn take<F: Fs + 'static, R>(
         filtered.map_err(failed("failed to filter snapshot for split"))?;
     }
     let response = SnapshotResponse {
-        ack_offset: storage.offsets.applied_offset(),
+        ack_offset: replica.log().offsets().applied_offset(),
         ..SnapshotResponse::default()
     };
     let sent = replies.send(response.encode_to_vec()).await;

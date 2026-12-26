@@ -31,7 +31,7 @@ use crate::Role;
 use crate::error::ShardError;
 use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
-use crate::replica::Storage;
+use crate::replica::{Replica, ShardLog};
 use crate::rpc::ReplicationRpc;
 use crate::shard::{Shard, ShardRole, ShardState};
 
@@ -135,26 +135,29 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     }
 
     pub fn term(&self) -> i64 {
-        self.storage().map_or(INVALID_TERM, |storage| storage.term)
-    }
-
-    pub(crate) fn storage(&self) -> Option<Storage<F, R>> {
-        self.peek(|state| state.storage().clone())
+        let term = self.peek(|state| state.replica().term().number);
+        term.unwrap_or(INVALID_TERM)
     }
 
     /// The database, which the shard then waits for as it closes it.
     pub(crate) fn db(&self) -> Option<Db<F>> {
-        self.storage().map(|storage| storage.db)
+        self.peek(|state| state.replica().db().clone())
     }
 
+    pub(crate) fn log(&self) -> ShardLog {
+        let log = self.peek(|state| state.replica().log().clone());
+        log.expect("the shard is open")
+    }
+
+    /// fanwal's own handle on the log.
     pub(crate) fn wal(&self) -> Log {
-        self.storage().expect("the shard is open").log
+        self.log().wal().clone()
     }
 
     /// The offset of the last entry applied.
     pub fn applied_offset(&self) -> i64 {
-        let storage = self.storage();
-        storage.map_or(INVALID_OFFSET, |storage| storage.offsets.applied_offset())
+        let applied = self.peek(|state| state.replica().log().offsets().applied_offset());
+        applied.unwrap_or(INVALID_OFFSET)
     }
 
     pub fn has_feature(&self, feature: Feature) -> bool {
@@ -173,6 +176,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         sessions
             .expect("the shard is open")
             .expect("the shard leads")
+    }
+
+    /// Ends the role of the shard, as a change of it does, and takes its replica, which is then
+    /// the test's to close.
+    pub(crate) async fn stop_role(&self) -> Replica<F, R> {
+        let state = self.state.write().await.take();
+        state.expect("the shard is open").stop().await
     }
 
     pub(crate) async fn flush_db(&self) {

@@ -249,12 +249,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         term: i64,
     ) -> Result<&'a Leader<F, R>, ShardError> {
         if let Some(state) = state
-            && term < state.storage().term
+            && term < state.replica().term().number
         {
-            state.storage().check_term(term)?;
+            state.replica().check_term(term)?;
         }
         let leader = self.leader(state)?;
-        leader.storage().check_term(term)?;
+        leader.replica().check_term(term)?;
         Ok(leader)
     }
 
@@ -275,8 +275,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Those of [`get_status`](Self::get_status).
     pub async fn commit_offset(&self) -> Result<i64, ShardError> {
         let state = self.state.read().await;
-        let storage = self.opened(state.as_ref())?.storage();
-        Ok(storage.offsets.applied_offset())
+        let replica = self.opened(state.as_ref())?.replica();
+        Ok(replica.log().offsets().applied_offset())
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's `Checkpoint`, whatever the
@@ -287,12 +287,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Those of [`get_status`](Self::get_status), and of the database.
     pub async fn checkpoint(&self) -> Result<Checkpoint<F>, ShardError> {
         let state = self.state.read().await;
-        let storage = self.opened(state.as_ref())?.storage();
-        let snapshot = storage.db.snapshot().await?;
+        let replica = self.opened(state.as_ref())?.replica();
+        let snapshot = replica.db().snapshot().await?;
         let databases = &self.config.databases;
         Ok(Checkpoint {
             snapshot,
-            generation: databases.generation(&storage.env.namespace, self.id()),
+            generation: databases.generation(&replica.env().namespace, self.id()),
         })
     }
 
@@ -309,7 +309,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         f: impl AsyncFnOnce(&Path) -> T,
     ) -> Result<T, ShardError> {
         let state = self.state.read().await;
-        let namespace = &self.opened(state.as_ref())?.storage().env.namespace;
+        let namespace = &self.opened(state.as_ref())?.replica().env().namespace;
         let databases = &self.config.databases;
         if databases.generation(namespace, self.id()) != generation {
             return Err(ShardError::DatabaseReplaced);

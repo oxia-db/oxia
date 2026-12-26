@@ -14,41 +14,253 @@
 
 //! This member's copy of a shard.
 
+use std::rc::Rc;
+
 use oxia_async::{CancellationToken, Tasks};
+use oxia_db::{Change, Database, Db, INVALID_OFFSET, Term, TermConfig};
+use oxia_key::compare::Encoder;
 use roble::Fs;
 
-use super::{Applying, Storage};
+use super::log::ShardHooks;
+use super::{Applying, ShardLog};
+use crate::error::ShardError;
+use crate::shard::ShardEnv;
+use crate::{NewTermConfig, Role, ShardStatus};
 
-/// This member's copy of a shard: its log and its database, and the task that applies the
-/// committed entries of the one to the other. While it runs, nothing else changes the database.
-/// Every role with a term has one.
+/// This member's copy of a shard, in its term: its log, its database, and the task that applies
+/// the committed entries of the one to the other. While it runs, nothing else changes the
+/// database.
 ///
-/// It belongs to its role, and the next one makes another: the answers that it gives are of
-/// the proposals of its term.
+/// The shard has one, which goes from one role to the next. The log and the database stay open
+/// meanwhile: only a snapshot, or another sorting of the keys, replaces them. The parts of a role
+/// that work on them have handles of their own: those that write to the log have none on the
+/// database.
 pub(crate) struct Replica<F: Fs, R> {
-    storage: Storage<F, R>,
-    tasks: Tasks,
+    env: Rc<ShardEnv<F, R>>,
+    /// The term that the database recorded.
+    term: Term,
+    log: ShardLog,
+    db: Db<F>,
+    /// The task that applies, in the context of the role that [started](Self::start) it: none
+    /// between two roles, and none without a term, as nothing is committed then.
+    applying: Option<Tasks>,
+}
+
+impl<F: Fs, R> Replica<F, R> {
+    pub(crate) fn env(&self) -> &Rc<ShardEnv<F, R>> {
+        &self.env
+    }
+
+    /// The term of the shard, whose number is [`INVALID_TERM`](oxia_db::INVALID_TERM) if it has
+    /// none yet.
+    pub(crate) fn term(&self) -> &Term {
+        &self.term
+    }
+
+    pub(crate) fn log(&self) -> &ShardLog {
+        &self.log
+    }
+
+    pub(crate) fn db(&self) -> &Db<F> {
+        &self.db
+    }
+
+    /// Checks that `term`, of a call, is the one of the shard.
+    pub(crate) fn check_term(&self, term: i64) -> Result<(), ShardError> {
+        let current = self.term.number;
+        if term == current {
+            Ok(())
+        } else {
+            Err(ShardError::InvalidTerm { term, current })
+        }
+    }
+
+    /// The status of the shard in `role`, which isn't the leader's: only a leader
+    /// reports its statistics and its features.
+    pub(crate) fn status(&self, role: Role) -> ShardStatus {
+        ShardStatus {
+            term: self.term.number,
+            role,
+            head_offset: self.log.next_offset() - 1,
+            commit_offset: self.log.offsets().applied_offset(),
+            stats: None,
+            term_features: None,
+        }
+    }
 }
 
 impl<F: Fs + 'static, R: 'static> Replica<F, R> {
-    /// The copy that `applying` works on, which goes on to apply the entries as they are
-    /// committed, in the context `ctx`.
-    pub(crate) fn new(ctx: CancellationToken, applying: Applying<F, R>) -> Self {
-        let storage = applying.storage().clone();
-        let tasks = Tasks::new(storage.env.config.runtime.clone(), ctx);
+    /// Opens the database of the shard, with the key sorting `key_sorting`, or with
+    /// its own without one, then its log, whose recovery discards only the entries
+    /// past those that the database applied.
+    pub(crate) async fn open(
+        env: Rc<ShardEnv<F, R>>,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Self, ShardError> {
+        let databases = &env.config.databases;
+        let db = databases
+            .open(&env.namespace, env.shard, key_sorting)
+            .await?;
+        let log = ShardLog::open(
+            &env.config.log_config,
+            &env.config.log_buffer,
+            ShardHooks::new(&env.namespace, env.shard, db.downgrade()),
+            db.applied_offset(),
+        );
+        match log.await {
+            Ok(log) => Ok(Replica {
+                env,
+                term: db.term(),
+                log,
+                db,
+                applying: None,
+            }),
+            Err(error) => {
+                let _ = db.close().await;
+                Err(error)
+            }
+        }
+    }
+
+    /// Closes the log and the database, and opens them again with `key_sorting`, which
+    /// converts the database. After a failure, the shard [recovers](Self::recover).
+    pub(crate) async fn convert(self, key_sorting: Encoder) -> Result<Self, ShardError> {
+        let env = Rc::clone(&self.env);
+        self.close().await?;
+        Replica::open(env, Some(key_sorting)).await
+    }
+
+    /// Opens the log and the database as they are on disk, after a failure closed them: the
+    /// shard goes on with them. None if they don't open: the next call that opens the shard
+    /// tries again.
+    pub(crate) async fn recover(env: Rc<ShardEnv<F, R>>) -> Option<Self> {
+        let (namespace, shard) = (env.namespace.clone(), env.shard);
+        tracing::warn!(namespace, shard, "Recovering database after a failure");
+        let opened = Replica::open(env, None).await;
+        let opened = opened.inspect_err(|error| {
+            tracing::error!(
+                namespace,
+                shard,
+                %error,
+                "Failed to recover database, the shard is closed until its next call"
+            );
+        });
+        opened.ok()
+    }
+
+    /// Starts the task, in the context `ctx` of a role: it goes on with `applying`, which is of
+    /// this replica, and applies the entries as they are committed, until the role
+    /// [stops](Self::stop) it. The role before it stopped its own.
+    pub(crate) fn start(&mut self, ctx: CancellationToken, applying: Applying<F, R>) {
+        let tasks = Tasks::new(self.env.config.runtime.clone(), ctx);
         tasks.spawn(applying.run(tasks.ctx().clone()));
-        Replica { storage, tasks }
+        self.applying = Some(tasks);
     }
 
-    /// The log and the database.
-    pub(crate) fn storage(&self) -> &Storage<F, R> {
-        &self.storage
+    /// Ends the task, if it runs, after the entry that it applies, if it applies one. All that it
+    /// has goes with it: its handles on the log and on the database, its cursor, and the answers
+    /// that it hasn't given, which fail.
+    pub(crate) async fn stop(&mut self) {
+        if let Some(tasks) = self.applying.take() {
+            tasks.close().await;
+        }
     }
 
-    /// Ends the task, after the entry that it applies, if it applies one, and gives back the log
-    /// and the database, for the next role.
-    pub(crate) async fn close(self) -> Storage<F, R> {
-        self.tasks.close().await;
-        self.storage
+    /// Records `term`, with `config`: every member keeps its term across a restart, and
+    /// never goes back to an earlier one.
+    pub(crate) async fn record_term(
+        &mut self,
+        term: i64,
+        config: Option<&NewTermConfig>,
+    ) -> Result<(), ShardError> {
+        let config = TermConfig::of_new_term(config);
+        let recorded = self.db.write(Change::Term {
+            term,
+            config: &config,
+            timestamp: self.env.now_millis(),
+        });
+        recorded.await?;
+        self.term = Term {
+            number: term,
+            config,
+        };
+        Ok(())
+    }
+
+    /// Drops the entries of the log after `head_offset`, the last one that it has in common with
+    /// the leader of `term`. Returns the offset of the last one left.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    /// - [`ShardError::TruncateBelowCommitOffset`]: that drops entries that the database
+    ///   applied.
+    /// - [`ShardError::Unavailable`]: the log failed, or refused to drop an entry that a
+    ///   majority committed.
+    pub(crate) async fn truncate(&self, term: i64, head_offset: i64) -> Result<i64, ShardError> {
+        self.check_term(term)?;
+        let commit_offset = self.log.offsets().applied_offset();
+        if head_offset < commit_offset {
+            return Err(ShardError::TruncateBelowCommitOffset {
+                offset: head_offset,
+                commit_offset,
+            });
+        }
+        let last_offset = self.log.last_offset();
+        if last_offset == INVALID_OFFSET {
+            return Ok(INVALID_OFFSET);
+        }
+        let truncated = self.log.truncate(head_offset).await;
+        if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
+            tracing::error!(
+                namespace = self.env.namespace,
+                shard = self.env.shard,
+                head_offset,
+                commit,
+                "Bug: the leader truncates entries that a quorum committed"
+            );
+        }
+        truncated.map_err(|error| {
+            ShardError::from(error).unavailable(format!(
+                "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
+            ))
+        })?;
+        Ok(self.log.last_offset())
+    }
+
+    /// Closes the log, then the database, once every other handle on it is dropped, such as those
+    /// of the reads in progress. Both close even when one fails to.
+    pub(crate) async fn close(mut self) -> Result<(), ShardError> {
+        self.stop().await;
+        let log = self.log.close().await;
+        self.db.close().await?;
+        log
+    }
+
+    /// Closes the log and the database, as [`close`](Self::close) does, and removes their files.
+    pub(crate) async fn delete(mut self) -> Result<(), ShardError> {
+        self.stop().await;
+        let log = self.log.delete(&self.env).await;
+        self.db.delete().await?;
+        log
+    }
+
+    /// Closes the log and the database, as [`close`](Self::close) does, and removes the files of
+    /// the log: a snapshot takes their place. Those of the database stay until it does, for the
+    /// shard to go on with if the install fails.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::Unavailable`]: the log or the database failed.
+    pub(crate) async fn delete_log(mut self) -> Result<(), ShardError> {
+        self.stop().await;
+        let log = self.log.delete(&self.env).await;
+        let db = self.db.close().await.map_err(ShardError::from);
+        log.map_err(|error| error.unavailable("failed to delete WAL"))?;
+        db.map_err(|error| error.unavailable("failed to close Database"))
     }
 }
+
+#[cfg(test)]
+#[path = "../test/replica/replica.rs"]
+pub(crate) mod tests;

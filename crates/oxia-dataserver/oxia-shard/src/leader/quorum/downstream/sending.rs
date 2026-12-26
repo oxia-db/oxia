@@ -17,6 +17,7 @@
 use std::cell::Cell;
 use std::future::poll_fn;
 use std::pin::pin;
+use std::rc::Rc;
 use std::task::Poll;
 use std::time::Instant;
 
@@ -24,7 +25,7 @@ use buffa::Message;
 use fanwal::{Cursor, Entry};
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::{Database, INVALID_OFFSET, Snapshot};
+use oxia_db::{Database, Db, INVALID_OFFSET, Snapshot};
 use oxia_error::Code;
 use oxia_metrics::SyncGauge;
 use oxia_proto::replication::{Append, LogEntry, SnapshotChunk};
@@ -33,14 +34,18 @@ use roble::Fs;
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::error::ShardError;
-use crate::replica::Storage;
-use crate::replica::to_offset;
+use crate::replica::{Replica, ShardLog, to_offset};
 use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
+use crate::shard::ShardEnv;
 
 /// The state of a [`Downstream`](super::Downstream).
 pub(super) struct Sending<F: Fs, R> {
     ctx: CancellationToken,
-    storage: Storage<F, R>,
+    env: Rc<ShardEnv<F, R>>,
+    term: i64,
+    log: ShardLog,
+    /// What a snapshot is taken of.
+    db: Db<F>,
     member: String,
     target: Target,
     /// The shard of the member: that of the leader, unless it observes for another.
@@ -56,21 +61,25 @@ pub(super) struct Sending<F: Fs, R> {
 impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     pub(super) fn new(
         ctx: CancellationToken,
-        storage: Storage<F, R>,
+        replica: &Replica<F, R>,
         member: String,
         target: Target,
         ack_offset: i64,
         ack_offset_gauge: SyncGauge,
     ) -> Self {
+        let env = replica.env();
         let shard = match &target {
-            Target::Follower { .. } => storage.env.shard,
+            Target::Follower { .. } => env.shard,
             Target::Observer { shard, .. } => *shard,
         };
         let observer = target.is_observer();
-        let metrics = SnapshotMetrics::new(observer, &storage.env.namespace, shard, &member);
+        let metrics = SnapshotMetrics::new(observer, &env.namespace, shard, &member);
         Sending {
             ctx,
-            storage,
+            env: Rc::clone(env),
+            term: replica.term().number,
+            log: replica.log().clone(),
+            db: replica.db().clone(),
             member,
             target,
             shard,
@@ -83,7 +92,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     /// Sends a stream after another, until it is cancelled.
     pub(super) async fn run(self) {
-        let (env, term) = (&self.storage.env, self.storage.term);
+        let (env, term) = (&self.env, self.term);
         let mut back_off = new_back_off();
         let mut needs_snapshot = false;
         loop {
@@ -148,11 +157,11 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     /// The member acknowledged the entries up to `offset`. An ack past the log is ignored: no
     /// leader sent it that entry.
     fn ack(&self, offset: i64) {
-        if offset >= to_offset(self.storage.log.head()) {
+        if offset >= self.log.end_offset() {
             tracing::warn!(
-                namespace = self.storage.env.namespace,
+                namespace = self.env.namespace,
                 shard = self.shard,
-                term = self.storage.term,
+                term = self.term,
                 follower = self.member,
                 offset,
                 "Ignoring the ack of an entry past the head of the log"
@@ -169,20 +178,19 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     /// Sends a snapshot, if the member needs one, then the entries after its last
     /// ack.
     async fn send_from_last_ack(&self, needs_snapshot: bool) -> Result<(), ShardError> {
-        let log = &self.storage.log;
         // A member of a split child starts from a snapshot of the parent that
         // holds an entry: installing it records the split filter, and the
         // member's log starts after that entry
         let holds_none = self.ack_offset.get() == INVALID_OFFSET;
         let seeding = self.target.is_observer() && holds_none;
         if seeding {
-            let mut commit = self.storage.offsets.subscribe();
+            let mut commit = self.log.offsets().subscribe();
             let committed = self.ctx.run_until_cancelled(commit.wait(0));
             committed.await.ok_or(ShardError::StreamEnded)?;
         }
         // A member that holds nothing, of a log that doesn't start at the first entry,
         // needs one too
-        if needs_snapshot || seeding || holds_none && log.first_offset() > 0 {
+        if needs_snapshot || seeding || holds_none && self.log.start_offset() > 0 {
             let timer = self.metrics.transfer_time.timer();
             if let Err(error) = self.send_snapshot().await {
                 timer.discard();
@@ -195,8 +203,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             }
         }
         // A cursor for each stream: a snapshot can take the member back
-        let next = u64::try_from(self.ack_offset.get() + 1).unwrap_or(0);
-        let mut cursor = log.cursor(next)?;
+        let mut cursor = self.log.cursor(self.ack_offset.get() + 1)?;
         // Dropped, a stream is cancelled, and nothing else is left of it
         let streamed = self.ctx.run_until_cancelled(self.send_entries(&mut cursor));
         streamed.await.unwrap_or(Err(ShardError::StreamEnded))
@@ -204,17 +211,17 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     async fn send_snapshot(&self) -> Result<(), ShardError> {
         self.metrics.started.inc();
-        let env = &self.storage.env;
+        let env = &self.env;
         let opened = env.config.rpc.send_snapshot(
             &self.member,
             &env.namespace,
             self.shard,
-            self.storage.term,
+            self.term,
             self.split_metadata(),
         );
         let opened = self.ctx.run_until_cancelled(opened).await;
         let stream = opened.ok_or(ShardError::StreamEnded)??;
-        let mut snapshot = self.storage.db.snapshot().await?;
+        let mut snapshot = self.db.snapshot().await?;
         let sent = self.send_snapshot_chunks(stream, &mut snapshot);
         let sent = self.ctx.run_until_cancelled(sent).await;
         // Its files go, whether it was sent or not
@@ -228,7 +235,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         stream: R::Snapshot,
         snapshot: &mut Snapshot<F>,
     ) -> Result<(), ShardError> {
-        let (env, term) = (&self.storage.env, self.storage.term);
+        let (env, term) = (&self.env, self.term);
         let mut chunks_count = 0u64;
         let mut total_size = 0u64;
         let start = Instant::now();
@@ -289,19 +296,19 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     async fn send_entries(&self, cursor: &mut Cursor) -> Result<(), ShardError> {
-        let env = &self.storage.env;
+        let env = &self.env;
         let stream = env.config.rpc.get_replicate_stream(
             &self.member,
             &env.namespace,
             self.shard,
-            self.storage.term,
+            self.term,
             self.split_metadata(),
         );
         let stream = stream.await?;
         tracing::info!(
             namespace = env.namespace,
             shard = self.shard,
-            term = self.storage.term,
+            term = self.term,
             follower = self.member,
             ack_offset = self.ack_offset.get(),
             "Successfully attached cursor follower"
@@ -329,7 +336,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         stream: &R::Replicate,
         cursor: &mut Cursor,
     ) -> Result<(), ShardError> {
-        let offsets = &self.storage.offsets;
+        let offsets = self.log.offsets();
         let mut commit = offsets.subscribe();
         let mut sent_commit_offset = INVALID_OFFSET;
         loop {
@@ -349,7 +356,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     /// The message that sends the entry `read`, if any, and the commit offset.
     fn append_of(&self, read: Option<Entry>, commit_offset: i64) -> Result<Append, ShardError> {
         let mut append = Append {
-            term: self.storage.term,
+            term: self.term,
             commit_offset,
             cumulative_acks_supported: true,
             ..Append::default()
@@ -361,7 +368,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 source,
             })?;
             tracing::debug!(
-                namespace = self.storage.env.namespace,
+                namespace = self.env.namespace,
                 shard = self.shard,
                 follower = self.member,
                 offset = entry.offset,
@@ -374,7 +381,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     async fn receive_acks(&self, stream: &R::Replicate) -> Result<(), ShardError> {
-        let (env, term) = (&self.storage.env, self.storage.term);
+        let (env, term) = (&self.env, self.term);
         loop {
             let ack = match stream.recv().await {
                 Ok(Some(ack)) => ack,

@@ -14,26 +14,25 @@
 
 //! The tests of what the logs of two members have in common.
 
-use std::path::PathBuf;
-
-use oxia_rt::Runtime;
-
 use super::*;
-use crate::replica::tests::{append_all, entry, run};
-use crate::replica::{entry_id, open_in};
+use crate::replica::tests::{
+    NAMESPACE, SEGMENT_SIZE, append_all, entry, entry_id, log_config_with, open_log, run,
+};
 
 /// The highest entry of a term is found by a binary search on the terms,
 /// which never go down.
 #[test]
 fn test_highest_entry_of_term() {
-    run("terms", async |runtime: Runtime, dir: PathBuf| {
-        let storage = open_in(runtime, &dir, 0).await;
-        let of_none = highest_entry_of_term(&storage, 1).await.unwrap();
+    run("terms", async |_, dir| {
+        let config = log_config_with(&dir, SEGMENT_SIZE);
+        let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
+        let log = opened.unwrap();
+        let of_none = highest_entry_of_term(&log, 1).await.unwrap();
         assert_eq!(of_none, entry_id(INVALID_TERM, INVALID_OFFSET));
 
         let terms = [1, 1, 1, 3, 3, 4, 7, 7, 7, 7];
         let entries = terms.iter().zip(0..).map(|(&t, o)| entry(t, o, 10));
-        append_all(&storage.log, entries).await;
+        append_all(log.wal(), entries).await;
         for (term, expected) in [
             (0, entry_id(INVALID_TERM, INVALID_OFFSET)),
             (1, entry_id(1, 2)),
@@ -44,27 +43,26 @@ fn test_highest_entry_of_term() {
             (7, entry_id(7, 9)),
             (8, entry_id(7, 9)),
         ] {
-            let highest = highest_entry_of_term(&storage, term).await.unwrap();
+            let highest = highest_entry_of_term(&log, term).await.unwrap();
             assert_eq!(highest, expected, "{term}");
         }
-        storage.close().await.unwrap();
+        log.wal().clone().close().await.unwrap();
     });
 }
 
 /// An entry that isn't a `LogEntry` has no term.
 #[test]
 fn test_highest_entry_of_term_fails_on_an_undecodable_entry() {
-    run(
-        "undecodable-term",
-        async |runtime: Runtime, dir: PathBuf| {
-            let storage = open_in(runtime, &dir, 0).await;
-            storage.log.append(0, &[0xff]).await.unwrap();
-            let error = highest_entry_of_term(&storage, 1).await.unwrap_err();
-            assert!(
-                matches!(error, ShardError::InvalidEntry { offset: 0, .. }),
-                "{error}"
-            );
-            storage.close().await.unwrap();
-        },
-    );
+    run("undecodable-term", async |_, dir| {
+        let config = log_config_with(&dir, SEGMENT_SIZE);
+        let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
+        let log = opened.unwrap();
+        log.wal().append(0, &[0xff]).await.unwrap();
+        let error = highest_entry_of_term(&log, 1).await.unwrap_err();
+        assert!(
+            matches!(error, ShardError::InvalidEntry { offset: 0, .. }),
+            "{error}"
+        );
+        log.wal().clone().close().await.unwrap();
+    });
 }

@@ -290,7 +290,6 @@ fn test_session_manager_session_calls_on_node_not_leading() {
         let err = term_one.keep_alive(id).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = term_one.close_session(&quorum, id).await.unwrap_err();
-        drop(quorum);
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
 
         lc.close().await.unwrap();
@@ -616,7 +615,6 @@ fn test_session_manager_expire_sessions_of_a_stopped_manager() {
         let deleted = sessions.delete_sessions(&quorum, &[id]).await;
         let err = deleted.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        drop(quorum);
         assert!(session_metadata(&lc, id).await.is_some());
         lc.close().await.unwrap();
     });

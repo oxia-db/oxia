@@ -19,9 +19,14 @@ use roble::Disk;
 use std::path::Path;
 
 use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
-use super::requests::{become_leader, delete_shard, get, new_term, write};
-use crate::Role;
+use super::requests::{
+    add_observer, become_leader, become_leader_request, become_leader_with, delete_shard, get,
+    new_term, write,
+};
 use crate::error::ShardError;
+use crate::leader::quorum::Proposal;
+use crate::shard::ShardRole;
+use crate::{Leadership, Role};
 use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
@@ -38,6 +43,43 @@ fn test_leader_controller_close_waits_for_the_reads() {
         assert!(closed.await.is_err(), "closed under a read");
         drop(db);
         lc.close().await.unwrap();
+    });
+}
+
+/// The handles of a leader on the database go with its role: those of its apply, of the streams to
+/// its members, one of which gets a snapshot, and of its own tasks. The quorum has none: a call
+/// that still has it doesn't hold the files. Not in the Go tests.
+#[test]
+fn test_leader_controller_stop_drops_its_handles_on_the_database() {
+    simulate(async |env| {
+        let env = env.with_checksum_interval(Duration::from_millis(10));
+        *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
+        env.rpc.block_snapshot.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        let invalid = (INVALID_TERM, INVALID_OFFSET);
+        let leadership = Leadership {
+            features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
+            ..become_leader_request(1, 2, &[("f1", invalid.0, invalid.1)])
+        };
+        become_leader_with(&lc, &leadership).await.unwrap();
+        write(&lc, "a").await.unwrap();
+        add_observer(&lc, 1, "observer-1", invalid, Some(7))
+            .await
+            .unwrap();
+        env.eventually(|| env.rpc.snapshot_sends.get() == 1).await;
+        // The replica, its apply, the records of the checksum, and the two members
+        let db = lc.peek(|state| format!("{:?}", state.replica().db()));
+        assert_eq!(db.as_deref(), Some("Db { handles: 5, .. }"));
+
+        let quorum = lc.quorum();
+        let replica = lc.stop_role().await;
+        assert_eq!(format!("{:?}", replica.db()), "Db { handles: 1, .. }");
+        assert_eq!(env.rpc.open.get(), 0);
+        let closed = oxia_rt::timeout(Duration::from_secs(10), replica.close()).await;
+        closed.expect("the quorum holds the database").unwrap();
+        let err = quorum.propose(Proposal::NoOp).unwrap_err();
+        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
     });
 }
 
@@ -73,7 +115,7 @@ fn test_leader_controller_delete_shard() {
 
         let lc = env.open().await;
         assert_eq!(lc.term(), INVALID_TERM);
-        assert_eq!(lc.storage().unwrap().last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.log().last_offset(), INVALID_OFFSET);
         assert_eq!(
             get(&lc.db().unwrap(), "a").await.status,
             Status::KEY_NOT_FOUND

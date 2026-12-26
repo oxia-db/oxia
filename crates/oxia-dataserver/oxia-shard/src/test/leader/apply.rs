@@ -62,7 +62,6 @@ fn test_leader_controller_failed_apply_until_new_term() {
             let next = Proposal::Write(puts(vec![put("a", "0")]));
             let mut next_failure = quorum.propose(next).unwrap();
             quorum.settled().await;
-            drop(quorum);
 
             oxia_rt::sleep(Duration::from_secs(1)).await;
             assert!(!is_answered(&mut failure));
@@ -89,7 +88,6 @@ fn test_leader_controller_failed_apply_until_new_term() {
         let quorum = lc.quorum();
         let failure = append_value(&quorum, vec![0xff]);
         quorum.settled().await;
-        drop(quorum);
         oxia_rt::sleep(Duration::from_secs(1)).await;
         lc.close().await.unwrap();
         let err = failure.await.unwrap_err();
@@ -118,7 +116,6 @@ fn test_leader_controller_failed_apply_until_new_term() {
         let c = Proposal::Write(puts(vec![put("c", "c")]));
         let mut c_failure = quorum.propose(c).unwrap();
         quorum.settled().await;
-        drop(quorum);
         oxia_rt::sleep(Duration::from_millis(10)).await;
         env.fs.stop_failing();
         assert!(env.fs.ops() > ops);
@@ -134,10 +131,10 @@ fn test_leader_controller_failed_apply_until_new_term() {
         become_leader(&lc, 3, 1, &[]).await.unwrap();
         assert_eq!(read_value(&lc, "k100").await, Some(b"b".to_vec()));
         assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));
-        assert_eq!(lc.applied_offset(), lc.storage().unwrap().last_offset());
+        assert_eq!(lc.applied_offset(), lc.log().last_offset());
         assert_eq!(
             commit_offset(&lc.db().unwrap()).await,
-            lc.storage().unwrap().last_offset()
+            lc.log().last_offset()
         );
         lc.close().await.unwrap();
     });
@@ -153,7 +150,6 @@ fn test_leader_controller_logs_a_failed_apply() {
             let quorum = lc.quorum();
             let failure = append_value(&quorum, LogEntryValue::default().encode_to_vec());
             quorum.settled().await;
-            drop(quorum);
             oxia_rt::sleep(Duration::from_secs(1)).await;
             lc.close().await.unwrap();
             failure.await.unwrap_err();

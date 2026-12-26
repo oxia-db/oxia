@@ -84,8 +84,8 @@ fn test_leader_controller_become_leader_rf1() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.role(), Role::Leader);
         assert_eq!(lc.term(), 1);
-        assert_eq!(lc.storage().unwrap().last_offset(), INVALID_OFFSET);
-        assert_eq!(lc.storage().unwrap().next_offset(), 0);
+        assert_eq!(lc.log().last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.log().next_offset(), 0);
 
         let response = lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
         assert_eq!(response.puts.len(), 1);
@@ -285,7 +285,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         assert_eq!(response.commit_offset, INVALID_OFFSET);
 
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        assert_eq!(lc.storage().unwrap().last_offset(), 3);
+        assert_eq!(lc.log().last_offset(), 3);
         let wal = lc.wal();
         let read = entry_at(&wal, 3).await;
         let entry = LogEntryView::decode_view(&read).unwrap();
@@ -293,7 +293,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
 
         assert_eq!(commit_offset(&lc.db().unwrap()).await, 3);
         assert_eq!(lc.applied_offset(), 3);
-        assert_eq!(lc.storage().unwrap().next_offset(), 4);
+        assert_eq!(lc.log().next_offset(), 4);
         for key in ["key-0", "key-1", "key-2"] {
             let results = read_all(&lc, vec![get_value(key)]).await.unwrap();
             assert_eq!(results.len(), 1);
@@ -348,8 +348,8 @@ fn test_leader_controller_become_leader_with_a_committed_wal() {
         let lc = env.open().await;
         new_term(&lc, 3).await.unwrap();
         become_leader(&lc, 3, 1, &[]).await.unwrap();
-        assert_eq!(lc.storage().unwrap().last_offset(), 3);
-        assert_eq!(lc.storage().unwrap().next_offset(), 4);
+        assert_eq!(lc.log().last_offset(), 3);
+        assert_eq!(lc.log().next_offset(), 4);
         lc.close().await.unwrap();
     });
 }
@@ -366,8 +366,8 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         assert_eq!(response.commit_offset, 9);
 
         become_leader(&lc, 1, 1, &[]).await.unwrap();
-        assert_eq!(lc.storage().unwrap().last_offset(), INVALID_OFFSET);
-        assert_eq!(lc.storage().unwrap().next_offset(), 10);
+        assert_eq!(lc.log().last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.log().next_offset(), 10);
         assert_eq!(create_session(&lc, 5_000).await.unwrap(), 10);
         assert_eq!(commit_offset(&lc.db().unwrap()).await, 10);
 
@@ -393,6 +393,30 @@ fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_appli
             "{err}"
         );
         assert_eq!(lc.role(), Role::Fenced);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A member whose last entry doesn't decode can't tell where its log ends: it takes the term, and
+/// fails to lead it. It stays fenced. Not in the Go tests.
+#[test]
+fn test_leader_controller_become_leader_fails_when_the_last_entry_does_not_decode() {
+    simulate(async |env| {
+        let wal = env.open_wal(NAMESPACE).await;
+        wal.append(0, &[0xff]).await.unwrap();
+        wal.close().await.unwrap();
+
+        let lc = env.open().await;
+        let err = new_term(&lc, 1).await.unwrap_err();
+        let failed = "get head entry failed: ";
+        assert!(err.to_string().starts_with(failed), "{err}");
+        assert_eq!((lc.role(), lc.term()), (Role::Fenced, 1));
+        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::InvalidEntry { offset: 0, .. }),
+            "{err}"
+        );
+        assert_eq!((lc.role(), lc.term()), (Role::Fenced, 1));
         lc.close().await.unwrap();
     });
 }
@@ -445,7 +469,7 @@ fn test_leader_controller_new_term_waits_for_pending_syncs() {
         write(&lc, "a").await.unwrap();
         let proposed = lc.propose_write(puts(vec![put("b", "b")]));
         let proposed = proposed.await.unwrap();
-        assert_eq!(lc.storage().unwrap().last_offset(), 0);
+        assert_eq!(lc.log().last_offset(), 0);
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));
@@ -522,13 +546,13 @@ fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled(
     simulate(async |env| {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
-        lc.storage().unwrap().offsets.hear(5);
+        lc.log().offsets().hear(5);
         lc.close_log().await;
         let features = [Feature::FEATURE_DB_CHECKSUM];
         let err = become_leader(&lc, 1, 1, &features).await.unwrap_err();
         assert!(matches!(err, ShardError::Log(_)), "{err}");
         assert_eq!((lc.role(), lc.term()), (Role::Fenced, 1));
-        assert_eq!(lc.storage().unwrap().offsets.heard_offset(), 5);
+        assert_eq!(lc.log().offsets().heard_offset(), 5);
         let _ = lc.close().await;
     });
 }

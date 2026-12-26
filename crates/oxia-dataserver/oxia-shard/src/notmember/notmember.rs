@@ -20,7 +20,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
 use crate::follower::snapshot;
-use crate::replica::Storage;
+use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
@@ -28,12 +28,12 @@ use crate::{FencedHead, Leadership, NewTermConfig, Role, ShardStatus, SplitRange
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
 pub(crate) struct NotMember<F: Fs, R> {
-    storage: Storage<F, R>,
+    replica: Replica<F, R>,
 }
 
 impl<F: Fs, R> NotMember<F, R> {
-    pub(crate) fn new(storage: Storage<F, R>) -> Self {
-        NotMember { storage }
+    pub(crate) fn new(replica: Replica<F, R>) -> Self {
+        NotMember { replica }
     }
 }
 
@@ -42,16 +42,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         Role::NotMember
     }
 
-    fn storage(&self) -> &Storage<F, R> {
-        &self.storage
+    fn replica(&self) -> &Replica<F, R> {
+        &self.replica
     }
 
-    async fn stop(self) -> Storage<F, R> {
-        self.storage
+    async fn stop(self) -> Replica<F, R> {
+        self.replica
     }
 
     async fn status(&self) -> ShardStatus {
-        self.storage.status(Role::NotMember)
+        self.replica.status(Role::NotMember)
     }
 
     async fn new_term(
@@ -59,10 +59,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Changed<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self.storage, term, config) {
+        if let Err(error) = check_new_term(&self.replica, term, config) {
             return (Some(self.into()), Err(error));
         }
-        fence(self.storage, term, config).await
+        fence(self.replica, term, config).await
     }
 
     async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Changed<F, R, ()> {

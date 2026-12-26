@@ -32,7 +32,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replica::tests::{
-    TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_watched,
+    TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
@@ -148,8 +148,8 @@ impl<F: Fs + 'static> Env<F> {
 
     /// Writes the entries of `offsets` in the log, before the database holds any.
     pub(super) async fn write_log(&self, term: i64, offsets: std::ops::Range<i64>) {
-        let opened = open_watched(&self.wal, NAMESPACE, SHARD, INVALID_OFFSET).await;
-        let (wal, _) = opened.unwrap();
+        let opened = open_log(&self.wal, NAMESPACE, SHARD, INVALID_OFFSET).await;
+        let wal = opened.unwrap().wal().clone();
         append_all(&wal, offsets.map(|offset| entry(term, offset))).await;
         wal.close().await.unwrap();
     }

@@ -14,9 +14,8 @@
 
 use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::leader::quorum::votes::{Votes, tests::votes};
-use crate::replica::Storage;
-use crate::replica::open_storage;
 use crate::replica::tests::{TempDir, append_all, log_config_with};
+use crate::replica::{Replica, open_replica};
 use fanwal::Log;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
@@ -45,8 +44,8 @@ pub(super) const SHARD: i64 = 2;
 
 pub(super) struct Env {
     pub(super) fs: SimFs,
-    /// What a leader of term 1 has, whose log and commit offset the test moves by hand.
-    pub(super) storage: Storage<SimFs, FakeReplicationRpc>,
+    /// The copy of a leader of term 1, whose log and commit offset the test moves by hand.
+    pub(super) replica: Rc<Replica<SimFs, FakeReplicationRpc>>,
     pub(super) wal: Log,
     pub(super) db: Db<SimFs>,
     pub(super) provider: Rc<FakeReplicationRpc>,
@@ -87,13 +86,13 @@ impl Env {
         durable_offset: i64,
         commit_offset: i64,
     ) -> Rc<Votes> {
-        let offsets = &self.storage.offsets;
+        let offsets = self.replica.log().offsets();
         offsets.set_commit(commit_offset);
         votes(replication_factor, durable_offset, offsets)
     }
 
     pub(super) fn commit_offset(&self) -> i64 {
-        self.storage.offsets.commit_offset()
+        self.replica.log().offsets().commit_offset()
     }
 
     /// Sends the entries to the follower `f1`, which holds those up to `ack_offset`.
@@ -145,7 +144,7 @@ impl Env {
         let labels = [KeyValue::new("id", id.clone())];
         let downstream = Downstream::new(
             CancellationToken::new(),
-            self.storage.clone(),
+            &self.replica,
             name.to_owned(),
             target,
             ack_offset,
@@ -179,7 +178,7 @@ impl Env {
     }
 
     pub(super) async fn append_entries(&self, count: i64) {
-        for offset in self.storage.last_offset() + 1..count {
+        for offset in self.replica.log().last_offset() + 1..count {
             let entry = LogEntry {
                 term: 1,
                 offset,
@@ -250,15 +249,17 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
     let rpc = Rc::clone(&provider);
-    let storage = open_storage(runtime, fs.clone(), log_config, rpc, SHARD).await;
+    let replica = open_replica(runtime, fs.clone(), log_config, rpc, SHARD).await;
+    let replica = Rc::new(replica);
     test(Env {
         fs,
-        wal: storage.log.clone(),
-        db: storage.db.clone(),
-        storage: storage.clone(),
+        wal: replica.log().wal().clone(),
+        db: replica.db().clone(),
+        replica: Rc::clone(&replica),
         provider,
         appended: 0,
     })
     .await;
-    storage.close().await.unwrap();
+    let replica = Rc::into_inner(replica).expect("the test has ended");
+    replica.close().await.unwrap();
 }

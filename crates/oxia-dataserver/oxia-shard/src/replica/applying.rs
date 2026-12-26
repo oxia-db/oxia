@@ -21,13 +21,13 @@ use buffa::MessageView;
 use fanwal::Cursor;
 use oxia_async::{CancellationToken, Resolver};
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::{Change, Database, Written};
+use oxia_db::{Change, Database, Db, Written};
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 use tokio::sync::mpsc;
 
-use super::Storage;
+use super::{Replica, ShardLog, to_offset};
 use crate::error::ShardError;
 use crate::shard::ShardEnv;
 
@@ -55,11 +55,14 @@ impl Answer {
 /// The answers of the durable entries of a term, in the order of their offsets.
 pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
 
-/// Applies the committed entries of a [`Storage`], the log to the database, one at a time and
+/// Applies the committed entries of the log of a [`Replica`] to its database, one at a time and
 /// in the order of their offsets: a new leader up to its last entry, before it serves its
-/// clients, and then the task of a [`Replica`](super::Replica).
+/// clients, and then the task of the replica. Each role makes its own.
 pub(crate) struct Applying<F: Fs, R> {
-    storage: Storage<F, R>,
+    env: Rc<ShardEnv<F, R>>,
+    term: i64,
+    log: ShardLog,
+    db: Db<F>,
     /// The hash range of the split child that this member observes the parent for:
     /// it filters the entries of the parent.
     split_hash_range: Option<HashRange>,
@@ -72,10 +75,13 @@ pub(crate) struct Applying<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Applying<F, R> {
-    /// Applies the log of `storage` to its database, after the last entry that it applied.
-    pub(crate) fn new(storage: Storage<F, R>) -> Self {
+    /// Applies the log of `replica` to its database, after the last entry that it applied.
+    pub(crate) fn new(replica: &Replica<F, R>) -> Self {
         Applying {
-            storage,
+            env: Rc::clone(replica.env()),
+            term: replica.term().number,
+            log: replica.log().clone(),
+            db: replica.db().clone(),
             split_hash_range: None,
             answers: None,
             answer: None,
@@ -104,21 +110,15 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         Ok(())
     }
 
-    /// The log and the database.
-    pub(super) fn storage(&self) -> &Storage<F, R> {
-        &self.storage
-    }
-
     /// The offset of the next entry to apply.
     fn next_offset(&self) -> i64 {
-        self.storage.db.applied_offset() + 1
+        self.db.applied_offset() + 1
     }
 
     /// Applies the entries as they are committed, until `ctx` is cancelled: it then ends after
     /// the entry that it applies, if it applies one, as an apply is never cut.
     pub(super) async fn run(mut self, ctx: CancellationToken) {
-        let env = Rc::clone(&self.storage.env);
-        let mut commit = self.storage.offsets.subscribe();
+        let mut commit = self.log.offsets().subscribe();
         // From the first failure of an entry until it applies
         let mut back_off = None;
         loop {
@@ -136,9 +136,9 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             let waits = back_off.get_or_insert_with(new_back_off);
             let retry_after = waits.next().unwrap_or_default();
             tracing::error!(
-                namespace = env.namespace,
-                shard = env.shard,
-                term = self.storage.term,
+                namespace = self.env.namespace,
+                shard = self.env.shard,
+                term = self.term,
                 offset = self.next_offset(),
                 %error,
                 ?retry_after,
@@ -168,13 +168,13 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 return Err(error);
             }
         };
-        self.storage.offsets.set_applied(offset);
+        self.log.offsets().set_applied(offset);
         if let Some(answer) = self.answer.take_if(|answer| answer.offset == offset) {
             let result = match written {
                 Written::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
                 Written::Done | Written::Control(_) => Ok(response.unwrap_or_default()),
             };
-            answer.give(&self.storage.env, result);
+            answer.give(&self.env, result);
         }
         Ok(())
     }
@@ -186,16 +186,15 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         offset: i64,
         response: Option<&mut WriteResponse>,
     ) -> Result<Written, ShardError> {
-        let position = u64::try_from(offset).unwrap_or(0);
         tracing::debug!(
-            namespace = self.storage.env.namespace,
-            shard = self.storage.env.shard,
+            namespace = self.env.namespace,
+            shard = self.env.shard,
             offset,
             "Applying a committed entry"
         );
         let cursor = match &mut self.cursor {
-            Some(cursor) if cursor.offset() == position => cursor,
-            cursor => cursor.insert(self.storage.log.cursor(position)?),
+            Some(cursor) if to_offset(cursor.offset()) == offset => cursor,
+            cursor => cursor.insert(self.log.cursor(offset)?),
         };
         let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
         let entry = LogEntryView::decode_view(&read);
@@ -205,11 +204,10 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             range: self.split_hash_range.as_ref(),
             response,
         };
-        let written = self.storage.db.write(change).await?;
+        let written = self.db.write(change).await?;
         if let Written::Control(checksum) = &written {
             let entry_crc = read.meta().checksum.unwrap_or_default();
-            let metrics = &self.storage.env.metrics;
-            metrics.record_checksums(*checksum, entry_crc);
+            self.env.metrics.record_checksums(*checksum, entry_crc);
         }
         Ok(written)
     }
@@ -221,7 +219,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let queued = std::iter::from_fn(|| answers.as_mut()?.try_recv().ok());
         for answer in left.into_iter().chain(queued) {
             let offset = answer.offset;
-            answer.give(&self.storage.env, Err(ShardError::NotApplied { offset }));
+            answer.give(&self.env, Err(ShardError::NotApplied { offset }));
         }
     }
 }

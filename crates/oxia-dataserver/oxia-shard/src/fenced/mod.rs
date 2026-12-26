@@ -17,9 +17,10 @@
 //!
 //! - it takes no entry, and tells the coordinator where its log ends, its [`FencedHead`];
 //! - it still applies the entries that it knows are committed;
-//! - it [drops](truncate_log) those that the leader of the term doesn't have, when the leader asks.
+//! - it [drops](crate::replica::Replica::truncate) those that the leader of the term doesn't have,
+//!   when the leader asks.
 
 mod fenced;
 
 pub use self::fenced::FencedHead;
-pub(crate) use self::fenced::{Fenced, check_new_term, fence, truncate_log};
+pub(crate) use self::fenced::{Fenced, check_new_term, fence};

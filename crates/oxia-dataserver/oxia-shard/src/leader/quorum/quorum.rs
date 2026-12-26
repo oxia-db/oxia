@@ -34,7 +34,7 @@ use super::downstream::Downstream;
 use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
-use crate::replica::{Answer, Answers, Storage};
+use crate::replica::{Answer, Answers, Replica, ShardLog};
 use crate::shard::ShardEnv;
 use crate::{LogConfig, Role};
 
@@ -42,10 +42,12 @@ use crate::{LogConfig, Role};
 /// while the term lasts: it gives the entries their offsets, sends them to the
 /// followers, counts who holds them, and moves the commit offset once a majority does.
 ///
-/// A proposal is answered by the [`Replica`](crate::replica::Replica) of the leader, which
-/// applies its entry once it is committed.
+/// A proposal is answered by the [`Replica`] of the leader, which applies its entry once it is
+/// committed.
 pub(crate) struct Quorum<F: Fs, R> {
-    pub(super) storage: Storage<F, R>,
+    pub(super) env: Rc<ShardEnv<F, R>>,
+    pub(super) term: i64,
+    pub(super) log: ShardLog,
     /// Where the log ended when the member became the leader, which the truncation of the
     /// followers compares theirs with.
     pub(super) leader_head: EntryId,
@@ -95,23 +97,23 @@ impl Future for Proposed {
 }
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
-    /// Leads the term of `storage`, in an ensemble of `replication_factor` members, none
-    /// of which gets its entries yet. `leader_head` is where the log ends. Returns the
-    /// answers of its proposals too, for the [`Replica`](crate::replica::Replica) of the leader.
+    /// Leads the term of `replica`, whose log it writes to from then on, in an ensemble of
+    /// `replication_factor` members, none of which gets its entries yet. `leader_head` is where
+    /// the log ends. Returns the answers of its proposals too, for the replica to give.
     pub(crate) fn new(
         ctx: CancellationToken,
-        storage: Storage<F, R>,
+        replica: &Replica<F, R>,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers) {
-        let env = &storage.env;
+        let (env, log) = (replica.env(), replica.log());
         let tasks = Tasks::new(env.config.runtime.clone(), ctx);
         let votes = Votes::new(
             &env.namespace,
             env.shard,
             replication_factor,
-            storage.next_offset() - 1,
-            storage.offsets.clone(),
+            log.next_offset() - 1,
+            log.offsets().clone(),
         );
         let (appended, to_settle) = mpsc::unbounded_channel();
         let (to_apply, answers) = mpsc::unbounded_channel();
@@ -123,8 +125,10 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             to_apply,
         ));
         let quorum = Quorum {
+            env: Rc::clone(env),
+            term: replica.term().number,
+            log: log.clone(),
             max_entry_size: max_entry_size(&env.config.log_config),
-            storage,
             leader_head,
             votes,
             downstreams: RefCell::default(),
@@ -136,9 +140,14 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         (quorum, answers)
     }
 
-    /// The log and the database of the shard, in the term of the quorum.
-    pub(crate) fn storage(&self) -> &Storage<F, R> {
-        &self.storage
+    /// The environment of the shard.
+    pub(crate) fn env(&self) -> &ShardEnv<F, R> {
+        &self.env
+    }
+
+    /// The term that this member leads.
+    pub(crate) fn term(&self) -> i64 {
+        self.term
     }
 
     /// The context of the term, cancelled once it ends.
@@ -158,17 +167,17 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             // children, once the split completes
             return Err(ShardError::NotLeader { role: Role::Leader });
         }
-        let shard = self.storage.env.shard;
+        let shard = self.env.shard;
         self.append(|offset| proposal.into_value(shard, offset))
     }
 
     /// Appends the entry of the value that `value` gives for its offset.
     fn append(&self, value: impl FnOnce(i64) -> Vec<u8>) -> Result<Proposed, ShardError> {
-        let env = &self.storage.env;
+        let env = &self.env;
         let proposed_at = Instant::now();
-        let offset = self.storage.next_offset();
+        let offset = self.log.next_offset();
         let entry = LogEntry {
-            term: self.storage.term,
+            term: self.term,
             offset,
             value: value(offset),
             timestamp: env.now_millis(),
@@ -187,7 +196,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             return Err(ShardError::EntryTooLarge { size, max });
         }
         let mut encoded = self.encoded.borrow_mut();
-        let append = self.storage.append(&entry, &mut encoded);
+        let append = self.log.append(&entry, &mut encoded);
         let (resolver, applied) = promise();
         let answer = Answer {
             offset,

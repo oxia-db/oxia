@@ -19,7 +19,6 @@ use std::rc::Rc;
 use buffa::EnumValue;
 use oxia_async::Tasks;
 use oxia_db::{Database, StoredSessions, feature};
-use oxia_metrics::labels_for_shard;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::Feature;
@@ -30,8 +29,9 @@ use super::session::Sessions;
 use super::{checksums, split_filter};
 use crate::error::ShardError;
 use crate::leader::quorum::{FollowerHead, Proposal, Quorum};
-use crate::replica::{Applying, Replica, Storage};
+use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
+use crate::shard::Changed;
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -50,9 +50,10 @@ pub struct Leadership {
     pub features_supported: Vec<EnumValue<Feature>>,
 }
 
-/// Leads the shard of `storage`, which is fenced, in its term, as Go's `BecomeLeader`: it
+/// Leads the shard of `replica`, whose role ended, in its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
-/// those that its database doesn't hold, and serves the clients from then on.
+/// those that its database doesn't hold, and serves the clients from then on. On a failure, the
+/// shard is fenced again.
 ///
 /// # Errors
 ///
@@ -64,92 +65,94 @@ pub struct Leadership {
 ///   doesn't support.
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    storage: Storage<F, R>,
+    mut replica: Replica<F, R>,
     leadership: &Leadership,
     cancelled: impl Future<Output = ()>,
-) -> Result<Leader<F, R>, ShardError> {
-    let head = storage.last_entry_id().await?;
-    let env = Rc::clone(&storage.env);
+) -> Changed<F, R, ()> {
+    let head = match replica.log().last_entry_id().await {
+        Ok(head) => head,
+        Err(error) => return (Some(replica.into()), Err(error)),
+    };
+    let env = Rc::clone(replica.env());
     let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
     let (quorum, answers) = Quorum::new(
         tasks.ctx().child_token(),
-        storage.clone(),
+        &replica,
         head,
         leadership.replication_factor,
     );
-    let mut applying = Applying::new(storage).answering(answers);
-    let caught_up = catch_up(&quorum, &mut applying, leadership, cancelled).await;
+    let mut applying = Applying::new(&replica).answering(answers);
+    let caught_up = catch_up(&replica, &quorum, &mut applying, leadership, cancelled).await;
     let stored_sessions = match caught_up {
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
             quorum.close().await;
-            return Err(error);
+            return (Some(replica.into()), Err(error));
         }
     };
-    let labels = labels_for_shard(&env.namespace, env.shard);
-    let sessions = Rc::new(Sessions::new(&labels));
+    let sessions = Rc::new(Sessions::new(&env.namespace, env.shard));
     let orphaned_ephemerals = sessions.initialize(stored_sessions);
+    replica.start(tasks.ctx().child_token(), applying);
     let leader = Leader {
-        replica: Replica::new(tasks.ctx().child_token(), applying),
+        replica,
         quorum: Rc::new(quorum),
         sessions,
         tasks,
     };
     if let Err(error) = leader.start(leadership, orphaned_ephemerals).await {
-        leader.close().await;
-        return Err(error);
+        return (Some(leader.close().await.into()), Err(error));
     }
     tracing::info!(
         namespace = env.namespace,
         shard = env.shard,
-        term = leader.replica.storage().term,
+        term = leader.replica.term().number,
         "Started leading the shard"
     );
-    Ok(leader)
+    (Some(leader.into()), Ok(()))
 }
 
-/// Commits the log, once the followers of `leadership` are attached, and applies it with
-/// `applying`. Returns the sessions that the database then holds.
+/// Commits the log of `replica`, once the followers of `leadership` are attached, and applies it
+/// with `applying`. Returns the sessions that the database then holds.
 async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    replica: &Replica<F, R>,
     quorum: &Quorum<F, R>,
     applying: &mut Applying<F, R>,
     leadership: &Leadership,
     cancelled: impl Future<Output = ()>,
 ) -> Result<StoredSessions, ShardError> {
     for follower in &leadership.followers {
-        quorum.add_follower(follower).await?;
+        quorum.add_follower(follower, replica).await?;
     }
-    commit_log(quorum, cancelled).await?;
-    let storage = quorum.storage();
-    applying
-        .apply_up_to(storage.offsets.commit_offset())
-        .await?;
-    let sessions = storage.db.sessions().await;
+    commit_log(replica, quorum, cancelled).await?;
+    let commit_offset = replica.log().offsets().commit_offset();
+    applying.apply_up_to(commit_offset).await?;
+    let sessions = replica.db().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
-            namespace = storage.env.namespace,
-            shard = storage.env.shard,
-            term = storage.term,
+            namespace = replica.env().namespace,
+            shard = replica.env().shard,
+            term = replica.term().number,
             %error,
             "Failed to initialize session manager"
         );
     })?;
-    check_features(storage, &leadership.features_supported)?;
+    check_features(replica, &leadership.features_supported)?;
     Ok(sessions)
 }
 
-/// Commits every entry of the log. The votes for those of an earlier term don't: they are
-/// committed with an entry of this term after them.
+/// Commits every entry of the log of `replica`. The votes for those of an earlier term don't: they
+/// are committed with an entry of this term after them.
 async fn commit_log<F: Fs + 'static, R: 'static>(
+    replica: &Replica<F, R>,
     quorum: &Quorum<F, R>,
     cancelled: impl Future<Output = ()>,
 ) -> Result<(), ShardError> {
-    let (storage, head_offset) = (quorum.storage(), quorum.head_offset());
-    if head_offset <= storage.offsets.applied_offset() {
+    let (offsets, head_offset) = (replica.log().offsets(), quorum.head_offset());
+    if head_offset <= offsets.applied_offset() {
         return Ok(());
     }
     let mut no_op = quorum.propose(Proposal::NoOp)?;
-    let mut commit = storage.offsets.subscribe();
+    let mut commit = offsets.subscribe();
     let offset = u64::try_from(head_offset + 1).unwrap_or(0);
     tokio::select! {
         biased;
@@ -157,26 +160,26 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
         // Nothing applies it yet: the log dropped it
         dropped = &mut no_op => dropped.map(drop),
         () = cancelled => Err(ShardError::Cancelled),
-        () = storage.env.ctx.cancelled() => Err(ShardError::Closed),
+        () = replica.env().ctx.cancelled() => Err(ShardError::Closed),
     }
 }
 
 /// Checks that the ensemble, which supports the features `supported`, supports those that
-/// the database of `storage` enabled: a member without them would apply the entries
+/// the database of `replica` enabled: a member without them would apply the entries
 /// differently.
 fn check_features<F: Fs + 'static, R>(
-    storage: &Storage<F, R>,
+    replica: &Replica<F, R>,
     supported: &[EnumValue<Feature>],
 ) -> Result<(), ShardError> {
-    let enabled = storage.db.features();
+    let enabled = replica.db().features();
     let features = feature::missing(enabled.iter().map(EnumValue::from), supported);
     if features.is_empty() {
         return Ok(());
     }
-    let term = storage.term;
+    let term = replica.term().number;
     tracing::warn!(
-        namespace = storage.env.namespace,
-        shard = storage.env.shard,
+        namespace = replica.env().namespace,
+        shard = replica.env().shard,
         term,
         missing = ?features,
         "Refusing to lead: the ensemble does not support features already enabled on the shard"
@@ -191,17 +194,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
-        let storage = self.replica.storage();
-        let applied_offset = storage.offsets.applied_offset();
+        let (env, db) = (self.replica.env(), self.replica.db());
+        let applied_offset = self.replica.log().offsets().applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         let expiry = Rc::clone(&self.sessions).expiry_loop(Rc::clone(&self.quorum));
         self.tasks.spawn(expiry);
-        if let Some(interval) = storage.env.config.checksum_interval {
-            let records = checksums::run(Rc::clone(&self.quorum), interval);
+        if let Some(interval) = env.config.checksum_interval {
+            let records = checksums::run(Rc::clone(&self.quorum), db.clone(), interval);
             self.tasks.spawn(records);
         }
-        let filter = split_filter::run(Rc::clone(&self.quorum), applied_offset);
+        let filter = split_filter::run(Rc::clone(&self.quorum), db.clone(), applied_offset);
         self.tasks.spawn(filter);
         Ok(())
     }
@@ -209,7 +212,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// Enables the features that the ensemble supports, ahead of every write of the term:
     /// its entries are applied with the same ones throughout.
     async fn enable_features(&self, supported: &[EnumValue<Feature>]) -> Result<(), ShardError> {
-        let enabled = self.replica.storage().db.features();
+        let enabled = self.replica.db().features();
         let disabled =
             |f: &EnumValue<_>| feature::supported(*f).is_some_and(|f| !enabled.contains(f));
         let features: Vec<_> = supported.iter().copied().filter(disabled).collect();
@@ -235,12 +238,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         if keys.is_empty() {
             return;
         }
-        let storage = self.replica.storage();
-        let env = &storage.env;
+        let (env, term) = (self.replica.env(), self.replica.term().number);
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
-            term = storage.term,
+            term,
             count = keys.len(),
             "Deleting the ephemeral records of sessions that are gone"
         );
@@ -269,7 +271,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             tracing::warn!(
                 namespace = env.namespace,
                 shard = env.shard,
-                term = storage.term,
+                term,
                 %error,
                 "Failed to delete the ephemeral records of sessions that are gone"
             );

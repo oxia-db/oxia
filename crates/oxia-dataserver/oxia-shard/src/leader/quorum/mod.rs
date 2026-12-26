@@ -21,6 +21,9 @@
 //!   followers, which vote, and to the observers, which don't (`members`), from the last entry that
 //!   the two logs have in common on (`agree`);
 //! - it [freezes](Quorum::freeze) the writes, for a split.
+//!
+//! It has a handle on the log of the leader's replica, and none on the database: the leader hands
+//! that one to each `Downstream`, which sends a snapshot of it to a member behind the log.
 
 mod agree;
 mod downstream;

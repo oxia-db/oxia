@@ -44,7 +44,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// - [`ShardError::NotLeader`]: the shard doesn't lead.
     /// - [`ShardError::Closed`]: the shard is closed.
     pub async fn reader(&self) -> Result<Reader<F>, ShardError> {
-        let reader = |leader: &Leader<F, R>| Reader::new(leader.storage());
+        let reader = |leader: &Leader<F, R>| Reader::new(leader.replica());
         self.ask_leader(reader).await
     }
 

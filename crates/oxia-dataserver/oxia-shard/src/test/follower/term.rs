@@ -366,7 +366,7 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
         append(&fc, 1, 0..3).await;
         new_term(&fc, 2).await.unwrap();
         // The leader advertised it, and the follower holds it
-        fc.storage().unwrap().offsets.set_commit(1);
+        fc.log().offsets().set_commit(1);
         let err = truncate(&fc, 2, 0).await.unwrap_err();
         assert!(
             err.to_string().starts_with(
@@ -375,7 +375,7 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
             ),
             "{err}"
         );
-        assert_eq!(fc.storage().unwrap().last_offset(), 2);
+        assert_eq!(fc.log().last_offset(), 2);
         fc.close().await.unwrap();
         let logs = logs.lines("oxia_shard");
         let bug = "Bug: the leader truncates entries that a quorum committed";
@@ -409,9 +409,9 @@ fn test_follower_controller_truncate_refuses_below_the_commit_offset() {
              resource conflict"
         );
         assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.storage().unwrap().last_offset(), 2);
+        assert_eq!(fc.log().last_offset(), 2);
         assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);
-        assert_eq!(fc.storage().unwrap().last_offset(), 1);
+        assert_eq!(fc.log().last_offset(), 1);
         fc.close().await.unwrap();
     });
 }
@@ -608,7 +608,7 @@ fn test_follower_truncate_after_a_stream_without_entries() {
 
         assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);
         assert_eq!(fc.role(), Role::Follower);
-        assert_eq!(fc.storage().unwrap().last_offset(), 1);
+        assert_eq!(fc.log().last_offset(), 1);
         fc.close().await.unwrap();
     });
 }

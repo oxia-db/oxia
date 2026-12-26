@@ -25,7 +25,7 @@ use roble::Fs;
 
 use super::sending::Sending;
 use crate::leader::quorum::Voter;
-use crate::replica::Storage;
+use crate::replica::Replica;
 use crate::rpc::ReplicateStreamProvider;
 
 /// What a leader sends the entries for.
@@ -90,21 +90,21 @@ pub(in crate::leader::quorum) struct Downstream {
 }
 
 impl Downstream {
-    /// Sends the entries of `storage` to `member`, which holds those up to
+    /// Sends the entries of `replica`, the leader's, to `member`, which holds those up to
     /// `ack_offset`. Reports its acks to `ack_offset_gauge`.
     pub(in crate::leader::quorum) fn new<F: Fs + 'static, R: ReplicateStreamProvider + 'static>(
         ctx: CancellationToken,
-        storage: Storage<F, R>,
+        replica: &Replica<F, R>,
         member: String,
         target: Target,
         ack_offset: i64,
         ack_offset_gauge: SyncGauge,
     ) -> Downstream {
-        let tasks = Tasks::new(storage.env.config.runtime.clone(), ctx);
+        let tasks = Tasks::new(replica.env().config.runtime.clone(), ctx);
         ack_offset_gauge.record(ack_offset);
         let sending = Sending::new(
             tasks.ctx().clone(),
-            storage,
+            replica,
             member,
             target,
             ack_offset,

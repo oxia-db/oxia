@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use oxia_db::{StoredSessions, session_key};
-use oxia_metrics::KeyValue;
+use oxia_metrics::labels_for_shard;
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::SessionMetadata;
 use roble::Fs;
@@ -49,6 +49,7 @@ const IDLE_EXPIRY_WAIT: Duration = Duration::from_secs(60 * 60);
 /// client may have kept its session alive meanwhile.
 #[derive(Debug)]
 pub(crate) struct Sessions {
+    shard: i64,
     live: RefCell<LiveSessions>,
     /// Wakes the expiry task, when a session is queued ahead of every other,
     /// or the term ends.
@@ -56,9 +57,12 @@ pub(crate) struct Sessions {
 }
 
 impl Sessions {
-    pub(crate) fn new(labels: &[KeyValue]) -> Self {
-        Self {
-            live: RefCell::new(LiveSessions::new(labels)),
+    /// The sessions of a term of `shard` of `namespace`, none yet.
+    pub(crate) fn new(namespace: &str, shard: i64) -> Self {
+        let labels = labels_for_shard(namespace, shard);
+        Sessions {
+            shard,
+            live: RefCell::new(LiveSessions::new(&labels)),
             wake: Notify::new(),
         }
     }
@@ -156,7 +160,7 @@ impl Sessions {
             })
             .collect();
         let request = WriteRequest {
-            shard: Some(quorum.storage().env.shard),
+            shard: Some(self.shard),
             deletes,
             ..WriteRequest::default()
         };

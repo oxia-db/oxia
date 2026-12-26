@@ -27,7 +27,7 @@ use super::{Changed, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::leader::Leader;
 use crate::metrics::DirectorMetrics;
-use crate::replica::Storage;
+use crate::replica::Replica;
 use crate::rpc::ReplicationRpc;
 use crate::{DirectorConfig, Role};
 
@@ -104,7 +104,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         key_sorting: Option<Encoder>,
     ) -> Result<i64, ShardError> {
         self.change(namespace, key_sorting, async |state| {
-            let term = state.storage().term;
+            let term = state.replica().term().number;
             (Some(state), Ok(term))
         })
         .await
@@ -169,15 +169,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         }
         let (config, ctx) = (Rc::clone(&self.config), self.ctx.child_token());
         let env = ShardEnv::new(namespace, self.id, config, ctx);
-        let storage = Storage::open(Rc::new(env), key_sorting).await?;
+        let replica = Replica::open(Rc::new(env), key_sorting).await?;
         tracing::info!(
             namespace,
             shard = self.id,
-            term = storage.term,
-            commit_offset = storage.offsets.commit_offset(),
+            term = replica.term().number,
+            commit_offset = replica.log().offsets().commit_offset(),
             "Opened the shard"
         );
-        Ok(storage.into())
+        Ok(replica.into())
     }
 
     /// What the shard has, which `state` holds, for a call that doesn't open it.
@@ -260,7 +260,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     pub async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
         let mut state = self.state.write().await;
         let open = self.take(&mut state, namespace, None).await?;
-        let (before, current) = (open.role(), open.storage().term);
+        let (before, current) = (open.role(), open.replica().term().number);
         if term < current {
             tracing::warn!(
                 namespace,

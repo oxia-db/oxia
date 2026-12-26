@@ -34,6 +34,7 @@ use roble::sim::SimFs;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::rpc::LocalClient;
+use crate::shard::ShardRole;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{control_entry, put, put_raw, puts, record_term, write_entry};
 use oxia_db::{CheckpointState, Database, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig};
@@ -62,6 +63,29 @@ fn test_follower_restore_commit_offset() {
     });
 }
 
+/// The handle of a follower on the database, that of its apply, goes with its role. The stream of
+/// its leader, which writes to the log, has none. Not in the Go tests.
+#[test]
+fn test_follower_stop_drops_its_handles_on_the_database() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0")], 0))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+        assert!(is_streaming(&fc));
+        let db = fc.peek(|state| format!("{:?}", state.replica().db()));
+        assert_eq!(db.as_deref(), Some("Db { handles: 2, .. }"));
+
+        let replica = fc.stop_role().await;
+        assert_eq!(format!("{:?}", replica.db()), "Db { handles: 1, .. }");
+        assert_eq!(replica.log().last_offset(), 0);
+        assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
+        replica.close().await.unwrap();
+    });
+}
+
 #[test]
 fn test_follower_controller_delete_shard() {
     simulate(async |env| {
@@ -79,7 +103,7 @@ fn test_follower_controller_delete_shard() {
 
         let fc = env.open().await;
         assert_eq!(fc.role(), Role::NotMember);
-        assert_eq!(fc.storage().unwrap().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.log().last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
     });
 }

@@ -21,7 +21,7 @@ use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
-use crate::replica::Storage;
+use crate::replica::ShardLog;
 use crate::rpc::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
@@ -35,8 +35,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         head: &EntryId,
         commit_offset: Option<i64>,
     ) -> Result<i64, ShardError> {
-        let (storage, leader_head) = (&self.storage, &self.leader_head);
-        let (env, term) = (&storage.env, storage.term);
+        let (env, term) = (&self.env, self.term);
+        let (log, leader_head) = (&self.log, &self.leader_head);
         tracing::debug!(
             namespace = env.namespace,
             shard = env.shard,
@@ -65,7 +65,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 INVALID_OFFSET
             });
         }
-        let leader_commit_offset = storage.offsets.commit_offset();
+        let leader_commit_offset = log.offsets().commit_offset();
         if leader_head.term == INVALID_TERM && head.offset <= leader_commit_offset {
             return Ok(INVALID_OFFSET);
         }
@@ -78,7 +78,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 current: leader_head.term,
             });
         }
-        let mut last_common = highest_entry_of_term(storage, head.term).await?;
+        let mut last_common = highest_entry_of_term(log, head.term).await?;
         if head.term == last_common.term && head.offset <= last_common.offset {
             tracing::debug!(
                 namespace = env.namespace,
@@ -89,7 +89,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             );
             return Ok(head.offset);
         }
-        let first_offset = storage.first_offset();
+        let first_offset = log.first_offset();
         let needs_snapshot = || {
             tracing::info!(
                 namespace = env.namespace,
@@ -128,11 +128,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     }
 
     async fn truncate(&self, member: &str, shard: i64, head: EntryId) -> Result<i64, ShardError> {
-        let env = &self.storage.env;
+        let env = &self.env;
         let request = TruncateRequest {
             namespace: env.namespace.as_bytes().to_vec(),
             shard,
-            term: self.storage.term,
+            term: self.term,
             head_entry_id: head.into(),
             ..TruncateRequest::default()
         };
@@ -143,7 +143,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
-            term = self.storage.term,
+            term = self.term,
             follower = member,
             follower_head_term = head.term,
             follower_head_offset = head.offset,
@@ -156,11 +156,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// committed entries up to `offset`, and that has no other entry, as Go's
     /// `canStreamAfter`.
     fn can_stream_after(&self, offset: i64) -> bool {
-        let commit_offset = self.storage.offsets.commit_offset();
+        let commit_offset = self.log.offsets().commit_offset();
         if offset == INVALID_OFFSET || offset > commit_offset {
             return false;
         }
-        let first_offset = self.storage.first_offset();
+        let first_offset = self.log.first_offset();
         if first_offset == INVALID_OFFSET {
             return offset == commit_offset;
         }
@@ -168,26 +168,23 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     }
 }
 
-/// The id of the last entry of the log of `storage` that is of `term`, or of an earlier one, or
-/// the invalid one if it has none, as Go's `getHighestEntryOfTerm`. The terms of the entries
-/// never go down, so it finds it by a binary search, which reads the entries forward.
+/// The id of the last entry of `log` that is of `term`, or of an earlier one, or the invalid one
+/// if it has none, as Go's `getHighestEntryOfTerm`. The terms of the entries never go down, so it
+/// finds it by a binary search, which reads the entries forward.
 ///
 /// # Errors
 ///
-/// Those of [`Storage::entry_id`].
-async fn highest_entry_of_term<F: Fs, R>(
-    storage: &Storage<F, R>,
-    term: i64,
-) -> Result<EntryId, ShardError> {
-    let (first, last) = (storage.first_offset(), storage.last_offset());
+/// Those of [`ShardLog::entry_id`].
+async fn highest_entry_of_term(log: &ShardLog, term: i64) -> Result<EntryId, ShardError> {
+    let (first, last) = (log.first_offset(), log.last_offset());
     if last == INVALID_OFFSET {
-        return storage.entry_id(INVALID_OFFSET).await;
+        return log.entry_id(INVALID_OFFSET).await;
     }
     // The first entry past `term` is in [low, high]: high when none is
     let (mut low, mut high) = (first, last + 1);
     while low < high {
         let middle = low + (high - low) / 2;
-        if storage.entry_id(middle).await?.term <= term {
+        if log.entry_id(middle).await?.term <= term {
             low = middle + 1;
         } else {
             high = middle;
@@ -198,7 +195,7 @@ async fn highest_entry_of_term<F: Fs, R>(
     } else {
         low - 1
     };
-    storage.entry_id(highest).await
+    log.entry_id(highest).await
 }
 
 #[cfg(test)]

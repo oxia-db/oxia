@@ -36,18 +36,17 @@ fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
         let lc = env.leader(1).await;
         let quorum = lc.quorum();
         for _ in 0..2 {
-            let offset = quorum.storage().next_offset();
+            let offset = quorum.log.next_offset();
             let proposed = quorum.propose(request()).unwrap();
             assert_eq!(proposed.offset(), offset);
             proposed.await.unwrap();
 
-            let read = entry_at(&quorum.storage().log, offset).await;
+            let read = entry_at(quorum.log.wal(), offset).await;
             let entry = LogEntryView::decode_view(&read).unwrap();
             assert_eq!((entry.term, entry.offset), (1, offset));
             assert_ne!(entry.timestamp, 0);
             assert_eq!(entry.value, request().into_value(SHARD, offset));
         }
-        drop(quorum);
         lc.close().await.unwrap();
     });
 }
@@ -76,7 +75,7 @@ fn the_entries_after_one_that_fails_are_rewound() {
         let quorum = lc.quorum();
         let fail = |offset| {
             // The log refuses any entry but the next one
-            let append = quorum.storage().log.append(1000, b"entry");
+            let append = quorum.log.wal().append(1000, b"entry");
             let (resolver, applied) = promise();
             let answer = Answer {
                 offset,
@@ -95,7 +94,6 @@ fn the_entries_after_one_that_fails_are_rewound() {
             }
         }
         lc.write(puts(vec![put("a", "v")])).await.unwrap();
-        drop(quorum);
         lc.close().await.unwrap();
     });
 }

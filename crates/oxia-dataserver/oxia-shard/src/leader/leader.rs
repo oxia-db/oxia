@@ -27,7 +27,7 @@ use super::session::Sessions;
 use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
 use crate::leader::quorum::{Proposal, Proposed, Quorum};
-use crate::replica::{Replica, Storage};
+use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, ShardStatus, SplitRange};
@@ -71,19 +71,20 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - Those of [`Quorum::add_follower`].
     pub(crate) async fn add_follower(&self, new_follower: &NewFollower) -> Result<(), ShardError> {
+        let (quorum, head) = (&self.quorum, &new_follower.head);
         if let Some(supported) = &new_follower.features_supported {
-            self.check_features(&new_follower.head.name, supported)?;
+            self.check_features(&head.name, supported)?;
         }
         if let Some(observer) = &new_follower.observer {
-            if observer.split_hash_range.is_some() && self.storage().db.is_split_pending() {
+            if observer.split_hash_range.is_some() && self.replica.db().is_split_pending() {
                 return Err(ShardError::SplitFilterPending);
             }
-            return self.quorum.add_observer(observer, &new_follower.head).await;
+            return quorum.add_observer(observer, head, &self.replica).await;
         }
-        if !self.quorum.has_follower(&new_follower.head.name) && self.quorum.is_full() {
+        if !quorum.has_follower(&head.name) && quorum.is_full() {
             return Err(ShardError::AllFollowersAttached);
         }
-        self.quorum.add_follower(&new_follower.head).await
+        quorum.add_follower(head, &self.replica).await
     }
 
     /// Checks that `follower`, which supports the features `supported`, supports those that
@@ -93,9 +94,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         follower: &str,
         supported: &[EnumValue<Feature>],
     ) -> Result<(), ShardError> {
-        let storage = self.storage();
-        let mut required = storage.term_config.features.clone();
-        let enabled = storage.db.features();
+        let (env, term) = (self.replica.env(), self.replica.term());
+        let mut required = term.config.features.clone();
+        let enabled = self.replica.db().features();
         required.extend(enabled.iter().map(EnumValue::from));
         required.sort_by_key(EnumValue::to_i32);
         required.dedup();
@@ -104,10 +105,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             return Ok(());
         }
         tracing::warn!(
-            namespace = storage.env.namespace,
-            shard = storage.env.shard,
+            namespace = env.namespace,
+            shard = env.shard,
             follower,
-            term = storage.term,
+            term = term.number,
             ?missing,
             "Rejecting follower: it does not support features required by the shard"
         );
@@ -120,24 +121,24 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// Freezes the writes, for a split, or unfreezes them. Returns the head offset: once
     /// frozen, the last one that the split children must reach.
     pub(crate) async fn freeze(&self, frozen: bool) -> i64 {
-        let storage = self.storage();
+        let env = self.replica.env();
         let head_offset = self.quorum.freeze(frozen).await;
         tracing::info!(
-            namespace = storage.env.namespace,
-            shard = storage.env.shard,
+            namespace = env.namespace,
+            shard = env.shard,
             frozen,
-            term = storage.term,
+            term = self.replica.term().number,
             head_offset,
             "Set shard write-freeze"
         );
         head_offset
     }
 
-    /// Ends the parts of the leader. The proposals not applied yet fail, and are left to the
-    /// next leader.
-    pub(super) async fn close(self) -> Storage<F, R> {
+    /// Ends the parts of the leader, and gives back the replica. The proposals not applied yet
+    /// fail, and are left to the next leader.
+    pub(super) async fn close(self) -> Replica<F, R> {
         let Leader {
-            replica,
+            mut replica,
             quorum,
             sessions,
             tasks,
@@ -145,10 +146,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         sessions.stop();
         tasks.ctx().cancel();
         quorum.close().await;
-        let storage = replica.close().await;
+        replica.stop().await;
         // The proposals of the tasks are answered: they end
         tasks.close().await;
-        storage
+        replica
     }
 
     /// Stops leading, for another leader of the same term, as Go's.
@@ -160,7 +161,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         if term == INVALID_TERM {
             return Ok(());
         }
-        self.storage().check_term(term)
+        self.replica.check_term(term)
     }
 }
 
@@ -169,14 +170,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         Role::Leader
     }
 
-    fn storage(&self) -> &Storage<F, R> {
-        self.replica.storage()
+    fn replica(&self) -> &Replica<F, R> {
+        &self.replica
     }
 
-    async fn stop(self) -> Storage<F, R> {
-        let storage = self.close().await;
-        storage.offsets.forget_heard();
-        storage
+    async fn stop(self) -> Replica<F, R> {
+        let replica = self.close().await;
+        replica.log().offsets().forget_heard();
+        replica
     }
 
     fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
@@ -184,14 +185,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
     }
 
     async fn status(&self) -> ShardStatus {
-        let storage = self.storage();
+        let (replica, term) = (&self.replica, self.replica.term());
         ShardStatus {
-            term: storage.term,
+            term: term.number,
             role: Role::Leader,
             head_offset: self.quorum.head_offset(),
-            commit_offset: storage.offsets.commit_offset(),
-            stats: Some(storage.db.stats().await),
-            term_features: Some(storage.term_config.features.clone()),
+            commit_offset: replica.log().offsets().commit_offset(),
+            stats: Some(replica.db().stats().await),
+            term_features: Some(term.config.features.clone()),
         }
     }
 
@@ -200,10 +201,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Changed<F, R, FencedHead> {
-        if let Err(error) = check_new_term(self.storage(), term, config) {
+        if let Err(error) = check_new_term(&self.replica, term, config) {
             return (Some(self.into()), Err(error));
         }
-        if term == self.storage().term {
+        if term == self.replica.term().number {
             // It left the fence of its term
             let role = Role::Leader;
             return (Some(self.into()), Err(ShardError::InvalidStatus { role }));
@@ -217,7 +218,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
-        if let Err(error) = self.storage().check_term(term) {
+        if let Err(error) = self.replica.check_term(term) {
             return (Some(self.into()), Err(error));
         }
         self.step_down().await.truncate(term, head_offset).await
