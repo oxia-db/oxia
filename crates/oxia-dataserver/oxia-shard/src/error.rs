@@ -16,12 +16,26 @@
 
 use buffa::DecodeError;
 use oxia_db::DbError;
-use oxia_error::ProtocolError;
+use oxia_error::{Code, ProtocolError, Status};
 use oxia_key::error::KeyError;
+
+use crate::Role;
+
+#[cfg(test)]
+#[path = "test/error.rs"]
+mod tests;
 
 /// Why a shard fails a call, or a task of its own.
 #[derive(Debug, thiserror::Error)]
 pub enum ShardError {
+    /// The shard is closed, or its server shuts down, as Go's
+    /// `ErrResourceUnavailable`.
+    #[error("{}", ProtocolError::ResourceUnavailable)]
+    Closed,
+    /// The shard isn't open here, or has no term yet, as Go's
+    /// `ErrNodeIsNotMember`.
+    #[error("{}", ProtocolError::NodeIsNotMember)]
+    NotMember,
     /// The term is not the shard's, as Go's `ErrInvalidTerm`.
     #[error("{}", ProtocolError::InvalidTerm)]
     InvalidTerm {
@@ -29,6 +43,13 @@ pub enum ShardError {
         term: i64,
         /// The term of the shard.
         current: i64,
+    },
+    /// The shard isn't in the role that the call needs, as Go's
+    /// `ErrInvalidStatus`.
+    #[error("{}", ProtocolError::InvalidStatus)]
+    InvalidStatus {
+        /// The role of the shard.
+        role: Role,
     },
     /// An entry that doesn't follow the last one appended: entries were lost
     /// on their way, as Go's wrapped `ErrInvalidArgument`.
@@ -51,6 +72,9 @@ pub enum ShardError {
     /// The client of the call is gone, as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
+    /// The snapshots that a previous run left of the shard couldn't be removed.
+    #[error("failed to delete the database snapshots: {0}")]
+    Snapshots(#[source] DbError),
     /// The log failed: [`fanwal::Error::WriteFailed`] and [`fanwal::Error::DiskFull`] fail
     /// the appends until the disk recovers, and [`fanwal::Error::Failed`] every call, until
     /// the server restarts.
@@ -71,4 +95,33 @@ pub enum ShardError {
     /// The database failed.
     #[error("{0}")]
     Db(#[from] DbError),
+}
+
+impl ShardError {
+    /// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
+    /// and the reason of its protocol error, or `Unknown` with its text.
+    pub(crate) fn status(&self) -> Status {
+        let protocol = match self {
+            ShardError::Closed => ProtocolError::ResourceUnavailable,
+            ShardError::NotMember => ProtocolError::NodeIsNotMember,
+            ShardError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
+            ShardError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
+            ShardError::Cancelled => return Status::new(Code::Cancelled, self.to_string()),
+            ShardError::InvalidMessage(_) => return Status::new(Code::Internal, self.to_string()),
+            ShardError::InvalidNextOffset { .. }
+            | ShardError::StreamEnded
+            | ShardError::Snapshots(_)
+            | ShardError::Log(_)
+            | ShardError::InvalidNamespace(_)
+            | ShardError::InvalidEntry { .. }
+            | ShardError::Db(_) => return Status::new(Code::Unknown, self.to_string()),
+        };
+        protocol.status(self.to_string(), None)
+    }
+}
+
+impl From<ShardError> for Status {
+    fn from(error: ShardError) -> Self {
+        error.status()
+    }
 }

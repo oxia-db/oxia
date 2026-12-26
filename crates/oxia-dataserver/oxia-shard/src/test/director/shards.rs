@@ -1,0 +1,123 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The tests of the shards that a director holds.
+
+use std::rc::Rc;
+
+use oxia_db::INVALID_TERM;
+
+use super::fixtures::{NAMESPACE, simulate};
+use crate::error::ShardError;
+use crate::{Role, Shard, ShardDirector};
+
+/// The slot runs a shard once: it stays as its calls left it.
+#[test]
+fn test_shard_director_get_or_create_keeps_the_shard() {
+    simulate(async |env| {
+        let director = &env.director;
+        let shard = director.get_or_create(1).unwrap();
+        assert_eq!(shard.id(), 1);
+
+        shard.open(NAMESPACE, None).await.unwrap();
+        for same in [director.get(1, None), director.get_or_create(1)] {
+            assert!(Rc::ptr_eq(&same.unwrap(), &shard));
+        }
+        assert_eq!(shard.get_status().await.unwrap().term, INVALID_TERM);
+        director.close().await;
+    });
+}
+
+/// A shard that isn't here has no member on this slot. Once the server closes, every call is to be
+/// tried again.
+#[test]
+fn test_shard_director_get_says_why_a_shard_is_not_here() {
+    simulate(async |env| {
+        let director = &env.director;
+        director.get_or_create(1).unwrap();
+        for role in [None, Some(Role::Follower)] {
+            let error = director.get(2, role).unwrap_err();
+            assert!(matches!(error, ShardError::NotMember), "{error}");
+        }
+
+        director.close().await;
+        for role in [None, Some(Role::Follower)] {
+            let error = director.get(2, role).unwrap_err();
+            assert!(matches!(error, ShardError::Closed), "{error}");
+        }
+    });
+}
+
+/// A shard is given in the role that the call expects, or in any role to one that expects none.
+#[test]
+fn test_shard_director_get_checks_the_role() {
+    simulate(async |env| {
+        let director = &env.director;
+        let shard = director.get_or_create(1).unwrap();
+        let check = |role| {
+            director.get(1, None).unwrap();
+            assert!(Rc::ptr_eq(&director.get(1, Some(role)).unwrap(), &shard));
+            for other in [Role::NotMember, Role::Fenced, Role::Follower] {
+                if other == role {
+                    continue;
+                }
+                let error = director.get(1, Some(other)).unwrap_err();
+                let refused = matches!(error, ShardError::InvalidStatus { role: r } if r == role);
+                assert!(refused, "{other:?} of a {role:?}: {error}");
+            }
+        };
+        check(Role::NotMember);
+        shard.open(NAMESPACE, None).await.unwrap();
+        check(Role::NotMember);
+
+        // A closed one has no role, but is here for the late calls
+        shard.close().await.unwrap();
+        for role in [Role::Fenced, Role::Follower] {
+            let error = director.get(1, Some(role)).unwrap_err();
+            assert!(matches!(error, ShardError::Closed), "{error}");
+        }
+        assert!(Rc::ptr_eq(&director.get(1, None).unwrap(), &shard));
+        director.close().await;
+    });
+}
+
+/// The shards stay, closed, for the calls that come late, and no other comes.
+#[test]
+fn test_shard_director_close_closes_the_shards() {
+    simulate(async |env| {
+        let director = &env.director;
+        let opened = director.get_or_create(2).unwrap();
+        opened.open(NAMESPACE, None).await.unwrap();
+        // No call opened it
+        let unopened = director.get_or_create(3).unwrap();
+
+        // The second time does nothing
+        for _ in 0..2 {
+            director.close().await;
+            for shard in [&opened, &unopened] {
+                let here = director.get(shard.id(), None).unwrap();
+                for err in [
+                    here.get_status().await.unwrap_err(),
+                    here.open(NAMESPACE, None).await.unwrap_err(),
+                ] {
+                    assert!(matches!(err, ShardError::Closed), "{err}");
+                }
+            }
+            for id in 1..=4 {
+                let err = director.get_or_create(id).unwrap_err();
+                assert!(matches!(err, ShardError::Closed), "{err}");
+            }
+        }
+    });
+}

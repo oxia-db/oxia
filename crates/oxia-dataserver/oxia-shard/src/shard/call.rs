@@ -1,0 +1,131 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The calls that a shard takes through its [actor](super::actor), and what each does to it.
+
+use oxia_async::{Promise, Resolver, promise};
+use oxia_key::compare::Encoder;
+use roble::Fs;
+
+use super::{Changed, ShardRole, ShardState};
+use crate::error::ShardError;
+use crate::rpc::ReplicationRpc;
+
+/// What a call finds in a shard, which it doesn't change.
+type Look<F, R> = Box<dyn FnOnce(Option<&ShardState<F, R>>)>;
+
+/// A call to a shard, as its actor takes it.
+pub(super) enum Call<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    /// Looks at the shard as it is between two changes, or at none if its files aren't open.
+    Look(Look<F, R>),
+    /// Changes the shard, alone.
+    Change(Box<Change>),
+}
+
+/// What gives the answer of a change to its caller. Dropped without one, it tells them that the
+/// shard is closed.
+pub(super) struct Answer<T> {
+    /// The call, as the server names it, with its shard and its term.
+    call: &'static str,
+    shard: i64,
+    term: i64,
+    resolver: Resolver<Result<T, ShardError>>,
+}
+
+impl<T> Answer<T> {
+    /// What gives the answer of `call`, for `shard` in `term`, and the promise of it.
+    pub(super) fn new(
+        call: &'static str,
+        shard: i64,
+        term: i64,
+    ) -> (Self, Promise<Result<T, ShardError>>) {
+        let (resolver, answered) = promise();
+        let answer = Answer {
+            call,
+            shard,
+            term,
+            resolver,
+        };
+        (answer, answered)
+    }
+
+    /// Gives `result` to the caller, who logs a failure. This logs it if they are gone: the change
+    /// went on without them, and nobody else would hear of it.
+    fn resolve(self, result: Result<T, ShardError>) {
+        if let Err(Err(error)) = self.resolver.try_resolve(result) {
+            tracing::warn!(shard = self.shard, term = self.term, %error, "{} failed", self.call);
+        }
+    }
+}
+
+/// A change that a caller asks for: the method of the [`ShardHandle`](super::ShardHandle) that has
+/// its name, with its arguments, and what gives its answer.
+pub(super) enum Change {
+    Open {
+        namespace: String,
+        key_sorting: Option<Encoder>,
+        answer: Answer<i64>,
+    },
+}
+
+/// A change that ended.
+pub(super) struct Ended<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    /// The shard in its next role, or none if its files are closed.
+    pub(super) state: Option<Box<ShardState<F, R>>>,
+    /// Gives the answer, once the actor has the shard back: whoever hears it finds the shard in
+    /// its next role.
+    pub(super) answer: Box<dyn FnOnce()>,
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Ended<F, R> {
+    fn new<T: 'static>((state, result): Changed<F, R, T>, answer: Answer<T>) -> Self {
+        let state = state.map(Box::new);
+        let answer = Box::new(move || answer.resolve(result));
+        Ended { state, answer }
+    }
+}
+
+impl Change {
+    /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
+    /// with first.
+    pub(super) fn opens_with(&self) -> (&str, Option<Encoder>) {
+        match self {
+            Change::Open {
+                namespace,
+                key_sorting,
+                ..
+            } => (namespace, *key_sorting),
+        }
+    }
+
+    /// Answers with `error`, without a change.
+    pub(super) fn refuse(self, error: ShardError) {
+        match self {
+            Change::Open { answer, .. } => answer.resolve(Err(error)),
+        }
+    }
+
+    /// Changes the shard, which is in `state`.
+    pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
+        self,
+        state: ShardState<F, R>,
+    ) -> Ended<F, R> {
+        match self {
+            Change::Open { answer, .. } => {
+                let term = state.replica().term().number;
+                Ended::new((Some(state), Ok(term)), answer)
+            }
+        }
+    }
+}

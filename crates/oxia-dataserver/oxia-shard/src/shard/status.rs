@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What a shard is in its term.
+//! What a shard is in its term, and what it reports of it.
 
 /// The role of a shard on this server, as Go's serving status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,4 +23,17 @@ pub enum Role {
     Fenced,
     /// The shard follows the leader of its term.
     Follower,
+}
+
+/// The status of a shard.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ShardStatus {
+    /// The term of the shard.
+    pub term: i64,
+    /// The role of the shard in its term.
+    pub role: Role,
+    /// The offset of the last entry of the log.
+    pub head_offset: i64,
+    /// The offset of the last entry committed.
+    pub commit_offset: i64,
 }

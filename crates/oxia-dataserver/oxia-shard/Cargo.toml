@@ -48,6 +48,7 @@ oxia-config = { workspace = true, optional = true }
 grpc-compio.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-config.workspace = true
+oxia-checksum.workspace = true
 oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }

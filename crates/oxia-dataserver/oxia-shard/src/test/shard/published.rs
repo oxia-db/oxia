@@ -23,4 +23,6 @@ fn a_shard_whose_files_are_closed_has_no_member() {
     let published = Published::default();
     published.follow();
     assert_eq!(published.role(), Role::NotMember);
+    let err = published.status().unwrap_err();
+    assert!(matches!(err, ShardError::NotMember), "{err}");
 }

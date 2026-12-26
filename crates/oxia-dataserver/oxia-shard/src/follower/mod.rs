@@ -18,3 +18,7 @@
 //! it which are committed. One loop does so for as long as the shard follows (`upstream`).
 
 mod upstream;
+
+#[cfg(test)]
+#[path = "../test/follower/mod.rs"]
+mod tests;

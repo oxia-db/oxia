@@ -1,0 +1,66 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use buffa::MessageView;
+use oxia_proto::replication::LogEntryView;
+
+use super::*;
+
+#[test]
+fn a_shard_error_has_the_status_that_go_gives_it() {
+    let closed = || ShardError::Log(fanwal::Error::Closed);
+    let undecoded = LogEntryView::decode_view(&[0xff]).unwrap_err();
+    let protocol = [
+        (ShardError::Closed, ProtocolError::ResourceUnavailable),
+        (ShardError::NotMember, ProtocolError::NodeIsNotMember),
+        (
+            ShardError::InvalidTerm {
+                term: 1,
+                current: 2,
+            },
+            ProtocolError::InvalidTerm,
+        ),
+        (
+            ShardError::InvalidStatus { role: Role::Fenced },
+            ProtocolError::InvalidStatus,
+        ),
+    ];
+    for (error, expected) in protocol {
+        let message = error.to_string();
+        let status = Status::from(error);
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(expected),
+            "{message}"
+        );
+        assert_eq!(status.message(), message);
+    }
+    let others = [
+        (ShardError::Cancelled, Code::Cancelled),
+        (ShardError::StreamEnded, Code::Unknown),
+        (
+            ShardError::InvalidNextOffset { offset: 5, last: 3 },
+            Code::Unknown,
+        ),
+        (ShardError::InvalidMessage(undecoded), Code::Internal),
+        (closed(), Code::Unknown),
+        (ShardError::Db(DbError::Closed), Code::Unknown),
+    ];
+    for (error, code) in others {
+        let message = error.to_string();
+        let status = Status::from(error);
+        assert_eq!(status.code(), code, "{message}");
+        assert_eq!(status.message(), message);
+    }
+}

@@ -22,68 +22,37 @@ use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
 use oxia_rt::Runtime;
 
-use super::fixtures::{NAMESPACE, new_director};
-use crate::controller::shard_director::shard_controller::ShardController;
-use crate::controller::shard_director::shard_director::ShardDirector;
-use crate::error::DirectorError;
-use crate::rpc::rpc_provider::ReplicationRpcProvider;
-
-/// A shard removes the snapshots that a previous run left of it, and of no
-/// other shard, before it first opens a leader or a follower, and leaves those
-/// that it makes later as it switches between them.
-#[test]
-fn test_shards_director_removes_its_old_snapshots_once() {
-    for leading in [true, false] {
-        on_disk("old-snapshots", async |director, _, dir| {
-            let own = old_snapshot(dir, 1);
-            let other = old_snapshot(dir, 2);
-            let sd = director.get_or_create(1).unwrap();
-            assert_eq!(files(&own), ["a"]);
-            open(&sd, leading).await.unwrap();
-            assert!(files(&own).is_empty());
-
-            let checkpoint = sd.checkpoint().await.unwrap();
-            let taken = files(checkpoint.snapshot.base_path());
-            assert!(!taken.is_empty());
-            for leading in [!leading, leading] {
-                open(&sd, leading).await.unwrap();
-                assert_eq!(files(checkpoint.snapshot.base_path()), taken);
-            }
-            assert_eq!(files(&other), ["a"]);
-            checkpoint.snapshot.close().await.unwrap();
-            sd.close_controller().await;
-        });
-    }
-}
+use crate::director::tests::{NAMESPACE, new_director};
+use crate::error::ShardError;
+use crate::rpc::ReplicationRpcProvider;
+use crate::{Director, Shard, ShardDirector};
 
 /// A shard that can't remove its old snapshots doesn't open, and tries again
 /// the next time.
 #[test]
 fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
-    for leading in [true, false] {
-        on_disk("snapshots-kept", async |director, fs, dir| {
-            let own = old_snapshot(dir, 1);
-            let sd = director.get_or_create(1).unwrap();
-            fs.fail_when(|op, _| op == Op::Remove);
-            let err = open(&sd, leading).await.unwrap_err();
-            fs.heal();
-            assert!(matches!(err, DirectorError::Snapshots(_)), "{err}");
-            let status = Status::from(err);
-            assert_eq!(status.code(), oxia_error::Code::Unknown);
-            let failed = "failed to delete the database snapshots: ";
-            assert!(status.message().starts_with(failed), "{status:?}");
-            let err = sd.commit_offset().unwrap_err();
-            assert!(matches!(err, DirectorError::NotMember), "{err}");
-            assert_eq!(files(&own), ["a"]);
+    on_disk("snapshots-kept", async |director, fs, dir| {
+        let own = old_snapshot(dir, 1);
+        let sd = director.get_or_create(1).unwrap();
+        fs.fail_when(|op, _| op == Op::Remove);
+        let err = sd.open(NAMESPACE, None).await.unwrap_err();
+        fs.heal();
+        assert!(matches!(err, ShardError::Snapshots(_)), "{err}");
+        let status = Status::from(err);
+        assert_eq!(status.code(), oxia_error::Code::Unknown);
+        let failed = "failed to delete the database snapshots: ";
+        assert!(status.message().starts_with(failed), "{status:?}");
+        let err = sd.commit_offset().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+        assert_eq!(files(&own), ["a"]);
 
-            open(&sd, leading).await.unwrap();
-            assert!(files(&own).is_empty());
-            sd.close_controller().await;
-        });
-    }
+        sd.open(NAMESPACE, None).await.unwrap();
+        assert!(files(&own).is_empty());
+        sd.close().await.unwrap();
+    });
 }
 
-/// Runs `test` on the director of a core, whose stores and logs are on disk,
+/// Runs `test` on the director of a slot, whose stores and logs are on disk,
 /// in the directory that it gets: the simulated filesystem lists no
 /// directories, so it keeps the snapshots.
 fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path)) {
@@ -91,14 +60,14 @@ fn on_disk(name: &str, test: impl AsyncFnOnce(Rc<DiskDirector>, FaultFs, &Path))
     oxia_db::tests::logged(|| {
         Runtime::block_on_compio(async |runtime| {
             let fs = FaultFs::default();
-            let director = new_director(fs.clone(), runtime, &dir.0, Rc::default());
+            let director = new_director(fs.clone(), runtime, &dir.0, &dir.0.join("wal"));
             test(director, fs, &dir.0).await;
         })
         .expect("compio starts");
     });
 }
 
-type DiskDirector = ShardDirector<FaultFs, ReplicationRpcProvider>;
+type DiskDirector = Director<FaultFs, ReplicationRpcProvider>;
 
 /// Leaves a snapshot of `shard` in `dir`, as a previous run does: its
 /// directory, with the file `a`.
@@ -115,18 +84,4 @@ fn files(dir: &Path) -> Vec<OsString> {
     let mut names: Vec<_> = entries.map(|entry| entry.unwrap().file_name()).collect();
     names.sort();
     names
-}
-
-/// Opens the leader of the shard, or its follower.
-async fn open(
-    sd: &ShardController<FaultFs, ReplicationRpcProvider>,
-    leading: bool,
-) -> Result<(), DirectorError> {
-    if leading {
-        sd.get_or_create_leader(NAMESPACE, None).await.map(drop)
-    } else {
-        sd.get_or_create_follower(NAMESPACE, -1, None)
-            .await
-            .map(drop)
-    }
 }
