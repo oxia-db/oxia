@@ -29,7 +29,7 @@ use oxia_rpc::authority::from_header;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_shard::ShardDirector;
 
-use super::route::{ShardIn, ShardMethod, find_method};
+use super::method::{ShardIn, ShardMethod, find_method};
 use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
 
 /// The authority that a call was sent to, if it names one, which the request of
@@ -222,5 +222,5 @@ fn check_instance_id(
 }
 
 #[cfg(test)]
-#[path = "../test/route/checks.rs"]
+#[path = "../test/grpc/checks.rs"]
 mod tests;

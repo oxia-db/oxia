@@ -32,15 +32,14 @@ use oxia_shard::tests::TempDir;
 use oxia_shard::{Shard, ShardDirector};
 use tokio::sync::oneshot;
 
-use crate::grpc::build_server;
-use crate::route::{
-    AuthorityCheck, CalledAuthority, InstanceCheck, Placed, find_method, internal_routes,
+use crate::grpc::{
+    AuthorityCheck, CalledAuthority, InstanceCheck, build_server, find_method, internal_routes,
     public_routes, route_call,
 };
-use crate::slot::ToCtl;
 use crate::slot::tests::fixtures::{
     self, HeldCtl, INSTANCE, TestCtl, TestData, new_ctl_slot, new_data_slot,
 };
+use crate::slot::{Placed, ToCtl};
 
 pub(crate) const GET_SHARD_ASSIGNMENTS: &str = "/io.oxia.proto.v1.OxiaClient/GetShardAssignments";
 pub(crate) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";

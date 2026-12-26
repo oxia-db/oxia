@@ -32,7 +32,7 @@ use oxia_rpc::client::{Client, ClientStream};
 use oxia_rt::spawn;
 use oxia_shard::tests::NAMESPACE;
 
-use crate::route::tests::fixtures::{
+use crate::grpc::tests::fixtures::{
     ADD_FOLLOWER, AUTHORITY, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_INFO, GET_STATUS,
     HANDSHAKE, ID, NEW_TERM, PUSH, Port, REMOVE_OBSERVER, REPLICATE, SEND_SNAPSHOT, Start,
     TRUNCATE, TestServer, headers, with_server,

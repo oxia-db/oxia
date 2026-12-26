@@ -33,7 +33,7 @@ use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read
 use oxia_shard::ShardDirector;
 
 use super::handlers::{Handlers, get_shard_assignments};
-use crate::route::refuse_authority;
+use crate::grpc::refuse_authority;
 use crate::service::stream::{ReplyStream, TaskReplies, stream_apart, stream_replies};
 use crate::slot::DataSlot;
 

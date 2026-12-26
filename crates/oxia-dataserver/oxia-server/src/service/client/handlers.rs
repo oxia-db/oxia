@@ -34,7 +34,7 @@ use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
 use tokio::sync::mpsc;
 
-use crate::route::CalledAuthority;
+use crate::grpc::CalledAuthority;
 use crate::service::stream::{Batches, TaskReplies};
 use crate::slot::ShardAssignmentsDispatcher;
 

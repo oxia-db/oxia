@@ -28,7 +28,7 @@ use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 
 use super::fixtures::{next_reply, view};
-use crate::route::CalledAuthority;
+use crate::grpc::CalledAuthority;
 use crate::service::client::get_shard_assignments;
 use crate::service::stream::{ReplyStream, stream_replies};
 use crate::service::tests::fixtures::{assignments, leading};

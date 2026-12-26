@@ -39,8 +39,7 @@ use tokio::sync::oneshot;
 
 use crate::config::{Config, DataServerConfig, StandaloneShards};
 use crate::error::DataServerError;
-use crate::grpc::{GrpcServer, server_without_port};
-use crate::route::{internal_router, public_router};
+use crate::grpc::{GrpcServer, internal_router, public_router, server_without_port};
 use crate::slot::{CtlSlot, DataSlot, NewRpc, SlotConfig, ToCtl};
 
 #[cfg(test)]

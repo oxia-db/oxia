@@ -23,6 +23,7 @@ mod config;
 mod ctl;
 mod data;
 mod messages;
+mod placement;
 mod standalone;
 
 pub(crate) use self::assignment::ShardAssignmentsDispatcher;
@@ -32,6 +33,7 @@ pub(crate) use self::data::DataSlot;
 #[cfg(test)]
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::messages::{ToCtl, ToData};
+pub(crate) use self::placement::Placed;
 
 #[cfg(test)]
 #[path = "../test/slot/mod.rs"]
