@@ -18,13 +18,7 @@ members = [
     "crates/oxia-cli",
     "crates/oxia-dataserver/oxia-checksum",
     "crates/oxia-dataserver/oxia-ctl",
-    "crates/oxia-dataserver/oxia-dataserver",
     "crates/oxia-dataserver/oxia-db",
-    "crates/oxia-dataserver/oxia-dsapi",
-    "crates/oxia-dataserver/oxia-dscp",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-db",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-wal",
     "crates/oxia-dataserver/oxia-key",
     "crates/oxia-dataserver/oxia-server",
     "crates/oxia-dataserver/oxia-shard",
@@ -148,11 +142,7 @@ oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
 oxia-checksum = { path = "crates/oxia-dataserver/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
 oxia-ctl = { path = "crates/oxia-dataserver/oxia-ctl" }
-oxia-dataserver = { path = "crates/oxia-dataserver/oxia-dataserver" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
-oxia-dsapi = { path = "crates/oxia-dataserver/oxia-dsapi" }
-oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
-oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
 oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
@@ -163,7 +153,6 @@ oxia-rt = { path = "crates/oxia-share/oxia-rt" }
 oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
 oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
-oxia-wal = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-wal" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }
 # The code that the build script of oxia-proto generates, as tokens, for
 # grpc-compio-build.

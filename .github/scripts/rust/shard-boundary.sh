@@ -13,12 +13,11 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Checks that the data plane, the crates of crates/oxia-dataserver/oxia-dsdp/,
-# oxia-key and oxia-checksum, sees no message of the coordinator
-# (docs/rust/2-architecture.md §1): the control plane, oxia-dscp, decodes the
-# calls of the OxiaCoordination service and passes the shard plain arguments.
-# The messages share the protobuf package
-# `replication` with those of the replication, which the data plane uses, so
+# Checks that the shards, oxia-shard and the crates of its storage, see no
+# message of the coordinator (docs/rust/2-architecture.md §1): the service of
+# OxiaCoordination, in oxia-server, decodes its calls and passes the shard
+# plain arguments. The messages share the protobuf package
+# `replication` with those of the replication, which the shards use, so
 # the check is on their names, in the code, the tests and the comments alike.
 #
 # No build needed: plain bash and grep, so it runs on Linux and macOS.
@@ -26,15 +25,12 @@ set -euo pipefail
 
 cd "$(git rev-parse --show-toplevel)"
 
-# The crates of the data plane
+# The crates of the shards
 readonly CRATES=(
-  crates/oxia-dataserver/oxia-dsdp/oxia-db
-  crates/oxia-dataserver/oxia-dsdp/oxia-dsdp
-  crates/oxia-dataserver/oxia-dsdp/oxia-wal
-  crates/oxia-dataserver/oxia-key
-  crates/oxia-dataserver/oxia-checksum
   crates/oxia-dataserver/oxia-shard
   crates/oxia-dataserver/oxia-db
+  crates/oxia-dataserver/oxia-key
+  crates/oxia-dataserver/oxia-checksum
 )
 
 # The messages and the enums of the OxiaCoordination service, with their views
@@ -69,8 +65,8 @@ rc=0
 grep -nwE "$pattern" -- "${files[@]}" || rc=$?
 case "$rc" in
   0)
-    echo "oxia-dsdp uses the coordinator's messages above: oxia-dscp decodes them," \
-      "and calls the shard with the data plane's own types" >&2
+    echo "the shards use the coordinator's messages above: oxia-server decodes them," \
+      "and calls the shard with its own types" >&2
     exit 1
     ;;
   1) exit 0 ;;

@@ -15,7 +15,7 @@
 //! The gRPC clients of Oxia, as `common/rpc` is in Go: over TCP or TLS, with
 //! their pool, the limits of gRPC's messages and metadata that both sides keep,
 //! and the [`authority`] and the [`headers`] that a call names. The servers, and the
-//! checks of the authority and of the instance id of a call, are in `oxia-dsapi`.
+//! checks of the authority and of the instance id of a call, are in `oxia-server`.
 
 pub mod authority;
 pub mod client;

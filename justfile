@@ -248,13 +248,13 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
-# The data plane, the crates of crates/oxia-dataserver/oxia-dsdp/, oxia-key and
-# oxia-checksum, sees no message of the coordinator (docs/rust/2-architecture.md
-# §1): oxia-dscp decodes them. No build needed.
+# The shards, oxia-shard and the crates of its storage, see no message of the
+# coordinator (docs/rust/2-architecture.md §1): oxia-server decodes them. No build
+# needed.
 
-# Check that the data plane names no message of the coordinator
-rust-dsdp-boundary:
-    .github/scripts/rust/dsdp-boundary.sh
+# Check that the shards name no message of the coordinator
+rust-shard-boundary:
+    .github/scripts/rust/shard-boundary.sh
 
 # Each Go test of a package that has a table in the tests' ledger,
 # crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
@@ -270,7 +270,7 @@ rust-ledger:
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint: rust-module-files rust-source-files rust-dsdp-boundary
+rust-lint: rust-module-files rust-source-files rust-shard-boundary
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Build the docs of the Rust workspace, failing on any rustdoc warning, such
