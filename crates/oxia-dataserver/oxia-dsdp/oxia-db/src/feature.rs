@@ -28,7 +28,7 @@ use oxia_proto::replication::Feature;
 /// commit offset and the inclusive end of a range change no write of the
 /// database, only the splits, the replication and the reads, which are not
 /// ported yet: they have to be ported before a server runs.
-pub const SUPPORTED: [Feature; 13] = [
+pub const SUPPORTED: [Feature; 14] = [
     Feature::FEATURE_DB_CHECKSUM,
     Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION,
     Feature::FEATURE_ORDERED_WRITES,
@@ -42,6 +42,7 @@ pub const SUPPORTED: [Feature; 13] = [
     Feature::FEATURE_COMMIT_ADVERTISEMENT,
     Feature::FEATURE_RANGE_END_INCLUSIVE,
     Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
+    Feature::FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS,
 ];
 
 /// Whether this binary supports `feature`.
@@ -118,7 +119,7 @@ impl FromIterator<Feature> for Features {
 }
 
 /// The bit of `feature` in a set: the supported features are numbered from 1
-/// to 13.
+/// to 14.
 fn bit(feature: Feature) -> u64 {
     1 << feature.to_i32()
 }

@@ -520,7 +520,7 @@ keys and one deletion per key below ([architecture](2-architecture.md) §5).
 | Notifications | One batch per write, sorted by key, the last operation of each key kept. A put is notified with the type of the version that it wrote, not of the change across the write: `KEY_CREATED` when the record's modifications count is 0, `KEY_MODIFIED` otherwise. So two puts of a new key in one write notify `KEY_MODIFIED` at the second version, and a delete then a put of a key notify `KEY_CREATED`. A range delete is notified under its start key, so it supersedes the operations on that key before it, or is superseded by the ones after it. |
 | Time | The timestamp of the log entry, which the leader took from its clock when it proposed. A replica never uses its own clock in a write's batch. |
 | Ids | A version id is the last one plus one. The exception is a put that carries `override_version_id`: its record takes that id and the counter doesn't move, so the next automatic id is still the last automatic one plus one. `override_modifications_count` replaces the record's count the same way. A session id is the offset of the entry that created it. Nothing is random. |
-| Features | Features 1 to 9 and 13 each change the bytes of a write's batch, and 10 does on the child of a split; 11 and 12 change none. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
+| Features | Features 1 to 9, 13 and 14 each change the bytes of a write's batch, and 10 does on the child of a split; 11 and 12 change none. Both implementations must hold the same set for the term, which the protocol already ensures (§4). |
 
 **Batches outside the checksum** are not chained: control requests, rejected writes, the
 term and its options, the split filters, and the trimming of old notifications. Those
@@ -546,12 +546,12 @@ compares the batches byte for byte, under every set of features
 
 What the ported tests define (D5). The parts that no file or message shows:
 
-- **Features.** The thirteen features of `main` gate behaviour per term. A data server
+- **Features.** The fourteen features of `main` gate behaviour per term. A data server
   lists the ones it supports in `Handshake`, the coordinator picks a set for each term,
   and a node reports the ones already enabled in its database, which a new term must
   cover. A Rust data server lists a feature only once it implements it, and a shard
   whose database has a feature the Rust server lacks can't be placed on it. So a Rust
-  data server belongs in a real cluster once it has all thirteen
+  data server belongs in a real cluster once it has all fourteen
   ([implementation plan](implementation-plan.md) §4, phase 3).
 - **Health.** The default service serves from the start. `oxia-readiness` is unknown
   until the first assignments arrive, then serving. A shutdown turns both off, and ends
@@ -565,7 +565,7 @@ What the ported tests define (D5). The parts that no file or message shows:
   the bad bytes, so once it restarts it belongs to another instance.
 - **Standalone.** One namespace, `default`, whose shards the server leads itself, with
   a replication factor of one. Its assignments name as leader the authority the client
-  connected to. It enables ten of the thirteen features: not the checksum, the deferred
+  connected to. It enables eleven of the fourteen features: not the checksum, the deferred
   split filter or the commit advertisement. It has no internal port and no `MANIFEST`.
 - **Containers.** The Go server runs under the default seccomp profile of Docker and
   Kubernetes (`RuntimeDefault`), which refuses io_uring. So does the Rust server: there

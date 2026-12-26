@@ -44,6 +44,7 @@ func SupportedFeatures() []proto.Feature {
 		proto.Feature_FEATURE_COMMIT_ADVERTISEMENT,
 		proto.Feature_FEATURE_RANGE_END_INCLUSIVE,
 		proto.Feature_FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
+		proto.Feature_FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS,
 	}
 }
 

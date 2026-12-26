@@ -209,6 +209,7 @@ func (s *Standalone) initializeShards(numShards uint32) error {
 				proto.Feature_FEATURE_SECONDARY_INDEX_SKIP_UNCHANGED,
 				proto.Feature_FEATURE_RANGE_END_INCLUSIVE,
 				proto.Feature_FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION,
+				proto.Feature_FEATURE_EXPECTED_VERSION_ID_NOT_EXISTS,
 			},
 		}); err != nil {
 			return err
