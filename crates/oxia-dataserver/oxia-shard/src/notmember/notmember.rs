@@ -24,7 +24,7 @@ use crate::follower::snapshot;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, NewTermConfig, Role};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
@@ -70,16 +70,22 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
     }
 
     // The leader then sends it a snapshot
-    async fn replicate(self, _: i64, _: Stream) -> Changed<F, R, Promise<Result<(), ShardError>>> {
+    async fn replicate(
+        self,
+        _: i64,
+        _: Option<SplitRange>,
+        _: Stream,
+    ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         (Some(self.into()), Err(ShardError::NotMember))
     }
 
     async fn install_snapshot(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        snapshot::install(self, term, stream, ctx).await
+        snapshot::install(self, term, split, stream, ctx).await
     }
 }

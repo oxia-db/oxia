@@ -24,7 +24,7 @@ use fanwal::Cursor;
 use oxia_async::{CancellationToken, Resolver};
 use oxia_backoff::backoff::new_back_off;
 use oxia_db::{Applied, Database, DatabaseReader, Db};
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 use tokio::sync::mpsc;
@@ -97,6 +97,9 @@ pub(crate) struct Applying<F: Fs, R> {
     term: i64,
     log: LogReader,
     applied: WatchedOffset,
+    /// The hash range of the split child that this member observes the parent for:
+    /// it filters the entries of the parent.
+    split_hash_range: Option<HashRange>,
     /// The answers of the proposals of the term, on a leader.
     answers: Option<Answers>,
     /// The next answer, taken before its entry is applied.
@@ -113,10 +116,17 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             term: replica.term().number,
             log: replica.log().clone(),
             applied: replica.applied().clone(),
+            split_hash_range: None,
             answers: None,
             answer: None,
             cursor: None,
         }
+    }
+
+    /// Filters the entries to `split_hash_range`, if any.
+    pub(crate) fn filter(mut self, split_hash_range: Option<HashRange>) -> Self {
+        self.split_hash_range = split_hash_range;
+        self
     }
 
     /// Gives `answers`, once their entries are applied.
@@ -251,7 +261,13 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
         let entry = LogEntryView::decode_view(&read);
         let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
-        Ok(db.apply(&entry, None, response).await?)
+        let range = self.split_hash_range.as_ref();
+        let applied = db.apply(&entry, range, response).await?;
+        if let Applied::Control(checksum) = &applied {
+            let entry_crc = read.meta().checksum.unwrap_or_default();
+            self.env.metrics.record_checksums(*checksum, entry_crc);
+        }
+        Ok(applied)
     }
 
     /// The role ended before the entries left were applied: the next leader decides.

@@ -163,7 +163,7 @@ async fn replicate(
     tracing::info!(%namespace, shard, "Received Replicate request");
     let replicated = async {
         let follower = director.get(shard, None)?;
-        let ended = follower.append_entries(&namespace, term, requests, replies);
+        let ended = follower.append_entries(&namespace, term, None, requests, replies);
         ended.await
     };
     replicated.await.map_err(|error| {
@@ -188,7 +188,7 @@ async fn send_snapshot(
     tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
     let installed = async {
         let follower = director.get(shard, None)?;
-        let installed = follower.install_snapshot(&namespace, term, requests, replies);
+        let installed = follower.install_snapshot(&namespace, term, None, requests, replies);
         installed.await
     };
     installed.await.map_err(|error| {

@@ -136,13 +136,13 @@ fn test_shards_director_get_or_create_follower_for_a_stream() {
         let replicate = async |term| {
             let (client, requests, replies) = LocalClient::open(1);
             client.finish().await;
-            let ended = sd.append_entries(NAMESPACE, term, requests, replies);
+            let ended = sd.append_entries(NAMESPACE, term, None, requests, replies);
             ended.await
         };
         let install = async |term| {
             let (client, requests, replies) = LocalClient::open(1);
             client.finish().await;
-            let ended = sd.install_snapshot(NAMESPACE, term, requests, replies);
+            let ended = sd.install_snapshot(NAMESPACE, term, None, requests, replies);
             ended.await
         };
 

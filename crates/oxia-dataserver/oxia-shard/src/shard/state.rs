@@ -27,7 +27,7 @@ use crate::leader::Leader;
 use crate::notmember::NotMember;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, Leadership, NewTermConfig};
+use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
 
 /// A shard whose files are open, in the role that it has in its term.
 pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationRpc + 'static> {
@@ -113,17 +113,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
     async fn replicate(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
     ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
-        in_role!(self, role => role.replicate(term, stream).await)
+        in_role!(self, role => role.replicate(term, split, stream).await)
     }
 
     async fn install_snapshot(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        in_role!(self, role => role.install_snapshot(term, stream, ctx).await)
+        in_role!(self, role => role.install_snapshot(term, split, stream, ctx).await)
     }
 }

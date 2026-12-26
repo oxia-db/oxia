@@ -360,7 +360,7 @@ fn test_follower_controller_install_snapshot_fails_when_response_fails() {
         sender.await;
         drop(caller);
 
-        let err = install(&fc, requests, replies).await.unwrap_err();
+        let err = install(&fc, None, requests, replies).await.unwrap_err();
         let context = "failed to send snapshot response";
         assert!(
             matches!(&err, ShardError::Unavailable { context: c, .. } if c == context),

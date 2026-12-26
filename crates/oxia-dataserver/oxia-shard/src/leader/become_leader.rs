@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::CancellationToken;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_db::{DatabaseReader, StoredSessions, feature};
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
@@ -27,6 +27,7 @@ use roble::Fs;
 use super::Serving;
 use super::leader::Leader;
 use super::session::Sessions;
+use super::{checksums, split_filter};
 use crate::ShardWriter;
 use crate::error::ShardError;
 use crate::files::Files;
@@ -78,9 +79,9 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let Files { log, mut replica } = files;
     let env = Rc::clone(replica.env());
-    let leading = env.ctx.child_token();
+    let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
     let (quorum, answers, log) = Quorum::start(
-        leading.child_token(),
+        tasks.ctx().child_token(),
         &replica,
         log,
         head,
@@ -100,14 +101,14 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
         orphaned_records,
     } = stored_sessions;
     let quorum = Rc::new(quorum);
-    let ctx = leading.child_token();
+    let ctx = tasks.ctx().child_token();
     let sessions = Sessions::start(ctx, &env, Rc::clone(&quorum), sessions);
     let leader = Leader {
-        replica: replica.start(leading.child_token(), applying),
+        replica: replica.start(tasks.ctx().child_token(), applying),
         quorum,
         log,
         sessions: Rc::new(sessions),
-        ctx: leading,
+        tasks,
     };
     if let Err(error) = leader.start(leadership, orphaned_records).await {
         return (Some(leader.close().await.into()), Err(error));
@@ -204,8 +205,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         leadership: &Leadership,
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
+        let (env, db) = (self.replica.env(), self.replica.reader());
+        let applied_offset = self.replica.log().applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
+        if let Some(interval) = env.config.checksum_interval {
+            let records = checksums::run(Rc::clone(&self.quorum), db.clone(), interval);
+            self.tasks.spawn(records);
+        }
+        let filter = split_filter::run(Rc::clone(&self.quorum), db.clone(), applied_offset);
+        self.tasks.spawn(filter);
         Ok(())
     }
 

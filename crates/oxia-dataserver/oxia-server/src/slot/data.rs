@@ -342,6 +342,7 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
         },
         log_buffer: slot_buffer(&config.permits),
         rpc,
+        checksum_interval: None,
     }
 }
 

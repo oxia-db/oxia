@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::{CancellationToken, Promise};
+use oxia_async::{CancellationToken, Promise, Tasks};
 use oxia_db::{DatabaseReader, INVALID_TERM, feature};
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -31,7 +31,7 @@ use crate::log::Log;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, which its replica answers once it applied them, and reads from the
@@ -42,8 +42,9 @@ pub(crate) struct Leader<F: Fs, R> {
     /// The log, which the quorum gives back as it ends.
     pub(super) log: Promise<Log>,
     pub(super) sessions: Rc<Sessions>,
-    /// The context of the leader, the parent of those of the others.
-    pub(super) ctx: CancellationToken,
+    /// Those that propose on their own: the records of the checksum, and the filter of a split
+    /// child. Their context is the one of the leader, the parent of the others.
+    pub(super) tasks: Tasks,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
@@ -60,6 +61,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     ///   that the shard requires.
     /// - [`ShardError::AllFollowersAttached`]: the replication factor has no room for
     ///   another follower.
+    /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - Those of [`Quorum::add_follower`].
     pub(crate) async fn add_follower(
         &self,
@@ -71,6 +73,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             self.check_features(&head.name, supported)?;
         }
         if let Some(observer) = &new_follower.observer {
+            if observer.split_hash_range.is_some() && self.replica.reader().is_split_pending() {
+                return Err(ShardError::SplitFilterPending);
+            }
             return quorum
                 .add_observer(observer, head, &self.replica, ctx)
                 .await;
@@ -147,14 +152,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             quorum,
             log,
             sessions,
-            ctx,
+            tasks,
         } = self;
         replica.publish(Role::Fenced);
-        ctx.cancel();
+        tasks.ctx().cancel();
         let log = quorum.close(log).await;
         replica.stop().await;
-        // The proposals of the sessions are answered: they end
+        // The proposals of the others are answered: they end
         sessions.close().await;
+        tasks.close().await;
         Files { log, replica }
     }
 
@@ -217,17 +223,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
     async fn replicate(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
     ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         if let Err(error) = self.check_stream_term(term) {
             return (Some(self.into()), Err(error));
         }
-        self.step_down().await.replicate(term, stream).await
+        self.step_down().await.replicate(term, split, stream).await
     }
 
     async fn install_snapshot(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
@@ -235,6 +243,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
             return (Some(self.into()), Err(error));
         }
         let fenced = self.step_down().await;
-        fenced.install_snapshot(term, stream, ctx).await
+        fenced.install_snapshot(term, split, stream, ctx).await
     }
 }

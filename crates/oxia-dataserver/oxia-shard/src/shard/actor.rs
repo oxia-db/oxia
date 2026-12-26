@@ -17,6 +17,7 @@
 use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::future::pending;
+use std::mem;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
@@ -29,6 +30,7 @@ use super::call::{Call, Change, Ended};
 use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::files::Files;
+use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
 use crate::{DirectorConfig, Role};
 
@@ -42,6 +44,9 @@ use crate::{DirectorConfig, Role};
 pub(super) struct Actor<F: Fs + 'static, R: ReplicationRpc + 'static> {
     id: i64,
     config: Rc<DirectorConfig<F, R>>,
+    /// Where the shard counts itself, in the role `counted`.
+    metrics: Rc<DirectorMetrics>,
+    counted: Option<Role>,
     published: Rc<Published<F, R>>,
     /// The context of the shard, the parent of those of its roles and of its changes.
     ctx: CancellationToken,
@@ -99,11 +104,12 @@ enum Event<F: Fs + 'static, R: ReplicationRpc + 'static> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
-    /// The shard `id` of the director of `config`, which no call opened yet. It takes the `calls`
-    /// until `ctx` is cancelled, and its clients see `published`.
+    /// The shard `id` of the director of `config` and `metrics`, which no call opened yet. It
+    /// takes the `calls` until `ctx` is cancelled, and its clients see `published`.
     pub(super) fn new(
         id: i64,
         config: Rc<DirectorConfig<F, R>>,
+        metrics: Rc<DirectorMetrics>,
         published: Rc<Published<F, R>>,
         ctx: CancellationToken,
         calls: mpsc::UnboundedReceiver<Call<F, R>>,
@@ -111,6 +117,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         Actor {
             id,
             config,
+            metrics,
+            counted: None,
             published,
             ctx,
             calls,
@@ -285,8 +293,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
 
     /// Takes the shard back, in its next role, or without its files.
     fn put(&mut self, state: Option<Box<ShardState<F, R>>>) {
-        if state.is_none() {
+        let role = state.as_deref().map(ShardRole::role);
+        if role.is_none() {
             self.published.close();
+        }
+        if let Some(before) = mem::replace(&mut self.counted, role) {
+            self.metrics.count_of(before).dec();
+        }
+        if let Some(role) = role {
+            self.metrics.count_of(role).inc();
         }
         self.state = state;
     }

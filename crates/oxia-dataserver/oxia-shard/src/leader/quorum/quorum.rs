@@ -119,6 +119,11 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         &self.env
     }
 
+    /// The term that this member leads.
+    pub(crate) fn term(&self) -> i64 {
+        self.term
+    }
+
     /// The context of the term, cancelled once it ends.
     pub(crate) fn ctx(&self) -> &CancellationToken {
         self.tasks.ctx()
@@ -224,6 +229,15 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// [`ShardError::NotLeader`]: the term ended.
     pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
         self.call(|answer| Call::Freeze { frozen, answer }).await
+    }
+
+    /// Waits until a majority of the members holds the entry at `offset`.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended.
+    pub(crate) async fn held(&self, offset: i64) -> Result<(), ShardError> {
+        self.call(|answer| Call::Hold { offset, answer }).await
     }
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for

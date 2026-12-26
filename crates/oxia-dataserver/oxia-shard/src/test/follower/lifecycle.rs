@@ -12,9 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::log::tests::entry_at;
 use std::path::Path;
 use std::time::Duration;
 
+use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
+use oxia_proto::replication::Append;
 use roble::Disk;
 
 use std::rc::Rc;
@@ -33,7 +36,10 @@ use crate::error::ShardError;
 use crate::rpc::{LocalClient, Stream};
 use crate::shard::{ShardRole, ShardState};
 use buffa::Message;
-use oxia_db::tests::{put, put_raw, puts, record_term, stored_checksum, write_entry};
+use oxia_db::kvstore::tests::kv_metric;
+use oxia_db::tests::{
+    control_entry, put, put_raw, puts, record_term, stored_checksum, write_entry,
+};
 use oxia_db::{
     CheckpointState, Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig,
 };
@@ -72,7 +78,7 @@ fn test_follower_stop_drops_its_handles_on_the_database() {
         fenced.unwrap();
         let (leader, requests, replies) = LocalClient::open(AHEAD);
         let stream = Stream { requests, replies };
-        let (state, replicated) = state.unwrap().replicate(1, stream).await;
+        let (state, replicated) = state.unwrap().replicate(1, None, stream).await;
         let ended = replicated.unwrap();
         let append = add_request(1, 0, &[("a", "0")], 0);
         leader.send(append.encode_to_vec()).await;
@@ -315,10 +321,13 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
                 let (_caller, requests, replies) = LocalClient::open(AHEAD);
                 env.runtime.spawn(async move {
                     match call {
-                        0 => fc.append_entries(NAMESPACE, 1, requests, replies).await,
+                        0 => {
+                            fc.append_entries(NAMESPACE, 1, None, requests, replies)
+                                .await
+                        }
                         1 => new_term(&fc, 2).await.map(drop),
                         2 => truncate(&fc, 1, 0).await.map(drop),
-                        _ => install(&fc, requests, replies).await,
+                        _ => install(&fc, None, requests, replies).await,
                     }
                 })
             };
@@ -334,6 +343,55 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
             close.await.unwrap();
         });
     }
+}
+
+#[test]
+fn test_follower_reports_its_checksums() {
+    simulate(async |env| {
+        let namespace = "follower-checksums";
+        let fc = env.open_in(namespace).await;
+        new_term(&fc, 1).await.unwrap();
+        truncate(&fc, 1, INVALID_OFFSET).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+        let request = ControlRequest {
+            value: RecordChecksumRequest::default().into(),
+            ..ControlRequest::default()
+        };
+        let append = Append {
+            term: 1,
+            entry: control_entry(1, request).into(),
+            commit_offset: 0,
+            ..Append::default()
+        };
+        stream.add_request(append).await;
+        assert_eq!(stream.get_response().await, 1);
+        stream.add_request(advertisement(1)).await;
+        env.eventually(async || fc.applied_offset().await == 1)
+            .await;
+
+        let read = entry_at(&fc.wal().await, 1).await;
+        let entry_crc = read.meta().checksum.unwrap();
+        let checksum = stored_checksum(&fc.db().await.unwrap()).await;
+        assert_eq!(
+            kv_metric("oxia_dataserver_db_checksum_count", namespace),
+            Some(f64::from(checksum.0))
+        );
+        assert_eq!(
+            kv_metric("oxia_dataserver_wal_checksum_count", namespace),
+            Some(f64::from(entry_crc))
+        );
+        let appends = kv_metric(
+            "oxia_server_follower_write_latency_seconds_count",
+            namespace,
+        );
+        assert_eq!(appends, Some(3.0));
+        fc.close().await.unwrap();
+        stream.join().await.unwrap_err();
+    });
 }
 
 #[test]

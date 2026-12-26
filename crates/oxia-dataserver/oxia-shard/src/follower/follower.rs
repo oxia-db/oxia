@@ -27,24 +27,28 @@ use crate::leader;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, NewTermConfig, Role};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
 pub(crate) struct Follower<F: Fs, R> {
     /// What has the files, for the entries of the streams of the leader.
     upstream: Upstream<F, R>,
+    /// The range of the split child that the member observes the parent for, in this term.
+    split: Option<SplitRange>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
-    /// The follower of `files`, whose role ended: it has nothing of the leader yet.
-    pub(crate) fn new(files: Files<F, R>) -> Self {
+    /// The follower of `files`, whose role ended: it has nothing of the leader yet, and keeps
+    /// only what is in the range of `split`, if any, of what it applies.
+    pub(crate) fn new(files: Files<F, R>, split: Option<SplitRange>) -> Self {
         // Another member leads: the streams that the clients opened here end
         files.replica.env().end_streams();
         // A stream alone makes no follower, as in Go, but its first entry does
         files.replica.publish(Role::Fenced);
-        let upstream = Upstream::start(files);
-        Follower { upstream }
+        let hash_range = split.as_ref().map(|split| split.hash_range.clone());
+        let upstream = Upstream::start(files, hash_range);
+        Follower { upstream, split }
     }
 
     /// The leader truncated the log, or sent a snapshot: the shard reports that it follows.
@@ -106,9 +110,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         if let Some(error) = refused {
             return (Some(self.into()), Err(error));
         }
+        let split = self.split.clone();
         let mut files = self.stop().await;
         let truncated = files.truncate(head_offset).await;
-        let follower = Follower::new(files);
+        let follower = Follower::new(files, split);
         if truncated.is_ok() {
             follower.join();
         }
@@ -120,6 +125,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
     async fn replicate(
         mut self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
     ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         let is_streaming = self.is_streaming();
@@ -140,6 +146,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
                 "Replacing the replication stream of the leader"
             );
         }
+        if split.is_some() && split != self.split {
+            let files = self.stop().await;
+            // Once its stream has ended, whose first entry makes it a follower
+            let role = files.replica.env().published.role();
+            self = Follower::new(files, split);
+            if role == Role::Follower {
+                self.join();
+            }
+        }
         let ended = self.follow(stream);
         (Some(self.into()), Ok(ended))
     }
@@ -147,12 +162,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
     async fn install_snapshot(
         self,
         term: i64,
+        split: Option<SplitRange>,
         stream: Stream,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
         if self.is_streaming() {
             return (Some(self.into()), Err(ShardError::Replicating));
         }
-        snapshot::install(self, term, stream, ctx).await
+        let split = split.or_else(|| self.split.clone());
+        snapshot::install(self, term, split, stream, ctx).await
     }
 }

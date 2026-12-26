@@ -12,17 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the trims, which the task that applies runs between two entries.
+//! The tests of the trims, which the task that applies runs between two entries. Those of the
+//! leader and of the follower have what it does with the entries.
 
 use std::path::Path;
+use std::task::Poll;
 use std::time::Duration;
 
 use buffa::{DecodeError, Message};
 use oxia_db::tests::{CapturedLogs, Stores, batch_key, poll_now, put, put_raw, puts, write_entry};
 use oxia_db::{DbError, Factory, FactoryConfig, INVALID_OFFSET};
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationEntry};
 use oxia_proto::replication::LogEntry;
 use oxia_rt::Runtime;
+#[cfg(not(target_env = "msvc"))]
+use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::super::replica::tests::started;
@@ -207,6 +212,50 @@ fn test_notifications_trimmer_close_waits_for_the_pass() {
         drop(reader);
         db.close().await.unwrap();
         files.close().await.unwrap();
+    });
+}
+
+/// An entry allocates as many bytes in the task as the same one that is applied alone (D39).
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn an_entry_allocates_nothing_in_the_task() {
+    run("allocations", async |runtime, dir| {
+        let allocated = async |in_task: bool| {
+            let stores = Stores::new(runtime.clone(), false);
+            let mut db = stores.open(Encoder::Natural).await;
+            let mut files = open(&runtime, &dir.join(in_task.to_string())).await;
+            let entries = (0..20).map(|offset| entry(offset, 0));
+            append_all(files.log.wal(), entries).await;
+            let (log, mut applying) = (&mut files.log, Applying::new(&files.replica));
+            // The first ones grow the buffers
+            log.commit_up_to(9);
+            let allocated = if in_task {
+                let ctx = CancellationToken::new();
+                let mut task = pin!(applying.run(db, ctx.clone()));
+                assert!(poll_now(task.as_mut()).is_pending());
+                assert_eq!(log.reader().applied_offset(), 9);
+                log.commit_up_to(19);
+                let (allocated, applied) = allocated_bytes(|| poll_now(task.as_mut()));
+                assert!(applied.is_pending());
+                ctx.cancel();
+                db = task.await;
+                allocated
+            } else {
+                let applied = poll_now(applying.apply_up_to(&mut db, 9));
+                assert!(matches!(applied, Poll::Ready(Ok(()))));
+                log.commit_up_to(19);
+                let (allocated, applied) =
+                    allocated_bytes(|| poll_now(applying.apply_up_to(&mut db, 19)));
+                assert!(matches!(applied, Poll::Ready(Ok(()))));
+                drop(applying);
+                allocated
+            };
+            assert_eq!(log.reader().applied_offset(), 19);
+            db.close().await.unwrap();
+            files.close().await.unwrap();
+            allocated
+        };
+        assert_eq!(allocated(true).await, allocated(false).await);
     });
 }
 
