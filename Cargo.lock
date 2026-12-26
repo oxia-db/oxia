@@ -2452,6 +2452,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-ctl"
+version = "0.0.0-dev"
+dependencies = [
+ "oxia-error",
+ "oxia-rt",
+ "roble",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "oxia-dataserver"
 version = "0.0.0-dev"
 dependencies = [
