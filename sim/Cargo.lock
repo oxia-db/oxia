@@ -2451,6 +2451,7 @@ dependencies = [
  "oxia-backoff",
  "oxia-config",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",

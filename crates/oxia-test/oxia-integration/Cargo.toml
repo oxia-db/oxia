@@ -55,6 +55,8 @@ tracing-subscriber.workspace = true
 grpc-compio.workspace = true
 # The errors that the tests make the disk fail with
 libc.workspace = true
+# The hash of a key, which tells the child of a split that it goes to
+oxia-key.workspace = true
 # The sizes of the log, which the scenarios that need a trim fill
 oxia-shard.workspace = true
 
