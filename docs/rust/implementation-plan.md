@@ -110,7 +110,8 @@ oxia-ctl          ServerCtl, CtlError
   manifest          the MANIFEST, and its JSON
 
 oxia-shard        ShardDirector, ShardError, and the Director with its configuration
-  shard             the Shard: its lock, its calls, and the state behind the lock
+  shard             the Shard, a handle; its actor, with the calls that it takes and the
+                    state that it has; and what it publishes
   notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
   follower          Follower, its Upstream, and the install of a snapshot

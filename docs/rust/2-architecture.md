@@ -5,7 +5,7 @@
 
 What a Rust data server is made of, which thread runs what, and how a shard that the Go
 server guards with locks becomes a shard owned by one event loop. Everything here is a
-proposal except what D1, D2, D3, D9, D11, D15, D16, D51 and D52 fix. The Go code is
+proposal except what D1, D2, D3, D9, D11, D15, D16, and D51 to D53 fix. The Go code is
 described as it is in `main` at `a804a440`.
 
 ## 1. Components
@@ -45,10 +45,10 @@ and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
 - **The director only holds the shards.** A service gets the `Shard` of its call from
   the director of its slot, with `get`, or with `get_leader` when only a leader serves
   the call, and then calls the shard. So the director has no copy of the calls of a
-  shard, and what guards a shard, its lock (§3.2) and its state (§3.3), stays inside it.
-  What the director does itself is about which shards there are: it makes one
-  (`create`), forgets one that was deleted (`remove`), and closes them all, one at a
-  time (`close`).
+  shard, and what a shard is made of, its actor (§3.2) and its state (§3.3), stays inside
+  it. What the director does itself is about which shards there are: it makes one
+  (`create`), forgets one that was deleted (`remove`), and closes them all, together
+  (`close`).
 - **The clients read through a `Reader`.** The shard gives the service one, over the
   leader's database, and the service reads from it as the client takes the results. A
   change of role doesn't wait for a slow client: only the close of the database does.
@@ -137,7 +137,7 @@ What the Go server shares across shards, and what becomes of it:
 | One cache of verified tokens, and one copy of each OIDC issuer's keys. | One of each per core: a core verifies the tokens of its own calls, and fetches an issuer's keys on the first token that needs them. |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
 | One snapshot counter, for the names under `snapshots`. | One per core, in its factory of databases: the path has the shard's id, and the counter outlives a database, so that one opened again never names a snapshot after one still held. |
-| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs, and a lock of its own for each shard (§3.2). |
+| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs. Each shard is an actor, without a lock (§3.2). |
 | One assignment dispatcher, whose lock each call of a client takes. | One per core, over the version that they share ([routing](3-routing.md) §9). |
 | One checksum scheduler, which walks every leader. | None: each leader has a task of its own for it, which ends with its term (§3.3). |
 | One meter provider, set when the process starts. | The same: one for the process (§6). |
@@ -197,23 +197,62 @@ guarantees, each now by construction or by a single task:
 6. A follower acknowledges an entry only after syncing it, and applies only up to the
    commit offset the leader advertised.
 
-**One lock is kept, for the role.** In Go, a change of term or role holds the
-controller's write lock for as long as it takes, and every request checks the role under
-the read lock, so a request that arrives during the change waits and then sees the
-result. A single thread doesn't give that for free, because the change waits on flushes,
-syncs and RPCs, and requests would run in between. So each `Shard` has a lock, around
-its state (§3.3). A change takes the lock alone, and holds it until it ends. The
-requests of the clients take it together, and only until they have what they need of the
-leader: its quorum for a write, its database for a read. So a change doesn't wait for a
-long read, nor for a write that no majority holds yet.
+**The last lock goes too: a shard is an actor** (D53). In Go, a change of term or role
+holds the controller's write lock for as long as it takes, and every request checks the
+role under the read lock, so a request that arrives during the change waits and then sees
+the result. A single thread doesn't give that for free, because the change waits on
+flushes, syncs and RPCs, and the others would run in between. So each shard has one task,
+its actor, which alone has its state (§3.3), as plain fields. Its main loop waits for one
+thing at a time, and looks for them in this order:
 
-The lock is a queue of tasks on one thread, not a lock between threads. It is first
-come, first served, which is also what Go's lock gives, where a waiting writer makes new
-readers wait: a change waits for the requests that have the lock already, and every
-request that arrives after it waits for it. On one thread that order is the order of
-arrival, with nothing left to chance. A shard that closes doesn't wait for a change that
-waits for other servers: it cancels the context of the shard first, which ends the
-change.
+1. The end of its context, which the server cancels as it closes, and the shard once it
+   is deleted. It ends the loop.
+2. A call, of the coordinator or of the leader of another server.
+3. The end of the change that is under way.
+
+It handles each in a plain function, which waits for nothing. What takes time runs beside
+the loop: a change is a task of its own, which takes the state by value, and comes back
+with the next one and with the answer to its call. The loop takes the state first, so
+whoever hears the answer finds the shard in its next role. The calls that come meanwhile
+wait in the actor, and start in the order in which they came. After the loop, those that
+wait hear that the shard is closed, the change under way ends, then the role, and the files
+close.
+
+The `Shard` that the director holds is a handle: the calls are its methods, all of them
+`async`, and it has no state. A shard closes with its last handle too.
+
+**Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
+publishes itself as it starts: its term and its log, and a leader what its clients need,
+which is its quorum, its sessions and its database. A client takes its handles there, and
+goes on with them, so a change doesn't wait for a long read, nor for a write that no
+majority holds yet. A leader publishes itself last as it starts, and withdraws first as it
+stops: a client that comes while the shard changes hears at once that it doesn't lead,
+where Go's waits, and tries again. While the leader attaches a follower, or freezes the
+writes, its clients go on, and a change that is refused never interrupts them.
+
+The status of a shard that changes is the one from before the change, as Go's follower
+gives it. Only a leader that ends says so at once. A coordinator that takes over gives each
+member 3 s to say that it is in its place, and elects a new leader otherwise: a status that
+waited for the install of a snapshot would cost an election.
+
+**What ends a change early.** A change can wait for another server: an election for its
+followers, a leader for one that joins, the install of a snapshot for its next chunk. That
+server may be gone, and its connection can seem alive for two hours
+([routing](3-routing.md) §8). So each change has a context, which ends that wait and
+nothing else. What can't be cut, such as a flush, runs to its end. These cancel it:
+
+- **A later term**, which also goes ahead of the calls that wait: they are of earlier
+  terms, and hear so after it. The member has to take part in the election.
+- **The deletion of the shard.** A split that starts over deletes members that may still
+  be installing a snapshot.
+- **The next snapshot of the same leader**, which takes the place of the one before, as
+  its next stream does: the leader gave up on the first.
+- **The close of the shard**, whose context is the parent of that of the change.
+
+A call that the shard would refuse cancels nothing, and goes ahead of nothing: a new term
+that pins a feature that this binary doesn't support, or the deletion of an earlier term. A
+caller that goes away cancels nothing either, but for the coordinator's `BecomeLeader`, as
+in Go, whose leader waits for its followers with the context of the call.
 
 **What runs while an entry is applied.** An apply waits when it reads from disk, and a
 long one, such as a range delete over many records, also yields as it goes, so that the
@@ -254,7 +293,7 @@ Who owns what, which the directories follow (D52):
 
 ```
 Director          the shards of a data slot, by their id
-└─ Shard          its lock, around its state, which is one of:
+└─ Shard          the handle on its actor, which has its state, one of:
    ├─ NotMember   Replica
    ├─ Fenced      Replica
    ├─ Follower    Replica, Upstream
@@ -343,6 +382,12 @@ and a new term that sorts the keys in another way, which converts the database. 
 change of the files fails, the shard opens what is on disk again, and goes on fenced; if
 that fails too, the next call of the coordinator or of a leader opens it.
 
+**An install changes nothing until the snapshot is whole** (D53). It loads beside the log
+and the database, and only then takes their place, without waiting for the leader any more.
+So a later term that cuts it leaves the shard all that it acknowledged, which the election
+counts on: a member that answered with less could have the coordinator elect a leader
+without an entry that is committed ([compatibility](4-compatibility.md) §2.3).
+
 What a role change ends, and with which error, is the Go server's
 ([routing](3-routing.md) §8, [compatibility](4-compatibility.md) §1): the writes not
 applied yet fail, and the streams of the clients go on until the shard follows another
@@ -352,7 +397,8 @@ leader, or closes.
 
 In the Go server, opening, closing or deleting any shard holds the director's lock, and
 no request for any other shard of the server finds its controller meanwhile. Here the
-director only looks a shard up, and only the shard concerned waits, on its own lock.
+director only looks a shard up, and only the calls that change the shard concerned wait
+for one another. The shards of a server close together, and not one after the other.
 
 ## 4. The log
 

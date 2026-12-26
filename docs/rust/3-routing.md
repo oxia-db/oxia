@@ -172,12 +172,12 @@ by shard id behind a read-write lock.
   starts afresh at every start, and the number of slots can change between two runs. The
   shard removes the snapshots that a previous run left of it before it opens anything.
 - **Closing.** Each data slot refuses the calls from the start of the shutdown, with
-  `ErrResourceUnavailable` (§7), and closes its shards, one at a time, which ends their
+  `ErrResourceUnavailable` (§7), and closes its shards, all together, which ends their
   calls. The ctl slot assigns nothing more.
 
 **A shard must never run on two slots.** Two races could have it do so:
 
-1. **A deletion.** The shard's files are deleted first, under its lock. If that fails,
+1. **A deletion.** The shard's files are deleted first, by its actor. If that fails,
    the shard stays on its slot, and the coordinator's retry comes to it. Then the slot
    mails `Left`, and waits until the ctl slot's mailbox has it. Only then does the
    slot's director forget the shard. A client that goes away meanwhile doesn't stop it
@@ -213,10 +213,13 @@ They must be the ones the Go server gives, with the same codes and details
 
 ## 8. Flow control and the end of a stream
 
-**How a handler runs** (`service::stream`). One that only reads runs on the task of its
-call, and stops with it. One that changes the shard runs on a task of its own, to its
-end: a client that goes away doesn't stop a change halfway. A stream that changes the
-shard, such as `WriteStream`, runs apart too, and two channels join it to its call.
+**How a handler runs** (`service::stream`). It runs on the task of its call, and stops
+with it. A change of a shard goes on without it: the change is a task of the shard
+([architecture](2-architecture.md) §3.2). Only `BecomeLeader` stops, as in Go. A handler
+that has something left to do once the shard answers runs on a task of its own, to its
+end, such as that of `DeleteShard`, whose shard then leaves its slot. So do those that
+write, or that create and close sessions. A stream that changes the shard, such as
+`WriteStream`, runs apart too, and two channels join it to its call.
 
 - **Requests.** A message that the handler hasn't taken stays in the transport: HTTP/2's
   window fills, and the client waits. A `WriteStream` has at most Go's

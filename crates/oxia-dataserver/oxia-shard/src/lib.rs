@@ -18,7 +18,11 @@
 //! coordinator's calls, such as [`Leadership`] and [`FencedHead`], are of the crate: the data
 //! server decodes the calls into them, and encodes the results into the responses.
 //!
-//! A [`Shard`] is in the role that it has in its term, as Go's leader and follower
+//! A shard is an actor: one task alone has its state, and takes the calls that change it one at a
+//! time. The [`Shard`] is the handle on it, and those calls are its methods. The clients of the
+//! shard, and its status, don't wait for them.
+//!
+//! The state is the role that the shard has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
 //! `Follower` of the leader of its term (`follower`), or its `Leader` (`leader`), which has the
 //! `Quorum`, and sends the entries to the other members with the calls of [`rpc`]. Every role
