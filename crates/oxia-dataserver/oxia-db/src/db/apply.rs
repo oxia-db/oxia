@@ -17,7 +17,7 @@
 use std::{fmt, mem};
 
 use buffa::{Message, MessageView};
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::LogEntryValueView;

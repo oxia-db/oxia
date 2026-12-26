@@ -28,7 +28,7 @@ tasks, and hands it down.
 
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](../../../docs/rust/implementation-plan.md) §2):
-- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
+- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
 - the server: `oxia-shard`, the shards of a slot; `oxia-ctl`, what changes the whole server, which knows no shard; and
@@ -38,7 +38,7 @@ each using only the ones above it ([docs/rust/implementation-plan.md](../../../d
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its shards (`oxia-shard`) with their
-storage (`oxia-db`, `oxia-key`, `oxia-checksum`), and what changes the whole server (`oxia-ctl`); `crates/oxia-share/`
+storage (`oxia-db`, `oxia-key`, `oxia-crc`), and what changes the whole server (`oxia-ctl`); `crates/oxia-share/`
 for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and
 `oxia-compat`. A grouping directory never has the name of a crate.
 

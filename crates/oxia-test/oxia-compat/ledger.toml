@@ -384,11 +384,11 @@ TestCacheClose = { not_applicable = "Coordinator-side, ported with the coordinat
 TestSet = { not_applicable = "No Go code imports oxiad/common/collection: the Rust code uses the sets of std." }
 
 ["oxiad/common/crc"]
-TestChecksum_Update = { ported = "oxia_checksum::crc::tests::test_checksum_update" }
-TestChecksum_Value = { ported = "oxia_checksum::crc::tests::test_checksum_value" }
-TestChecksum_InitialValue = { ported = "oxia_checksum::crc::tests::test_checksum_initial_value" }
-TestChecksum_EmptyData = { ported = "oxia_checksum::crc::tests::test_checksum_empty_data" }
-TestChecksum_LargeData = { ported = "oxia_checksum::crc::tests::test_checksum_large_data" }
+TestChecksum_Update = { ported = "oxia_crc::crc::tests::test_checksum_update" }
+TestChecksum_Value = { ported = "oxia_crc::crc::tests::test_checksum_value" }
+TestChecksum_InitialValue = { ported = "oxia_crc::crc::tests::test_checksum_initial_value" }
+TestChecksum_EmptyData = { ported = "oxia_crc::crc::tests::test_checksum_empty_data" }
+TestChecksum_LargeData = { ported = "oxia_crc::crc::tests::test_checksum_large_data" }
 
 ["oxiad/common/dataserver"]
 TestMatchDataServerMatchesByName = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: the data servers of the cluster's metadata, which only the coordinator's metadata, controllers, reconciler and runtime read; the data server never uses oxiad/common/dataserver." }

@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use buffa::Message;
-use oxia_checksum::Checksum;
+use oxia_crc::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use roble::roble_format::batch::Batch;
