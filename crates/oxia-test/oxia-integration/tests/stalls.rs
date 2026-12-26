@@ -131,6 +131,24 @@ fn test_stalled_scan_does_not_hold_up_a_deletion() {
     );
 }
 
+#[test]
+fn test_stalled_scan_does_not_hold_up_the_shutdown() {
+    scenario(
+        "test_stalled_scan_does_not_hold_up_the_shutdown",
+        |_| async move {
+            let cluster = Cluster::new(3, CORES);
+            let stalled = Stalled::new(&cluster).await;
+            let closed = cluster.close(stalled.leader);
+            if oxia_rt::timeout(PROMPT, closed).await.is_err() {
+                return vec![format!("the server doesn't close within {PROMPT:?}")];
+            }
+            let started = cluster.start(stalled.leader).await;
+            started.expect("the server starts again");
+            stalled.read_on().await
+        },
+    );
+}
+
 /// The server whose scan is stalled follows another leader, which trims the entries
 /// that it misses, and sends it a snapshot.
 #[test]
