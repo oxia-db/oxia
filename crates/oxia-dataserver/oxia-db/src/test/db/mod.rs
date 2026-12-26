@@ -63,6 +63,7 @@ use roble::{DefaultEnv, Fs, Options, Wal};
 
 use super::inner::DELETE_RANGE_THRESHOLD;
 use super::records::feature_flag_key;
+use super::term::read_term;
 use super::*;
 use crate::feature::{self, Features};
 use crate::kvstore::tests::{Op, cold, kv_metric, on_disk};

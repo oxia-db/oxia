@@ -72,16 +72,16 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         let db = databases
             .open(&env.namespace, env.shard, key_sorting)
             .await?;
+        let Term { number, options } = db.term();
         let offsets = Offsets::at(db.applied_offset());
-        let opened = async {
-            let term = db.term().await?;
-            let hooks = ShardHooks::new(&env.namespace, env.shard, db.downgrade());
-            let (options, buffer) = (&env.config.log_options, &env.config.log_buffer);
-            let log = log::open(options, buffer, hooks, &offsets).await?;
-            Ok::<_, ShardError>((term, log))
-        };
-        match opened.await {
-            Ok((Term { number, options }, log)) => Ok(Storage {
+        let log = log::open(
+            &env.config.log_options,
+            &env.config.log_buffer,
+            ShardHooks::new(&env.namespace, env.shard, db.downgrade()),
+            &offsets,
+        );
+        match log.await {
+            Ok(log) => Ok(Storage {
                 env,
                 term: number,
                 options,

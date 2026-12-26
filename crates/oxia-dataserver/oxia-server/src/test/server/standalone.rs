@@ -90,7 +90,7 @@ fn test_standalone_start_leads_the_shards() {
         assert!(!dir.0.join("MANIFEST").exists());
         for shard in 0..4 {
             with_db(&runtime, &dir, shard, async |db| {
-                let term = db.term().await.unwrap();
+                let term = db.term();
                 assert_eq!(term.number, 1);
                 assert!(!term.options.notifications_enabled);
             })

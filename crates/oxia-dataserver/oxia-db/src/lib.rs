@@ -118,11 +118,7 @@ pub trait Database: Clone {
     fn applied_offset(&self) -> i64;
 
     /// The term that the shard recorded last, with its options, or [`INVALID_TERM`] without any.
-    ///
-    /// # Errors
-    ///
-    /// Those of the store, and a record of the term that is damaged.
-    async fn term(&self) -> Result<Term, DbError>;
+    fn term(&self) -> Term;
 
     /// The features that the entries applied so far enabled.
     fn features(&self) -> Features;

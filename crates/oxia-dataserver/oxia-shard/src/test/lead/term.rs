@@ -232,7 +232,7 @@ fn test_leader_controller_new_term_records_its_options() {
             ..TermConfig::default()
         };
         lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap();
-        let term = lc.db().unwrap().term().await.unwrap();
+        let term = lc.db().unwrap().term();
         assert_eq!(term.number, 1);
         assert!(!term.options.notifications_enabled);
         assert_eq!(

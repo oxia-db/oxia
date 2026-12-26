@@ -152,11 +152,6 @@ struct Json {
 }
 
 impl<F: Fs> Inner<F> {
-    /// The term that the database recorded, with its options.
-    pub(crate) async fn term(&self) -> Result<Term, DbError> {
-        read_term(&self.kv, &mut GetBuf::new()).await
-    }
-
     /// Records `term`, with its `options`, created at `timestamp`, and flushes
     /// the store: a new term isn't an entry of the log, which would apply it
     /// again after a crash. The notifications are enabled as it says from then on.
@@ -172,8 +167,8 @@ impl<F: Fs> Inner<F> {
         timestamp: u64,
         scratch: &mut Scratch,
     ) -> Result<(), DbError> {
-        let recorded = read_number(&self.kv, TERM_KEY, &mut GetBuf::new()).await?;
-        if let Some(recorded) = recorded.filter(|&recorded| term < recorded) {
+        let recorded = self.term.borrow().number;
+        if term < recorded {
             return Err(DbError::InvalidTerm { term, recorded });
         }
         let sizes = &mut scratch.sizes;
@@ -183,6 +178,10 @@ impl<F: Fs> Inner<F> {
         put_internal(&mut batch, sizes, TERM_OPTIONS_KEY, &json, timestamp)?;
         batch.commit().await?;
         self.kv.flush().await?;
+        self.term.replace(Term {
+            number: term,
+            options: options.clone(),
+        });
         self.notifications_tracker
             .set_enabled(options.notifications_enabled);
         Ok(())

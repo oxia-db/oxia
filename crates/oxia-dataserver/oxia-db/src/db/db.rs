@@ -139,8 +139,8 @@ impl<F: Fs> Database for Db<F> {
         self.inner.applied_offset.get()
     }
 
-    async fn term(&self) -> Result<Term, DbError> {
-        self.inner.term().await
+    fn term(&self) -> Term {
+        self.inner.term.borrow().clone()
     }
 
     fn features(&self) -> Features {

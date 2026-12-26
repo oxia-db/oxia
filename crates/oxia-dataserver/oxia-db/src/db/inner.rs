@@ -30,7 +30,7 @@ use tokio::sync::Mutex;
 use super::internal_keys::InternalKeys;
 use super::metrics::Metrics;
 use super::records::{read_features, read_number};
-use super::term::read_term;
+use super::term::{Term, read_term};
 use crate::feature::Features;
 use crate::kvstore::{GetBuf, Kv};
 use crate::notifications::{Notifications, TRIMMED_NOTIFICATIONS_KEY, Tracker};
@@ -110,6 +110,9 @@ pub(crate) struct Inner<F: Fs> {
     pub(crate) committed_checksum: Cell<Checksum>,
     /// The features enabled. Owned as `committed_version_id`.
     pub(crate) features: Cell<Features>,
+    /// The term recorded last. Owned as `committed_version_id`, and set once the store has made it
+    /// durable.
+    pub(crate) term: RefCell<Term>,
     /// The tracker of the notification batches: the writes give it the batches
     /// they commit, and it ends the readers when it drops, with the database.
     pub(crate) notifications_tracker: Tracker,
@@ -218,6 +221,7 @@ impl<F: Fs> Inner<F> {
             committed_version_id: Cell::new(committed_version_id),
             committed_checksum: Cell::new(committed_checksum),
             features: Cell::new(features),
+            term: RefCell::new(term),
             notifications_tracker,
             scratch: Mutex::default(),
             sequence_waiters: SequenceWaiters::default(),

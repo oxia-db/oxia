@@ -203,7 +203,7 @@ fn test_db_delete_range_without_end() {
                     }
                     // The internal keys are left: the term, the notification
                     // batches, and the commit offset, at the range deletion
-                    assert_eq!(db.term().await.unwrap().number, 1, "{name}");
+                    assert_eq!(stored_term(&db).await.unwrap().number, 1, "{name}");
                     assert_eq!(first_notification(&db).await, 0, "{name}");
                     assert_eq!(commit_offset(&db).await, 1, "{name}");
                     db.close().await.unwrap();

@@ -192,7 +192,7 @@ fn test_db_golden() {
 
                 let context = format!("shard {shard}, reopen {reopen}");
                 let term = Term { number: 1, options };
-                assert_eq!(db.term().await.unwrap(), term, "{context}");
+                assert_eq!(db.term(), term, "{context}");
                 let records = dump(&db).await;
                 let go_records = go_records(shard);
                 assert_eq!(records.len(), go_records.len(), "{context}");

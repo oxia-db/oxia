@@ -46,7 +46,7 @@ impl<F: Fs> Inner<F> {
         let Term {
             number: parent_term,
             options,
-        } = self.term().await?;
+        } = self.term.borrow().clone();
         let (min_hash, max_hash) = (range.hash_range.min, range.hash_range.max);
         let deferred = Some(Feature::FEATURE_SPLIT_DEFERRED_FILTER);
         if options.features.iter().any(|f| f.as_known() == deferred) {

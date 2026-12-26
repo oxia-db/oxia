@@ -19,9 +19,10 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::kvstore::tests::kv_metric;
 use crate::tests::{
     NAMESPACE, Stores, dump, entry_of, follow, notification_batch, open, put, put_raw, puts,
-    record_term, simulate, write_entry,
+    record_term, simulate, stored_term, write_entry,
 };
 use crate::{Database, Db, INVALID_OFFSET, Written};
 
@@ -32,18 +33,37 @@ fn test_db_update_term() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let none = Term::default();
-        assert_eq!(db.term().await.unwrap(), none);
+        assert_eq!(db.term(), none);
 
         let options = TermOptions {
             notifications_enabled: true,
             ..TermOptions::default()
         };
         record_term(&db, 1, &options, 0).await.unwrap();
-        assert_eq!(db.term().await.unwrap(), recorded(1, &options));
+        assert_eq!(db.term(), recorded(1, &options));
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.term().await.unwrap(), recorded(1, &options));
+        assert_eq!(db.term(), recorded(1, &options));
+        db.close().await.unwrap();
+    });
+}
+
+/// The store is read for the term once, as the database opens: what the shard asks later costs no
+/// read, which the metrics of the store count.
+#[test]
+fn a_database_reads_its_term_once() {
+    simulate(async move |stores| {
+        let db = open(&stores.factory, "term-reads", 1, None).await;
+        let reads = || kv_metric("oxia_server_kv_read_ops_count_total", "term-reads");
+        let opened = reads();
+        assert!(opened > Some(0.0));
+        let options = options(true, 0, &[]);
+        for number in [1, 2] {
+            record_term(&db, number, &options, 0).await.unwrap();
+            assert_eq!(db.term(), recorded(number, &options));
+        }
+        assert_eq!(reads(), opened);
         db.close().await.unwrap();
     });
 }
@@ -97,7 +117,7 @@ fn test_db_update_term_records() {
                 (b"__oxia/term-options".to_vec(), entry(json.as_bytes())),
             ];
             assert_eq!(dump(&db).await, records, "{json}");
-            assert_eq!(db.term().await.unwrap(), recorded(12, &options), "{json}");
+            assert_eq!(db.term(), recorded(12, &options), "{json}");
             db.close().await.unwrap();
         }
     })
@@ -121,7 +141,7 @@ fn test_db_update_term_pinned_features() {
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        let term = db.term().await.unwrap();
+        let term = db.term();
         assert_eq!(term.number, 4);
         assert_eq!(term.options.features, [Feature::FEATURE_DB_CHECKSUM]);
         db.close().await.unwrap();
@@ -142,7 +162,7 @@ fn test_db_update_term_survives_crash() {
         stores.fs.crash();
 
         let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-        assert_eq!(db.term().await.unwrap(), recorded(3, &options));
+        assert_eq!(db.term(), recorded(3, &options));
         db.close().await.unwrap();
     });
 }
@@ -179,22 +199,23 @@ fn test_db_update_term_fails_when_write_fails() {
                         err.to_string().contains("simulated failure"),
                         "{name}: {err}"
                     );
-                    let read = db.term().await.unwrap();
+                    let read = stored_term(&db).await.unwrap();
                     assert!(read == none || read == recorded, "{name}: {read:?}");
                     drop(db);
                     stores.fs.crash();
 
                     db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-                    let read = db.term().await.unwrap();
+                    let read = db.term();
                     assert!(read == none || read == recorded, "{name}: {read:?}");
                     record_term(&db, 5, &options, 0).await.unwrap();
                 }
-                assert_eq!(db.term().await.unwrap(), recorded, "{name}");
+                assert_eq!(db.term(), recorded, "{name}");
+                assert_eq!(stored_term(&db).await.unwrap(), recorded, "{name}");
                 drop(db);
                 stores.fs.crash();
 
                 let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-                assert_eq!(db.term().await.unwrap(), recorded, "{name}");
+                assert_eq!(db.term(), recorded, "{name}");
                 db.close().await.unwrap();
                 failures += usize::from(errored);
                 if !failed {
@@ -256,13 +277,13 @@ fn a_term_before_the_recorded_one_is_refused() {
                 if refused == term);
             assert!(refused, "{term}: {err}");
             assert_eq!(err.to_string(), "oxia: invalid term");
-            assert_eq!(db.term().await.unwrap(), recorded(5, &first), "{term}");
+            assert_eq!(db.term(), recorded(5, &first), "{term}");
             assert!(db.inner.notifications_tracker.enabled(), "{term}");
         }
 
         let second = options(false, 0, &[1]);
         record_term(&db, 5, &second, 0).await.unwrap();
-        assert_eq!(db.term().await.unwrap(), recorded(5, &second));
+        assert_eq!(db.term(), recorded(5, &second));
         assert!(!db.inner.notifications_tracker.enabled());
         db.close().await.unwrap();
     });
@@ -279,7 +300,7 @@ fn test_db_read_term_without_options() {
         put_raw(&db, b"a", &entry_of(value)).await;
         put_raw(&db, b"__oxia/term", &entry_of("5")).await;
         assert_eq!(
-            db.term().await.unwrap(),
+            stored_term(&db).await.unwrap(),
             recorded(5, &TermOptions::default())
         );
         db.close().await.unwrap();
@@ -304,7 +325,7 @@ fn test_db_read_term_fails_on_corrupted_records() {
             if let Some(options) = &options {
                 put_raw(&db, b"__oxia/term-options", options).await;
             }
-            let err = db.term().await.unwrap_err();
+            let err = stored_term(&db).await.unwrap_err();
             let message = err.to_string();
             let expected = match &err {
                 DbError::InvalidNumber { key } => name == "term" && *key == b"__oxia/term",

@@ -73,6 +73,11 @@ pub async fn record_term<F: Fs>(
     db.write(change).await
 }
 
+/// The term that the store of `db` records, with its options.
+pub async fn stored_term<F: Fs>(db: &Db<F>) -> Result<Term, DbError> {
+    read_term(&db.inner.kv, &mut GetBuf::new()).await
+}
+
 /// The offset of the last entry applied, as the store of `db` records it.
 pub async fn commit_offset<F: Fs>(db: &Db<F>) -> i64 {
     let offset = read_number(&db.inner.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await;
