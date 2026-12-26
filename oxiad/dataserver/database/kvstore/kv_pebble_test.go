@@ -1311,6 +1311,20 @@ func TestPebbleSnapshotLoaderLeavesWholeDatabaseWhereverItStops(t *testing.T) {
 	}
 }
 
+// TestPebbleRemovesTheInstallMarkOfTheRustServer checks that Pebble removes the
+// empty file that the Rust server leaves in a snapshot whose shard still has the
+// log of the database before it (docs/rust/4-compatibility.md §2.3). This server
+// keeps that log, and the Rust server would remove it with what this one wrote,
+// if it found the file later.
+func TestPebbleRemovesTheInstallMarkOfTheRustServer(t *testing.T) {
+	options := newClosedDb(t, proto.KeySortingType_NATURAL, "a")
+	mark := filepath.Join(options.DataDir, constant.DefaultNamespace, "shard-1", "temporary.000000.dbtmp")
+	require.NoError(t, os.WriteFile(mark, nil, 0o600))
+
+	assert.Equal(t, "natural [a]", openDescribed(t, options))
+	assert.NoFileExists(t, mark)
+}
+
 // Each step is durable before the next one relies on it. The database moves to
 // its backup, and nothing is removed from it before the snapshot has its place.
 func TestPebbleSnapshotLoaderCompleteSyncsEachStep(t *testing.T) {

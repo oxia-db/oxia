@@ -21,10 +21,10 @@ just docker           # Build Docker image (oxia:latest)
 just license-check    # Verify copyright headers
 just license-format   # Auto-format copyright headers
 just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
-just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files, rust-source-files and rust-dsdp-boundary
+just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files, rust-source-files and rust-shard-boundary
 just rust-module-files # Check that lib.rs and mod.rs hold declarations only, and that the tests are in src/test/
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
-just rust-dsdp-boundary # Check that the data plane (oxia-dsdp/, oxia-key, oxia-checksum) names no message of the coordinator
+just rust-shard-boundary # Check that the shards (oxia-shard, oxia-db, oxia-key, oxia-checksum) name no message of the coordinator
 just rust-sim-ignores  # Check that no new test is ignored under compio-sim (sim-ignore-allowlist.txt; --update shrinks it)
 just rust-ledger      # Check that the tests' ledger has an entry for each Go test of the baseline
 just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
@@ -99,25 +99,27 @@ The Rust workspace (`crates/`, [docs/rust](docs/rust)) follows the
 On top of the guide, the module files and the names of the API follow the conventions of grpc-compio
 (its `style/api.md`), the gRPC library that the Rust servers use.
 
+Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `oxia_rt::{sleep, sleep_until, timeout}`:
+the simulation replaces both. Only what starts tasks takes a `Runtime`: the slot owns it, hears of the panics of its
+tasks, and hands it down.
+
 ### Crates
 
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/implementation-plan.md) §2):
-- foundation: `oxia-rt`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
+- foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml`;
 - infrastructure: `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`;
-- storage: `oxia-wal`, `oxia-db`;
-- the server: `oxia-dsapi` (what the planes share: the assignments, the headers and the checks of a call, and how
-  its handler runs), the data plane `oxia-dsdp`, the control plane `oxia-dscp` (which uses `oxia-dsdp`), and
-  `oxia-dataserver`, their assembly, which alone knows the ports, the cores and the threads; the binaries:
-  `oxia-cli`, `oxia-maelstrom`;
+- storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
+- the server: `oxia-shard`, the shards of a slot; `oxia-ctl`, what changes the whole server, which knows no shard; and
+  `oxia-server`, which joins them: its life, the slots, the routing of the calls and their services, on the ports; the
+  binaries: `oxia-cli`, `oxia-maelstrom`;
 - tests: `oxia-compat` (the ledger of the Go tests) and `oxia-integration` (the simulation).
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
-`crates/oxia-cli`; `crates/oxia-dataserver/`, with the assembly (`oxia-dataserver`), the control plane (`oxia-dscp`),
-what they share with the data plane (`oxia-dsapi`), the keys and the checksums of the data plane (`oxia-key`,
-`oxia-checksum`), and its other crates in `oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`);
-`crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`,
-`oxia-maelstrom` and `oxia-compat`.
+`crates/oxia-cli`; `crates/oxia-dataserver/` for the data server (`oxia-server`), its shards (`oxia-shard`) with their
+storage (`oxia-db`, `oxia-key`, `oxia-checksum`), and what changes the whole server (`oxia-ctl`); `crates/oxia-share/`
+for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and
+`oxia-compat`. A grouping directory never has the name of a crate.
 
 New code goes to the crate of its function, or to a new crate. Test fixtures that other crates' tests use compile
 under the crate's `test-util` feature, which only dev-dependencies turn on.
@@ -136,6 +138,19 @@ it. A module without submodules stays `foo.rs`, with no `foo/` beside it: the te
 "Files and tests"), where a split's `mod.rs`, like every `mod.rs`, holds declarations only. Anyone opening
 a module file sees its API at a glance, and a change of the implementation never touches the files that define the
 API. `just rust-module-files` checks it, and `just rust-lint` and CI run it.
+
+The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
+- **Root**: `lib.rs`, with the trait of the crate if it has one, and `error.rs`, with its only error type. The type that
+  the crate is about can be there too, if it takes a few files, e.g. `director.rs` of `oxia-shard`, with its `config.rs`
+  and its `metrics.rs`. Everything else is in a directory.
+- **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
+  What several own is in the nearest directory that they share.
+- **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `notmember/`.
+- **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
+  then the trait has the full name and the type a short one, e.g. `DataServer` and `Server`. Without a trait, the docs
+  of the `mod.rs` say what its main type does.
+- **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
+  `Config`, e.g. `SlotConfig`, never `Options`.
 
 ### Names of the API
 
