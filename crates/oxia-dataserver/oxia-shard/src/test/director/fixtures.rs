@@ -12,22 +12,52 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The director of a slot that the tests run on.
+//! The director of a slot that the tests run on, and what fills its shards.
 
 use std::path::Path;
 use std::rc::Rc;
 
+use buffa::Message;
+use oxia_db::INVALID_OFFSET;
+use oxia_db::tests::{put, puts, write_entry};
+use oxia_proto::replication::Append;
 use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
-use crate::rpc::{ReplicationRpc, ReplicationRpcProvider};
-use crate::{Director, DirectorConfig, ShardDirector, ShardHandle};
+use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
+use crate::{Director, DirectorConfig, Shard, ShardDirector, ShardHandle};
 
 pub const NAMESPACE: &str = "default";
 
 pub const INVALID_NAMESPACE: &str = "../invalid";
+
+/// Has `sd` follow the leader of term 1, with an entry in its log.
+pub(crate) async fn follow_with_entry(env: &Env, sd: &Rc<Sd>) {
+    sd.new_term(NAMESPACE, 1, None).await.unwrap();
+    sd.truncate(NAMESPACE, 1, INVALID_OFFSET).await.unwrap();
+    let (client, requests, replies) = LocalClient::open(1);
+    let replicating = {
+        let sd = Rc::clone(sd);
+        env.director.runtime().spawn(async move {
+            let ended = sd.append_entries(NAMESPACE, 1, requests, replies);
+            ended.await
+        })
+    };
+    let mut entry = write_entry(0, puts(vec![put("k", "v")]));
+    entry.term = 1;
+    let append = Append {
+        term: 1,
+        entry: entry.into(),
+        commit_offset: INVALID_OFFSET,
+        ..Append::default()
+    };
+    client.send(append.encode_to_vec()).await;
+    assert!(client.next().await.is_some());
+    drop(client);
+    let _ = replicating.await;
+}
 
 pub type Sd = ShardHandle<SimFs, ReplicationRpcProvider>;
 

@@ -16,11 +16,10 @@
 
 use std::rc::Rc;
 
-use oxia_db::INVALID_TERM;
-
 use super::fixtures::{NAMESPACE, simulate};
 use crate::error::ShardError;
 use crate::{Role, Shard, ShardDirector};
+use oxia_db::INVALID_OFFSET;
 
 /// The slot runs a shard once: it stays as its calls left it.
 #[test]
@@ -30,11 +29,11 @@ fn test_shard_director_get_or_create_keeps_the_shard() {
         let shard = director.get_or_create(1).unwrap();
         assert_eq!(shard.id(), 1);
 
-        shard.open(NAMESPACE, None).await.unwrap();
+        shard.new_term(NAMESPACE, 3, None).await.unwrap();
         for same in [director.get(1, None), director.get_or_create(1)] {
             assert!(Rc::ptr_eq(&same.unwrap(), &shard));
         }
-        assert_eq!(shard.get_status().await.unwrap().term, INVALID_TERM);
+        assert_eq!(shard.get_status().await.unwrap().term, 3);
         director.close().await;
     });
 }
@@ -78,8 +77,10 @@ fn test_shard_director_get_checks_the_role() {
             }
         };
         check(Role::NotMember);
-        shard.open(NAMESPACE, None).await.unwrap();
-        check(Role::NotMember);
+        shard.new_term(NAMESPACE, 1, None).await.unwrap();
+        check(Role::Fenced);
+        shard.truncate(NAMESPACE, 1, INVALID_OFFSET).await.unwrap();
+        check(Role::Follower);
 
         // A closed one has no role, but is here for the late calls
         shard.close().await.unwrap();

@@ -28,8 +28,8 @@ use super::actor::Actor;
 use super::call::{Answer, Call, Change};
 use super::{Published, ShardRole, ShardState};
 use crate::error::ShardError;
-use crate::rpc::ReplicationRpc;
-use crate::{DirectorConfig, Role, Shard, ShardStatus};
+use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
+use crate::{DirectorConfig, FencedHead, NewTermConfig, Role, Shard, ShardStatus};
 
 /// The [`Shard`] of a [`Director`](crate::Director): a handle on its actor, the task that alone
 /// changes it. The shard closes as its last handle is dropped too.
@@ -141,17 +141,65 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     }
 }
 
-/// Those that change the shard, or that need its database, are messages to its actor. The others
-/// don't wait for it.
+/// Those that move the shard from one role to the next, or that need its database in any role, are
+/// messages to its actor. The others don't wait for it.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
     fn id(&self) -> i64 {
         self.id
+    }
+
+    async fn new_term(
+        &self,
+        namespace: &str,
+        term: i64,
+        config: Option<NewTermConfig>,
+    ) -> Result<FencedHead, ShardError> {
+        self.change("NewTerm", term, |answer| Change::NewTerm {
+            namespace: namespace.to_owned(),
+            term,
+            config,
+            answer,
+        })
+        .await
     }
 
     /// As Go's follower, it doesn't wait for a change.
     async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         self.check_open()?;
         self.published.status()
+    }
+
+    async fn truncate(
+        &self,
+        namespace: &str,
+        term: i64,
+        head_offset: i64,
+    ) -> Result<i64, ShardError> {
+        self.change("Truncate", term, |answer| Change::Truncate {
+            namespace: namespace.to_owned(),
+            term,
+            head_offset,
+            answer,
+        })
+        .await
+    }
+
+    async fn append_entries(
+        &self,
+        namespace: &str,
+        term: i64,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError> {
+        let replicated = self.change("Replicate", term, |answer| Change::Replicate {
+            namespace: namespace.to_owned(),
+            term,
+            stream: Stream { requests, replies },
+            answer,
+        });
+        // The follower serves it, while the shard takes other calls
+        let ended = replicated.await?;
+        ended.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
     async fn open(&self, namespace: &str, key_sorting: Option<Encoder>) -> Result<i64, ShardError> {

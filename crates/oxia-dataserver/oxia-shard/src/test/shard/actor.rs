@@ -24,9 +24,25 @@ use oxia_rt::{Runtime, yield_now};
 
 use super::*;
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, new_director, simulate, simulate_once};
-use crate::{Shard, ShardDirector};
+use crate::rpc::LocalClient;
+use crate::{Role, Shard, ShardDirector};
 
 const SHARD: i64 = 1;
+
+/// A change goes on to its end without its caller, and so does one that waits for its turn.
+#[test]
+fn a_change_goes_on_without_its_caller() {
+    simulate(async |env| {
+        let sd = env.shard(SHARD);
+        for term in [1, 2] {
+            // The caller asks, and goes away
+            let mut asking = pin!(sd.new_term(NAMESPACE, term, None));
+            assert!(poll_now(asking.as_mut()).is_pending());
+        }
+        assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
+        sd.close().await.unwrap();
+    });
+}
 
 /// The caller of a change logs its failure. Once they are gone nobody hears of it, so the shard logs
 /// it, as they would.
@@ -54,9 +70,19 @@ fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
 fn a_call_hears_why_the_files_of_the_shard_do_not_open() {
     simulate(async |env| {
         let sd = env.shard(SHARD);
-        let err = sd.open(INVALID_NAMESPACE, None).await.unwrap_err();
-        assert!(err.to_string().contains("invalid path"), "{err}");
-        sd.open(NAMESPACE, None).await.unwrap();
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let replicated = sd.append_entries(INVALID_NAMESPACE, 1, requests, replies);
+        let replicated = replicated.await;
+        for refused in [
+            sd.open(INVALID_NAMESPACE, None).await.map(drop),
+            sd.new_term(INVALID_NAMESPACE, 1, None).await.map(drop),
+            sd.truncate(INVALID_NAMESPACE, 1, 0).await.map(drop),
+            replicated,
+        ] {
+            let err = refused.unwrap_err();
+            assert!(err.to_string().contains("invalid path"), "{err}");
+        }
+        sd.new_term(NAMESPACE, 1, None).await.unwrap();
         sd.close().await.unwrap();
     });
 }

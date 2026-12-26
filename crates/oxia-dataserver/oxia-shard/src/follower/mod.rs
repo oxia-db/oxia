@@ -12,12 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard that follows the leader of its term, from `oxiad/dataserver/controller/follow`. So far, what
-//! it does with the entries of the leader: it takes them into its log, from one
-//! [`Stream`](crate::rpc::Stream) at a time, acknowledges them once they are durable, and learns from
-//! it which are committed. One loop does so for as long as the shard follows (`upstream`).
+//! A shard that follows the leader of its term, the [`Follower`], from
+//! `oxiad/dataserver/controller/follow`:
+//!
+//! - it takes the entries of the leader into its log, from one [`Stream`](crate::rpc::Stream) at a
+//!   time, acknowledges them once they are durable, and learns from it which are committed. One loop
+//!   does so for as long as the shard follows (`upstream`);
+//! - it applies those that are, as every role does.
 
+mod follower;
 mod upstream;
+
+pub(crate) use self::follower::Follower;
 
 #[cfg(test)]
 #[path = "../test/follower/mod.rs"]

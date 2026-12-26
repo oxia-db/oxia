@@ -90,6 +90,11 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
         (upstream, actor)
     }
 
+    /// This member's copy of the shard, which applies what the leader commits.
+    pub(super) fn replica(&self) -> &Replica<F, R> {
+        &self.replica
+    }
+
     /// Serves `stream`, of the leader, in place of the one before, if one is open: the shard follows
     /// the leader from its first entry on. The promise is kept once it ends, with how it does, for
     /// the leader, also as the shard stops following.

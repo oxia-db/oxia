@@ -19,6 +19,8 @@ mod fixtures;
 #[cfg(test)]
 mod shards;
 
+#[cfg(test)]
+pub(crate) use self::fixtures::follow_with_entry;
 pub use self::fixtures::{
     Env, INVALID_NAMESPACE, NAMESPACE, Sd, new_director, simulate, simulate_once,
 };
