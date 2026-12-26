@@ -34,10 +34,11 @@ const NOTHING: &str = "/test.Fake/Nothing";
 const TWICE: &str = "/test.Fake/Twice";
 const HANG: &str = "/test.Fake/Hang";
 
-/// A service whose methods answer as their names say, and whose health is
-/// `health`, if it has any.
+/// A service whose methods answer as their names say.
 struct Fake {
-    health: Cell<Option<ServingStatus>>,
+    /// Its health, or the code that it refuses a watch of it with: by default,
+    /// that of a server without a health service.
+    health: Cell<Result<ServingStatus, Code>>,
     /// The headers `x-test` of the calls.
     seen: RefCell<Vec<String>>,
 }
@@ -45,7 +46,7 @@ struct Fake {
 impl Fake {
     fn new() -> Rc<Self> {
         Rc::new(Fake {
-            health: Cell::default(),
+            health: Cell::new(Err(Code::Unimplemented)),
             seen: RefCell::default(),
         })
     }
@@ -87,9 +88,8 @@ impl Fake {
     async fn watch(&self, mut call: Call) -> Result<(), Status> {
         let mut sent = None;
         loop {
-            let health = self.health.get();
-            let status = health.ok_or_else(|| Status::new(Code::Unimplemented, ""))?;
-            if sent != health {
+            let status = self.health.get().map_err(|code| Status::new(code, ""))?;
+            if sent != Some(status) {
                 let response = HealthCheckResponse {
                     status: status.into(),
                     ..Default::default()
@@ -97,7 +97,7 @@ impl Fake {
                 call.responses
                     .send_message(response.encode_to_bytes())
                     .await?;
-                sent = health;
+                sent = Some(status);
             }
             oxia_rt::sleep(Duration::from_millis(1)).await;
         }
@@ -298,7 +298,7 @@ fn test_client_reconnects_to_a_restarted_server() {
 fn test_client_pool_watches_the_health() {
     run(|runtime| async move {
         let fake = Fake::new();
-        fake.health.set(Some(ServingStatus::SERVING));
+        fake.health.set(Ok(ServingStatus::SERVING));
         let server = start(&runtime, &fake).await;
         let pool = ClientPool::new(None, None);
         let client = pool.connect(&target_of(&server)).unwrap();
@@ -307,9 +307,30 @@ fn test_client_pool_watches_the_health() {
             (ServingStatus::NOT_SERVING, Err(Code::Unavailable)),
             (ServingStatus::SERVING, Ok(Bytes::from("a"))),
         ] {
-            fake.health.set(Some(status));
+            fake.health.set(Ok(status));
             until(&client, expected).await;
         }
+        pool.close();
+        server.close().await;
+    });
+}
+
+/// A server that refuses the watch of its health, as one that closes does, gets
+/// no call, not even from a client that is new to it. The calls go once it says
+/// that it serves.
+#[test]
+fn test_client_pool_calls_no_server_that_refuses_its_watch() {
+    run(|runtime| async move {
+        let fake = Fake::new();
+        fake.health.set(Err(Code::Unavailable));
+        let server = start(&runtime, &fake).await;
+        let pool = ClientPool::new(None, None);
+        let client = pool.connect(&target_of(&server)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(call(&client, ECHO).await, Err(Code::Unavailable));
+        }
+        fake.health.set(Ok(ServingStatus::SERVING));
+        until(&client, Ok(Bytes::from("a"))).await;
         pool.close();
         server.close().await;
     });

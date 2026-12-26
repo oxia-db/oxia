@@ -526,7 +526,10 @@ What the ported tests define (D5). The parts that no file or message shows:
   until the first assignments arrive, then serving. A shutdown turns both off, and ends
   the watches with `OK`. A watch of the Go server often ends without that last status.
   The Rust server always sends it first, so the coordinator, which probes and watches
-  the default service, learns at once that the node stops.
+  the default service, learns at once that the node stops. It refuses a watch that comes
+  after that, with `RESOURCE_UNAVAILABLE` and no status. The Go server may send one: a
+  client of gRPC then watches again at once, and so without a pause until the server has
+  closed, where one that got no status waits first.
 - **Clients that stop reading.** In Go, one that takes nothing more of a scan holds up
   the close of the database, and so the install of a snapshot, a deletion and the stop
   of the server, for as long as it stays connected. The Rust server ends the read as the

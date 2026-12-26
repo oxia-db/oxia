@@ -26,7 +26,7 @@ use std::rc::Rc;
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
-use oxia_error::{Code, Status};
+use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
     HealthCheckRequest, HealthCheckResponse, HealthListRequest, HealthListResponse,
@@ -123,11 +123,22 @@ fn decode_service(message: &[u8]) -> Result<String, Status> {
 /// The close ends the stream once the status that it leaves has gone. In Go it
 /// may end first. The coordinator fences a server that says that it doesn't
 /// serve at once, but one whose stream only ends, not before it has checked.
+///
+/// # Errors
+///
+/// Those of `send`, and [`ProtocolError::ResourceUnavailable`] for a watch that
+/// comes once the server closes: it gets no status, where Go's may get one as it
+/// ends. A client of gRPC watches again at once after a watch that gave it a
+/// status, and so would call the server without a pause until it has closed.
+/// After one that gave it none, it waits longer each time.
 async fn watch(
     service: &str,
     assignments: &ShardAssignmentsDispatcher,
     mut send: impl AsyncFnMut(Bytes) -> Result<(), Status>,
 ) -> Result<(), Status> {
+    if assignments.is_closed() {
+        return Err(ProtocolError::ResourceUnavailable.into());
+    }
     let mut sent = None;
     loop {
         let status = serving_status(service, assignments);

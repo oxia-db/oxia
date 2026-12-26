@@ -24,6 +24,7 @@ use bytes::Bytes;
 use futures_util::Stream;
 use grpc_compio::{Code, Request, Response, Status};
 use oxia_db::tests::poll_now;
+use oxia_error::ProtocolError;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus::{
     NOT_SERVING, SERVICE_UNKNOWN, SERVING,
@@ -127,30 +128,43 @@ fn test_watch_sends_each_change() {
     assert_eq!(next(), [Poll::Ready(None); 3]);
 }
 
-/// Once the server closes, nothing serves, and a watch ends with its first
-/// status. A readiness still unknown then stays so, until the first assignments
-/// come, if they still do.
+/// Once the server closes, nothing serves. A readiness still unknown then stays
+/// so, until the first assignments come, if they still do.
 #[test]
 fn test_serve_after_the_close() {
     let (dispatcher, health) = start();
     dispatcher.close();
-    let watched = |service| {
-        let mut watch = watch(&health, service);
-        let status = next(&mut watch);
-        assert_eq!(next(&mut watch), Poll::Ready(None), "{service:?}");
-        status
-    };
     assert_eq!(check(&health, "").unwrap(), NOT_SERVING);
-    assert_eq!(watched(""), Poll::Ready(Some(NOT_SERVING)));
     assert_unknown(check(&health, READINESS));
-    assert_eq!(watched(READINESS), Poll::Ready(Some(SERVICE_UNKNOWN)));
 
     // Those that come late
     assign(&dispatcher);
     for service in ["", READINESS] {
         assert_eq!(check(&health, service).unwrap(), NOT_SERVING, "{service:?}");
-        assert_eq!(watched(service), Poll::Ready(Some(NOT_SERVING)));
     }
+}
+
+/// A watch that comes once the server closes gets no status, only an error: its
+/// client waits before it watches again. One that is open by then gets
+/// `NOT_SERVING`, and ends without an error.
+#[test]
+fn test_watch_after_the_close_is_refused() {
+    let (dispatcher, health) = start();
+    let mut open = watch(&health, "");
+    assert_eq!(next(&mut open), Poll::Ready(Some(SERVING)));
+    dispatcher.close();
+    for service in ["", READINESS, "other"] {
+        let mut late = watch(&health, service);
+        let Poll::Ready(Some(Err(refusal))) = poll(&mut late) else {
+            panic!("the watch of {service:?} is answered")
+        };
+        let error = ProtocolError::from_status(&refusal);
+        assert_eq!(error, Some(ProtocolError::ResourceUnavailable));
+        assert_eq!(refusal.code(), Code::Unavailable);
+        assert!(matches!(poll(&mut late), Poll::Ready(None)));
+    }
+    assert_eq!(next(&mut open), Poll::Ready(Some(NOT_SERVING)));
+    assert_eq!(next(&mut open), Poll::Ready(None));
 }
 
 /// A client that doesn't read gets, once it does, the latest status, and not the
@@ -207,10 +221,14 @@ fn watch(health: &HealthService, service: &str) -> ReplyStream {
     answer(health.watch(request_for(service))).unwrap()
 }
 
-/// What `watch` sends now, if anything.
+/// The status that `watch` sends now, if any.
 fn next(watch: &mut ReplyStream) -> Poll<Option<ServingStatus>> {
-    let next = Pin::new(watch).poll_next(&mut Context::from_waker(Waker::noop()));
-    next.map(|next| next.map(|response| read_status(&response.unwrap())))
+    poll(watch).map(|next| next.map(|response| read_status(&response.unwrap())))
+}
+
+/// What `watch` gives now, if anything: a response, or the error that ends it.
+fn poll(watch: &mut ReplyStream) -> Poll<Option<Result<Bytes, Status>>> {
+    Pin::new(watch).poll_next(&mut Context::from_waker(Waker::noop()))
 }
 
 fn read_status(response: &[u8]) -> ServingStatus {
