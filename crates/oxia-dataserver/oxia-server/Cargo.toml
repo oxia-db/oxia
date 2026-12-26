@@ -23,6 +23,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+oxia-lifecycle.workspace = true
 buffa.workspace = true
 bytes.workspace = true
 futures-core.workspace = true

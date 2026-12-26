@@ -12,15 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data server on grpc-compio's slots: what it starts from, and how it starts.
+//! The data server, on grpc-compio's slots: what it starts from, how it starts, and how it closes.
 
 use std::fmt;
 use std::net::SocketAddr;
 use std::rc::Rc;
+use std::sync::Arc;
 
 use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use oxia_async::CancellationToken;
 use oxia_ctl::manifest::Manifest;
+use oxia_lifecycle::Lifecycle;
 use oxia_metrics::PrometheusMetrics;
 use oxia_net::resolve_bind_address;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
@@ -29,18 +31,25 @@ use oxia_tls::{TlsError, TlsOptions};
 use roble::{FileFs, Fs};
 use tokio::sync::oneshot;
 
-use super::running::close_slots;
-use super::{RunningServer, StandaloneShards};
+use super::StandaloneShards;
 use crate::config::Config;
 use crate::error::DataServerError;
 use crate::port::{Port, without_port};
 use crate::route::{internal_router, public_router};
 use crate::slot::{CtlSlot, DataSlot, NewRpc, SlotConfig, ToCtl};
 
-/// A data server that hasn't started: its context, its configuration, where its files are, and how
-/// its leaders call their followers. Nothing runs until its [`bootstrap`](Self::bootstrap).
-#[must_use = "a server runs nothing until its bootstrap"]
-pub struct Server<F = FileFs, R = ReplicationRpcProvider> {
+/// A data server, as Go's `Server`, or its `Standalone`: a member of a cluster, or a server that
+/// leads every shard itself.
+///
+/// It is made in a context, from its configuration, where its files are, and how its leaders call
+/// their followers. Nothing runs until its [`bootstrap`](Lifecycle::bootstrap). Dropped once it has
+/// started, it closes too, which nothing waits for.
+#[must_use = "a server runs nothing until its bootstrap, and closes once dropped"]
+pub struct DataServer<F = FileFs, R = ReplicationRpcProvider>
+where
+    F: Fs + Clone + 'static,
+    R: ReplicationRpc + 'static,
+{
     /// Cancelled by the host, or by the slots of the server as they end.
     ctx: CancellationToken,
     config: Config,
@@ -48,12 +57,24 @@ pub struct Server<F = FileFs, R = ReplicationRpcProvider> {
     rpc: RpcOfConfig<R>,
     /// The shards that the server leads by itself, without a coordinator.
     standalone: Option<StandaloneShards>,
+    /// None until the server has started.
+    pub(super) running: Option<Running<Director<F, R>>>,
+}
+
+/// What a server that has started has.
+pub(super) struct Running<D: ShardDirector + 'static> {
+    public_port: Option<u16>,
+    internal_port: Option<u16>,
+    /// Dropped, they close by themselves.
+    pub(super) data: SlotsHandle<DataSlot<D>>,
+    pub(super) ctl: SlotHandle<CtlSlot<D>>,
+    metrics: Option<PrometheusMetrics>,
 }
 
 /// Makes the [`NewRpc`] of a server from its configuration, whose TLS it may refuse.
-type RpcOfConfig<R> = Box<dyn FnOnce(&Config) -> Result<NewRpc<R>, TlsError> + Send>;
+type RpcOfConfig<R> = Box<dyn Fn(&Config) -> Result<NewRpc<R>, TlsError> + Send>;
 
-impl Server {
+impl DataServer {
     /// A member of a cluster, as Go's `New`, whose coordinator gives it its shards, unless it is
     /// [`standalone`](Self::standalone). Its files are on the disk.
     ///
@@ -65,27 +86,29 @@ impl Server {
             let new_rpc = move |instance_id: Box<dyn Fn() -> String>| {
                 ReplicationRpcProvider::new(tls.clone(), instance_id)
             };
-            Ok(Box::new(new_rpc) as NewRpc<_>)
+            Ok(Arc::new(new_rpc) as NewRpc<_>)
         };
-        Server {
+        DataServer {
             ctx,
             config,
             fs: FileFs,
             rpc: Box::new(rpc),
             standalone: None,
+            running: None,
         }
     }
 }
 
-impl<F, R> Server<F, R> {
+impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataServer<F, R> {
     /// Puts the `MANIFEST`, the databases and the logs on `fs`, such as the disk of a simulation.
-    pub fn fs<G>(self, fs: G) -> Server<G, R> {
-        Server {
+    pub fn fs<G: Fs + Clone + 'static>(self, fs: G) -> DataServer<G, R> {
+        DataServer {
             ctx: self.ctx,
             config: self.config,
             fs,
             rpc: self.rpc,
             standalone: self.standalone,
+            running: None,
         }
     }
 
@@ -93,16 +116,18 @@ impl<F, R> Server<F, R> {
     /// slot, as Go's `NewWithGrpcProvider` takes its `ReplicationRpcProvider`: from a function that
     /// gives the id of the instance that the server is bound to, empty until the slot knows it. The
     /// server closes each provider once the shards of its slot are.
-    pub fn rpc<S: 'static>(
+    pub fn rpc<S: ReplicationRpc + 'static>(
         self,
         new_rpc: impl Fn(Box<dyn Fn() -> String>) -> Rc<S> + Send + Sync + 'static,
-    ) -> Server<F, S> {
-        Server {
+    ) -> DataServer<F, S> {
+        let new_rpc = Arc::new(new_rpc);
+        DataServer {
             ctx: self.ctx,
             config: self.config,
             fs: self.fs,
-            rpc: Box::new(|_| Ok(Box::new(new_rpc))),
+            rpc: Box::new(move |_| Ok(Arc::clone(&new_rpc) as NewRpc<S>)),
             standalone: self.standalone,
+            running: None,
         }
     }
 
@@ -119,23 +144,45 @@ impl<F, R> Server<F, R> {
     /// It has no `MANIFEST` and no internal port, and ignores the configuration of that port, of
     /// the replication and of the scheduler.
     pub fn standalone(self, shards: StandaloneShards) -> Self {
-        Server {
+        DataServer {
             standalone: Some(shards),
             ..self
         }
     }
+
+    /// The port that the clients call, as Go's `PublicPort`, once the server has started.
+    #[must_use]
+    pub fn public_port(&self) -> Option<u16> {
+        self.running.as_ref()?.public_port
+    }
+
+    /// The port that the coordinator and the other members call, as Go's `InternalPort`, once the
+    /// server has started. A [standalone](Self::standalone) one has none.
+    #[must_use]
+    pub fn internal_port(&self) -> Option<u16> {
+        self.running.as_ref()?.internal_port
+    }
+
+    /// The port that the metrics are served on, if they are, once the server has started.
+    #[must_use]
+    pub fn metrics_port(&self) -> Option<u16> {
+        let metrics = self.running.as_ref()?.metrics.as_ref();
+        metrics.map(PrometheusMetrics::port)
+    }
 }
 
-impl<F, R> Server<F, R>
+impl<F, R> Lifecycle for DataServer<F, R>
 where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationRpc + 'static,
 {
+    type Error = DataServerError;
+
     /// Starts the server, and waits until it is ready, or until its context is cancelled. It is
     /// ready once every slot serves, and the metrics if they are enabled. It must be called on a
     /// runtime of compio's, which the server needs until it has ended.
     ///
-    /// The caller then waits for the context, and [closes](crate::DataServer::close) the server,
+    /// The caller then waits for the context, and [closes](Self::close) the server,
     /// which doesn't close by itself. The context ends for whoever cancels it, and if the server
     /// fails: a slot that ends, as when a port can accept no more, cancels it, and the close says
     /// why. The other slots go on until that close.
@@ -156,14 +203,12 @@ where
     ///
     /// What the server started has then ended, and its ports are free. Its context may be cancelled:
     /// another start takes a new one.
-    pub async fn bootstrap(self) -> Result<RunningServer<F, R>, DataServerError> {
-        let Server {
-            ctx,
-            mut config,
-            fs,
-            rpc,
-            standalone,
-        } = self;
+    async fn bootstrap(mut self) -> Result<Self, DataServerError> {
+        if self.running.is_some() {
+            return Ok(self);
+        }
+        let (ctx, standalone) = (&self.ctx, self.standalone);
+        let (mut config, fs) = (self.config.clone(), self.fs.clone());
         if ctx.is_cancelled() {
             return Err(DataServerError::Cancelled);
         }
@@ -173,7 +218,7 @@ where
             config.replication.tls = TlsOptions::default();
             tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
         }
-        let new_rpc = rpc(&config)?;
+        let new_rpc = (self.rpc)(&config)?;
         config.storage.wal.warn_ignored();
         config.fill_defaults();
         config.validate()?;
@@ -220,7 +265,7 @@ where
             .serve();
 
         let started = async {
-            wait_started(&ctx, &data, &ctl, standalone).await?;
+            wait_started(ctx, &data, &ctl, standalone).await?;
             if !metric_options.is_enabled() {
                 return Ok(None);
             }
@@ -247,20 +292,40 @@ where
         for (name, address) in ["public", "internal"].iter().zip(&addresses) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
-        let port = |server: usize| addresses.get(server).map_or(0, SocketAddr::port);
-        Ok(RunningServer {
+        let port = |server: usize| addresses.get(server).map(SocketAddr::port);
+        self.running = Some(Running {
             public_port: port(0),
             internal_port: port(1),
             data,
             ctl,
             metrics,
-        })
+        });
+        Ok(self)
+    }
+
+    /// Closes the server, as Go's `Close`, and waits until it has ended. Each data slot closes its
+    /// assignments and its shards, then each port gives the calls left 5 s to end, and cuts those
+    /// that still wait for their client. The ctl slot refuses every change meanwhile. The metrics
+    /// stop last, as they tell of the close too. The context of the server is cancelled by then.
+    async fn close(self) -> Result<(), DataServerError> {
+        let Some(running) = self.running else {
+            return Ok(());
+        };
+        let closed = close_slots(running.data, running.ctl).await;
+        if let Err(error) = &closed {
+            tracing::error!(%error, "The data server stopped");
+        }
+        // Last, as they tell of the close too
+        if let Some(metrics) = running.metrics {
+            metrics.close().await;
+        }
+        closed
     }
 }
 
-impl<F, R> fmt::Debug for Server<F, R> {
+impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> fmt::Debug for DataServer<F, R> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Server")
+        f.debug_struct("DataServer")
             .field("config", &self.config)
             .field("standalone", &self.standalone)
             .finish_non_exhaustive()
@@ -310,4 +375,21 @@ async fn lead_standalone<D: ShardDirector + 'static>(
         Ok(Err(DataServerError::Stopped)) | Err(_) => Ok(()),
         Ok(led) => led,
     }
+}
+
+/// Closes the slots, as Go's `Close`, and waits until they have ended. Each data slot closes its
+/// assignments and its shards, then the ports give the calls left a moment to end. The ctl slot
+/// refuses every change meanwhile.
+///
+/// # Errors
+///
+/// Why a slot failed, before the close or in the middle of it.
+pub(super) async fn close_slots<D: ShardDirector + 'static>(
+    data: SlotsHandle<DataSlot<D>>,
+    ctl: SlotHandle<CtlSlot<D>>,
+) -> Result<(), DataServerError> {
+    data.shutdown();
+    ctl.shutdown();
+    let (data, ctl) = (data.await, ctl.await);
+    Ok(data.and(ctl)?)
 }

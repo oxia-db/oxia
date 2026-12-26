@@ -34,7 +34,7 @@ caller has no step to remember between two calls:
 
 | Crate | Trait | Type | Error |
 |---|---|---|---|
-| `oxia-server` | `DataServer`, the life of a server (§6). | `Server` | `DataServerError`: why the server doesn't start, or stops by itself. |
+| `oxia-server` | `Lifecycle`, of `oxia-lifecycle`: how a server starts and closes, the coordinator too (§6). | `DataServer` | `DataServerError`: why the server doesn't start, or stops by itself. |
 | `oxia-ctl` | `ServerCtl`, what changes the whole server. | `Ctl` | `CtlError` |
 | `oxia-shard` | `ShardDirector`, the shards of a data slot, and `Shard`, one of them: a `ShardWriter` and a `ShardReader` for its clients, with the calls of the coordinator and of the other servers. | `Director` and `ShardHandle` | `ShardError` |
 | `oxia-db` | `Database`, the records of a shard, for the owner that changes them, and `DatabaseReader`, for whoever reads them (§5). | `Db` and `DbReader` | `DbError` |
@@ -106,8 +106,8 @@ thing, the latest assignments. For the rest, they send each other the messages o
   The endpoint of the metrics, grpc-compio's `HttpServer`, has a slot of its own,
   `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
 - **The context tells of the end of a server.** The server is no actor (D53), and no task
-  watches it: a `Server` is what it starts from, and its `bootstrap` returns a
-  `RunningServer`, with the ports, the two sets of slots and the metrics. Each slot has the
+  watches it: a `DataServer` is made from what it starts from, and has the
+  ports, the two sets of slots and the metrics once its `bootstrap` returns it. Each slot has the
   context of the server, and cancels it as the slot ends, as when a port can accept no
   more. Whoever started the server waits for that one context, which a signal
   cancels too, and then closes the server, which says why it failed, if it did. Until then
@@ -771,10 +771,10 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 ## 6. Embedding
 
 The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one
-user of it (D3). A `Server` is made from a context that the host gives it and its
+user of it (D3). A `DataServer` is made from a context that the host gives it and its
 configuration, for a member of a cluster or a standalone server, and runs nothing until its
-`bootstrap`. What the host gets, a `RunningServer`, is a `DataServer`: the trait says where it
-serves, and how it closes.
+`bootstrap`, which returns it once it serves. The `close` ends it. The two are the trait
+`Lifecycle`, which the coordinator will have too.
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
   starts its data slots and its ctl slot. The runtime has to last as long as the server.

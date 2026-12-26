@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data server ([architecture](../../../../../docs/rust/2-architecture.md) §2): a [`Server`],
-//! which is what it starts from, and then a [`RunningServer`], from its bootstrap to its close.
+//! The [`DataServer`] ([architecture](../../../../../docs/rust/2-architecture.md) §2).
 //!
 //! It starts two sets of slots, threads of grpc-compio's, joined by a bridge: the data slots
 //! ([`DataSlot`](crate::slot::DataSlot)), which run the shards and serve the ports, and
@@ -21,12 +20,10 @@
 //! the context of the server as it ends, and whoever started the server waits for that context, and
 //! closes it.
 
-mod running;
 mod server;
 mod standalone;
 
-pub use self::running::RunningServer;
-pub use self::server::Server;
+pub use self::server::DataServer;
 pub use self::standalone::StandaloneShards;
 
 #[cfg(test)]

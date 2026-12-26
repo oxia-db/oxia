@@ -32,7 +32,7 @@ mod tests;
 /// Makes on a data slot the provider through which its leaders call their followers: from
 /// a function that gives the id of the instance that the server is bound to, empty until the
 /// slot knows it.
-pub(crate) type NewRpc<R> = Box<dyn Fn(Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync>;
+pub(crate) type NewRpc<R> = Arc<dyn Fn(Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync>;
 
 /// What each data slot of a server starts from. The slots share it: each makes what is its own
 /// from it, on its own thread.

@@ -43,9 +43,9 @@ use super::fixtures::{
 };
 use crate::config::Config;
 use crate::error::DataServerError;
-use crate::server::running::close_slots;
+use crate::server::server::close_slots;
 use crate::server::server::wait_started;
-use crate::{CancellationToken, DataServer, Server, StandaloneShards};
+use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
@@ -56,7 +56,7 @@ fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     bind_instance(&dir);
     run(async {
         let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
-        let client = connect(server.internal_port());
+        let client = connect(server.internal_port().unwrap());
         for shard in [1, 2] {
             let request = NewTermRequest {
                 shard,
@@ -195,7 +195,10 @@ fn test_server_start_releases_what_it_started_on_error() {
 
             let started = new_server(valid).bootstrap().await;
             let server = started.unwrap();
-            let served = [server.public_port(), server.internal_port()];
+            let served = [
+                server.public_port().unwrap(),
+                server.internal_port().unwrap(),
+            ];
             assert_eq!(served, picked);
             server.close().await.unwrap();
         }
@@ -211,7 +214,7 @@ fn test_server_start_fails_on_the_port_of_another_server() {
     let other = DataDir::new("slots-second");
     run(async {
         let first = new_server(config(2, &dir)).bootstrap().await.unwrap();
-        for port in [first.public_port(), first.internal_port()] {
+        for port in [first.public_port().unwrap(), first.internal_port().unwrap()] {
             let address = format!("127.0.0.1:{port}");
             let mut public = config(2, &other);
             public.server.public.bind_address.clone_from(&address);
@@ -308,7 +311,7 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
             let mut config = config(1, &dir);
             config.feature_flags.authority_validation = validation;
             let server = new_server(config).bootstrap().await.unwrap();
-            let client = connect(server.public_port());
+            let client = connect(server.public_port().unwrap());
             let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
             let error = ProtocolError::from_status(&read.end().await.unwrap_err());
             assert_eq!(error, Some(refused), "{validation:?}");
@@ -331,7 +334,7 @@ fn test_server_start_checks_the_shard_before_the_authority() {
     let dir = DataDir::new("slots-shard-first");
     run(async {
         let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
-        let client = connect(server.public_port());
+        let client = connect(server.public_port().unwrap());
         let named = [("shard-id", "5"), ("namespace", "default")];
         let not_initialized = Some(ProtocolError::NotInitialized);
         for (path, fields, messages, code, error) in [
@@ -450,10 +453,32 @@ fn test_server_start_does_nothing_in_a_cancelled_context() {
     run(async {
         let ctx = CancellationToken::new();
         ctx.cancel();
-        let started = Server::new(ctx, config(1, &dir)).bootstrap().await;
+        let started = DataServer::new(ctx, config(1, &dir)).bootstrap().await;
         let error = started.unwrap_err();
         assert!(matches!(error, DataServerError::Cancelled), "{error}");
         assert!(!dir.0.exists());
+    });
+}
+
+/// A server that never started has no port, and nothing to close. One that has started starts no more.
+#[test]
+fn test_server_before_and_after_its_start() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-idle");
+    run(async {
+        let ctx = CancellationToken::new();
+        let server = DataServer::new(ctx.clone(), config(1, &dir));
+        let ports = [server.public_port(), server.internal_port()];
+        assert_eq!((ports, server.metrics_port()), ([None; 2], None));
+        server.close().await.unwrap();
+        assert!(!ctx.is_cancelled());
+
+        let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
+        let port = server.public_port();
+        assert!(port.is_some());
+        let server = server.bootstrap().await.unwrap();
+        assert_eq!(server.public_port(), port);
+        server.close().await.unwrap();
     });
 }
 
@@ -499,7 +524,7 @@ fn test_server_start_cancelled_while_a_slot_waits_for_an_issuer() {
             asked.cancel();
             (issuer, connection)
         });
-        let started = Server::new(ctx.clone(), config).bootstrap();
+        let started = DataServer::new(ctx.clone(), config).bootstrap();
         let cancelled = async {
             ctx.cancelled().await;
             // The issuer has 30 s to answer
@@ -535,7 +560,7 @@ fn test_server_start_cancelled_at_any_time_frees_the_ports() {
         let mut cancelled = 0;
         for delay in (0..40).map(Duration::from_millis) {
             let ctx = CancellationToken::new();
-            let server = Server::new(ctx.clone(), config.clone()).standalone(shards);
+            let server = DataServer::new(ctx.clone(), config.clone()).standalone(shards);
             let cancelling = spawn(async move {
                 oxia_rt::sleep(delay).await;
                 ctx.cancel();
@@ -615,7 +640,10 @@ fn test_server_start_serves_tls_and_checks_the_tokens() {
             ..TlsOptions::default()
         };
         let tls = client.try_into_client_tls_conf().unwrap();
-        let (public, internal) = (server.public_port(), server.internal_port());
+        let (public, internal) = (
+            server.public_port().unwrap(),
+            server.internal_port().unwrap(),
+        );
         for (port, tls, token, code) in [
             (public, &tls, Some(&token), Code::Ok),
             (public, &tls, None, Code::Unauthenticated),

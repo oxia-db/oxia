@@ -40,7 +40,7 @@ use super::fixtures::{
     connect, coordinate, databases, get_metrics, new_server, new_term_request, open_log, ports,
     run, seed_shard, start, value,
 };
-use crate::DataServer;
+use crate::Lifecycle;
 
 const ADD_FOLLOWER: &str = "/replication.OxiaCoordination/AddFollower";
 const FREEZE_SHARD: &str = "/replication.OxiaCoordination/FreezeShard";
@@ -85,8 +85,10 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
                     .await
                     .unwrap(),
             ];
-            let [leader, follower] = servers.each_ref().map(|s| connect(s.internal_port()));
-            let follower_address = format!("127.0.0.1:{}", servers[1].internal_port());
+            let [leader, follower] = servers
+                .each_ref()
+                .map(|s| connect(s.internal_port().unwrap()));
+            let follower_address = format!("127.0.0.1:{}", servers[1].internal_port().unwrap());
             let head: NewTermResponse = coordinate(&follower, NEW_TERM, &new_term_request(2)).await;
             assert_eq!(head.head_entry_id.offset, follower_head);
             let _: NewTermResponse = coordinate(&leader, NEW_TERM, &new_term_request(2)).await;
@@ -168,8 +170,14 @@ fn test_server_split_as_the_coordinator_drives_it() {
             config.feature_flags.authority_validation = Some(false);
             servers.push(new_server(config).bootstrap().await.unwrap());
         }
-        let internal: Vec<_> = servers.iter().map(DataServer::internal_port).collect();
-        let public: Vec<_> = servers.iter().map(DataServer::public_port).collect();
+        let internal: Vec<_> = servers
+            .iter()
+            .map(|server| server.internal_port().unwrap())
+            .collect();
+        let public: Vec<_> = servers
+            .iter()
+            .map(|server| server.public_port().unwrap())
+            .collect();
         let metrics_port = servers[0].metrics_port().unwrap();
         let coordinators: Vec<_> = internal.iter().map(|&port| connect(port)).collect();
         let writer = connect(public[0]);
@@ -395,7 +403,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
     run(async {
         let server = new_server(config(1, &dir)).rpc(new_rpc).bootstrap().await;
         let server = server.unwrap();
-        let client = connect(server.internal_port());
+        let client = connect(server.internal_port().unwrap());
         bind(&client).await;
         let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term_request(1)).await;
         let no_entry = EntryId {

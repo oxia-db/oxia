@@ -38,7 +38,7 @@ use super::fixtures::{
 };
 use crate::config::Config;
 use crate::error::DataServerError;
-use crate::{CancellationToken, DataServer, Server, StandaloneShards};
+use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
 
 const OK: EnumValue<Status> = EnumValue::Known(Status::OK);
 
@@ -69,7 +69,7 @@ fn test_standalone_start_leads_the_shards() {
                 .await;
             let server = server.unwrap();
             assert!(server.metrics_port().is_some());
-            let client = connect(server.public_port());
+            let client = connect(server.public_port().unwrap());
             assert_ready(&client).await;
             for shard in 0..4 {
                 let key = format!("key-{shard}");
@@ -131,7 +131,7 @@ fn test_standalone_start_fails_when_a_shard_does_not_lead() {
             .bootstrap()
             .await;
         let server = server.unwrap();
-        let port = server.public_port();
+        let port = server.public_port().unwrap();
         server.close().await.unwrap();
 
         // One that fails once the shards lead
@@ -153,9 +153,9 @@ fn test_standalone_stops_when_a_slot_fails() {
     let dir = DataDir::new("slots-standalone-failed");
     run(async {
         let ctx = CancellationToken::new();
-        let server = Server::new(ctx.clone(), config(1, &dir)).standalone(ONE_SHARD);
+        let server = DataServer::new(ctx.clone(), config(1, &dir)).standalone(ONE_SHARD);
         let server = server.bootstrap().await.unwrap();
-        fail_ctl_slot(&server.ctl.mailbox()).await;
+        fail_ctl_slot(&server.running.as_ref().unwrap().ctl.mailbox()).await;
         ctx.cancelled().await;
         let error = server.close().await.unwrap_err().to_string();
         assert!(error.contains("slot ctl panicked"), "{error}");
@@ -172,7 +172,7 @@ fn test_standalone_secondary_index_name_validation() {
             .bootstrap()
             .await;
         let server = server.unwrap();
-        let client = connect(server.public_port());
+        let client = connect(server.public_port().unwrap());
         let indexed = PutRequest {
             secondary_indexes: vec![SecondaryIndex {
                 index_name: b"tenant/users".to_vec(),
@@ -203,7 +203,7 @@ fn test_standalone_sequence_key_validation() {
             .bootstrap()
             .await;
         let server = server.unwrap();
-        let client = connect(server.public_port());
+        let client = connect(server.public_port().unwrap());
         write(&client, 0, vec![sequential("a", Some("x"), &[1, 1])]).await;
         let puts = vec![
             sequential("a", Some("x"), &[1]),
@@ -232,7 +232,7 @@ fn test_standalone_corrupted_committed_wal_entry() {
             .bootstrap()
             .await;
         let server = server.unwrap();
-        let client = connect(server.public_port());
+        let client = connect(server.public_port().unwrap());
         assert_eq!(
             write(&client, 0, vec![put("key", "value")]).await.puts[0].status,
             OK
@@ -349,7 +349,7 @@ fn test_new_standalone_authenticates_public_requests() {
     run(async {
         let server = new_server(config).standalone(ONE_SHARD).bootstrap().await;
         let server = server.unwrap();
-        let client = connect(server.public_port());
+        let client = connect(server.public_port().unwrap());
         let request = WriteRequest {
             shard: Some(0),
             ..puts(vec![put("a", "value")])
@@ -374,7 +374,7 @@ fn test_compat_public_rpc_server() {
             .bootstrap()
             .await;
         let server = server.unwrap();
-        let client = &connect(server.public_port());
+        let client = &connect(server.public_port().unwrap());
         for key in ["a", "b"] {
             let request = WriteRequest {
                 shard: Some(0),

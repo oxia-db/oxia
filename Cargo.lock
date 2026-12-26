@@ -2714,6 +2714,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-lifecycle"
+version = "0.0.0-dev"
+
+[[package]]
 name = "oxia-logging"
 version = "0.0.0-dev"
 dependencies = [
@@ -2867,6 +2871,7 @@ dependencies = [
  "oxia-db",
  "oxia-error",
  "oxia-key",
+ "oxia-lifecycle",
  "oxia-logging",
  "oxia-metrics",
  "oxia-net",

@@ -54,7 +54,7 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
     config.storage.database.dir = PathBuf::from("db");
     config.fill_defaults();
     let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-    let slot_config = SlotConfig::new(config, SimFs::new(), Box::new(new_rpc), assignments);
+    let slot_config = SlotConfig::new(config, SimFs::new(), Arc::new(new_rpc), assignments);
     DataSlot::new(CancellationToken::new(), &slot_config)
 }
 

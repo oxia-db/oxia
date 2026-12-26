@@ -19,6 +19,9 @@ use crate::config::Config;
 #[test]
 fn test_server_config_debug() {
     let debug = format!("{:?}", new_server(Config::default()));
-    assert!(debug.starts_with("Server { config: Config { "), "{debug}");
+    assert!(
+        debug.starts_with("DataServer { config: Config { "),
+        "{debug}"
+    );
     assert!(debug.ends_with(", standalone: None, .. }"), "{debug}");
 }

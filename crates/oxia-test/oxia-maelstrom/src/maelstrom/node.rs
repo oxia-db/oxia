@@ -25,7 +25,7 @@ use std::thread;
 
 use oxia_ctl::manifest::Manifest;
 use oxia_server::config::Config;
-use oxia_server::{CancellationToken, DataServer, RunningServer, Server};
+use oxia_server::{CancellationToken, DataServer, Lifecycle};
 use roble::FileFs;
 use tokio::sync::mpsc;
 
@@ -102,8 +102,9 @@ pub async fn run<W: Write + Send + 'static>(
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
     let ctx = CancellationToken::new();
     let server = start_data_server(ctx.clone(), &dir, &replication).await?;
-    let internal = format!("127.0.0.1:{}", server.internal_port());
-    let public = format!("127.0.0.1:{}", server.public_port());
+    let address = |port: Option<u16>| format!("127.0.0.1:{}", port.expect("it has started"));
+    let internal = address(server.internal_port());
+    let public = address(server.public_port());
     let grpc_provider = GrpcProvider::new(Arc::clone(&output), &internal, &public, INSTANCE_ID);
     let dispatcher = Dispatcher::new(output, grpc_provider, replication);
     let dispatching = async {
@@ -127,7 +128,7 @@ async fn start_data_server<W: Write + Send + 'static>(
     ctx: CancellationToken,
     dir: &Path,
     replication: &Arc<ReplicationRpcProvider<W>>,
-) -> Result<RunningServer<FileFs, CoreReplicationRpc<W>>, NodeError> {
+) -> Result<DataServer<FileFs, CoreReplicationRpc<W>>, NodeError> {
     let mut config = Config::default();
     config.server.cores = 1;
     config.server.public.bind_address = "127.0.0.1:0".to_owned();
@@ -139,7 +140,7 @@ async fn start_data_server<W: Write + Send + 'static>(
     let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let server = Server::new(ctx, config).rpc(move |_| replication.for_core());
+    let server = DataServer::new(ctx, config).rpc(move |_| replication.for_core());
     server.bootstrap().await.map_err(NodeError::Start)
 }
 

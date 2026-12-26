@@ -29,6 +29,7 @@ members = [
     "crates/oxia-share/oxia-config",
     "crates/oxia-share/oxia-error",
     "crates/oxia-share/oxia-file",
+    "crates/oxia-share/oxia-lifecycle",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
     "crates/oxia-share/oxia-net",
@@ -155,6 +156,7 @@ oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
 oxia-file = { path = "crates/oxia-share/oxia-file" }
 oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
+oxia-lifecycle = { path = "crates/oxia-share/oxia-lifecycle" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
 oxia-net = { path = "crates/oxia-share/oxia-net" }

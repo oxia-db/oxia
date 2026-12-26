@@ -34,7 +34,7 @@ use super::fixtures::{
     wait_free,
 };
 use crate::slot::{ToCtl, ToData};
-use crate::{CancellationToken, DataServer, Server, StandaloneShards};
+use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server
@@ -45,13 +45,16 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let dir = DataDir::new("slots-close");
     run(async {
         let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
-        let ports = [server.public_port(), server.internal_port()];
-        let client = connect(server.internal_port());
+        let ports = [
+            server.public_port().unwrap(),
+            server.internal_port().unwrap(),
+        ];
+        let client = connect(server.internal_port().unwrap());
         bind(&client).await;
         for shard in [1, 2] {
             let _: NewTermResponse = coordinate(&client, NEW_TERM, &new_term(shard, 5)).await;
         }
-        let public = connect(server.public_port());
+        let public = connect(server.public_port().unwrap());
         let watch = start(&public, WATCH, &[], &[b""]).await;
         assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
         // Assignments without a namespace, which make the server ready
@@ -66,7 +69,7 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
         assert!(are_free(ports));
 
         let server = new_server(config(1, &dir)).bootstrap().await.unwrap();
-        let client = connect(server.internal_port());
+        let client = connect(server.internal_port().unwrap());
         for shard in [1, 2] {
             // The shard knows the term that it had
             let former = new_term(shard, 4).encode_to_vec();
@@ -87,7 +90,10 @@ fn test_server_close_as_soon_as_it_starts() {
     run(async {
         for _ in 0..20 {
             let server = new_server(config(2, &dir)).bootstrap().await.unwrap();
-            let ports = [server.public_port(), server.internal_port()];
+            let ports = [
+                server.public_port().unwrap(),
+                server.internal_port().unwrap(),
+            ];
             server.close().await.unwrap();
             assert!(are_free(ports));
         }
@@ -102,10 +108,13 @@ fn test_server_close_goes_in_order_once_its_context_is_cancelled() {
     let dir = DataDir::new("slots-cancelled");
     run(async {
         let ctx = CancellationToken::new();
-        let server = Server::new(ctx.clone(), config(2, &dir));
+        let server = DataServer::new(ctx.clone(), config(2, &dir));
         let server = server.bootstrap().await.unwrap();
-        let ports = [server.internal_port(), server.metrics_port().unwrap()];
-        let public = connect(server.public_port());
+        let ports = [
+            server.internal_port().unwrap(),
+            server.metrics_port().unwrap(),
+        ];
+        let public = connect(server.public_port().unwrap());
         let watch = start(&public, WATCH, &[], &[b""]).await;
         assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
 
@@ -125,9 +134,12 @@ fn test_server_drop_closes() {
     let dir = DataDir::new("slots-drop");
     run(async {
         let ctx = CancellationToken::new();
-        let server = Server::new(ctx.clone(), config(1, &dir));
+        let server = DataServer::new(ctx.clone(), config(1, &dir));
         let server = server.bootstrap().await.unwrap();
-        let ports = [server.public_port(), server.internal_port()];
+        let ports = [
+            server.public_port().unwrap(),
+            server.internal_port().unwrap(),
+        ];
         assert!(!ctx.is_cancelled());
         drop(server);
         ctx.cancelled().await;
@@ -151,7 +163,10 @@ fn test_server_close_reports_a_slot_that_panics_meanwhile() {
             })
             .bootstrap();
         let server = started.await.unwrap();
-        let ports = [server.public_port(), server.internal_port()];
+        let ports = [
+            server.public_port().unwrap(),
+            server.internal_port().unwrap(),
+        ];
         let error = server.close().await.unwrap_err().to_string();
         // Either of them first
         let error = error.replace("data-1", "data-0");
@@ -170,14 +185,25 @@ fn test_server_stops_when_a_slot_fails() {
     run(async {
         for (name, waits) in [("ctl", true), ("ctl", false), ("data-0", true)] {
             let ctx = CancellationToken::new();
-            let server = Server::new(ctx.clone(), config(2, &dir));
+            let server = DataServer::new(ctx.clone(), config(2, &dir));
             let server = server.bootstrap().await.unwrap();
-            let ports = [server.public_port(), server.internal_port()];
+            let ports = [
+                server.public_port().unwrap(),
+                server.internal_port().unwrap(),
+            ];
             assert!(!ctx.is_cancelled());
             if name == "ctl" {
-                fail_ctl_slot(&server.ctl.mailbox()).await;
+                fail_ctl_slot(&server.running.as_ref().unwrap().ctl.mailbox()).await;
             } else {
-                fail_data_slot(&server.data.mailbox(SlotId::new(0))).await;
+                fail_data_slot(
+                    &server
+                        .running
+                        .as_ref()
+                        .unwrap()
+                        .data
+                        .mailbox(SlotId::new(0)),
+                )
+                .await;
             }
             // Its close says so too if it comes first
             if waits {

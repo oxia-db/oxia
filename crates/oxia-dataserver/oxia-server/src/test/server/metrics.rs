@@ -29,7 +29,7 @@ use super::fixtures::{
     config, connect, coordinate, get_metrics, new_server, new_term_request, ports, run, seed_shard,
     start, value,
 };
-use crate::DataServer;
+use crate::Lifecycle;
 
 const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
 const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
@@ -67,11 +67,14 @@ fn test_server_serves_the_go_metrics() {
             .bootstrap()
             .await
             .unwrap();
-        let (public, follower_port) = (server.public_port(), follower.internal_port());
+        let (public, follower_port) = (
+            server.public_port().unwrap(),
+            follower.internal_port().unwrap(),
+        );
         let metrics_port = server.metrics_port().unwrap();
         let follower_address = format!("127.0.0.1:{follower_port}");
         let follower_label = format!("follower=\"{follower_address}\"");
-        let coordinator = connect(server.internal_port());
+        let coordinator = connect(server.internal_port().unwrap());
         let to_follower = connect(follower_port);
         let new_term = NewTermRequest {
             namespace: NAMESPACE.into(),

@@ -24,7 +24,7 @@ use oxia_file::watch_file;
 use oxia_logging::reconfigure_logger;
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
-use oxia_server::{CancellationToken, DataServer, Server};
+use oxia_server::{CancellationToken, DataServer, Lifecycle};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
@@ -172,7 +172,7 @@ impl Cmd {
         version::register_metric(&Info::current());
         let ctx = signalled.child_token();
         let mut previous = config.clone();
-        let started = Server::new(ctx.clone(), config).bootstrap().await;
+        let started = DataServer::new(ctx.clone(), config).bootstrap().await;
         // A signal that comes during the start ends the process as one that comes after it
         if let Err(DataServerError::Cancelled) = started {
             return Ok(());

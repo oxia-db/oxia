@@ -49,7 +49,7 @@ use roble::FileFs;
 
 use crate::config::Config;
 use crate::slot::{CtlSlot, DataSlot};
-use crate::{CancellationToken, Server};
+use crate::{CancellationToken, DataServer};
 
 pub(super) type TestDirector = Director<FileFs, FakeReplicationRpc>;
 pub(super) type TestData = DataSlot<TestDirector>;
@@ -92,8 +92,8 @@ pub(super) async fn wait_free(ports: [u16; 2]) {
 }
 
 /// A server with `config`, in a context that only it cancels.
-pub(super) fn new_server(config: Config) -> Server {
-    Server::new(CancellationToken::new(), config)
+pub(super) fn new_server(config: Config) -> DataServer {
+    DataServer::new(CancellationToken::new(), config)
 }
 
 /// The slots of a server that never serve: the data slots, and the ctl slot.

@@ -24,16 +24,16 @@ Read the clock with std (`Instant::now()`, `SystemTime::now()`) and wait with `o
 the simulation replaces both. Start a task with `oxia_rt::spawn`, which is compio's: it
 runs on the thread that calls it, and no function takes a runtime. A panic ends the process of a binary, whose `main`
 starts with `oxia_panic::exit_on_panic()`; a library never sets a hook. A binary has an async main (`#[compio::main]`),
-and a library never starts a runtime but for the slots: `block_on_compio` is for the tests (`test-util`), and ends one on
-the panic of any of its tasks.
+and a library never starts a runtime but for the slots: `block_on_compio` is for the tests (`test-util`), and ends one
+on the panic of any of its tasks.
 
 ## Crates
 
 The crates are small and named after their function; there is no `common` or `utils` crate. They form layers,
 each using only the ones above it ([docs/rust/implementation-plan.md](../../../docs/rust/implementation-plan.md) §2):
 - foundation: `oxia-rt`, `oxia-async`, `oxia-proto`, `oxia-error`, `oxia-key`, `oxia-crc`, `oxia-backoff`, `oxia-yaml`;
-- infrastructure: `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`,
-  `oxia-banner`;
+- infrastructure: `oxia-lifecycle`, `oxia-net`, `oxia-panic`, `oxia-signal`, `oxia-file`, `oxia-tls`, `oxia-config`,
+  `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc`, `oxia-banner`;
 - storage: `oxia-db`; the log is fanwal (crates.io), which `oxia-shard` opens;
 - the server: `oxia-shard`, the shards of a slot; `oxia-ctl`, what changes the whole server, which knows no shard; and
   `oxia-server`, which joins them: its life, the slots, the routing of the calls and their services, on the ports; the
@@ -72,7 +72,7 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
   What several own is in the nearest directory that they share.
 - **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `notmember/`.
 - **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
-  then the trait has the full name and the type a short one, e.g. `ServerCtl` and `Ctl`. Without a trait, the docs
+  then the trait has the full name and the type a short one, e.g. `Database` and `Db`. Without a trait, the docs
   of the `mod.rs` say what its main type does.
 - **Configuration**: it is in a file of its own, e.g. `config.rs`, apart from what is made of it. Its type is a
   `Config`, e.g. `SlotConfig`, never `Options`.
