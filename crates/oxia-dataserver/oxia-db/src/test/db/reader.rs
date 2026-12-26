@@ -85,16 +85,18 @@ fn a_close_waits_for_the_handle_that_a_weak_one_gives_meanwhile() {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
         let weak = db.reader().downgrade();
-        let reading = db.reader().clone();
+        let mut reading = db.reader().clone();
         let mut close = pin!(db.close());
         assert!(poll_now(close.as_mut()).is_pending());
 
-        // The close is woken, and finds another handle
+        // The close is woken, and finds another handle, each time
+        for _ in 0..3 {
+            drop(reading);
+            reading = weak.upgrade().unwrap();
+            assert!(poll_now(close.as_mut()).is_pending());
+        }
+        assert_eq!(value(&reading, "a").await.as_deref(), Some(&b"1"[..]));
         drop(reading);
-        let upgraded = weak.upgrade().unwrap();
-        assert!(poll_now(close.as_mut()).is_pending());
-        assert_eq!(value(&upgraded, "a").await.as_deref(), Some(&b"1"[..]));
-        drop(upgraded);
         close.await.unwrap();
         assert!(weak.upgrade().is_none());
     });
