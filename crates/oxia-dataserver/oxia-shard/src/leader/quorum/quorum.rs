@@ -40,8 +40,8 @@ pub(super) const MAX_WAITING_PROPOSALS: usize = 1024;
 /// the log while the term lasts, and alone writes it.
 ///
 /// A proposal is answered by the [`Replica`] of the leader, which applies its entry once it is
-/// committed. The leader has the quorum, and ends it. Those who propose hold it until they are
-/// answered.
+/// committed. The leader has the quorum, and ends it. Whoever proposes needs it until the loop has
+/// the proposal: the promise of its answer goes on alone.
 pub(crate) struct Quorum<F: Fs, R> {
     pub(super) env: Rc<ShardEnv<F, R>>,
     pub(super) term: i64,

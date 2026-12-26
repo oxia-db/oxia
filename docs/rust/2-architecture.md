@@ -393,8 +393,8 @@ slot, so that a client that writes much holds up neither the disk, nor the membe
 the other shards. As the term ends, a proposal that the loop didn't take is in no log, and
 whoever made it hears that the shard doesn't lead. The loop then ends its downstreams,
 waits until the entries in flight are durable, or dropped, counts the last acks, and gives
-the log back. The replica ends after it: whoever waits for an entry that it didn't apply
-hears so, with its offset.
+the log back. The replica ends too: whoever waits for an entry that it didn't apply hears
+so, with its offset.
 
 **The upstream is an actor too** (D53). One task alone has the log, the entries in flight,
 and the stream of the leader, as plain fields. Its loop waits for the end of its context,
