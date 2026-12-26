@@ -21,6 +21,7 @@ use oxia_proto::proto::{ControlRequest, LogEntryValue, WriteRequests};
 use oxia_proto::replication::LogEntry;
 use roble::sim::SimFs;
 
+use super::*;
 use crate::tests::{
     NAMESPACE, apply, apply_answered, commit_offset, delete, get, get_value, key_exists, open, put,
     put_raw, put_statuses, puts, simulate, status_of, write_entry,
@@ -33,7 +34,7 @@ fn test_apply_log_entry_write_request() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put("follower-key", "follower-val")]));
-        apply(&mut db, &entry).await.unwrap();
+        assert_eq!(apply(&mut db, &entry).await.unwrap(), Applied::Done);
 
         let response = get(&db, &get_value("follower-key")).await.unwrap();
         assert_eq!(response.status.as_known(), Some(Status::OK));
@@ -134,9 +135,10 @@ fn test_apply_log_entry_without_writes() {
             .unwrap();
 
         let entry = entry_of_writes(1, vec![]);
-        apply_answered(&mut db, &entry, &mut response)
+        let applied = apply_answered(&mut db, &entry, &mut response)
             .await
             .unwrap();
+        assert_eq!(applied, Applied::Done);
         assert_eq!(response, WriteResponse::default());
         assert_eq!(commit_offset(&db).await, 1);
         db.close().await.unwrap();
@@ -148,7 +150,8 @@ fn test_apply_proposal_write() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let entry = write_entry(0, puts(vec![put("key1", "value1")]));
-        let response = answered(&mut db, &entry).await;
+        let (applied, response) = answered(&mut db, &entry).await;
+        assert_eq!(applied, Applied::Done);
         assert_eq!(put_statuses(&response), [Status::OK]);
 
         let read = get(&db, &get_value("key1")).await.unwrap();
@@ -178,7 +181,7 @@ fn test_apply_proposal_write_multiple_keys() {
             ],
             ..Default::default()
         };
-        let response = answered(&mut db, &write_entry(1, request)).await;
+        let (_, response) = answered(&mut db, &write_entry(1, request)).await;
         assert_eq!(put_statuses(&response), [Status::OK]);
         let delete_statuses: Vec<_> = response
             .deletes
@@ -221,7 +224,8 @@ fn test_new_proposal_from_log_entry() {
         let mut db = stores.open(Encoder::Natural).await;
         let mut write = write_entry(3, puts(vec![put("a", "v")]));
         write.timestamp = 7;
-        let response = answered(&mut db, &write).await;
+        let (applied, response) = answered(&mut db, &write).await;
+        assert_eq!(applied, Applied::Done);
         assert_eq!(response.puts.len(), 1);
         let a = get(&db, &get_value("a")).await.unwrap();
         assert_eq!(a.status.as_known(), Some(Status::OK));
@@ -233,7 +237,8 @@ fn test_new_proposal_from_log_entry() {
             puts(vec![put("b", "1"), put("c", "1")]),
             puts(vec![put("d", "2")]),
         ];
-        let response = answered(&mut db, &entry_of_writes(4, writes)).await;
+        let (applied, response) = answered(&mut db, &entry_of_writes(4, writes)).await;
+        assert_eq!(applied, Applied::Done);
         assert_eq!(put_statuses(&response), [Status::OK]);
         assert_eq!(response.puts[0].version.version_id, 3);
         for key in ["b", "c", "d"] {
@@ -246,10 +251,10 @@ fn test_new_proposal_from_log_entry() {
 
 /// Applies `entry` as the leader that proposed it, which answers its client with the
 /// response.
-async fn answered(db: &mut Db<SimFs>, entry: &LogEntry) -> WriteResponse {
+async fn answered(db: &mut Db<SimFs>, entry: &LogEntry) -> (Applied, WriteResponse) {
     let mut response = WriteResponse::default();
-    apply_answered(db, entry, &mut response).await.unwrap();
-    response
+    let applied = apply_answered(db, entry, &mut response).await.unwrap();
+    (applied, response)
 }
 
 /// The entry at `offset` of the `writes`.

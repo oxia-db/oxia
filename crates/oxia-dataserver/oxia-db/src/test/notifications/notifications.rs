@@ -36,7 +36,7 @@ use crate::tests::{
     open, poll_now, process_write, put, put_raw, puts, read_notifications, simulate, stored_value,
     write, write_notification,
 };
-use crate::{Database, DatabaseReader, Db};
+use crate::{Applied, Database, DatabaseReader, Db};
 
 /// The bytes of each batch are those that Go encodes, which the versions
 /// before it encoded from a map of the notifications by key: the golden bytes
@@ -162,15 +162,17 @@ fn test_notifications_seal_keeps_last_of_empty_key() {
     assert_eq!(batch.notifications[0].value.version_id, Some(2));
 }
 
-/// A write records no notification of an internal key, nor any notification at
-/// all when the notifications are disabled.
+/// A write records no notification of an internal key, nor of a range that
+/// starts with one, nor any notification at all when the notifications are
+/// disabled.
 #[test]
 fn test_notifications_leave_out_internal_keys_and_disabled() {
     let mut notifications = Notifications::default();
     notifications.start(true, 1, 5, 100);
     notifications.modified(b"__oxia/a", 1, 0);
     notifications.deleted(b"__oxia/b");
-    notifications.deleted(b"a");
+    notifications.deleted_range(b"__oxia/c", b"__oxia/d");
+    notifications.deleted_range(b"a", b"__oxia/e");
     seal_and_encode(&mut notifications);
     let keys: Vec<_> = owned(&notifications)
         .notifications
@@ -511,7 +513,7 @@ fn test_notifications_tracker_cached_write_allocations() {
             let mut response = WriteResponse::default();
             let (n, poll) =
                 allocated_bytes(|| poll_now(process_write(db, view, total, 0, &mut response)));
-            assert!(matches!(poll, Poll::Ready(Ok(()))));
+            assert!(matches!(poll, Poll::Ready(Ok(Applied::Done))));
             counts.push(n);
         }
         assert_eq!(counts[0], counts[1]);

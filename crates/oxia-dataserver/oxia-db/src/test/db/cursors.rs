@@ -16,13 +16,15 @@ use std::pin::pin;
 
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{KeyComparisonType, ReadRequest, Status, WriteRequest};
+use oxia_proto::io::oxia::proto::v1::{
+    KeyComparisonType, ListRequest, RangeScanRequest, ReadRequest, Status, WriteRequest,
+};
 use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{
-    NAMESPACE, Stores, get_by, get_value, open, poll_now, put, put_raw, puts, simulate, status,
-    text, write,
+    NAMESPACE, Stores, assert_read_failures, get_by, get_value, list_range, open, poll_now, put,
+    put_raw, puts, scan_range, simulate, status, text, write,
 };
 use crate::{Database, DatabaseReader};
 
@@ -73,6 +75,25 @@ fn a_read_gives_the_record_of_each_get() {
     });
 }
 
+/// A list and a range scan give what is in their range, in the order of the keys, and none after
+/// the last one.
+#[test]
+fn a_list_and_a_range_scan_go_over_their_range() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &records(), 0).await.unwrap();
+        assert_eq!(
+            listed(&db, &list_range("b", "d")).await.unwrap(),
+            ["b", "c"]
+        );
+        assert_eq!(
+            scanned(&db, &scan_range("b", "d")).await.unwrap(),
+            ["b", "c"]
+        );
+        db.close().await.unwrap();
+    });
+}
+
 /// A cursor has a reader of its own: it goes on once the one that it came from is dropped, and the
 /// database closes once every cursor is dropped too.
 #[test]
@@ -84,16 +105,33 @@ fn a_cursor_keeps_the_database_open_by_itself() {
             gets: vec![get_by("a", KeyComparisonType::LOWER)],
             ..Default::default()
         };
-        let read = read.encode_to_vec();
+        let list = list_range("0", "z");
+        let scan = scan_range("0", "z");
+        let (read, list) = (read.encode_to_vec(), list.encode_to_vec());
         let read = ReadRequestView::decode_view(&read).unwrap();
         let reader = db.reader().clone();
         let mut gets = reader.read(&read);
+        let mut keys = {
+            let request = ListRequestView::decode_view(&list).unwrap();
+            reader.list(&request).await.unwrap()
+        };
+        let mut records = {
+            let scan = scan.encode_to_vec();
+            let request = RangeScanRequestView::decode_view(&scan).unwrap();
+            reader.range_scan(&request).await.unwrap()
+        };
         drop(reader);
 
         let mut close = pin!(db.close());
         assert!(poll_now(close.as_mut()).is_pending());
         assert!(gets.next().await.unwrap().is_some());
         drop(gets);
+        assert!(poll_now(close.as_mut()).is_pending());
+        assert!(keys.next().await.unwrap().is_some());
+        drop(keys);
+        assert!(poll_now(close.as_mut()).is_pending());
+        assert!(records.next().await.unwrap().is_some());
+        drop(records);
         close.await.unwrap();
     });
 }
@@ -109,6 +147,10 @@ fn a_read_that_is_dropped_lets_the_database_close() {
             ..Default::default()
         };
         assert_ends_dropped(&stores, async |db| got(&db, &read).await).await;
+        let list = list_range("k", "l");
+        assert_ends_dropped(&stores, async |db| listed(&db, &list).await).await;
+        let scan = scan_range("k", "l");
+        assert_ends_dropped(&stores, async |db| scanned(&db, &scan).await).await;
     });
 }
 
@@ -134,7 +176,20 @@ async fn assert_ends_dropped(
     }
 }
 
-/// A record that doesn't decode fails the get.
+/// A read that fails gives its error, rather than an end: a list and a range scan as they
+/// start or as they move.
+#[test]
+fn a_read_of_the_disk_that_fails_fails_the_cursor() {
+    simulate(async |stores| {
+        long_records(&stores).await;
+        let list = list_range("k", "l");
+        assert_read_failures(&stores, async |db| listed(db, &list).await).await;
+        let scan = scan_range("k", "l");
+        assert_read_failures(&stores, async |db| scanned(db, &scan).await).await;
+    });
+}
+
+/// A record that doesn't decode fails the get, and the scan that comes to it.
 #[test]
 fn a_damaged_record_fails_the_cursor() {
     simulate(async |stores| {
@@ -151,6 +206,14 @@ fn a_damaged_record_fails_the_cursor() {
         let bytes = request.encode_to_vec();
         let view = ReadRequestView::decode_view(&bytes).unwrap();
         assert!(damaged(db.reader().read(&view).next().await.unwrap_err()));
+
+        let bytes = scan_range("a", "c").encode_to_vec();
+        let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+        let mut records = db.reader().range_scan(&view).await.unwrap();
+        let first = records.next().await.unwrap().unwrap();
+        assert_eq!(first.key.as_deref(), Some(&b"a"[..]));
+        assert!(damaged(records.next().await.unwrap_err()));
+        drop(records);
         db.close().await.unwrap();
     });
 }
@@ -178,5 +241,38 @@ async fn got(db: &DbReader<SimFs>, request: &ReadRequest) -> Result<Vec<String>,
     while let Some(record) = cursor.next().await? {
         keys.push(text(record.key.as_deref().unwrap()));
     }
+    Ok(keys)
+}
+
+/// The keys that `request` lists, as text.
+async fn listed(
+    db: &impl AsRef<DbReader<SimFs>>,
+    request: &ListRequest,
+) -> Result<Vec<String>, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = ListRequestView::decode_view(&bytes).unwrap();
+    let mut cursor = db.as_ref().list(&view).await?;
+    let mut keys = Vec::new();
+    while let Some(key) = cursor.next().await? {
+        keys.push(text(key));
+    }
+    assert!(cursor.next().await?.is_none());
+    Ok(keys)
+}
+
+/// The keys of the records that `request` scans, as text.
+async fn scanned(
+    db: &impl AsRef<DbReader<SimFs>>,
+    request: &RangeScanRequest,
+) -> Result<Vec<String>, DbError> {
+    let bytes = request.encode_to_vec();
+    let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+    let mut cursor = db.as_ref().range_scan(&view).await?;
+    let mut keys = Vec::new();
+    while let Some(record) = cursor.next().await? {
+        assert_eq!(status(record.status), Status::OK);
+        keys.push(text(record.key.as_deref().unwrap()));
+    }
+    assert!(cursor.next().await?.is_none());
     Ok(keys)
 }

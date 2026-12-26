@@ -19,10 +19,18 @@ use std::future::Future;
 use std::path::{Path, PathBuf};
 use std::pin::pin;
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::Weak;
 use std::task::{Context, Poll, Waker};
+use std::time::Duration;
 use std::{fmt, io};
 
 use buffa::Message;
+use opentelemetry::KeyValue;
+use opentelemetry_sdk::error::OTelSdkResult;
+use opentelemetry_sdk::metrics::data::{AggregatedMetrics, MetricData, ResourceMetrics};
+use opentelemetry_sdk::metrics::reader::MetricReader;
+use opentelemetry_sdk::metrics::{InstrumentKind, ManualReader, Pipeline, Temporality};
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_rt::Runtime;
@@ -444,6 +452,46 @@ pub(crate) fn assert_iterator_at(
     }
 }
 
+/// What the points of the metric `name` that carry `attributes` add up to, at
+/// a collection of `reader`: the values of a counter or an up-down counter, or
+/// the counts of a histogram.
+pub(crate) fn collected(reader: &Reader, name: &str, attributes: &[KeyValue]) -> i64 {
+    let mut metrics = ResourceMetrics::default();
+    reader.collect(&mut metrics).unwrap();
+    let mut points: Vec<(Vec<KeyValue>, i64)> = Vec::new();
+    for scope in metrics.scope_metrics() {
+        for metric in scope.metrics().filter(|metric| metric.name() == name) {
+            match metric.data() {
+                AggregatedMetrics::U64(MetricData::Sum(sum)) => points.extend(
+                    sum.data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.value() as i64)),
+                ),
+                AggregatedMetrics::I64(MetricData::Sum(sum)) => points.extend(
+                    sum.data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.value())),
+                ),
+                // A latency, in seconds
+                AggregatedMetrics::F64(MetricData::Histogram(histogram)) => points.extend(
+                    histogram
+                        .data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.count() as i64)),
+                ),
+                AggregatedMetrics::U64(MetricData::Histogram(histogram)) => points.extend(
+                    histogram
+                        .data_points()
+                        .map(|p| (p.attributes().cloned().collect(), p.count() as i64)),
+                ),
+                data => panic!("{name} is neither a sum nor a histogram: {data:?}"),
+            }
+        }
+    }
+    points
+        .iter()
+        .filter(|(carried, _)| attributes.iter().all(|a| carried.contains(a)))
+        .map(|(_, value)| value)
+        .sum()
+}
+
 /// How the two keys compare in the order of the store.
 pub(crate) fn compare(kv: &Kv<SimFs>, a: &[u8], b: &[u8]) -> Ordering {
     encoded(kv.encoder(), a).cmp(&encoded(kv.encoder(), b))
@@ -476,6 +524,33 @@ pub enum VisitError {
 impl From<DbError> for VisitError {
     fn from(_: DbError) -> Self {
         VisitError::Store
+    }
+}
+
+/// A reader of the metrics that the test keeps a handle to, to collect them
+/// when it reads them: the provider owns the one it is given.
+#[derive(Clone, Debug)]
+pub struct Reader(pub Arc<ManualReader>);
+
+impl MetricReader for Reader {
+    fn register_pipeline(&self, pipeline: Weak<Pipeline>) {
+        self.0.register_pipeline(pipeline);
+    }
+
+    fn collect(&self, metrics: &mut ResourceMetrics) -> OTelSdkResult {
+        self.0.collect(metrics)
+    }
+
+    fn force_flush(&self) -> OTelSdkResult {
+        self.0.force_flush()
+    }
+
+    fn shutdown_with_timeout(&self, timeout: Duration) -> OTelSdkResult {
+        self.0.shutdown_with_timeout(timeout)
+    }
+
+    fn temporality(&self, kind: InstrumentKind) -> Temporality {
+        self.0.temporality(kind)
     }
 }
 

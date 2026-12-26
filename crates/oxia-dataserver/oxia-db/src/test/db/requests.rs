@@ -66,6 +66,30 @@ pub fn get_by(key: &str, comparison: KeyComparisonType) -> GetRequest {
     }
 }
 
+/// The request of a list of the keys from `start` up to `end`.
+pub fn list_range(start: &str, end: &str) -> ListRequest {
+    ListRequest {
+        start_inclusive: start.into(),
+        end_exclusive: end.into(),
+        ..Default::default()
+    }
+}
+
+/// The request of a range scan of the records from `start` up to `end`.
+pub fn scan_range(start: &str, end: &str) -> RangeScanRequest {
+    RangeScanRequest {
+        start_inclusive: start.into(),
+        end_exclusive: end.into(),
+        ..Default::default()
+    }
+}
+
+/// The keys of `records`, as text.
+pub fn keys_of(records: &[GetResponse]) -> Vec<String> {
+    let keys = records.iter().map(|record| record.key.as_deref().unwrap());
+    keys.map(text).collect()
+}
+
 /// The value of `record`, as text.
 pub fn value_of(record: &GetResponse) -> String {
     text(record.value.as_deref().unwrap())
@@ -96,6 +120,15 @@ pub fn delete_statuses(response: &WriteResponse) -> Vec<Status> {
         .collect()
 }
 
+/// The status of each range deletion of `response`.
+pub fn delete_range_statuses(response: &WriteResponse) -> Vec<Status> {
+    response
+        .delete_ranges
+        .iter()
+        .map(|range| status(range.status))
+        .collect()
+}
+
 /// `status`, which is a known one.
 pub fn status(status: EnumValue<Status>) -> Status {
     status.as_known().unwrap()
@@ -119,6 +152,14 @@ pub fn put(key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> PutRequest {
 pub fn delete(key: &str) -> DeleteRequest {
     DeleteRequest {
         key: key.into(),
+        ..Default::default()
+    }
+}
+
+pub fn delete_range(start: &str, end: &str) -> DeleteRangeRequest {
+    DeleteRangeRequest {
+        start_inclusive: start.into(),
+        end_exclusive: end.into(),
         ..Default::default()
     }
 }

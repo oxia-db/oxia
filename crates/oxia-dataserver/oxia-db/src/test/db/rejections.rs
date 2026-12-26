@@ -14,8 +14,72 @@
 
 use super::*;
 
+/// A write request that can't be applied is rejected: it has no effect, and
+/// only its offset is recorded, so that its log entry counts as applied. The
+/// database stays the same as on a replica that dropped the request without
+/// recording it, as a leader that answered the client with the error does. Its
+/// log says so.
+#[test]
+fn test_db_rejected_write() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    Runtime::block_on_compio(|runtime| async move {
+        let setup = puts(vec![put("a", "a")]);
+        let next = puts(vec![put("b", "b")]);
+        let cases = [(
+            // Without an end, the range reaches the notification batches
+            "delete-range-without-end",
+            WriteRequest {
+                delete_ranges: vec![delete_range("a", "")],
+                ..Default::default()
+            },
+            Rejection::InvalidSystemRecord {
+                key: b"__oxia/notifications/0000000000000000".to_vec(),
+            },
+            "write rejected: a write reads the notification record \
+             __oxia/notifications/0000000000000000 as a record",
+        )];
+        for (name, rejected, cause, message) in cases {
+            let stores = Stores::new(runtime.clone(), false);
+            let open =
+                async |namespace| open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
+            let mut rejecting = open("rejecting").await;
+            let mut dropping = open("dropping").await;
+            for db in [&mut rejecting, &mut dropping] {
+                write_at(db, &setup, 0, 100).await.unwrap();
+            }
+
+            let err = write_at(&mut rejecting, &rejected, 1, 101)
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(&err, WriteFailure::Rejected(found) if *found == cause),
+                "{name}: {err}"
+            );
+            assert_eq!(err.to_string(), message, "{name}");
+            assert_eq!(commit_offset(&rejecting).await, 1, "{name}");
+
+            for db in [&mut rejecting, &mut dropping] {
+                write_at(db, &next, 2, 102).await.unwrap();
+            }
+            assert_eq!(dump(&dropping).await, dump(&rejecting).await, "{name}");
+            rejecting.close().await.unwrap();
+            dropping.close().await.unwrap();
+        }
+    })
+    .expect("compio starts");
+    let logs = logs.lines("Rejected write request, it has no effect");
+    assert_eq!(logs.len(), 1);
+    assert!(
+        logs[0].contains(
+            "shard=1 offset=1 error=write rejected: a write reads the notification record "
+        ),
+        "{logs:?}"
+    );
+}
+
 /// A failure that the request doesn't cause leaves the request to be retried,
-/// with nothing recorded: a value that fails to decode, i.e. a damaged one.
+/// with nothing recorded: a value that fails to decode without being a
+/// notification batch, i.e. a damaged one.
 #[test]
 fn test_db_failed_write_is_not_rejected() {
     Runtime::block_on_compio(|runtime| async move {
@@ -35,6 +99,14 @@ fn test_db_failed_write_is_not_rejected() {
                 },
                 b"x".to_vec(),
             ),
+            (
+                "delete-range-over-damaged-value",
+                WriteRequest {
+                    delete_ranges: vec![delete_range("a", "z")],
+                    ..Default::default()
+                },
+                b"x".to_vec(),
+            ),
         ];
         for (name, request, failed_key) in cases {
             let stores = Stores::new(runtime.clone(), false);
@@ -46,7 +118,8 @@ fn test_db_failed_write_is_not_rejected() {
 
             let err = write(&mut db, &request, 1).await.unwrap_err();
             assert!(
-                matches!(&err, DbError::CorruptedRecord { key, .. } if *key == failed_key),
+                matches!(&err, WriteFailure::Failed(DbError::CorruptedRecord { key, .. })
+                    if *key == failed_key),
                 "{name}: {err}"
             );
             assert_eq!(commit_offset(&db).await, 0, "{name}");

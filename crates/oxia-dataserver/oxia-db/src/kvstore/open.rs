@@ -22,6 +22,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::rc::Rc;
 
+use opentelemetry::KeyValue;
 use oxia_key::compare::Encoder;
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{
@@ -99,7 +100,14 @@ impl<F: Fs> Factory<F> {
         conversion.check_convert_db(encoder).await?;
         let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
         marked.map_err(failed)?;
-        let options = Options::new().create_if_missing(true);
+        let mut options = Options::new().create_if_missing(true);
+        if let Some(provider) = &self.config.meter_provider {
+            // The labels of Go's `metric.LabelsForShard`
+            options = options.meter_provider(&**provider).metric_attributes(&[
+                KeyValue::new("oxia_namespace", namespace.to_owned()),
+                KeyValue::new("shard", shard),
+            ]);
+        }
         self.open_kv(namespace, shard, dir, encoder, options).await
     }
 

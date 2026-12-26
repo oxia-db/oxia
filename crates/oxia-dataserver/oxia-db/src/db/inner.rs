@@ -21,12 +21,24 @@ use std::time::Duration;
 use roble::Fs;
 
 use super::InProgress;
+use super::metrics::Metrics;
 use super::term::Term;
 use crate::kvstore::Kv;
 use crate::notifications::Tracker;
 
-/// The target of the logs of the operations, which the filters on them name: the
-/// crate, whichever file they are in.
+/// The statistics of a database.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Stats {
+    /// The bytes that the files of the store take.
+    pub db_size_bytes: u64,
+    /// The reads since the database opened.
+    pub read_ops_total: u64,
+    /// The operations of the writes since the database opened.
+    pub write_ops_total: u64,
+}
+
+/// The target of the logs of the operations and of the statistics, which the
+/// filters on them name: the crate, whichever file they are in.
 pub(super) const LOG_TARGET: &str = "oxia_db";
 
 /// The offset of no log entry: the last applied to a database that applied
@@ -40,6 +52,15 @@ pub(crate) const COMMIT_OFFSET_KEY: &[u8] = b"__oxia/commit-offset";
 /// The key of the version id of the last put that the database applied.
 pub(crate) const LAST_VERSION_ID_KEY: &[u8] = b"__oxia/last-version-id";
 
+/// A range deletion with more records than this deletes them with one range
+/// deletion, rather than one deletion each.
+pub(crate) const DELETE_RANGE_THRESHOLD: usize = 100;
+
+/// The start of the keys whose records a range scan returns as they are
+/// stored: the notification batches, which are not entries. Without the slash
+/// that ends the keys of the batches, as Go's range scan matches them.
+pub(super) const SCANNED_AS_STORED_PREFIX: &[u8] = b"__oxia/notifications";
+
 /// What a database shares with its readers: its store, and what they need of
 /// its changes.
 ///
@@ -50,6 +71,7 @@ pub(crate) const LAST_VERSION_ID_KEY: &[u8] = b"__oxia/last-version-id";
 #[derive(Debug)]
 pub(crate) struct Inner<F: Fs> {
     pub(crate) kv: Kv<F>,
+    pub(crate) namespace: String,
     pub(crate) shard: i64,
     /// The offset of the last entry applied, or [`INVALID_OFFSET`]: the next
     /// one is at the offset after it.
@@ -63,11 +85,34 @@ pub(crate) struct Inner<F: Fs> {
     /// longer than `close_grace`. Each adds itself, and leaves as it ends.
     pub(super) in_progress: Rc<InProgress>,
     pub(super) close_grace: Duration,
+    /// The reads of the database, as Go's `readOpsTotal`: the gets, the lists and the range scans.
+    /// The readers count them.
+    pub(super) read_ops_total: Cell<u64>,
+    /// The operations of the writes applied, as Go's `writeOpsTotal`.
+    pub(super) write_ops_total: Cell<u64>,
+    pub(super) metrics: Metrics,
 }
 
 impl<F: Fs> Inner<F> {
     /// Its store. The rest is dropped, which ends the readers of its notifications.
     pub(super) fn into_kv(self) -> Kv<F> {
         self.kv
+    }
+
+    /// The statistics of the shard, as Go's `Stats`. It doesn't fail, as Go's, whose size Pebble
+    /// tracks in memory: a size that the walk of the files can't read is 0.
+    pub(super) async fn stats(&self) -> Stats {
+        let db_size_bytes = self.kv.disk_usage().await.unwrap_or_else(|error| {
+            tracing::warn!(
+                target: LOG_TARGET,
+                shard = self.shard, %error, "Failed to read the size of the database"
+            );
+            0
+        });
+        Stats {
+            db_size_bytes,
+            read_ops_total: self.read_ops_total.get(),
+            write_ops_total: self.write_ops_total.get(),
+        }
     }
 }

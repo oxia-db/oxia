@@ -26,10 +26,11 @@ use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntryView;
 use roble::{FileFs, Fs};
 
-use super::DbReader;
 use super::inner::{COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY};
+use super::metrics::Metrics;
 use super::records::read_number;
 use super::term::{Term, read_term};
+use super::{Applied, DbReader};
 use crate::kvstore::{GetBuf, Kv};
 use crate::notifications::{
     self, Notifications, TRIMMED_NOTIFICATIONS_KEY, Tracker, trimming_interval,
@@ -59,6 +60,10 @@ pub(crate) struct Scratch {
     /// The response of an entry that nobody waits for.
     pub(super) response: WriteResponse,
     pub(super) notifications: Notifications,
+    /// The keys that a range deletion deletes one by one, one after the
+    /// other, and where each ends.
+    pub(super) range_keys: Vec<u8>,
+    pub(super) range_key_ends: Vec<usize>,
     /// The sizes of the messages of an entry, as it is encoded.
     pub(crate) sizes: SizeCache,
 }
@@ -97,12 +102,16 @@ impl<F: Fs> Db<F> {
         notifications_tracker.set_enabled(term.config.notifications_enabled);
         let inner = Inner {
             kv,
+            namespace: namespace.to_owned(),
             shard,
             applied_offset: Cell::new(applied_offset),
             term: RefCell::new(term),
             notifications_tracker,
             in_progress: Rc::default(),
             close_grace: factory.config.close_grace,
+            read_ops_total: Cell::new(0),
+            write_ops_total: Cell::new(0),
+            metrics: Metrics::new(&labels),
         };
         let retention = factory.config.notifications_retention;
         Ok(Db {
@@ -140,7 +149,7 @@ impl<F: Fs> Database for Db<F> {
         &mut self,
         entry: &LogEntryView<'_>,
         response: Option<&mut WriteResponse>,
-    ) -> Result<(), DbError> {
+    ) -> Result<Applied, DbError> {
         self.apply_in_order(entry, response).await
     }
 

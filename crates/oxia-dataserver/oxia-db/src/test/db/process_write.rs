@@ -52,6 +52,57 @@ fn test_db_process_write_fails_when_write_fails() {
     .expect("compio starts");
 }
 
+/// A range deletion that fails to read its range fails the write, which
+/// deletes nothing. Go fails the scan, the read of a value and the release of
+/// the scan, and the deletion of a key in the batch, which fails only past
+/// 4 GiB in roble. The simulated filesystem fails each of the operations of the
+/// write in turn, from a cache that is empty.
+#[test]
+fn test_db_process_write_delete_range_fails_when_storage_fails() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        for key in [b"a", b"b"] {
+            put_raw(&db, key, &entry_of("")).await;
+        }
+        db.reader.inner.kv.flush().await.unwrap();
+        flush_notification_batch(&mut db).await;
+        db.close().await.unwrap();
+
+        let request = WriteRequest {
+            delete_ranges: vec![delete_range("a", "c")],
+            ..Default::default()
+        };
+        let mut failures = 0;
+        for n in 1.. {
+            let mut db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let written = write(&mut db, &request, 0).await;
+            stores.fs.stop_failing();
+            let failed = stores.fs.ops() - ops >= n;
+            match written {
+                Ok(_) => {
+                    assert!(!failed, "{n}: the failure is ignored");
+                    assert!(!key_exists(&db, b"a").await && !key_exists(&db, b"b").await);
+                }
+                Err(err) => {
+                    assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                    assert!(
+                        key_exists(&db, b"a").await && key_exists(&db, b"b").await,
+                        "{n}"
+                    );
+                    failures += 1;
+                }
+            }
+            db.close().await.unwrap();
+            if !failed {
+                break;
+            }
+        }
+        assert!(failures > 0);
+    });
+}
+
 /// A put over a record keeps the fields of its entry that this version
 /// doesn't know, which a newer version wrote, as Go does. Not in the Go tests.
 #[test]
@@ -90,6 +141,7 @@ fn test_db_process_write_reuses_response() {
         WriteRequest {
             puts: vec![identity],
             deletes: vec![delete("x")],
+            delete_ranges: vec![delete_range("m", "n")],
             ..Default::default()
         },
         // A put that fails where a put had a version, and a put without the
@@ -152,7 +204,8 @@ fn test_db_process_write_failure_clears_response() {
 }
 
 /// A write logs each operation that it applies, at the debug level, with Go's
-/// messages: a put with the version it gives the record, and a deletion.
+/// messages: a put with the version it gives the record, a deletion, and a
+/// range deletion.
 #[test]
 fn test_db_process_write_logs_operations_at_debug_level() {
     // tracing caches, for each log, whether a subscriber wants it. While only
@@ -180,6 +233,7 @@ fn test_db_process_write_logs_operations_at_debug_level() {
             put("b", "v"),
         ],
         deletes: vec![delete("a")],
+        delete_ranges: vec![delete_range("b", "c")],
         ..Default::default()
     };
     tracing::subscriber::with_default(subscriber, || {
@@ -203,6 +257,7 @@ fn test_db_process_write_logs_operations_at_debug_level() {
             "DEBUG oxia_db: Applied put operation key=b version_id=1 \
              modifications_count=0 created_timestamp=0 modified_timestamp=0",
             "DEBUG oxia_db: Applied delete operation key=a",
+            "DEBUG oxia_db: Applied delete range operation key_start=b key_end=c",
         ],
         "{text}"
     );

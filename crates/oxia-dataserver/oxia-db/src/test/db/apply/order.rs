@@ -52,7 +52,8 @@ fn an_entry_out_of_order_is_refused() {
         let mut db = stores.open(Encoder::Natural).await;
         assert_eq!(db.reader().applied_offset(), INVALID_OFFSET);
         for offset in 0..3 {
-            follow(&mut db, &overwrite(offset, "v")).await.unwrap();
+            let applied = follow(&mut db, &overwrite(offset, "v")).await.unwrap();
+            assert_eq!(applied, Applied::Done);
             assert_eq!(db.reader().applied_offset(), offset);
         }
 
@@ -98,7 +99,7 @@ fn a_read_beside_an_entry_sees_the_database_before_it() {
             assert!(poll_now(applying.as_mut()).is_pending());
             assert_eq!(reader.applied_offset(), 0);
             assert_eq!(version_of("a").await, ("0".to_owned(), 0));
-            applying.await.unwrap();
+            assert_eq!(applying.await.unwrap(), Applied::Done);
         }
         assert_eq!(reader.applied_offset(), 1);
         assert_eq!(version_of("a").await, ("1".to_owned(), 1));
@@ -161,7 +162,7 @@ fn an_entry_allocates_nothing_of_its_own() {
             let answered = offset < 3;
             let response = answered.then_some(&mut response);
             let (n, poll) = allocated_bytes(|| poll_now(db.apply(&entry, response)));
-            assert!(matches!(poll, Poll::Ready(Ok(()))), "{offset}");
+            assert!(matches!(poll, Poll::Ready(Ok(Applied::Done))), "{offset}");
             let mut raw_write = async || -> Result<(), DbError> {
                 let value = LogEntryValueView::decode_view(entry.value).unwrap();
                 let Some(log_entry_value::Value::Requests(requests)) = value.value else {

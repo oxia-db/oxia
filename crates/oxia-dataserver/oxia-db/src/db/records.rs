@@ -15,6 +15,7 @@
 //! The records as the store holds them: an entry for each key, also for those that the database keeps
 //! for itself.
 
+use std::cell::Cell;
 use std::io::Write as _;
 
 use buffa::{MessageField, MessageView, SizeCache, ViewEncode};
@@ -159,6 +160,10 @@ pub(crate) async fn read_number(
         .ok()
         .and_then(|number| number.parse().ok());
     number.map(Some).ok_or(DbError::InvalidNumber { key })
+}
+
+pub(super) fn add_one(counter: &Cell<u64>) {
+    counter.set(counter.get() + 1);
 }
 
 /// Appends `value` to `out` as Go's `%016x` formats it, in the keys of the

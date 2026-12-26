@@ -201,6 +201,34 @@ fn test_db_notifications_read_batch_limit() {
     });
 }
 
+/// A range deletion notifies its start, with the end of the range, and no
+/// version id.
+#[test]
+fn test_db_notifications_delete_range() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
+        write_at(&mut db, &request, 0, 1000).await.unwrap();
+
+        let t1 = 1001;
+        let request = WriteRequest {
+            delete_ranges: vec![delete_range("a", "c")],
+            ..Default::default()
+        };
+        write_at(&mut db, &request, 1, t1).await.unwrap();
+        let mut reader = db.reader().notifications(0);
+        let batches = read_notifications(&mut reader).await.unwrap();
+        let batches = batches.unwrap();
+        let range_deleted = NotificationType::KEY_RANGE_DELETED;
+        let notification = ("a".into(), range_deleted, None, Some("c".into()));
+        assert_eq!(
+            batches.iter().map(summary).collect::<Vec<_>>(),
+            [(1, 1, t1, vec![notification])]
+        );
+        db.close().await.unwrap();
+    });
+}
+
 #[test]
 fn test_db_notifications_read_failure() {
     simulate(async move |stores| {
