@@ -16,7 +16,7 @@
 
 use crate::Role;
 use crate::lead::session_manager::MIN_SESSION_TIMEOUT;
-use crate::wal::max_entry_size;
+use crate::replica::storage::max_entry_size;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};

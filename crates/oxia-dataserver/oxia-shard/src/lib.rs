@@ -41,7 +41,6 @@ mod replica;
 pub mod rpc;
 mod shard;
 mod sm;
-mod storage;
 pub mod stream;
 pub mod wal;
 
@@ -56,6 +55,7 @@ pub use self::follow::SplitRange;
 pub use self::lead::{
     FollowerHead, Gets, Keys, Leadership, NewFollower, Observer, Reader, Records, Subscription,
 };
+pub use self::replica::storage::{DEFAULT_SEGMENT_SIZE, WalOptions};
 pub use self::shard::{Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.
@@ -69,9 +69,9 @@ use self::fenced::Fenced;
 use self::follow::Follower;
 use self::lead::Leader;
 use self::not_member::NotMember;
+use self::replica::Storage;
 use self::rpc::ReplicationRpc;
 use self::shard::{Change, ShardEnv, ShardRole, ShardState};
-use self::storage::Storage;
 
 /// A shard, as its director `D` gives it.
 pub type ShardOf<D> = Rc<Shard<<D as ShardDirector>::Fs, <D as ShardDirector>::Rpc>>;

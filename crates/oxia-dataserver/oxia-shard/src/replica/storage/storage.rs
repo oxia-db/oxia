@@ -22,9 +22,10 @@ use oxia_key::compare::Encoder;
 use oxia_proto::replication::EntryId;
 use roble::Fs;
 
+use super::{Offsets, ShardHooks, log};
 use crate::error::ShardError;
 use crate::sm::StateMachine;
-use crate::wal::{self, INVALID_OFFSET, Offsets, ShardHooks, ShardLog};
+use crate::wal::{INVALID_OFFSET, ShardLog};
 use crate::{Role, ShardEnv, ShardStatus, TermConfig};
 
 /// The log and the database of a shard on this member, in its term. Each part of the
@@ -87,7 +88,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         let sm = StateMachine::new(db);
         let flush = sm.flush_before_trim();
         let offsets = Offsets::at(applied_offset);
-        let log = wal::open(
+        let log = log::open(
             &env.config.wal_options,
             &env.config.wal_buffer,
             ShardHooks::new(&env.namespace, env.shard, flush),
@@ -212,5 +213,5 @@ pub(crate) async fn delete_log<F: Fs, R>(env: &ShardEnv<F, R>, log: Log) -> Resu
     if log.delete().await.is_ok() {
         return Ok(());
     }
-    wal::remove(&env.config.wal_options, &env.namespace, env.shard).await
+    log::remove(&env.config.wal_options, &env.namespace, env.shard).await
 }

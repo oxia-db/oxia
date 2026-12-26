@@ -26,11 +26,12 @@ use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
 
 use super::requests::{become_leader, get, new_term, write};
+use crate::WalOptions;
 use crate::error::ShardError;
 use crate::lead::WrapperUpdateCallback;
 use crate::sm::apply_log_entry;
 use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
-use crate::wal::{INVALID_OFFSET, ShardLog, WalOptions};
+use crate::wal::{INVALID_OFFSET, ShardLog};
 use crate::{Director, DirectorConfig, Shard, ShardDirector};
 use buffa::MessageView;
 use fanwal::{Buffer, Log};

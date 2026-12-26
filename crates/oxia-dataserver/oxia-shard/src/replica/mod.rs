@@ -12,11 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! This member's copy of a shard, whatever its role: the [`Replica`], whose task applies the
-//! committed entries of its log to its database, as [`Applying`] does.
+//! This member's copy of a shard, whatever its role: the [`Replica`], which has its [`Storage`],
+//! and whose task applies the committed entries of the log to the database, as [`Applying`]
+//! does.
 
 mod applying;
 mod replica;
+pub(crate) mod storage;
 
 pub(crate) use self::applying::{Answer, Answers, Applying};
 pub(crate) use self::replica::Replica;
+pub(crate) use self::storage::Storage;

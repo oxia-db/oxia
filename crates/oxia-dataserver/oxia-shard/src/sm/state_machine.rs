@@ -27,7 +27,7 @@ use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use crate::error::ShardError;
-use crate::wal::FlushDatabase;
+use crate::replica::storage::FlushDatabase;
 
 /// The database of a shard, which the entries of its log are applied to. A clone is
 /// another handle on the same database, which closes once each of them is dropped:

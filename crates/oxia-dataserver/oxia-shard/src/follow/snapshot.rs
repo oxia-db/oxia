@@ -26,8 +26,8 @@ use roble::Fs;
 
 use super::{Follower, Stream};
 use crate::error::ShardError;
+use crate::replica::storage::delete_log;
 use crate::rpc::ReplicationRpc;
-use crate::storage::delete_log;
 use crate::{Change, ShardEnv, ShardRole, ShardState, SplitRange, Storage};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`,

@@ -34,8 +34,9 @@ use super::downstream::Downstream;
 use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
+use crate::replica::storage::max_entry_size;
 use crate::replica::{Answer, Answers};
-use crate::wal::{ShardLog, max_entry_size};
+use crate::wal::ShardLog;
 use crate::{Role, ShardEnv, Storage};
 
 /// The quorum of the term that this member leads. It is the only writer of the log

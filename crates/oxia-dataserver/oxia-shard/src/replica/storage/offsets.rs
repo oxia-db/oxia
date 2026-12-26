@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 use fanwal::{CommitSubscription, CommitWatch};
 
-use super::log::{INVALID_OFFSET, to_offset};
+use crate::wal::{INVALID_OFFSET, to_offset};
 
 /// The commit offset and the applied offset of a shard on this member, in the
 /// watches of its log, and the commit offset that its leader told it. The first two only move

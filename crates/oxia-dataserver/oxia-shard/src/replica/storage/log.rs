@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Where the logs of the shards are, and how they open.
+//! The log of a shard: where it is, and how it opens.
 
 use std::path::PathBuf;
 
@@ -61,7 +61,7 @@ impl Default for WalOptions {
 /// # Errors
 ///
 /// [`ShardError::InvalidNamespace`]: `namespace` can't name a directory.
-pub(super) fn shard_dir(
+pub(crate) fn shard_dir(
     options: &WalOptions,
     namespace: &str,
     shard: i64,

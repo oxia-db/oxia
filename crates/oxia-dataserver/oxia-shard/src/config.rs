@@ -22,7 +22,7 @@ use oxia_db::kvstore;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::wal::WalOptions;
+use crate::WalOptions;
 
 /// What a [`Director`](crate::Director) is made from, which its shards run with.
 #[derive(Debug)]

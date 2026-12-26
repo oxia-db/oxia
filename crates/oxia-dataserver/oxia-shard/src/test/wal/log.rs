@@ -34,9 +34,11 @@ use oxia_rt::Runtime;
 
 use super::*;
 use crate::error::ShardError;
-use crate::wal::{
-    FlushDatabase, Offsets, ShardHooks, ShardLog, WalOptions, max_entry_size, remove,
+use crate::replica::storage::{
+    self, DEFAULT_SEGMENT_SIZE, FlushDatabase, Offsets, ShardHooks, WalOptions, max_entry_size,
+    remove, shard_dir as dir_of,
 };
+use crate::wal::ShardLog;
 use fanwal::Log;
 
 /// The size of the segments of the logs of the tests: the smallest.
@@ -82,7 +84,7 @@ impl Drop for TempDir {
 
 /// The logs in `dir`, with segments of the default size.
 pub fn wal_options(dir: &Path) -> WalOptions {
-    wal_options_with(dir, crate::wal::DEFAULT_SEGMENT_SIZE)
+    wal_options_with(dir, DEFAULT_SEGMENT_SIZE)
 }
 
 /// The logs in `dir`, with segments of `segment_size`.
@@ -168,7 +170,7 @@ pub(crate) async fn open_watched(
 ) -> Result<(Log, Offsets), ShardError> {
     let offsets = Offsets::at(applied_offset);
     let hooks = ShardHooks::new(namespace, shard, count_flush().0);
-    let log = crate::wal::open(options, &wal_buffer(), hooks, &offsets).await?;
+    let log = storage::open(options, &wal_buffer(), hooks, &offsets).await?;
     Ok((log, offsets))
 }
 
@@ -477,7 +479,7 @@ fn test_shard_log_trims_the_applied_segments_after_a_flush() {
             let flush = if fails { fail_flush() } else { flush };
             let (buffer, offsets) = (wal_buffer(), Offsets::at(INVALID_OFFSET));
             let hooks = ShardHooks::new(NAMESPACE, 0, flush);
-            let opened = crate::wal::open(&options, &buffer, hooks, &offsets);
+            let opened = storage::open(&options, &buffer, hooks, &offsets);
             let wal = opened.await.unwrap();
             append_all(&wal, (0..40).map(|o| entry(1, o, 8 * 1024))).await;
             assert_eq!(wal.first_entry_offset(), 0);
@@ -573,10 +575,10 @@ fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
 fn test_shard_dir_rejects_an_invalid_namespace() {
     let dir = TempDir::new("namespace");
     let options = wal_options(&dir.0);
-    let error = crate::wal::open::shard_dir(&options, "../escape", 0).unwrap_err();
+    let error = dir_of(&options, "../escape", 0).unwrap_err();
     assert!(matches!(error, ShardError::InvalidNamespace(_)), "{error}");
     assert_eq!(
-        crate::wal::open::shard_dir(&options, NAMESPACE, 3).unwrap(),
+        dir_of(&options, NAMESPACE, 3).unwrap(),
         dir.0.join("default/shard-3")
     );
 }

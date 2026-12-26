@@ -29,8 +29,7 @@ use oxia_db::kvstore::{self, StoreEnv};
 use oxia_metrics as metric;
 use oxia_rt::Runtime;
 use oxia_shard::rpc::ReplicationRpc;
-use oxia_shard::wal::WalOptions;
-use oxia_shard::{Director, DirectorConfig, ShardDirector};
+use oxia_shard::{Director, DirectorConfig, ShardDirector, WalOptions};
 use roble::Fs;
 use tokio::sync::oneshot;
 
