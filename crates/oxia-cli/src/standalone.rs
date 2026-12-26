@@ -86,7 +86,13 @@ impl Cmd {
     pub(crate) async fn exec(&self, out: Option<&mut impl Write>) -> io::Result<()> {
         let (config, shards) = (self.config(), self.shards());
         if let Some(out) = out {
-            let banner = banner(&config);
+            let storage = &config.storage;
+            let banner = Banner::new("STANDALONE", Info::current().version)
+                .field("Public Endpoint", &config.server.public.bind_address)
+                .metrics(&config.observability.metric)
+                .pprof()
+                .field("WAL Dir", storage.wal.dir.display())
+                .field("Data Dir", storage.database.dir.display());
             // As in Go, a banner that can't be written doesn't stop the server
             let _ = write!(out, "{banner}");
         }
@@ -143,16 +149,6 @@ impl Cmd {
         config.storage.database.read_cache_size_mb = self.db_cache_size_mb;
         config
     }
-}
-
-fn banner(config: &Config) -> Banner {
-    let storage = &config.storage;
-    Banner::new("STANDALONE", Info::current().version)
-        .field("Public Endpoint", &config.server.public.bind_address)
-        .metrics(&config.observability.metric)
-        .pprof()
-        .field("WAL Dir", storage.wal.dir.display())
-        .field("Data Dir", storage.database.dir.display())
 }
 
 /// The error of a key sorting that isn't one, as Go's `ParseKeySortingType`.

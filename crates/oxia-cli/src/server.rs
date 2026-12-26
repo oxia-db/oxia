@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::{ArgAction, Args};
 use oxia_banner::Banner;
@@ -158,7 +158,21 @@ impl Cmd {
         };
         let config = config.map_err(io::Error::other)?;
         if let Some(out) = out {
-            let banner = banner(config.config()).await;
+            let config = config.config();
+            let (server, storage) = (&config.server, &config.storage);
+            let instance_id = match read_instance_id(&FileFs, &storage.database.dir).await {
+                Ok(Some(instance_id)) => instance_id,
+                Ok(None) => "unassigned".to_owned(),
+                Err(_) => "unknown".to_owned(),
+            };
+            let banner = Banner::new("DATASERVER", Info::current().version)
+                .field("InstanceID", instance_id)
+                .field("Public Endpoint", &server.public.bind_address)
+                .field("Internal Endpoint", &server.internal.bind_address)
+                .metrics(&config.observability.metric)
+                .pprof()
+                .field("WAL Dir", storage.wal.dir.display())
+                .field("Data Dir", storage.database.dir.display());
             // As in Go, a banner that can't be written doesn't stop the server
             let _ = write!(out, "{banner}");
         }
@@ -244,28 +258,6 @@ impl Cmd {
             ..TlsOptions::default()
         };
         config
-    }
-}
-
-async fn banner(config: &Config) -> Banner {
-    let (server, storage) = (&config.server, &config.storage);
-    Banner::new("DATASERVER", Info::current().version)
-        .field("InstanceID", instance_id(&storage.database.dir).await)
-        .field("Public Endpoint", &server.public.bind_address)
-        .field("Internal Endpoint", &server.internal.bind_address)
-        .metrics(&config.observability.metric)
-        .pprof()
-        .field("WAL Dir", storage.wal.dir.display())
-        .field("Data Dir", storage.database.dir.display())
-}
-
-/// The instance of the cluster that the data server in `data_dir` is bound to, as
-/// the banner shows it.
-async fn instance_id(data_dir: &Path) -> String {
-    match read_instance_id(&FileFs, data_dir).await {
-        Ok(Some(instance_id)) => instance_id,
-        Ok(None) => "unassigned".to_owned(),
-        Err(_) => "unknown".to_owned(),
     }
 }
 

@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::path::Path;
 use std::time::Duration;
 use std::{fs, thread};
 
@@ -208,20 +209,39 @@ async fn test_instance_id_of_the_manifest() {
     let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
     manifest.set_instance_id("instance-1").await.unwrap();
 
-    assert_eq!(instance_id(&dir.0).await, "instance-1");
+    assert_eq!(shown_instance_id(&dir.0).await, "instance-1");
 }
 
 #[compio::test]
 async fn test_instance_id_unassigned() {
     let dir = TempDir::new("unassigned");
-    assert_eq!(instance_id(&dir.0).await, "unassigned");
+    assert_eq!(shown_instance_id(&dir.0).await, "unassigned");
 }
 
 #[compio::test]
 async fn test_instance_id_unknown() {
     let dir = TempDir::new("unknown");
     fs::write(dir.0.join("MANIFEST"), "{not-json").unwrap();
-    assert_eq!(instance_id(&dir.0).await, "unknown");
+    assert_eq!(shown_instance_id(&dir.0).await, "unknown");
+}
+
+/// The instance id in the banner of a data server on `data_dir`, which then fails to start: it has
+/// no valid address.
+async fn shown_instance_id(data_dir: &Path) -> String {
+    let data_dir = data_dir.to_str().unwrap();
+    let cmd = parse(&[
+        "--data-dir",
+        data_dir,
+        "-p",
+        "no address",
+        "-i",
+        "no address",
+    ]);
+    let mut out = Vec::new();
+    cmd.exec(Some(&mut out)).await.unwrap_err();
+    let banner = String::from_utf8(out).unwrap();
+    let (_, shown) = banner.split_once("InstanceID").unwrap();
+    shown.lines().next().unwrap().trim().to_owned()
 }
 
 /// The process ends once a task of a slot has panicked, with the message of the panic: here a
