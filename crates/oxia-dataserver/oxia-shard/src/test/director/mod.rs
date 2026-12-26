@@ -24,3 +24,5 @@ pub use self::fixtures::{
 };
 #[cfg(test)]
 pub(crate) use self::fixtures::{follow_with_entry, lead};
+// For the tests of the server, which write the log of a shard
+pub use crate::log::tests::{TempDir, append_all, log_buffer, log_config, open};

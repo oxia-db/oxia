@@ -111,3 +111,15 @@ fn an_unavailable_shard_says_what_failed_and_why() {
     let expected = format!("x: oxia: resource unavailable; {}", DbError::Closed);
     assert_eq!(error.to_string(), expected);
 }
+
+/// The status of a follower goes on as it is, but for the metadata of its
+/// trailers, which grpc-go doesn't pass on.
+#[test]
+fn the_status_of_a_follower_goes_on_without_its_metadata() {
+    let expected = Status::from(ProtocolError::InvalidTerm);
+    let mut status = expected.clone();
+    let value = "v".parse().unwrap();
+    status.metadata_mut().insert("x-test", value);
+    let status = Status::from(ShardError::Rpc(status));
+    assert_eq!(format!("{status:?}"), format!("{expected:?}"));
+}

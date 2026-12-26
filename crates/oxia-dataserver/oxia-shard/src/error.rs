@@ -15,6 +15,7 @@
 //! The error of the shards.
 
 use buffa::{DecodeError, EnumValue};
+use bytes::Bytes;
 use oxia_db::{DbError, Rejection};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_key::error::KeyError;
@@ -100,6 +101,13 @@ pub enum ShardError {
         /// The offset of the last entry that the leader made durable.
         head_offset: i64,
     },
+    /// The snapshot that seeded a split child holds no entry of the parent: the database had
+    /// not applied the committed one yet. The leader sends another.
+    #[error("the snapshot sent to the split child holds no entry of the parent")]
+    SnapshotWithoutEntry,
+    /// A call to a follower failed.
+    #[error("{0}")]
+    Rpc(#[from] Status),
     /// A truncation below the entries applied, as Go's wrapped
     /// `ErrResourceConflict`.
     #[error(
@@ -216,6 +224,13 @@ impl ShardError {
         }
     }
 
+    /// Whether a member said, to a call of its leader, that it isn't one: it lost its files,
+    /// or never had any.
+    pub(crate) fn is_not_member(&self) -> bool {
+        matches!(self, ShardError::Rpc(status)
+            if ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotMember))
+    }
+
     /// The status of the error, as Go's `IntoGrpcStatusError` gives it: the code
     /// and the reason of its protocol error, or `Unknown` with its text.
     pub(crate) fn status(&self) -> Status {
@@ -234,10 +249,16 @@ impl ShardError {
             ShardError::TruncateBelowCommitOffset { .. } | ShardError::Replicating => {
                 ProtocolError::ResourceConflict
             }
+            // Without the metadata of the follower's trailers, as grpc-go
+            ShardError::Rpc(status) => {
+                let details = Bytes::copy_from_slice(status.details());
+                return Status::with_details(status.code(), status.message(), details);
+            }
             ShardError::Cancelled => return Status::new(Code::Cancelled, self.to_string()),
             ShardError::InvalidMessage(_) => return Status::new(Code::Internal, self.to_string()),
             ShardError::TooManyFollowers { .. }
             | ShardError::AckOffsetPastHead { .. }
+            | ShardError::SnapshotWithoutEntry
             | ShardError::InvalidNextOffset { .. }
             | ShardError::StreamEnded
             | ShardError::EntryTooLarge { .. }
