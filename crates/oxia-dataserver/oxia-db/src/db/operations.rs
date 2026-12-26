@@ -16,14 +16,14 @@
 
 use buffa::MessageField;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequestView, DeleteResponse, PutRequestView, PutResponse, Status, WriteRequestView,
-    WriteResponse,
+    DeleteRangeRequestView, DeleteRangeResponse, DeleteRequestView, DeleteResponse, PutRequestView,
+    PutResponse, Status, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 
 use super::db::Scratch;
-use super::inner::LOG_TARGET;
+use super::inner::{DELETE_RANGE_THRESHOLD, LOG_TARGET};
 use super::records::{decode_entry, put_entry, set_bytes};
 use crate::DbError;
 use crate::kvstore::WriteBatch;
@@ -38,26 +38,32 @@ pub(super) struct Operations<'w, 'b, F: Fs> {
 }
 
 impl<F: Fs> Operations<'_, '_, F> {
-    /// Applies the operations of `request`, the puts, then the deletions, and writes the
-    /// response of each to `response`.
+    /// Applies the operations of `request`, the puts, then the deletions, then the range
+    /// deletions, and writes the response of each to `response`.
     pub(super) async fn apply(
         &mut self,
         request: WriteRequestView<'_>,
         response: &mut WriteResponse,
     ) -> Result<(), DbError> {
-        let deletes = &request.deletes;
+        let (deletes, ranges) = (&request.deletes, &request.delete_ranges);
         response
             .puts
             .resize_with(request.puts.len(), Default::default);
         response
             .deletes
             .resize_with(deletes.len(), Default::default);
+        response
+            .delete_ranges
+            .resize_with(ranges.len(), Default::default);
         // The entry takes the put's secondary indexes
         for (put, response) in request.puts.into_iter().zip(&mut response.puts) {
             self.put(put, response).await?;
         }
         for (delete, response) in deletes.iter().zip(&mut response.deletes) {
             self.delete(delete, response).await?;
+        }
+        for (range, response) in ranges.iter().zip(&mut response.delete_ranges) {
+            self.delete_range(range, response).await?;
         }
         Ok(())
     }
@@ -161,6 +167,57 @@ impl<F: Fs> Operations<'_, '_, F> {
             Status::KEY_NOT_FOUND
         };
         response.status = status.into();
+        Ok(())
+    }
+
+    /// Applies `range`: up to [`DELETE_RANGE_THRESHOLD`] records, it deletes each of them, and
+    /// past it, their range.
+    async fn delete_range(
+        &mut self,
+        range: &DeleteRangeRequestView<'_>,
+        response: &mut DeleteRangeResponse,
+    ) -> Result<(), DbError> {
+        let (start, end) = (range.start_inclusive, range.end_exclusive);
+        let Scratch {
+            notifications,
+            range_keys,
+            range_key_ends,
+            ..
+        } = &mut *self.scratch;
+        notifications.deleted_range(start, end);
+
+        range_keys.clear();
+        range_key_ends.clear();
+        let mut count = 0;
+        let mut it = self.batch.range_scan(start, end).await?;
+        while it.is_valid() {
+            let key = it.key();
+            count += 1;
+            if count <= DELETE_RANGE_THRESHOLD {
+                range_keys.extend_from_slice(key);
+                range_key_ends.push(range_keys.len());
+            }
+            // A damaged record fails the write, as when it is deleted alone
+            decode_entry(key, it.value())?;
+            it.next().await?;
+        }
+
+        if count > DELETE_RANGE_THRESHOLD {
+            self.batch.delete_range(start, end)?;
+        } else {
+            let mut key_start = 0;
+            for &key_end in range_key_ends.iter() {
+                self.batch.delete(&range_keys[key_start..key_end])?;
+                key_start = key_end;
+            }
+        }
+        tracing::debug!(
+            target: LOG_TARGET,
+            key_start = %start.escape_ascii(),
+            key_end = %end.escape_ascii(),
+            "Applied delete range operation"
+        );
+        response.status = Status::OK.into();
         Ok(())
     }
 }

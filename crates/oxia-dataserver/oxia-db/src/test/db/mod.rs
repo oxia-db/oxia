@@ -15,9 +15,11 @@
 //! The tests of `db`, by behavior, with their fixtures, which the tests of
 //! other modules use as well.
 
+mod delete_range;
 mod fixtures;
 mod get;
 mod harness;
+mod list;
 mod notification_batches;
 mod process_write;
 mod rejections;
@@ -34,20 +36,23 @@ use std::task::{Context, Poll, Wake, Waker};
 use buffa::{EnumValue, Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, NotificationBatch,
-    NotificationEntry, NotificationType, PutRequest, PutResponse, SecondaryIndex, Status,
-    WriteRequest, WriteRequestView, WriteResponse,
+    DeleteRangeRequest, DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType,
+    ListRequest, ListRequestView, NotificationBatch, NotificationEntry, NotificationType,
+    PutRequest, PutResponse, RangeScanRequest, RangeScanRequestView, SecondaryIndex, Status,
+    Version, WriteRequest, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::{LogEntryValue, StorageEntry};
 use oxia_proto::replication::LogEntry;
 use oxia_rt::Runtime;
+#[cfg(not(target_env = "msvc"))]
+use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 use roble::{Fs, Wal};
 
-use super::inner::LAST_VERSION_ID_KEY;
+use super::inner::{DELETE_RANGE_THRESHOLD, LAST_VERSION_ID_KEY};
 use super::term::read_term;
 use super::*;
-use crate::kvstore::tests::cold;
+use crate::kvstore::tests::{Op, cold, kv_metric, on_disk};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::notification_key;
 use crate::{

@@ -46,7 +46,8 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// Puts `value` in `key`.
     pub(crate) fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        Ok(self.batch.put(key, value)?)
+        let put = self.batch.put(key, value);
+        self.written(put)
     }
 
     /// Puts in `key` a value of `len` bytes, which `fill` writes into the
@@ -59,13 +60,15 @@ impl<F: Fs> WriteBatch<'_, F> {
         fill: impl FnOnce(&mut [u8]),
     ) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        Ok(self.batch.put_with(key, len, fill)?)
+        let put = self.batch.put_with(key, len, fill);
+        self.written(put)
     }
 
     /// Deletes `key`.
     pub(crate) fn delete(&mut self, key: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
-        Ok(self.batch.delete(key)?)
+        let deleted = self.batch.delete(key);
+        self.written(deleted)
     }
 
     /// Deletes the keys from `lower` up to `upper`. Fails unless `lower`
@@ -74,7 +77,8 @@ impl<F: Fs> WriteBatch<'_, F> {
     pub(crate) fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), DbError> {
         let lower = self.encoder.encode(lower, &mut self.key);
         let upper = self.encoder.encode(upper, &mut self.end);
-        Ok(self.batch.delete_range(lower, upper)?)
+        let deleted = self.batch.delete_range(lower, upper);
+        self.written(deleted)
     }
 
     /// The value of `key`, with the writes of the batch applied, or `None` if
@@ -170,6 +174,13 @@ impl<F: Fs> WriteBatch<'_, F> {
             kv.write_errors.inc();
         }
         Ok(committed?)
+    }
+
+    fn written(&self, written: roble::Result<()>) -> Result<(), DbError> {
+        if written.is_err() {
+            self.kv.write_errors.inc();
+        }
+        Ok(written?)
     }
 }
 

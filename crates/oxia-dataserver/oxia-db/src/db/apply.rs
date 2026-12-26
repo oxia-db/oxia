@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The entries of the log: how the database applies each.
+//! The entries of the log: how the database applies each, and what it did.
 
-use std::mem;
+use std::{fmt, mem};
 
 use buffa::{Message, MessageView};
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
@@ -26,6 +26,46 @@ use roble::Fs;
 use super::Db;
 use crate::DbError;
 
+/// What an entry did, once it is applied: the same on every member.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Applied {
+    /// Its writes are made. The response says what each did.
+    Done,
+    /// Its write was rejected, with no effect.
+    Rejected(Rejection),
+}
+
+/// Why a write request was rejected: for its content, or for the records it
+/// applies to, rather than for a failure. Every replica that applies it to
+/// the same records rejects it the same way, and retrying it can't succeed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Rejection {
+    /// The write reads the notification batch at `key` as a record, e.g. a
+    /// range deletion without an end, with the natural key encoding. Each
+    /// replica trims the batches when it wants: the request is only rejected
+    /// where some are left.
+    InvalidSystemRecord {
+        /// The key of the batch.
+        key: Vec<u8>,
+    },
+}
+
+/// What the leader answers the client.
+impl fmt::Display for Rejection {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "write rejected: ")?;
+        match self {
+            Rejection::InvalidSystemRecord { key } => {
+                write!(
+                    f,
+                    "a write reads the notification record {} as a record",
+                    key.escape_ascii()
+                )
+            }
+        }
+    }
+}
+
 impl<F: Fs> Db<F> {
     /// Applies `entry`, if it is the one after the last applied: see
     /// [`Database::apply`](crate::Database::apply).
@@ -33,7 +73,7 @@ impl<F: Fs> Db<F> {
         &mut self,
         entry: &LogEntryView<'_>,
         response: Option<&mut WriteResponse>,
-    ) -> Result<(), DbError> {
+    ) -> Result<Applied, DbError> {
         let expected = self.reader.inner.applied_offset.get() + 1;
         if entry.offset != expected {
             return Err(DbError::OutOfOrder {
@@ -49,13 +89,14 @@ impl<F: Fs> Db<F> {
             self.scratch.response = response;
             applied
         };
-        applied?;
+        let applied = applied?;
         self.reader.inner.applied_offset.set(expected);
-        Ok(())
+        Ok(applied)
     }
 
     /// Applies the requests of `entry`, whatever its offset, each in a batch of its own, as Go's
-    /// `ApplyLogEntry`: a leader appends one per entry. The writes before one that failed stay.
+    /// `ApplyLogEntry`, and returns what the last one did: a leader appends one per entry. The
+    /// writes before one that failed stay.
     ///
     /// Once the store has a batch, what is in memory follows it without a wait: a call that is
     /// dropped leaves the two alike.
@@ -63,7 +104,7 @@ impl<F: Fs> Db<F> {
         &mut self,
         entry: &LogEntryView<'_>,
         response: &mut WriteResponse,
-    ) -> Result<(), DbError> {
+    ) -> Result<Applied, DbError> {
         let (offset, timestamp) = (entry.offset, entry.timestamp);
         let value = LogEntryValueView::decode_view(entry.value);
         let value = value.map_err(|source| DbError::InvalidEntry { offset, source })?;
@@ -75,15 +116,21 @@ impl<F: Fs> Db<F> {
             None => return Err(DbError::UnknownEntryType),
         };
 
-        if requests.writes.is_empty() {
-            response.clear();
-            return self.record_applied(offset, timestamp).await;
-        }
+        let mut applied = None;
         for write in requests.writes {
-            self.process_write(write, offset, timestamp, response)
-                .await?;
+            applied = Some(
+                self.process_write(write, offset, timestamp, response)
+                    .await?,
+            );
         }
-        Ok(())
+        match applied {
+            Some(applied) => Ok(applied),
+            None => {
+                response.clear();
+                self.record_applied(offset, timestamp).await?;
+                Ok(Applied::Done)
+            }
+        }
     }
 }
 

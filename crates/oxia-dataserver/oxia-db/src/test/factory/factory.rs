@@ -12,15 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::io;
 use std::path::Path;
+use std::sync::Arc;
+use std::task::Poll;
+
+use opentelemetry::KeyValue;
+use opentelemetry_sdk::metrics::{ManualReader, SdkMeterProvider};
+#[cfg(not(target_env = "msvc"))]
+use oxia_rt::allocation::allocated_bytes;
+use roble::sim::SimFs;
 
 use super::*;
-use crate::kvstore::Comparison::Equal;
+use crate::kvstore::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
 use crate::kvstore::tests::{
-    DirFs, NAMESPACE, finish_install, found, get, new_kv, put_all, read_snapshot, simulate,
-    simulate_on,
+    DirFs, NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, collected, finish_install,
+    found, get, new_kv, put_all, read_snapshot, simulate, simulate_on,
 };
+use crate::kvstore::{GetBuf, KeyIter};
+use crate::tests::poll_now;
 
 /// The fields that are not set take their defaults, which put the stores in
 /// `data`. From `TestNewPebbleKVFactoryUsesDefaultOptions`, without the removal
@@ -45,6 +57,83 @@ fn test_factory_uses_default_options() {
         kv.close().await.unwrap();
         let marker = fs.durable(&dir.join("oxia-key-encoding-format"));
         assert_eq!(marker.as_deref(), Some(b"hierarchical".as_slice()));
+    });
+}
+
+/// A factory given a meter provider exports roble's metrics through it: those
+/// of a store, with the labels that Go gives the metrics of a shard, and those
+/// of the cache. The histograms reach the reader through nanometer's
+/// `Producer`. Once warm, a get and the moves of an iterator still allocate
+/// nothing as they record (D39). Not in the Go tests, whose metrics of a store
+/// are Oxia's own (`TestPebbleReadWriteOpsMetrics`).
+///
+/// The only test with a provider: nanometer exports a metric through the first
+/// provider in the process that it was created with, and the reader of a
+/// second provider would find none.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_factory_meter_provider_exports_roble_metrics() {
+    let reader = Reader(Arc::new(
+        ManualReader::builder()
+            .with_producer(nanometer::Producer::new())
+            .build(),
+    ));
+    let provider = SdkMeterProvider::builder()
+        .with_reader(reader.clone())
+        .build();
+    simulate(async |factory, fs| {
+        assert!(format!("{factory:?}").contains("metered: false"));
+        let config = FactoryConfig {
+            meter_provider: Some(Arc::new(provider)),
+            ..factory.config.clone()
+        };
+        let factory = Factory::new(fs, factory.env.runtime.clone(), config);
+        assert!(format!("{factory:?}").contains("metered: true"));
+        let kv = new_kv(&factory, Encoder::Hierarchical).await;
+        put_all(&kv, &[b"a", b"b", b"c"]).await;
+        kv.flush().await.unwrap();
+
+        let shard = [
+            KeyValue::new("oxia_namespace", NAMESPACE),
+            KeyValue::new("shard", 1_i64),
+        ];
+        let puts = [&shard[..], &[KeyValue::new("roble.operation.type", "put")]].concat();
+        assert_eq!(collected(&reader, "roble.write.operations", &puts), 3);
+        // The histograms, from nanometer's producer: the time the batch took to
+        // write, and its number of entries
+        assert_eq!(collected(&reader, "roble.write.duration", &shard), 1);
+        assert_eq!(collected(&reader, "roble.write.entries", &shard), 1);
+        let blocks = [KeyValue::new("roble.cache", "block")];
+        assert_eq!(collected(&reader, "roble.cache.limit", &blocks), 1 << 20);
+
+        // Warm: the blocks in the cache, and the buffers of the iterator grown,
+        // which takes it two rounds, as in test_key_iter_allocations
+        let moves = async |it: &mut KeyIter<SimFs>| {
+            it.next().await?;
+            it.prev().await
+        };
+        let comparisons = [Equal, Floor, Ceiling, Lower, Higher];
+        let mut buf = GetBuf::new();
+        let mut it = kv.range_scan(b"", b"", NO_INTERNAL_KEYS).await.unwrap();
+        for _ in 0..2 {
+            for comparison in comparisons {
+                kv.get(b"b", comparison, NO_INTERNAL_KEYS, &mut buf)
+                    .await
+                    .unwrap();
+            }
+            moves(&mut it).await.unwrap();
+        }
+        for comparison in comparisons {
+            let (n, poll) =
+                allocated_bytes(|| poll_now(kv.get(b"b", comparison, NO_INTERNAL_KEYS, &mut buf)));
+            assert!(matches!(poll, Poll::Ready(Ok(true))), "{comparison:?}");
+            assert_eq!(n, 0, "the bytes that a get allocates {comparison:?}");
+        }
+        let (n, poll) = allocated_bytes(|| poll_now(moves(&mut it)));
+        assert!(matches!(poll, Poll::Ready(Ok(true))));
+        assert_eq!(n, 0, "the bytes that the moves of an iterator allocate");
+        drop(it);
+        kv.close().await.unwrap();
     });
 }
 
@@ -153,6 +242,52 @@ fn test_factory_new_kv_fails_on_filesystem_errors() {
             if !failed {
                 break;
             }
+        }
+    });
+}
+
+/// The memtables of the stores take nothing from the block cache: what a store
+/// reads back fills it, however much the memtables of the others hold. Pebble
+/// takes the room of its memtables from its cache, which Go's factory adds to
+/// the cache.
+#[test]
+fn test_factory_mem_tables_leave_the_block_cache() {
+    simulate(async |factory, _| {
+        let cache_size = factory.config.cache_size_mb << 20;
+        // The memtables of the two stores hold four times the size of the cache
+        let value = vec![b'v'; 1024];
+        let mut kvs = Vec::new();
+        for shard in 0..2 {
+            let kv = factory
+                .new_kv(NAMESPACE, shard, Some(Encoder::Hierarchical))
+                .await
+                .unwrap();
+            for i in 0..2 * cache_size / (100 * value.len()) {
+                let mut batch = kv.write_batch();
+                for j in 0..100 {
+                    batch
+                        .put(format!("key-{i:04}-{j:03}").as_bytes(), &value)
+                        .unwrap();
+                }
+                batch.commit().await.unwrap();
+            }
+            kvs.push(kv);
+        }
+        assert_eq!(factory.caches.block_bytes_held(), 0);
+
+        // Reading back what a store flushed fills the cache with its blocks
+        kvs[0].flush().await.unwrap();
+        let mut it = kvs[0]
+            .range_scan(b"", b"", SHOW_INTERNAL_KEYS)
+            .await
+            .unwrap();
+        while it.is_valid() {
+            it.next().await.unwrap();
+        }
+        drop(it);
+        assert!(factory.caches.block_bytes_held() > cache_size / 2);
+        for kv in kvs {
+            kv.close().await.unwrap();
         }
     });
 }

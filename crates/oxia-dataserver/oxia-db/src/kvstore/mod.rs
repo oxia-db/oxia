@@ -33,7 +33,8 @@
 //! A store whose key encoding isn't the one asked for is converted to it when
 //! it opens (`formats`).
 //!
-//! A store records Oxia's own metrics, `oxia_server_kv_*`.
+//! A store records Oxia's own metrics, `oxia_server_kv_*`, next to roble's
+//! (D21), which a factory exports when it is given a meter provider.
 
 mod formats;
 mod iterators;

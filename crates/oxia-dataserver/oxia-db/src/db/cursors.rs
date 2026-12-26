@@ -12,14 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The reads of the clients: a cursor for each. It has a reader of its own, so that whoever has the
-//! cursor has all of the read, and ends it by dropping it.
+//! The reads of the clients: a cursor for each, over the records. It has a reader of its own, so
+//! that whoever has the cursor has all of the read, and ends it by dropping it.
 
-use std::slice;
+use std::{mem, slice};
 
-use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, ReadRequestView};
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequestView, GetResponse, ListRequestView, RangeScanRequestView, ReadRequestView,
+};
 use roble::{FileFs, Fs};
 
+use super::iter::{ListIter, RangeScanIter};
 use crate::kvstore::GetBuf;
 use crate::{DbError, DbReader};
 
@@ -58,6 +61,78 @@ impl<'request, F: Fs> Gets<'request, F> {
             .get(get, &mut self.buf, &mut self.response)
             .await?;
         Ok(Some(&self.response))
+    }
+}
+
+/// The keys of a list, in their order.
+#[derive(Debug)]
+pub struct Keys<F: Fs = FileFs> {
+    it: ListIter<F>,
+    /// Whether `next` gave the key that the iterator is on.
+    given: bool,
+}
+
+impl<F: Fs> Keys<F> {
+    /// Those in the range of `request`, which `db` reads.
+    pub(super) async fn new(
+        db: &DbReader<F>,
+        request: &ListRequestView<'_>,
+    ) -> Result<Self, DbError> {
+        let it = db.list_records(request).await?;
+        Ok(Keys { it, given: false })
+    }
+
+    /// The next key, or none after the last one.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store.
+    pub async fn next(&mut self) -> Result<Option<&[u8]>, DbError> {
+        if mem::replace(&mut self.given, true) {
+            self.it.next().await?;
+        }
+        Ok(self.it.is_valid().then(|| self.it.key()))
+    }
+}
+
+/// The records of a range scan, in their order.
+#[derive(Debug)]
+pub struct Records<F: Fs = FileFs> {
+    it: RangeScanIter<F>,
+    /// The record that it is on, which writes every field, in the buffers that the records
+    /// before it grew (D39).
+    record: GetResponse,
+    /// Whether `next` gave the record that the iterator is on.
+    given: bool,
+}
+
+impl<F: Fs> Records<F> {
+    /// Those in the range of `request`, which `db` reads.
+    pub(super) async fn new(
+        db: &DbReader<F>,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<Self, DbError> {
+        Ok(Records {
+            it: db.scan_records(request).await?,
+            record: GetResponse::default(),
+            given: false,
+        })
+    }
+
+    /// The next record, or none after the last one.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store.
+    pub async fn next(&mut self) -> Result<Option<&GetResponse>, DbError> {
+        if mem::replace(&mut self.given, true) {
+            self.it.next().await?;
+        }
+        if !self.it.is_valid() {
+            return Ok(None);
+        }
+        self.it.record(&mut self.record)?;
+        Ok(Some(&self.record))
     }
 }
 

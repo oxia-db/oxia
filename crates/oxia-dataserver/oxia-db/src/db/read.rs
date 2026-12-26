@@ -14,14 +14,19 @@
 
 //! The reads.
 
-use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, KeyComparisonType};
+use std::time::Instant;
+
+use oxia_proto::io::oxia::proto::v1::{
+    GetRequestView, GetResponse, KeyComparisonType, ListRequestView, RangeScanRequestView,
+};
 use roble::Fs;
 
 use super::inner::Inner;
-use super::records::{decode_entry, set_found, set_not_found};
+use super::iter::{ListIter, RangeScanIter};
+use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::Cursor;
-use crate::{DbError, NotificationBatches};
+use crate::{DbError, DbReader, NotificationBatches};
 
 impl<F: Fs> Inner<F> {
     /// Reads the record that `request` asks for, and writes it to `response`:
@@ -32,6 +37,18 @@ impl<F: Fs> Inner<F> {
     ///
     /// [`Kv::get`]: crate::kvstore::Kv::get
     pub(crate) async fn get(
+        &self,
+        request: &GetRequestView<'_>,
+        buf: &mut GetBuf,
+        response: &mut GetResponse,
+    ) -> Result<(), DbError> {
+        let _timer = self.metrics.get_latency.timer();
+        self.metrics.gets.inc();
+        add_one(&self.read_ops_total);
+        self.get_record(request, buf, response).await
+    }
+
+    async fn get_record(
         &self,
         request: &GetRequestView<'_>,
         buf: &mut GetBuf,
@@ -66,6 +83,56 @@ impl<F: Fs> Inner<F> {
         let key = (comparison != Comparison::Equal).then_some(buf.key());
         set_found(response, key, &entry, request.include_value);
         Ok(())
+    }
+}
+
+impl<F: Fs> DbReader<F> {
+    /// The records that `request` lists, positioned on the first.
+    pub(crate) async fn list_records(
+        &self,
+        request: &ListRequestView<'_>,
+    ) -> Result<ListIter<F>, DbError> {
+        self.inner.metrics.lists.inc();
+        let (start, end) = (request.start_inclusive, request.end_exclusive);
+        let config = IteratorConfig {
+            include_internal_keys: request.include_internal_keys,
+            ..IteratorConfig::NO_INTERNAL_KEYS
+        };
+        self.records(start, end, config).await
+    }
+
+    /// The records that `request` scans, positioned on the first.
+    pub(crate) async fn scan_records(
+        &self,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<RangeScanIter<F>, DbError> {
+        self.inner.metrics.range_scans.inc();
+        let (start, end) = (request.start_inclusive, request.end_exclusive);
+        let config = IteratorConfig {
+            include_internal_keys: request.include_internal_keys,
+            ..IteratorConfig::NO_INTERNAL_KEYS
+        };
+        Ok(RangeScanIter {
+            it: self.records(start, end, config).await?,
+            // Unset is true: the clients that don't know the field want them
+            include_values: request.include_values.unwrap_or(true),
+        })
+    }
+
+    async fn records(
+        &self,
+        start: &[u8],
+        end: &[u8],
+        config: IteratorConfig,
+    ) -> Result<ListIter<F>, DbError> {
+        let inner = &self.inner;
+        add_one(&inner.read_ops_total);
+        let it = inner.kv.range_scan(start, end, config).await?;
+        Ok(ListIter {
+            db: self.clone(),
+            it,
+            made_at: Instant::now(),
+        })
     }
 }
 

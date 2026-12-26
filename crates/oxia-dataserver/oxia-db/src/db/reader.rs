@@ -19,13 +19,13 @@ use std::fmt;
 use std::rc::{Rc, Weak};
 
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::ReadRequestView;
+use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use roble::{FileFs, Fs};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::inner::Inner;
-use super::{Gets, Term};
+use super::{Gets, Keys, Records, Stats, Term};
 use crate::{DatabaseReader, DbError, NotificationsReader, ReadInProgress, Snapshot};
 
 /// The [`DatabaseReader`] of a [`Db`](super::Db).
@@ -135,8 +135,20 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
         self.inner.kv.encoder()
     }
 
+    async fn stats(&self) -> Stats {
+        self.inner.stats().await
+    }
+
     fn read<'request>(&self, request: &'request ReadRequestView<'request>) -> Gets<'request, F> {
         Gets::new(self.clone(), request)
+    }
+
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, DbError> {
+        Keys::new(self, request).await
+    }
+
+    async fn range_scan(&self, request: &RangeScanRequestView<'_>) -> Result<Records<F>, DbError> {
+        Records::new(self, request).await
     }
 
     fn notifications(&self, after: i64) -> NotificationsReader<F> {

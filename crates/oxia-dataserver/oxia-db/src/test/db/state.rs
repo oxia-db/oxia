@@ -143,6 +143,52 @@ fn test_db_delete() {
     });
 }
 
+/// Not in the Go tests: the statistics count the reads as Go's do, and the
+/// operations of the writes applied.
+#[test]
+fn test_db_stats() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = WriteRequest {
+            puts: vec![put("a", "0"), put("p/1", "1")],
+            deletes: vec![delete("b")],
+            delete_ranges: vec![delete_range("x", "y")],
+            ..Default::default()
+        };
+        write(&mut db, &request, 0).await.unwrap();
+
+        get(&db, &get_value("a")).await.unwrap();
+        list(&db, &ListRequest::default()).await;
+        range_scan(&db, &RangeScanRequest::default()).await;
+
+        let stats = db.reader().stats().await;
+        assert!(stats.db_size_bytes > 0);
+        assert_eq!(stats.read_ops_total, 3);
+        assert_eq!(stats.write_ops_total, 4);
+        db.close().await.unwrap();
+    });
+}
+
+/// The statistics don't fail, as Go's: a size that the walk of the files
+/// can't read is 0.
+#[test]
+fn test_db_stats_without_the_size_of_the_files() {
+    on_disk("db-stats", async |factory, fs| {
+        let mut db = open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await;
+        let request = WriteRequest {
+            puts: vec![put("a", "0")],
+            ..Default::default()
+        };
+        write(&mut db, &request, 0).await.unwrap();
+        fs.fail_when(|op, _| op == Op::DiskUsage);
+        let stats = db.reader().stats().await;
+        assert_eq!(stats.db_size_bytes, 0);
+        assert_eq!(stats.write_ops_total, 1);
+        fs.heal();
+        db.close().await.unwrap();
+    });
+}
+
 /// The commit offset is the offset of the last write applied, or none before
 /// the first.
 #[test]

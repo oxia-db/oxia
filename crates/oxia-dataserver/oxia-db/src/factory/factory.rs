@@ -54,7 +54,10 @@ impl<F: Fs> Factory<F> {
         config.ensure_defaults();
         // The blocks only: unlike Pebble's, roble's memtables are not in the
         // block cache, which Go makes room for on top of the configured size
-        let caches = Caches::new(DEFAULT_OPEN_TABLES, config.cache_size_mb << 20);
+        let mut caches = Caches::new(DEFAULT_OPEN_TABLES, config.cache_size_mb << 20);
+        if let Some(provider) = &config.meter_provider {
+            caches = caches.meter_provider(&**provider, &[]);
+        }
         Factory {
             env: StoreEnv { fs, runtime },
             config,

@@ -14,30 +14,44 @@
 
 //! The requests of the entries, each in a batch of its own.
 
+use std::rc::Rc;
+
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{WriteRequestView, WriteResponse};
 use roble::Fs;
 
 use super::Db;
-use super::inner::{COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY};
+use super::apply::{Applied, Rejection};
+use super::inner::{COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY, LOG_TARGET};
 use super::operations::Operations;
 use super::records::put_number;
 use crate::DbError;
+use crate::notifications::NOTIFICATIONS_PREFIX;
 
 impl<F: Fs> Db<F> {
     /// Applies the write request of the log entry at `offset`, in a batch of its own, and writes
     /// what it did to `response`.
     ///
-    /// On an error, nothing is committed, and the response says nothing.
+    /// A request that is rejected has no effect: its batch only records the offset, as applied.
+    /// On an error, nothing is committed. Either way, the response says nothing.
     pub(super) async fn process_write(
         &mut self,
         request: WriteRequestView<'_>,
         offset: i64,
         timestamp: u64,
         response: &mut WriteResponse,
-    ) -> Result<(), DbError> {
+    ) -> Result<Applied, DbError> {
+        // A clone, for the timer to last as long as the write, which borrows the whole database
+        let inner = Rc::clone(&self.reader.inner);
+        let metrics = &inner.metrics;
+        metrics.puts.add(request.puts.len() as u64);
+        metrics.deletes.add(request.deletes.len() as u64);
+        metrics
+            .delete_ranges
+            .add(request.delete_ranges.len() as u64);
+        let _timer = metrics.batch_write_latency.timer();
         let applied = self.apply_write(request, offset, timestamp, response).await;
-        if applied.is_err() {
+        if !matches!(applied, Ok(Applied::Done)) {
             // What the operations before the failure did isn't committed: Go
             // returns no response
             response.clear();
@@ -53,7 +67,7 @@ impl<F: Fs> Db<F> {
         offset: i64,
         timestamp: u64,
         response: &mut WriteResponse,
-    ) -> Result<(), DbError> {
+    ) -> Result<Applied, DbError> {
         let (inner, scratch) = (&*self.reader.inner, &mut self.scratch);
         let mut batch = inner.kv.write_batch();
         scratch.notifications.start(
@@ -68,8 +82,38 @@ impl<F: Fs> Db<F> {
             version_id: self.version_id,
             timestamp,
         };
-        operations.apply(request, response).await?;
+        let ops = request.puts.len() + request.deletes.len() + request.delete_ranges.len();
+        let applied = operations.apply(request, response).await;
         let version_id = operations.version_id;
+        let rejection = match applied {
+            // A notification batch is not an entry: the write that reads one as a record is
+            // rejected, rather than the record found damaged
+            Err(DbError::CorruptedRecord { key, .. }) if key.starts_with(NOTIFICATIONS_PREFIX) => {
+                Some(Rejection::InvalidSystemRecord { key })
+            }
+            applied => {
+                applied?;
+                None
+            }
+        };
+        if let Some(rejection) = rejection {
+            drop(batch);
+            self.record_applied(offset, timestamp).await?;
+            let inner = &self.reader.inner;
+            tracing::warn!(
+                target: LOG_TARGET,
+                namespace = inner.namespace,
+                shard = inner.shard,
+                offset,
+                error = %rejection,
+                "Rejected write request, it has no effect"
+            );
+            return Ok(Applied::Rejected(rejection));
+        }
+        inner
+            .write_ops_total
+            .set(inner.write_ops_total.get() + ops as u64);
+
         let sizes = &mut scratch.sizes;
         put_number(&mut batch, sizes, COMMIT_OFFSET_KEY, offset, timestamp)?;
         put_number(
@@ -85,11 +129,16 @@ impl<F: Fs> Db<F> {
         inner
             .notifications_tracker
             .committed(&scratch.notifications);
-        Ok(())
+        Ok(Applied::Done)
     }
 
-    /// Records the entry at `offset` as applied, with no effect: one that holds no write. Only the
-    /// commit offset is written.
+    /// Records the entry at `offset` as applied, with no effect, as for a write that is
+    /// rejected: the leader answers the client with the reason and moves on. Failing the entry
+    /// instead would leave the followers retrying it forever, and no other member could become
+    /// leader.
+    ///
+    /// Only the commit offset is written: the records and the notifications are those of a member
+    /// that dropped the request without recording it, like the leaders of the versions before.
     pub(super) async fn record_applied(
         &mut self,
         offset: i64,

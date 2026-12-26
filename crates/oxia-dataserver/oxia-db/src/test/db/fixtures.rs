@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fmt;
 use std::time::Duration;
 
 use super::*;
@@ -183,6 +184,24 @@ impl Stores {
     }
 }
 
+/// Why a write has no response.
+#[derive(Debug)]
+pub enum WriteFailure {
+    /// It was rejected, and recorded as applied.
+    Rejected(Rejection),
+    /// It failed, and changed nothing.
+    Failed(DbError),
+}
+
+impl fmt::Display for WriteFailure {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            WriteFailure::Rejected(rejection) => rejection.fmt(f),
+            WriteFailure::Failed(error) => error.fmt(f),
+        }
+    }
+}
+
 /// Applies `request`, a write of the term of the shard, at `offset` and at the time
 /// `timestamp`, and writes what it did to `response`.
 pub async fn process_write<F: Fs>(
@@ -191,7 +210,7 @@ pub async fn process_write<F: Fs>(
     offset: i64,
     timestamp: u64,
     response: &mut WriteResponse,
-) -> Result<(), DbError> {
+) -> Result<Applied, DbError> {
     db.process_write(request, offset, timestamp, response).await
 }
 
@@ -202,12 +221,15 @@ pub async fn write_at<F: Fs>(
     request: &WriteRequest,
     offset: i64,
     timestamp: u64,
-) -> Result<WriteResponse, DbError> {
+) -> Result<WriteResponse, WriteFailure> {
     let bytes = request.encode_to_vec();
     let view = WriteRequestView::decode_view(&bytes).unwrap();
     let mut response = WriteResponse::default();
-    process_write(db, view, offset, timestamp, &mut response).await?;
-    Ok(response)
+    match process_write(db, view, offset, timestamp, &mut response).await {
+        Ok(Applied::Done) => Ok(response),
+        Ok(Applied::Rejected(rejection)) => Err(WriteFailure::Rejected(rejection)),
+        Err(error) => Err(WriteFailure::Failed(error)),
+    }
 }
 
 /// Applies `request` at `offset`, at the time 0.
@@ -215,17 +237,17 @@ pub async fn write<F: Fs>(
     db: &mut Db<F>,
     request: &WriteRequest,
     offset: i64,
-) -> Result<WriteResponse, DbError> {
+) -> Result<WriteResponse, WriteFailure> {
     write_at(db, request, offset, 0).await
 }
 
 /// Applies `entry`, the one after the last applied, as a follower does.
-pub async fn follow<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<(), DbError> {
+pub async fn follow<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<Applied, DbError> {
     db.apply(&view(entry), None).await
 }
 
 /// Applies `entry`, as a follower does. Its offset can be any, as in the tests ported from Go.
-pub async fn apply<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<(), DbError> {
+pub async fn apply<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<Applied, DbError> {
     apply_answered(db, entry, &mut WriteResponse::default()).await
 }
 
@@ -235,7 +257,7 @@ pub async fn apply_answered<F: Fs>(
     db: &mut Db<F>,
     entry: &LogEntry,
     response: &mut WriteResponse,
-) -> Result<(), DbError> {
+) -> Result<Applied, DbError> {
     db.apply_entry(&view(entry), response).await
 }
 
@@ -258,6 +280,57 @@ pub async fn status_of<F: Fs>(db: &Db<F>, key: &str) -> Status {
         .await
         .unwrap();
     response.status.as_known().unwrap()
+}
+
+/// The keys that `request` lists, as text.
+pub async fn list<F: Fs>(db: &impl AsRef<DbReader<F>>, request: &ListRequest) -> Vec<String> {
+    let bytes = request.encode_to_vec();
+    let view = ListRequestView::decode_view(&bytes).unwrap();
+    let mut it = db.as_ref().list_records(&view).await.unwrap();
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        keys.push(text(it.key()));
+        it.next().await.unwrap();
+    }
+    keys
+}
+
+/// The keys of the database, as the request of a list without its bounds
+/// lists them.
+pub async fn list_all(db: &Db<SimFs>) -> Vec<String> {
+    list(db, &ListRequest::default()).await
+}
+
+/// The records that `request` scans.
+pub async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
+    let bytes = request.encode_to_vec();
+    let view = RangeScanRequestView::decode_view(&bytes).unwrap();
+    let mut it = db.reader.scan_records(&view).await.unwrap();
+    let mut records = Vec::new();
+    while it.is_valid() {
+        let mut record = GetResponse::default();
+        it.record(&mut record).unwrap();
+        records.push(record);
+        it.next().await.unwrap();
+    }
+    records
+}
+
+/// The keys of the records that `request` scans, as text, or the error of the
+/// scan.
+pub async fn scan_keys(
+    db: &Db<SimFs>,
+    request: &RangeScanRequestView<'_>,
+) -> Result<Vec<String>, DbError> {
+    let mut it = db.reader.scan_records(request).await?;
+    let mut record = GetResponse::default();
+    let mut keys = Vec::new();
+    while it.is_valid() {
+        it.record(&mut record)?;
+        keys.push(text(record.key.as_deref().unwrap()));
+        it.next().await?;
+    }
+    Ok(keys)
 }
 
 /// Puts `value` in `key` as it is, past the database, as Go's `putRawKey`.
@@ -283,6 +356,14 @@ pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
         it.next().await.unwrap();
     }
     records
+}
+
+/// Records a notification batch in a table of its own, after the tables of
+/// the records that a test reads: opening the database reads the last batch,
+/// rather than a block of those records, which stay out of its cache.
+pub async fn flush_notification_batch(db: &mut Db<SimFs>) {
+    write(db, &WriteRequest::default(), 0).await.unwrap();
+    db.reader.inner.kv.flush().await.unwrap();
 }
 
 /// Whether the store holds `key`, as Go's `keyExists`.
@@ -398,5 +479,17 @@ impl WakeCounter {
 impl Wake for WakeCounter {
     fn wake(self: Arc<Self>) {
         self.0.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
+pub struct Lcg(pub u64);
+
+impl Lcg {
+    pub fn below(&mut self, bound: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % bound
     }
 }

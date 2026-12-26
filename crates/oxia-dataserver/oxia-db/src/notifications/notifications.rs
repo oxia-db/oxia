@@ -109,6 +109,13 @@ impl Notifications {
         self.add(NotificationType::KEY_DELETED, key, None, None);
     }
 
+    /// Records that the write deleted the keys from `start` up to `end`. An
+    /// empty end is kept as it is: the clients read it as all the keys from
+    /// `start` on, which is what the write deletes.
+    pub(crate) fn deleted_range(&mut self, start: &[u8], end: &[u8]) {
+        self.add(NotificationType::KEY_RANGE_DELETED, start, None, Some(end));
+    }
+
     /// Records a notification of `key`, unless it is an internal key, which the
     /// clients don't see. A range is notified by its start.
     pub(super) fn add(

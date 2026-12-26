@@ -48,13 +48,15 @@ mod notifications;
 use std::time::{Instant, SystemTime};
 
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{ReadRequestView, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::{
+    ListRequestView, RangeScanRequestView, ReadRequestView, WriteResponse,
+};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
 pub use self::db::{
-    Db, DbReader, EndOnClose, Gets, INVALID_OFFSET, INVALID_TERM, NewTermConfig, Term, TermConfig,
-    WeakDbReader,
+    Applied, Db, DbReader, EndOnClose, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig,
+    Records, Rejection, Stats, Term, TermConfig, WeakDbReader,
 };
 pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
@@ -96,10 +98,10 @@ pub trait Database {
     fn reader(&self) -> &Self::Reader;
 
     /// Applies `entry`, a committed one of the log: the one after the last applied. It applies the
-    /// same on every member, whether it leads or not.
+    /// same on every member, whether it leads or not. Returns what it did.
     ///
     /// `response` is where the response of the write goes, for a client that waits for it: an empty
-    /// one, which stays so if the write fails, or if the entry holds none.
+    /// one, which stays so if the write is rejected, or fails, or if the entry holds none.
     ///
     /// # Errors
     ///
@@ -114,7 +116,7 @@ pub trait Database {
         &mut self,
         entry: &LogEntryView<'_>,
         response: Option<&mut WriteResponse>,
-    ) -> Result<(), DbError>;
+    ) -> Result<Applied, DbError>;
 
     /// Records `term`, which the shard is fenced in, as of `timestamp`, in milliseconds since the
     /// epoch: it isn't in the log. It is durable once recorded, and the entries applied from then
@@ -189,11 +191,31 @@ pub trait DatabaseReader: Clone {
     /// How the keys sort.
     fn key_sorting(&self) -> Encoder;
 
+    /// The size of the database, and what it did since it opened.
+    async fn stats(&self) -> Stats;
+
     /// The records of the gets of `request`, in their order.
     fn read<'request>(
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Gets<'request, Self::Fs>;
+
+    /// The keys in the range of `request`: those of the records as they are when it starts.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, and a record that is damaged.
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<Self::Fs>, DbError>;
+
+    /// The records in the range of `request`, as they are when it starts.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, and a record that is damaged.
+    async fn range_scan(
+        &self,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<Records<Self::Fs>, DbError>;
 
     /// The notifications of the entries after the offset `after`.
     fn notifications(&self, after: i64) -> NotificationsReader<Self::Fs>;
