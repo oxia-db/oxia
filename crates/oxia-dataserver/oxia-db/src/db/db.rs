@@ -28,6 +28,7 @@ use oxia_proto::replication::{Feature, LogEntryView};
 use roble::{FileFs, Fs};
 
 use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY};
+use super::internal_keys::InternalKeys;
 use super::metrics::Metrics;
 use super::records::{read_features, read_number};
 use super::term::{Term, read_term};
@@ -64,6 +65,7 @@ pub struct Db<F: Fs = FileFs> {
 pub(crate) struct Scratch {
     /// The response of an entry that nobody waits for.
     pub(super) response: WriteResponse,
+    pub(crate) internal_keys: InternalKeys,
     pub(super) notifications: Notifications,
     /// The key that a sequence generated.
     pub(super) key: Vec<u8>,

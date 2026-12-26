@@ -12,9 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The sessions of the clients, as the database stores them: the key of each. What a write keeps for
-//! them comes in the next part.
+//! The sessions of the clients, as the database stores them: the key of each, whose record holds
+//! its metadata, and the shadow keys of its ephemeral records, which name those to delete once the
+//! session ends. The live sessions, and their timeouts, are the leader's.
 
-mod keys;
+pub(crate) mod keys;
+mod read;
+mod write;
 
 pub use self::keys::session_key;
+pub use self::read::{StoredSession, StoredSessions};
+pub(crate) use self::write::{on_delete, on_put};

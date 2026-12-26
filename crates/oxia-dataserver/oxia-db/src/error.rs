@@ -120,6 +120,14 @@ pub enum DbError {
     /// A get with a comparison type that doesn't exist.
     #[error("unsupported comparison type: {0}")]
     UnsupportedComparison(i32),
+    /// The shadow key `key`, of an ephemeral record of a session that ends,
+    /// doesn't unescape to the key of the record: the record can't be
+    /// deleted with its session.
+    #[error("invalid shadow key {}", key.escape_ascii())]
+    InvalidShadowKey {
+        /// The shadow key.
+        key: Vec<u8>,
+    },
     /// An entry isn't the one after the last applied: the log has another at the place of that one.
     #[error("the entry of offset {actual} was appended at offset {expected}")]
     OutOfOrder {

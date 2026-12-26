@@ -27,6 +27,7 @@ mod rejections;
 mod requests;
 mod sequential_keys;
 mod state;
+mod stores;
 mod writes;
 
 use std::io;
@@ -72,3 +73,5 @@ use crate::{
 pub use self::fixtures::*;
 pub use self::harness::{CapturedLogs, OnDisk, logged, logged_test, output};
 pub use self::requests::*;
+pub use self::stores::keys;
+pub(crate) use self::stores::{Write, assert_writes, count_read_failures, new_kv, put_records};

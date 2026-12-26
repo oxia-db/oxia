@@ -14,6 +14,7 @@
 
 //! The requests and the entries of the tests, and what the tests read of their answers.
 
+use oxia_key::url::path_escape;
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::WriteRequests;
 use oxia_proto::replication::LogEntryView;
@@ -273,3 +274,39 @@ pub fn find_notification<'a>(batch: &'a NotificationBatch, key: &str) -> Option<
 pub fn text(bytes: &[u8]) -> String {
     bytes.escape_ascii().to_string()
 }
+
+/// The key of the session `id`.
+pub fn session_of(id: i64) -> Vec<u8> {
+    let mut key = b"__oxia/session/".to_vec();
+    if id < 0 {
+        key.extend_from_slice(format!("-{:015x}", id.unsigned_abs()).as_bytes());
+    } else {
+        key.extend_from_slice(format!("{id:016x}").as_bytes());
+    }
+    key
+}
+
+/// The shadow key of the ephemeral record at `key`, of the session `id`.
+pub fn shadow_of(id: i64, key: &[u8]) -> Vec<u8> {
+    let mut shadow = session_of(id);
+    shadow.push(b'/');
+    path_escape(key, &mut shadow);
+    shadow
+}
+
+/// The key of the entry that the index `name`, with the secondary key
+/// `secondary_key`, gives the record at `key`.
+pub fn index_key_of(key: &[u8], name: &str, secondary_key: &str) -> Vec<u8> {
+    let mut entry = format!("__oxia/idx/{name}/{secondary_key}\x01").into_bytes();
+    path_escape(key, &mut entry);
+    entry
+}
+
+/// Ephemeral keys whose escaped form starts with a byte below '/', and above
+/// it. With the natural key sorting, the legacy range of the shadow keys of a
+/// session only holds the shadow keys of the former.
+pub const EPHEMERAL_KEYS_BELOW_SLASH: [&str; 6] =
+    ["!bang", "$dollar", "-dash", ".dot", "/x/y", "é"];
+
+pub const EPHEMERAL_KEYS_ABOVE_SLASH: [&str; 8] =
+    ["0eph", "9", ":colon", "@at", "A", "_under", "a", "~tilde"];

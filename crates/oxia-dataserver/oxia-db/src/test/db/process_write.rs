@@ -220,6 +220,9 @@ fn test_db_process_write_reuses_response() {
         let open =
             async |namespace| open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
         let (mut fresh, mut reused) = (open("fresh").await, open("reused").await);
+        for db in [&fresh, &reused] {
+            put_raw(db, &session_of(5), b"").await;
+        }
         let mut response = WriteResponse::default();
         for (offset, request) in (0..).zip(&requests) {
             let expected = write(&mut fresh, request, offset).await.unwrap();
@@ -415,6 +418,7 @@ fn test_db_process_write_logs_operations_at_debug_level() {
     tracing::subscriber::with_default(subscriber, || {
         simulate(async move |stores| {
             let mut db = stores.open(Encoder::Natural).await;
+            put_raw(&db, &session_of(5), b"").await;
             write(&mut db, &request, 0).await.unwrap();
             db.close().await.unwrap();
         });

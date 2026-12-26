@@ -29,6 +29,7 @@ use super::{Gets, Keys, Records, Stats, Term};
 use crate::feature::Features;
 use crate::{
     DatabaseReader, DbError, NotificationsReader, ReadInProgress, SequenceUpdates, Snapshot,
+    StoredSessions,
 };
 
 /// The [`DatabaseReader`] of a [`Db`](super::Db).
@@ -172,6 +173,10 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
 
     fn trimmed_notifications_offset(&self) -> i64 {
         self.inner.notifications_tracker.trimmed_offset()
+    }
+
+    async fn sessions(&self) -> Result<StoredSessions, DbError> {
+        self.read_sessions().await
     }
 
     async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
