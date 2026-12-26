@@ -34,7 +34,10 @@ use oxia_proto::io::oxia::proto::v1::{ReadRequestView, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
-pub use self::db::{Db, DbReader, Gets, INVALID_OFFSET, WeakDbReader};
+pub use self::db::{
+    Db, DbReader, EndOnClose, Gets, INVALID_OFFSET, INVALID_TERM, NewTermConfig, Term, TermConfig,
+    WeakDbReader,
+};
 pub use self::error::DbError;
 pub use self::factory::{Factory, FactoryConfig};
 
@@ -48,7 +51,8 @@ oxia_rt::test_global_allocator!();
 /// The database of a shard, for its one owner: the records that the entries of its log give, once
 /// applied, as Go's `DB`.
 ///
-/// The owner alone changes it: it [applies](Self::apply) the entries of the log. A change has the
+/// The owner alone changes it, with a method for each kind of change: it [applies](Self::apply) the
+/// entries of the log, and records the [term](Self::set_term) of the shard. A change has the
 /// database until it ends, so there is never another beside it: each builds on the records and the
 /// version ids that the one before left. Two members that applied the same entries hold the same
 /// records.
@@ -91,8 +95,19 @@ pub trait Database {
         response: Option<&mut WriteResponse>,
     ) -> Result<(), DbError>;
 
+    /// Records `term`, which the shard is fenced in, as of `timestamp`, in milliseconds since the
+    /// epoch: it isn't in the log. It is durable once recorded.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidTerm`]: the term is before the one recorded, which stays.
+    /// - Those of the store: the term is recorded, or not. The same one can be recorded again.
+    async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError>;
+
     /// Closes the database, which flushes it, once every reader is dropped, with the reads in
-    /// progress, which have one each.
+    /// progress, which have one each. Those of the clients have a
+    /// [moment](FactoryConfig::close_grace) to end, and it then [ends](DbReader::end_on_close) those
+    /// left.
     ///
     /// # Errors
     ///
@@ -105,6 +120,13 @@ pub trait Database {
     ///
     /// Those of the store.
     async fn delete(self) -> Result<(), DbError>;
+}
+
+/// A read in progress that a database can end, as it closes: one of a client that may stop taking
+/// the results. Nothing runs the read then, not even to end it, and the database would wait for it.
+pub trait ReadInProgress {
+    /// Ends the read: drops all that it has of the database, before this returns.
+    fn end(&self);
 }
 
 /// What reads the [`Database`] of a shard: for the clients of its leader, for a new leader, for a
@@ -123,6 +145,10 @@ pub trait DatabaseReader: Clone {
 
     /// The offset of the last entry applied, or [`INVALID_OFFSET`] without any.
     fn applied_offset(&self) -> i64;
+
+    /// The term that the shard recorded last, with its configuration, or [`INVALID_TERM`] without
+    /// any.
+    fn term(&self) -> Term;
 
     /// The records of the gets of `request`, in their order.
     fn read<'request>(

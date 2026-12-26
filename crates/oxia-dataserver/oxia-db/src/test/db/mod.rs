@@ -43,11 +43,12 @@ use roble::{Fs, Wal};
 
 use super::inner::{COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY};
 use super::records::read_number;
+use super::term::read_term;
 use super::*;
 use crate::kvstore::tests::cold;
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
-use crate::{Database, DbError, Factory, FactoryConfig};
+use crate::{Database, DbError, Factory, FactoryConfig, TermConfig};
 
 pub use self::fixtures::*;
-pub use self::harness::logged;
+pub use self::harness::{CapturedLogs, logged, logged_test};
 pub use self::requests::*;

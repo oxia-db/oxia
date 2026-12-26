@@ -12,7 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::pin::pin;
+use std::time::Duration;
 
 use oxia_key::compare::Encoder;
 #[cfg(not(target_env = "msvc"))]
@@ -21,7 +23,9 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::Database;
-use crate::tests::{NAMESPACE, get, get_value, open, poll_now, put, puts, simulate, write};
+use crate::tests::{
+    CLOSE_GRACE, NAMESPACE, get, get_value, open, poll_now, put, puts, simulate, write,
+};
 
 async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
     get(db, &get_value(key)).await.unwrap().value
@@ -96,5 +100,110 @@ fn a_close_waits_for_the_handle_that_a_weak_one_gives_meanwhile() {
         drop(reading);
         close.await.unwrap();
         assert!(weak.upgrade().is_none());
+    });
+}
+
+/// The read of a client that takes none of its results: nothing runs it, and it has a reader.
+#[derive(Default)]
+struct StalledRead {
+    has: RefCell<Option<(DbReader<SimFs>, EndOnClose)>>,
+    ends: Cell<usize>,
+}
+
+impl StalledRead {
+    fn of(db: &DbReader<SimFs>) -> Rc<Self> {
+        let read = Rc::new(StalledRead::default());
+        let ends = db.end_on_close(Rc::clone(&read) as Rc<dyn ReadInProgress>);
+        read.has.replace(Some((db.clone(), ends)));
+        read
+    }
+}
+
+impl ReadInProgress for StalledRead {
+    fn end(&self) {
+        self.ends.set(self.ends.get() + 1);
+        self.has.take();
+    }
+}
+
+/// A database that closes, or that is deleted, gives the reads that asked for it a moment, then ends
+/// them. It waits for the others.
+#[test]
+fn a_close_ends_the_reads_of_those_who_may_stop() {
+    for is_deleted in [false, true] {
+        simulate(async move |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
+            let reads = [StalledRead::of(db.reader()), StalledRead::of(db.reader())];
+            // It ended before the close: it is not ended again
+            let ended = StalledRead::of(db.reader());
+            ended.has.take();
+            let waited = db.reader().clone();
+
+            let mut closing = pin!(async {
+                if is_deleted {
+                    db.delete().await
+                } else {
+                    db.close().await
+                }
+            });
+            assert!(poll_now(closing.as_mut()).is_pending());
+            assert!(reads.iter().all(|read| read.has.borrow().is_some()));
+            let closed = oxia_rt::timeout(5 * CLOSE_GRACE, closing.as_mut()).await;
+            assert!(closed.is_err(), "it doesn't wait for the last reader");
+            for read in reads {
+                assert!(read.has.borrow().is_none());
+                assert_eq!(read.ends.get(), 1);
+            }
+            assert_eq!(ended.ends.get(), 0);
+            drop(waited);
+            closing.await.unwrap();
+        });
+    }
+}
+
+/// A read whose client still takes the results as the database closes goes on to its end.
+#[test]
+fn a_close_waits_for_a_read_that_goes_on() {
+    simulate(async |mut stores| {
+        stores.factory.config.close_grace = Duration::from_secs(60);
+        let mut db = stores.open(Encoder::Natural).await;
+        let request = puts(vec![put("a", "1"), put("b", "1")]);
+        write(&mut db, &request, 0).await.unwrap();
+        let read = StalledRead::of(db.reader());
+        let mut closing = pin!(db.close());
+        assert!(poll_now(closing.as_mut()).is_pending());
+
+        let (reader, ends) = read.has.take().unwrap();
+        for key in ["a", "b"] {
+            assert_eq!(value(&reader, key).await.as_deref(), Some(&b"1"[..]));
+        }
+        drop((reader, ends));
+        closing.await.unwrap();
+        assert_eq!(read.ends.get(), 0);
+    });
+}
+
+/// A read that is to end takes the place of one before it, and allocates nothing (D39).
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn a_read_that_is_to_end_allocates_nothing() {
+    simulate(async |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let read = Rc::new(StalledRead::default());
+        let end_on_close = || {
+            let read = Rc::clone(&read) as Rc<dyn ReadInProgress>;
+            db.reader().end_on_close(read)
+        };
+        drop([end_on_close(), end_on_close()]);
+        let first = end_on_close();
+        let (allocated, second) = allocated_bytes(end_on_close);
+        assert_eq!(allocated, 0);
+        assert!(format!("{first:?}").contains("InProgress { reads: 2 }"));
+        drop(first);
+        assert!(format!("{second:?}").contains("InProgress { reads: 1 }"));
+        drop(second);
+        db.close().await.unwrap();
+        assert_eq!(read.ends.get(), 0);
     });
 }

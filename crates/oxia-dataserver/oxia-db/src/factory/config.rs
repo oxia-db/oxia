@@ -15,6 +15,7 @@
 //! The configuration of the databases of a data slot.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 /// The directory of the databases when the configuration gives none.
 const DEFAULT_DATA_DIR: &str = "data";
@@ -22,7 +23,10 @@ const DEFAULT_DATA_DIR: &str = "data";
 /// The size of the block cache when the configuration gives none, in MiB.
 const DEFAULT_CACHE_SIZE_MB: usize = 100;
 
-/// How the databases of a [`Factory`](super::Factory) open.
+/// How long the reads in progress get to end as their database closes, by default.
+const DEFAULT_CLOSE_GRACE: Duration = Duration::from_secs(5);
+
+/// How the databases of a [`Factory`](super::Factory) open, and close.
 #[derive(Clone, Debug)]
 pub struct FactoryConfig {
     /// The directory of the databases: the one of a shard is in
@@ -30,14 +34,20 @@ pub struct FactoryConfig {
     pub data_dir: PathBuf,
     /// The size of the block cache that the databases share, in MiB.
     pub cache_size_mb: usize,
+    /// How long a database that closes waits for the reads in progress of the clients before it
+    /// ends those left. A client that still reads gets all of its results. One that takes no more
+    /// of them would hold it up for ever.
+    pub close_grace: Duration,
 }
 
-/// The defaults of Go's `DefaultFactoryOptions`.
+/// The defaults of Go's `DefaultFactoryOptions`. In Go, a database that closes waits for the reads
+/// however long they take.
 impl Default for FactoryConfig {
     fn default() -> Self {
         FactoryConfig {
             data_dir: PathBuf::from(DEFAULT_DATA_DIR),
             cache_size_mb: DEFAULT_CACHE_SIZE_MB,
+            close_grace: DEFAULT_CLOSE_GRACE,
         }
     }
 }

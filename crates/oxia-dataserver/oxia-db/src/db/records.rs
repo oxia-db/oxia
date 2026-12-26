@@ -119,7 +119,7 @@ pub(crate) fn put_number<F: Fs>(
 
 impl<F: Fs> Kv<F> {
     /// Reads the value of `key` into `buf`, and returns whether there is one.
-    async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
+    pub(crate) async fn get_equal(&self, key: &[u8], buf: &mut GetBuf) -> Result<bool, DbError> {
         self.get(
             key,
             Comparison::Equal,

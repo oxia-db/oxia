@@ -14,10 +14,14 @@
 
 //! What a database shares with its readers.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::rc::Rc;
+use std::time::Duration;
 
 use roble::Fs;
 
+use super::InProgress;
+use super::term::Term;
 use crate::kvstore::Kv;
 
 /// The target of the logs of the operations, which the filters on them name: the
@@ -48,6 +52,12 @@ pub(crate) struct Inner<F: Fs> {
     /// The offset of the last entry applied, or [`INVALID_OFFSET`]: the next
     /// one is at the offset after it.
     pub(super) applied_offset: Cell<i64>,
+    /// The term recorded last, once the store made it durable.
+    pub(crate) term: RefCell<Term>,
+    /// The reads in progress that the database ends as it closes, if they last
+    /// longer than `close_grace`. Each adds itself, and leaves as it ends.
+    pub(super) in_progress: Rc<InProgress>,
+    pub(super) close_grace: Duration,
 }
 
 impl<F: Fs> Inner<F> {

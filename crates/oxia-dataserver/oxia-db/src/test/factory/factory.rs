@@ -27,6 +27,7 @@ fn test_factory_uses_default_options() {
         let config = FactoryConfig {
             data_dir: PathBuf::new(),
             cache_size_mb: 0,
+            ..FactoryConfig::default()
         };
         let factory = Factory::new(fs.clone(), factory.env.runtime.clone(), config);
         assert_eq!(factory.config.cache_size_mb, 100);

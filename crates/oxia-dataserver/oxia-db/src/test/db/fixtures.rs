@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::time::Duration;
+
 use super::*;
 use crate::DbError;
 
 pub const NAMESPACE: &str = "default";
+
+/// How long the databases of the tests give the reads of clients that stopped to end, as they close.
+pub const CLOSE_GRACE: Duration = Duration::from_millis(20);
 
 /// The stores of a test, on a simulated filesystem.
 pub struct Stores {
@@ -45,6 +50,25 @@ impl<F: Fs> AsRef<DbReader<F>> for DbReader<F> {
     fn as_ref(&self) -> &DbReader<F> {
         self
     }
+}
+
+/// Records `term`, with its `config`, at the time `timestamp`.
+pub async fn record_term<F: Fs>(
+    db: &mut Db<F>,
+    term: i64,
+    config: &TermConfig,
+    timestamp: u64,
+) -> Result<(), DbError> {
+    let term = Term {
+        number: term,
+        config: config.clone(),
+    };
+    db.set_term(&term, timestamp).await
+}
+
+/// The term that the store of `db` records, with its configuration.
+pub async fn stored_term<F: Fs>(db: &impl AsRef<DbReader<F>>) -> Result<Term, DbError> {
+    read_term(&db.as_ref().inner.kv, &mut GetBuf::new()).await
 }
 
 /// The offset of the last entry applied, as the store of `db` records it.
@@ -129,6 +153,7 @@ impl Stores {
         let fs = SimFs::new();
         let config = FactoryConfig {
             cache_size_mb: 1,
+            close_grace: CLOSE_GRACE,
             ..FactoryConfig::default()
         };
         let wal = if use_wal { Wal::Synced } else { Wal::Off };

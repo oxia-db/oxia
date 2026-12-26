@@ -17,7 +17,9 @@
 //! - The `Db` makes the changes. It [applies](crate::Database::apply) an entry of the log (`apply`)
 //!   in a batch (`process`), with what each operation writes (`operations`).
 //! - A `DbReader` keeps the database open, and a [`WeakDbReader`] doesn't. It reads for the
-//!   clients, which get the [`Gets`] that they ask for one at a time (`cursors`).
+//!   clients, which get the [`Gets`] that they ask for one at a time (`cursors`). A database that
+//!   closes [ends](EndOnClose) the reads of those who may stop.
+//! - The database keeps records for itself, such as its [`Term`].
 
 mod apply;
 mod cursors;
@@ -28,11 +30,14 @@ mod process;
 mod read;
 mod reader;
 mod records;
+mod term;
 
 pub use self::cursors::Gets;
 pub use self::db::Db;
 pub use self::inner::INVALID_OFFSET;
-pub use self::reader::{DbReader, WeakDbReader};
+pub(super) use self::reader::InProgress;
+pub use self::reader::{DbReader, EndOnClose, WeakDbReader};
+pub use self::term::{INVALID_TERM, NewTermConfig, Term, TermConfig};
 
 #[cfg(any(test, feature = "test-util"))]
 #[allow(
