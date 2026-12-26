@@ -52,6 +52,33 @@ fn test_validate_namespace() {
     }
 }
 
+/// The messages are those of the Go errors, which quote the namespace unless it
+/// is empty. Not in the Go tests.
+#[test]
+fn test_validate_namespace_messages() {
+    for (namespace, message) in [
+        ("", "namespace must not be empty"),
+        (
+            "a..b",
+            "namespace \"a..b\" contains invalid path traversal sequence",
+        ),
+        ("a/b", "namespace \"a/b\" contains invalid path separator"),
+        ("a b", "namespace \"a b\" contains invalid characters"),
+        (
+            "manifest",
+            "namespace \"manifest\" is reserved: it collides with the data server manifest file",
+        ),
+        (
+            "Snapshots",
+            "namespace \"Snapshots\" is reserved: it collides with the data server snapshots \
+             directory",
+        ),
+    ] {
+        let err = validate_namespace(namespace).unwrap_err();
+        assert_eq!(err.to_string(), message);
+    }
+}
+
 #[test]
 fn test_is_sequence_value() {
     assert!(is_sequence_value(b"00000000000000000005"));

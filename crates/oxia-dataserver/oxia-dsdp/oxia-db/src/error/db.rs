@@ -16,7 +16,7 @@ use std::fmt;
 use std::path::PathBuf;
 
 use buffa::{DecodeError, EnumValue};
-use oxia_key::error::InvalidNamespace;
+use oxia_key::error::KeyError;
 use oxia_proto::replication::Feature;
 
 use crate::kvstore::Comparison;
@@ -61,7 +61,7 @@ impl fmt::Display for Rejection {
 pub enum DbError {
     /// The namespace can't name a directory of the data directory.
     #[error("{0}")]
-    InvalidNamespace(#[from] InvalidNamespace),
+    InvalidNamespace(#[from] KeyError),
     /// The marker of the store names no key encoding.
     #[error("unknown key encoding {name:?} in the marker of the store in {}", dir.display())]
     UnknownKeyEncoding {
