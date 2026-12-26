@@ -2704,7 +2704,6 @@ version = "0.0.0-dev"
 dependencies = [
  "compio",
  "compio-dst",
- "compio-sim",
  "libc",
  "rustix",
  "thiserror",

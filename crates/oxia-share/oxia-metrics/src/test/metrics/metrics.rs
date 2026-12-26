@@ -584,8 +584,8 @@ fn start(
 /// [`PrometheusMetrics::close`], on a runtime of its own. A close that hangs
 /// fails the test.
 fn close(metrics: PrometheusMetrics) {
-    Runtime::block_on_compio(async |runtime| {
-        let closed = runtime.timeout(Duration::from_secs(30), metrics.close());
+    Runtime::block_on_compio(async |_| {
+        let closed = oxia_rt::timeout(Duration::from_secs(30), metrics.close());
         closed.await.expect("the close hangs");
     })
     .unwrap();

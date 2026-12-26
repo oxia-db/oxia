@@ -115,6 +115,8 @@ impl Drop for TempDir {
 /// Runs `run`, and returns its result with the logs that it wrote, without
 /// their time.
 pub fn logging<T>(run: impl FnOnce() -> T) -> (T, String) {
+    // With a second subscriber, each log asks the subscriber of its thread
+    let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
