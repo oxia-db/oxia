@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Checks that every lib.rs and mod.rs under crates/*/src holds declarations
-# only (CLAUDE.md, "Module files"): docs, attributes, `mod` and `use` lines,
+# only (the rust-code skill, "Module files"): docs, attributes, `mod` and `use` lines,
 # trait definitions, type aliases and macro invocations. It prints file:line
 # for each `impl`, `fn`, `struct`, `enum`, `union`, `static`, `const`,
 # `macro_rules!` or `thread_local!` at item level (outside a trait body;
@@ -140,7 +140,7 @@ while IFS= read -r f; do
   fi
 done < <(git ls-files 'crates/*/src/*.rs' | grep -v '/src/test/' | grep -vE '/(lib|main|mod)\.rs$')
 
-# The unit tests are in src/test/, the mirror of the modules (CLAUDE.md,
+# The unit tests are in src/test/, the mirror of the modules (the rust-code skill,
 # "Files and tests"): a code file src/<m>.rs, src/<m>/mod.rs, or src/lib.rs
 # and src/main.rs (<m> = lib, main) declares its tests as
 #   #[path = "<one ../ per directory below src/>test/<m>.rs"] mod tests;

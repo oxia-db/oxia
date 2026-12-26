@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-# Checks the layout of the Rust source files (CLAUDE.md, "Files and
+# Checks the layout of the Rust source files (the rust-code skill, "Files and
 # tests"):
 #
 # - a code file has at most 500 lines, and a test file at most 800: a file

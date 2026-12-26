@@ -1,5 +1,5 @@
 # The Rust files over the size limits that .github/scripts/rust/source-files.sh
-# checks (CLAUDE.md, "Files and tests"): 500 lines for code, 800 for tests.
+# checks (the rust-code skill, "Files and tests"): 500 lines for code, 800 for tests.
 # Each line is a file's path, then the most lines it may have; one file per
 # line, sorted by path (LC_ALL=C). A file may shrink, never grow, and leaves
 # the list once it fits: `just rust-source-files --update` lowers the numbers.

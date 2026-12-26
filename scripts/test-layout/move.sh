@@ -14,7 +14,7 @@
 # limitations under the License.
 
 # Moves the unit tests of the Rust crates into the src/test/ tree of each crate
-# (CLAUDE.md, "Files and tests"). Run it from the root of the repository; it
+# (the rust-code skill, "Files and tests"). Run it from the root of the repository; it
 # can be run again, and moves only what is still in the old layout.
 #
 # A code file src/<dir>/<name>.rs (or src/<dir>/mod.rs, src/lib.rs,
