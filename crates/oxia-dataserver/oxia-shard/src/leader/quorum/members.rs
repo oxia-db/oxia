@@ -23,7 +23,7 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use super::Quorum;
-use super::actor::Call;
+use super::actor::{Actor, Call};
 use super::downstream::{Joining, Target, split_metadata};
 use crate::error::ShardError;
 use crate::replica::Replica;
@@ -108,11 +108,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         replica: &Replica<F, R>,
         ctx: &CancellationToken,
     ) -> Result<(), ShardError> {
-        if self.has_follower(&follower.name).await? {
-            return Ok(());
-        }
         let env = &self.env;
         let (name, head) = (&follower.name, &follower.head_entry_id);
+        let member = Member::Follower(name.clone());
+        if self.has_member(member.clone()).await? {
+            return Ok(());
+        }
         let agreed = self.agree(name, env.shard, head, follower.commit_offset, ctx);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::warn!(
@@ -138,7 +139,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             env.shard,
             name.clone(),
         );
-        let member = Member::Follower(name.clone());
         let attached = self.attach(member, name, target, ack_offset, gauge, replica);
         attached.await?;
         tracing::info!(
@@ -155,22 +155,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         Ok(())
     }
 
-    /// Whether the replication factor has no room for another follower.
+    /// Whether the replication factor has room for the follower `name`, or the follower gets the
+    /// entries already.
     ///
     /// # Errors
     ///
     /// [`ShardError::NotLeader`]: the term ended.
-    pub(crate) async fn is_full(&self) -> Result<bool, ShardError> {
-        self.look(|actor| actor.votes.is_full()).await
-    }
-
-    /// Whether the follower `name` gets the entries.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::NotLeader`]: the term ended.
-    pub(crate) async fn has_follower(&self, name: &str) -> Result<bool, ShardError> {
-        self.has_member(Member::Follower(name.to_owned())).await
+    pub(crate) async fn has_room_for(&self, name: &str) -> Result<bool, ShardError> {
+        let member = Member::Follower(name.to_owned());
+        let look = move |actor: &Actor<F, R>| {
+            !actor.votes.is_full() || actor.downstreams.contains_key(&member)
+        };
+        self.look(look).await
     }
 
     async fn has_member(&self, member: Member) -> Result<bool, ShardError> {

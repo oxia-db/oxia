@@ -157,7 +157,7 @@ fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
         let quorum = Rc::clone(&term.quorum);
         let mut without_room = Box::pin(quorum.write(Proposal::NoOp));
         assert!(poll_now(without_room.as_mut()).is_pending());
-        let mut call = Box::pin(quorum.is_full());
+        let mut call = Box::pin(quorum.has_room_for("f1"));
         assert!(poll_now(call.as_mut()).is_pending());
 
         quorum.ctx().cancel();
@@ -169,7 +169,7 @@ fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
         assert_not_leader(now(without_room));
         assert_not_leader(now(call));
         assert_not_leader(now(quorum.write(Proposal::NoOp)));
-        assert_not_leader(now(quorum.is_full()));
+        assert_not_leader(now(quorum.has_room_for("f1")));
 
         let log = term.close().await;
         assert_eq!((log.last_offset(), log.next_offset()), (0, 1));

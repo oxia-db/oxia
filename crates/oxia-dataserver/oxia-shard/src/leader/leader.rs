@@ -80,7 +80,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
                 .add_observer(observer, head, &self.replica, ctx)
                 .await;
         }
-        if !quorum.has_follower(&head.name).await? && quorum.is_full().await? {
+        if !quorum.has_room_for(&head.name).await? {
             return Err(ShardError::AllFollowersAttached);
         }
         quorum.add_follower(head, &self.replica, ctx).await
