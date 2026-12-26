@@ -94,7 +94,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         supported: &[EnumValue<Feature>],
     ) -> Result<(), ShardError> {
         let storage = self.storage();
-        let mut required = storage.options.features.clone();
+        let mut required = storage.term_config.features.clone();
         let enabled = storage.db.features();
         required.extend(enabled.iter().map(EnumValue::from));
         required.sort_by_key(EnumValue::to_i32);
@@ -191,7 +191,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
             head_offset: self.quorum.head_offset(),
             commit_offset: storage.offsets.commit_offset(),
             stats: Some(storage.db.stats().await),
-            term_features: Some(storage.options.features.clone()),
+            term_features: Some(storage.term_config.features.clone()),
         }
     }
 

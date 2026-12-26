@@ -19,7 +19,7 @@ use oxia_db::tests::{
     batch_key, get, get_value, notification_keys, put, put_raw, puts, read_notifications,
     write_entry,
 };
-use oxia_db::{Database, INVALID_OFFSET, TermOptions};
+use oxia_db::{Database, INVALID_OFFSET, TermConfig};
 use oxia_proto::io::oxia::proto::v1::{
     HashRange, NotificationBatch, NotificationEntry, PutRequest,
 };
@@ -36,7 +36,7 @@ fn test_follower_split_hash_range_filtering() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermOptions::default())
+        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermConfig::default())
             .await;
         assert_split_test_keys(
             &fc,
@@ -79,7 +79,7 @@ fn test_follower_split_snapshot_filter_survives_crash() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermOptions::default())
+        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermConfig::default())
             .await;
 
         let crashed = env.crash(fc);
@@ -104,7 +104,7 @@ fn test_follower_split_replay_after_crash_keeps_filter() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermOptions::default())
+        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermConfig::default())
             .await;
         let stream = env.append_entries_of(&fc, 1, split_test_range());
         stream
@@ -140,7 +140,7 @@ fn test_follower_split_hash_range_ends_at_new_term() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermOptions::default())
+        env.install_split_test_snapshot(&fc, split_test_range(), 1, &TermConfig::default())
             .await;
 
         new_term(&fc, 2).await.unwrap();
@@ -166,7 +166,7 @@ fn test_follower_split_hash_range_ends_at_new_term() {
         .await;
 
         stream.end().await.unwrap();
-        env.install_split_test_snapshot(&fc, None, 2, &TermOptions::default())
+        env.install_split_test_snapshot(&fc, None, 2, &TermConfig::default())
             .await;
         let all: Vec<_> = SPLIT_TEST_KEYS
             .iter()
@@ -199,7 +199,7 @@ fn test_follower_controller_install_snapshot_fails_when_split_filter_fails() {
                 let fc = env.open().await;
                 new_term(&fc, 1).await.unwrap();
                 let chunks = env
-                    .split_test_snapshot_chunks(1, &TermOptions::default())
+                    .split_test_snapshot_chunks(1, &TermConfig::default())
                     .await;
                 env.fs.fail_at(n);
                 let result = env
@@ -243,11 +243,11 @@ fn test_follower_split_snapshot_filters_batches_of_any_size() {
         let db = env.open_leader_db().await;
         put_raw(&db, &batch_key(offset), &batch).await;
         db.close().await.unwrap();
-        let options = TermOptions {
+        let config = TermConfig {
             notifications_enabled: true,
-            ..TermOptions::default()
+            ..TermConfig::default()
         };
-        env.split_test_snapshot_chunks(1, &options).await
+        env.split_test_snapshot_chunks(1, &config).await
     });
     simulate(async move |env| {
         let fc = env.open().await;
@@ -269,11 +269,11 @@ fn test_follower_split_deferred_filter() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        let options = TermOptions {
+        let config = TermConfig {
             features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
-            ..TermOptions::default()
+            ..TermConfig::default()
         };
-        env.install_split_test_snapshot(&fc, split_test_range(), 1, &options)
+        env.install_split_test_snapshot(&fc, split_test_range(), 1, &config)
             .await;
 
         assert!(fc.db().unwrap().is_split_pending());
@@ -353,12 +353,12 @@ fn test_follower_split_deferred_filter_notifications() {
                 hash_range: child,
                 parent_hash_range: parent_range.clone(),
             });
-            let options = TermOptions {
+            let config = TermConfig {
                 notifications_enabled: true,
                 features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
-                ..TermOptions::default()
+                ..TermConfig::default()
             };
-            env.install_split_test_snapshot(&fc, split, 1, &options)
+            env.install_split_test_snapshot(&fc, split, 1, &config)
                 .await;
 
             let mut reader = fc.db().unwrap().notifications(INVALID_OFFSET);

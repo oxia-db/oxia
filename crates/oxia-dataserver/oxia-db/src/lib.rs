@@ -55,7 +55,7 @@ use roble::Fs;
 pub use self::db::feature;
 pub use self::db::{
     Change, Db, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig, Records, Rejection, Stats,
-    Term, TermOptions, WeakDb, Written,
+    Term, TermConfig, WeakDb, Written,
 };
 pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
@@ -117,7 +117,8 @@ pub trait Database: Clone {
     /// The offset of the last entry applied, or [`INVALID_OFFSET`] without any.
     fn applied_offset(&self) -> i64;
 
-    /// The term that the shard recorded last, with its options, or [`INVALID_TERM`] without any.
+    /// The term that the shard recorded last, with its configuration, or [`INVALID_TERM`] without
+    /// any.
     fn term(&self) -> Term;
 
     /// The features that the entries applied so far enabled.

@@ -24,7 +24,7 @@ use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
-use super::TermOptions;
+use super::TermConfig;
 use super::inner::{Inner, Scratch};
 use crate::split::filter::filter_write_request_for_split;
 use crate::{DbError, SplitRange};
@@ -48,13 +48,13 @@ pub enum Change<'a> {
         response: Option<&'a mut WriteResponse>,
     },
     /// The term that the shard is fenced in, which isn't in the log. It is durable once written,
-    /// and the entries applied from then on record notifications if its options say so. After an
-    /// error, it is recorded, or not.
+    /// and the entries applied from then on record notifications if its configuration says so.
+    /// After an error, it is recorded, or not.
     Term {
         /// The term, which is not before the one recorded.
         term: i64,
-        /// Its options.
-        options: &'a TermOptions,
+        /// Its configuration.
+        config: &'a TermConfig,
         /// When it was fenced, in milliseconds since the epoch.
         timestamp: u64,
     },
@@ -136,10 +136,10 @@ impl<F: Fs> Inner<F> {
             } => self.write_entry(entry, range, response, scratch).await,
             Change::Term {
                 term,
-                options,
+                config,
                 timestamp,
             } => {
-                self.record_term(term, options, timestamp, scratch).await?;
+                self.record_term(term, config, timestamp, scratch).await?;
                 Ok(Written::Done)
             }
             Change::Split { range, timestamp } => {

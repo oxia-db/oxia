@@ -156,11 +156,11 @@ fn test_db_delete_range_without_end() {
                 simulate(async move |stores| {
                     let name = format!("{encoder:?}, keys: {count}, enabled: {enabled}");
                     let db = stores.open(encoder).await;
-                    let options = TermOptions {
+                    let config = TermConfig {
                         notifications_enabled: true,
-                        ..TermOptions::default()
+                        ..TermConfig::default()
                     };
-                    record_term(&db, 1, &options, 0).await.unwrap();
+                    record_term(&db, 1, &config, 0).await.unwrap();
                     if enabled {
                         db.inner
                             .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);

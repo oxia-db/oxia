@@ -25,7 +25,7 @@ use crate::tests::{
     Stores, control_entry, feature_enable, follow, key_exists, put, puts, record_term, simulate,
     status_of, write_entry,
 };
-use crate::{Change, Database, Db, TermOptions, Written};
+use crate::{Change, Database, Db, TermConfig, Written};
 
 /// The left child of a parent that has every hash.
 fn left_child() -> SplitRange {
@@ -56,12 +56,12 @@ async fn of_parent(stores: &Stores, features: &[Feature]) -> Db<SimFs> {
     follow(&db, &control_entry(0, checksum)).await.unwrap();
     let records = keys().map(|key| put(key, "v")).to_vec();
     follow(&db, &write_entry(1, puts(records))).await.unwrap();
-    let options = TermOptions {
+    let config = TermConfig {
         notifications_enabled: true,
         features: features.iter().map(|&feature| feature.into()).collect(),
-        ..TermOptions::default()
+        ..TermConfig::default()
     };
-    record_term(&db, 3, &options, 0).await.unwrap();
+    record_term(&db, 3, &config, 0).await.unwrap();
     db
 }
 

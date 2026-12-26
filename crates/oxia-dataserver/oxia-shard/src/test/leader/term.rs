@@ -223,7 +223,7 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
 }
 
 #[test]
-fn test_leader_controller_new_term_records_its_options() {
+fn test_leader_controller_new_term_records_its_config() {
     simulate(async |env| {
         let lc = env.open().await;
         let config = NewTermConfig {
@@ -234,9 +234,9 @@ fn test_leader_controller_new_term_records_its_options() {
         lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap();
         let term = lc.db().unwrap().term();
         assert_eq!(term.number, 1);
-        assert!(!term.options.notifications_enabled);
+        assert!(!term.config.notifications_enabled);
         assert_eq!(
-            term.options.features,
+            term.config.features,
             [EnumValue::from(Feature::FEATURE_DB_CHECKSUM)]
         );
         lc.close().await.unwrap();

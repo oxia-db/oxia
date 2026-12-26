@@ -212,7 +212,7 @@ impl<F: Fs> Inner<F> {
             trimmed_notifications_offset,
             &labels,
         );
-        notifications_tracker.set_enabled(term.options.notifications_enabled);
+        notifications_tracker.set_enabled(term.config.notifications_enabled);
         Ok(Inner {
             kv,
             namespace: namespace.to_owned(),

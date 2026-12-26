@@ -18,7 +18,7 @@ use super::fixtures::*;
 use crate::Role;
 use crate::error::ShardError;
 use oxia_db::tests::record_term;
-use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM, TermOptions};
+use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM, TermConfig};
 
 #[test]
 fn test_follower_duplicate_entry_ack_after_reconnect() {
@@ -101,7 +101,7 @@ fn test_follower_duplicate_entry_ack_concurrent_appends() {
 fn test_follower_controller_reject_entries_with_different_term() {
     simulate(async |env| {
         let db = env.open_db().await;
-        record_term(&db, 5, &TermOptions::default(), 0)
+        record_term(&db, 5, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();

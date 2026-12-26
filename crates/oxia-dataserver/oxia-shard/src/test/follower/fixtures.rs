@@ -45,7 +45,7 @@ use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 pub(super) use oxia_db::tests::logged_test;
 use oxia_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
-use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermOptions};
+use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;
@@ -112,7 +112,7 @@ impl<F: Fs + 'static> Env<F> {
         for offset in offsets {
             apply(&db, &entry(term, offset)).await;
         }
-        record_term(&db, term, &TermOptions::default(), 0)
+        record_term(&db, term, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -241,7 +241,7 @@ impl<F: Fs + 'static> Env<F> {
             let entry = write_entry(i, puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
             apply(&db, &entry).await;
         }
-        record_term(&db, term, &TermOptions::default(), 0)
+        record_term(&db, term, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -283,9 +283,9 @@ impl<F: Fs + 'static> Env<F> {
         fc: &Rc<Fc<F>>,
         split: Option<SplitRange>,
         term: i64,
-        options: &TermOptions,
+        config: &TermConfig,
     ) {
-        let chunks = self.split_test_snapshot_chunks(term, options).await;
+        let chunks = self.split_test_snapshot_chunks(term, config).await;
         let installed = self.install_snapshot_of(fc, split, &chunks).await;
         installed.unwrap();
     }
@@ -293,7 +293,7 @@ impl<F: Fs + 'static> Env<F> {
     pub(super) async fn split_test_snapshot_chunks(
         &self,
         term: i64,
-        options: &TermOptions,
+        config: &TermConfig,
     ) -> Vec<SnapshotChunk> {
         let db = self.open_leader_db().await;
         for (offset, key) in SPLIT_TEST_KEYS.iter().enumerate() {
@@ -304,7 +304,7 @@ impl<F: Fs + 'static> Env<F> {
             )
             .await;
         }
-        record_term(&db, term, options, 0).await.unwrap();
+        record_term(&db, term, config, 0).await.unwrap();
         db.close().await.unwrap();
         self.leader_chunks(term).await
     }

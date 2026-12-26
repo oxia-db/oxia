@@ -19,7 +19,7 @@ use buffa::{EnumValue, Message};
 use oxia_auth::METADATA_AUTHORIZATION_KEY;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{apply, control_entry, feature_enable, put, puts, record_term};
-use oxia_db::{Database, Db, TermOptions};
+use oxia_db::{Database, Db, TermConfig};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CloseSessionResponse, CreateSessionRequest, CreateSessionResponse,
@@ -91,7 +91,7 @@ fn test_standalone_start_leads_the_shards() {
             with_db(&runtime, &dir, shard, async |db| {
                 let term = db.term();
                 assert_eq!(term.number, 1);
-                assert!(!term.options.notifications_enabled);
+                assert!(!term.config.notifications_enabled);
             })
             .await;
         }
@@ -106,8 +106,8 @@ fn test_standalone_start_fails_when_a_shard_does_not_lead() {
     let dir = DataDir::new("slots-standalone-lead");
     run(async |runtime| {
         with_db(&runtime, &dir, 1, async |db| {
-            let options = TermOptions::default();
-            record_term(db, i64::MAX, &options, 0).await.unwrap();
+            let config = TermConfig::default();
+            record_term(db, i64::MAX, &config, 0).await.unwrap();
         })
         .await;
         let mut config = config(2, &dir);

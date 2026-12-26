@@ -115,7 +115,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 "Failed to truncate follower"
             );
         })?;
-        let features = &self.storage.options.features;
+        let features = &self.storage.term_config.features;
         let advertise_commit = Feature::FEATURE_COMMIT_ADVERTISEMENT;
         let target = Target::Follower {
             voter: self.votes.join(ack_offset)?,

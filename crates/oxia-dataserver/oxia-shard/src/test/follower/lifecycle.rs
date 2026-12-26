@@ -36,7 +36,7 @@ use crate::error::ShardError;
 use crate::rpc::LocalClient;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{control_entry, put, put_raw, puts, record_term, write_entry};
-use oxia_db::{CheckpointState, Database, DbError, INVALID_OFFSET, INVALID_TERM, TermOptions};
+use oxia_db::{CheckpointState, Database, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig};
 use tokio::sync::oneshot;
 
 #[test]
@@ -45,7 +45,7 @@ fn test_follower_restore_commit_offset() {
         let db = env.open_db().await;
         let entry = write_entry(9, puts(vec![put("xx", "")]));
         apply(&db, &entry).await;
-        record_term(&db, 6, &TermOptions::default(), 0)
+        record_term(&db, 6, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();

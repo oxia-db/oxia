@@ -21,7 +21,7 @@ use std::time::Duration;
 use buffa::Message;
 use fanwal::{Buffer, Log};
 use oxia_db::tests::{follow, put, puts, record_term, write_entry};
-use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermOptions};
+use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{NotificationBatch, NotificationsRequestView};
 use oxia_proto::replication::{Feature, LogEntry};
@@ -171,7 +171,7 @@ impl Env {
 
     pub(super) async fn update_term(&self, term: i64) {
         let db = self.open_db().await;
-        record_term(&db, term, &TermOptions::default(), 0)
+        record_term(&db, term, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();

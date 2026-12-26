@@ -52,7 +52,7 @@ impl<F: Fs> Reader<F> {
             shard: storage.env.shard,
             db: storage.db.clone(),
             streams: storage.env.streams(),
-            notifications_enabled: storage.options.notifications_enabled,
+            notifications_enabled: storage.term_config.notifications_enabled,
             commit_offset: storage.offsets.commit_offset(),
         }
     }

@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use fanwal::{Append, Log};
-use oxia_db::{Change, Database, Db, INVALID_OFFSET, INVALID_TERM, Term, TermOptions};
+use oxia_db::{Change, Database, Db, INVALID_OFFSET, INVALID_TERM, Term, TermConfig};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::{EntryId, LogEntry, LogEntryView};
 use roble::Fs;
@@ -38,7 +38,7 @@ pub(crate) struct Storage<F: Fs, R> {
     pub(crate) env: Rc<ShardEnv<F, R>>,
     /// The term that the database recorded, or [`INVALID_TERM`].
     pub(crate) term: i64,
-    pub(crate) options: TermOptions,
+    pub(crate) term_config: TermConfig,
     /// One part of the shard writes to it at a time: the quorum of a leader, or the
     /// stream of a follower.
     pub(crate) log: Log,
@@ -52,7 +52,7 @@ impl<F: Fs, R> Clone for Storage<F, R> {
         Storage {
             env: Rc::clone(&self.env),
             term: self.term,
-            options: self.options.clone(),
+            term_config: self.term_config.clone(),
             log: self.log.clone(),
             offsets: self.offsets.clone(),
             db: self.db.clone(),
@@ -72,7 +72,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         let db = databases
             .open(&env.namespace, env.shard, key_sorting)
             .await?;
-        let Term { number, options } = db.term();
+        let Term { number, config } = db.term();
         let offsets = Offsets::at(db.applied_offset());
         let log = log::open(
             &env.config.log_config,
@@ -84,7 +84,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
             Ok(log) => Ok(Storage {
                 env,
                 term: number,
-                options,
+                term_config: config,
                 log,
                 offsets,
                 db,
@@ -129,15 +129,15 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Result<(), ShardError> {
-        let options = TermOptions::of_new_term(config);
+        let term_config = TermConfig::of_new_term(config);
         let recorded = self.db.write(Change::Term {
             term,
-            options: &options,
+            config: &term_config,
             timestamp: self.env.now_millis(),
         });
         recorded.await?;
         self.term = term;
-        self.options = options;
+        self.term_config = term_config;
         Ok(())
     }
 

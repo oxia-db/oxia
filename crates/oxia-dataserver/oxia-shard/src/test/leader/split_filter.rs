@@ -20,7 +20,7 @@ use oxia_db::tests::{
     control_entry, feature_enable, follow, index, index_key_of, key_exists, notification_batch,
     read_notifications, record_term, session_of, shadow_of, text, write, write_entry,
 };
-use oxia_db::{Change, Db, TermOptions};
+use oxia_db::{Change, Db, TermConfig};
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, HashRange, Int32HashRange, PutRequest, Status, WriteRequest,
@@ -479,11 +479,11 @@ async fn split_child_db_of(env: &Env, entries: &[LogEntry]) {
     for entry in entries {
         follow(&db, entry).await.unwrap();
     }
-    let options = TermOptions {
+    let config = TermConfig {
         features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
-        ..TermOptions::default()
+        ..TermConfig::default()
     };
-    record_term(&db, 1, &options, 0).await.unwrap();
+    record_term(&db, 1, &config, 0).await.unwrap();
     split(&db).await;
     db.close().await.unwrap();
 }

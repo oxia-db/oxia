@@ -45,11 +45,11 @@ impl<F: Fs> Inner<F> {
     pub(crate) async fn split(&self, range: &SplitRange, timestamp: u64) -> Result<(), DbError> {
         let Term {
             number: parent_term,
-            options,
+            config,
         } = self.term.borrow().clone();
         let (min_hash, max_hash) = (range.hash_range.min, range.hash_range.max);
         let deferred = Some(Feature::FEATURE_SPLIT_DEFERRED_FILTER);
-        if options.features.iter().any(|f| f.as_known() == deferred) {
+        if config.features.iter().any(|f| f.as_known() == deferred) {
             let filter = DeferredSplitFilter {
                 min_hash,
                 max_hash,

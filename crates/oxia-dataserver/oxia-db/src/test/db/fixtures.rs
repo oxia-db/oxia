@@ -58,22 +58,22 @@ pub fn enable_feature<F: Fs>(db: &Db<F>, feature: Feature) {
     db.inner.enable_feature(feature);
 }
 
-/// Records `term`, with its `options`, at the time `timestamp`.
+/// Records `term`, with its `config`, at the time `timestamp`.
 pub async fn record_term<F: Fs>(
     db: &Db<F>,
     term: i64,
-    options: &TermOptions,
+    config: &TermConfig,
     timestamp: u64,
 ) -> Result<Written, DbError> {
     let change = Change::Term {
         term,
-        options,
+        config,
         timestamp,
     };
     db.write(change).await
 }
 
-/// The term that the store of `db` records, with its options.
+/// The term that the store of `db` records, with its configuration.
 pub async fn stored_term<F: Fs>(db: &Db<F>) -> Result<Term, DbError> {
     read_term(&db.inner.kv, &mut GetBuf::new()).await
 }

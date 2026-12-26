@@ -27,7 +27,7 @@ use crate::tests::{
 use crate::{Database, Db, INVALID_OFFSET, Written};
 
 /// A database without a term reads none, and reads back the term that it
-/// records, with its options, after it opens again.
+/// records, with its configuration, after it opens again.
 #[test]
 fn test_db_update_term() {
     simulate(async move |stores| {
@@ -35,16 +35,16 @@ fn test_db_update_term() {
         let none = Term::default();
         assert_eq!(db.term(), none);
 
-        let options = TermOptions {
+        let config = TermConfig {
             notifications_enabled: true,
-            ..TermOptions::default()
+            ..TermConfig::default()
         };
-        record_term(&db, 1, &options, 0).await.unwrap();
-        assert_eq!(db.term(), recorded(1, &options));
+        record_term(&db, 1, &config, 0).await.unwrap();
+        assert_eq!(db.term(), recorded(1, &config));
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.term(), recorded(1, &options));
+        assert_eq!(db.term(), recorded(1, &config));
         db.close().await.unwrap();
     });
 }
@@ -58,10 +58,10 @@ fn a_database_reads_its_term_once() {
         let reads = || kv_metric("oxia_server_kv_read_ops_count_total", "term-reads");
         let opened = reads();
         assert!(opened > Some(0.0));
-        let options = options(true, 0, &[]);
+        let config = config(true, 0, &[]);
         for number in [1, 2] {
-            record_term(&db, number, &options, 0).await.unwrap();
-            assert_eq!(db.term(), recorded(number, &options));
+            record_term(&db, number, &config, 0).await.unwrap();
+            assert_eq!(db.term(), recorded(number, &config));
         }
         assert_eq!(reads(), opened);
         db.close().await.unwrap();
@@ -69,39 +69,39 @@ fn a_database_reads_its_term_once() {
 }
 
 /// The term is recorded as Go records it: in `__oxia/term`, in ASCII, and its
-/// options in `__oxia/term-options`, in the JSON that Go's `encoding/json`
-/// writes for them, which a run of Go gave for each case, each in an entry
-/// with the version id of no put, created at the time of the update. Not in
-/// the Go tests.
+/// configuration in `__oxia/term-options`, in the JSON that Go's
+/// `encoding/json` writes for it, which a run of Go gave for each case, each in
+/// an entry with the version id of no put, created at the time of the update.
+/// Not in the Go tests.
 #[test]
 fn test_db_update_term_records() {
     Runtime::block_on_compio(|runtime| async move {
         let cases = [
             (
-                options(false, 0, &[]),
+                config(false, 0, &[]),
                 r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":null}"#,
             ),
             (
-                options(true, 0, &[]),
+                config(true, 0, &[]),
                 r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":null}"#,
             ),
             (
-                options(true, 0, &[1]),
+                config(true, 0, &[1]),
                 r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":[1]}"#,
             ),
             (
-                options(false, 0, &[1, 1, 3, 5, 999]),
+                config(false, 0, &[1, 1, 3, 5, 999]),
                 r#"{"NotificationsEnabled":false,"KeySorting":0,"Features":[1,1,3,5,999]}"#,
             ),
             (
-                options(true, 2, &[1, 999]),
+                config(true, 2, &[1, 999]),
                 r#"{"NotificationsEnabled":true,"KeySorting":2,"Features":[1,999]}"#,
             ),
         ];
-        for (options, json) in cases {
+        for (config, json) in cases {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
-            record_term(&db, 12, &options, 1234).await.unwrap();
+            record_term(&db, 12, &config, 1234).await.unwrap();
             let entry = |value: &[u8]| {
                 StorageEntry {
                     value: value.to_vec(),
@@ -117,7 +117,7 @@ fn test_db_update_term_records() {
                 (b"__oxia/term-options".to_vec(), entry(json.as_bytes())),
             ];
             assert_eq!(dump(&db).await, records, "{json}");
-            assert_eq!(db.term(), recorded(12, &options), "{json}");
+            assert_eq!(db.term(), recorded(12, &config), "{json}");
             db.close().await.unwrap();
         }
     })
@@ -135,7 +135,7 @@ fn test_db_update_term_pinned_features() {
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..NewTermConfig::default()
         };
-        record_term(&db, 4, &TermOptions::of_new_term(Some(&config)), 0)
+        record_term(&db, 4, &TermConfig::of_new_term(Some(&config)), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -143,7 +143,7 @@ fn test_db_update_term_pinned_features() {
         let db = stores.open(Encoder::Natural).await;
         let term = db.term();
         assert_eq!(term.number, 4);
-        assert_eq!(term.options.features, [Feature::FEATURE_DB_CHECKSUM]);
+        assert_eq!(term.config.features, [Feature::FEATURE_DB_CHECKSUM]);
         db.close().await.unwrap();
     });
 }
@@ -155,19 +155,19 @@ fn test_db_update_term_pinned_features() {
 fn test_db_update_term_survives_crash() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let options = options(true, 0, &[1]);
-        record_term(&db, 3, &options, 0).await.unwrap();
+        let config = config(true, 0, &[1]);
+        record_term(&db, 3, &config, 0).await.unwrap();
         // Dropped without closing it, which would flush it
         drop(db);
         stores.fs.crash();
 
         let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-        assert_eq!(db.term(), recorded(3, &options));
+        assert_eq!(db.term(), recorded(3, &config));
         db.close().await.unwrap();
     });
 }
 
-/// A term whose update fails is recorded with its options or not at all, and
+/// A term whose update fails is recorded with its configuration or not at all, and
 /// is recorded, durably, when it is updated again. Go fails each of the puts
 /// into the batch, which fail only past 4 GiB in roble. The simulated
 /// filesystem fails each of the operations of the update in turn: of the
@@ -179,9 +179,9 @@ fn test_db_update_term_survives_crash() {
 #[test]
 fn test_db_update_term_fails_when_write_fails() {
     Runtime::block_on_compio(|runtime| async move {
-        let options = options(true, 0, &[]);
+        let config = config(true, 0, &[]);
         let none = Term::default();
-        let recorded = recorded(5, &options);
+        let recorded = recorded(5, &config);
         for use_wal in [false, true] {
             let mut failures = 0;
             for n in 1.. {
@@ -190,7 +190,7 @@ fn test_db_update_term_fails_when_write_fails() {
                 let mut db = stores.open(Encoder::Natural).await;
                 let ops = stores.fs.ops();
                 stores.fs.fail_at(n);
-                let updated = record_term(&db, 5, &options, 0).await;
+                let updated = record_term(&db, 5, &config, 0).await;
                 stores.fs.stop_failing();
                 let failed = stores.fs.ops() - ops >= n;
                 let errored = updated.is_err();
@@ -207,7 +207,7 @@ fn test_db_update_term_fails_when_write_fails() {
                     db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
                     let read = db.term();
                     assert!(read == none || read == recorded, "{name}: {read:?}");
-                    record_term(&db, 5, &options, 0).await.unwrap();
+                    record_term(&db, 5, &config, 0).await.unwrap();
                 }
                 assert_eq!(db.term(), recorded, "{name}");
                 assert_eq!(stored_term(&db).await.unwrap(), recorded, "{name}");
@@ -249,7 +249,7 @@ fn a_term_enables_the_notifications_or_not() {
 
         let mut db = db;
         for (term, enabled) in [(1, true), (2, false), (3, true)] {
-            let written = record_term(&db, term, &options(enabled, 0, &[]), 0).await;
+            let written = record_term(&db, term, &config(enabled, 0, &[]), 0).await;
             assert_eq!(written.unwrap(), Written::Done);
             assert_eq!(notified(&db).await, enabled, "{term}");
             db.close().await.unwrap();
@@ -263,15 +263,15 @@ fn a_term_enables_the_notifications_or_not() {
 }
 
 /// A shard never goes back to an earlier term: it is refused, and changes nothing. The term that it
-/// is in can be recorded again, with other options.
+/// is in can be recorded again, with another configuration.
 #[test]
 fn a_term_before_the_recorded_one_is_refused() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let first = options(true, 0, &[]);
+        let first = config(true, 0, &[]);
         record_term(&db, 5, &first, 0).await.unwrap();
         for term in [4, 0, INVALID_TERM] {
-            let err = record_term(&db, term, &options(false, 0, &[]), 0).await;
+            let err = record_term(&db, term, &config(false, 0, &[]), 0).await;
             let err = err.unwrap_err();
             let refused = matches!(err, DbError::InvalidTerm { term: refused, recorded: 5 }
                 if refused == term);
@@ -281,7 +281,7 @@ fn a_term_before_the_recorded_one_is_refused() {
             assert!(db.inner.notifications_tracker.enabled(), "{term}");
         }
 
-        let second = options(false, 0, &[1]);
+        let second = config(false, 0, &[1]);
         record_term(&db, 5, &second, 0).await.unwrap();
         assert_eq!(db.term(), recorded(5, &second));
         assert!(!db.inner.notifications_tracker.enabled());
@@ -289,9 +289,9 @@ fn a_term_before_the_recorded_one_is_refused() {
     });
 }
 
-/// A term recorded without options, as the releases before them recorded it,
-/// has the default ones, whatever the records of the store hold: here, a
-/// record before the internal keys, whose value reads as options.
+/// A term recorded without a configuration, as the releases before it recorded
+/// it, has the default one, whatever the records of the store hold: here, a
+/// record before the internal keys, whose value reads as a configuration.
 #[test]
 fn test_db_read_term_without_options() {
     simulate(async move |stores| {
@@ -301,39 +301,39 @@ fn test_db_read_term_without_options() {
         put_raw(&db, b"__oxia/term", &entry_of("5")).await;
         assert_eq!(
             stored_term(&db).await.unwrap(),
-            recorded(5, &TermOptions::default())
+            recorded(5, &TermConfig::default())
         );
         db.close().await.unwrap();
     });
 }
 
-/// A term, or options, that the database didn't record fail the read: a term
-/// that is no number, options whose entry doesn't decode, and options that are
-/// no JSON.
+/// A term, or a configuration, that the database didn't record fails the read: a
+/// term that is no number, a configuration whose entry doesn't decode, and one
+/// that is no JSON.
 #[test]
 fn test_db_read_term_fails_on_corrupted_records() {
-    // Each with the record of the term, and the one of its options, if any
+    // Each with the record of the term, and the one of its configuration, if any
     let cases = [
         ("term", entry_of("abc"), None),
-        ("options-entry", entry_of("5"), Some(vec![0xff])),
-        ("options-json", entry_of("5"), Some(entry_of("{"))),
+        ("config-entry", entry_of("5"), Some(vec![0xff])),
+        ("config-json", entry_of("5"), Some(entry_of("{"))),
     ];
-    for (name, term, options) in cases {
+    for (name, term, config) in cases {
         simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             put_raw(&db, b"__oxia/term", &term).await;
-            if let Some(options) = &options {
-                put_raw(&db, b"__oxia/term-options", options).await;
+            if let Some(config) = &config {
+                put_raw(&db, b"__oxia/term-options", config).await;
             }
             let err = stored_term(&db).await.unwrap_err();
             let message = err.to_string();
             let expected = match &err {
                 DbError::InvalidNumber { key } => name == "term" && *key == b"__oxia/term",
                 DbError::CorruptedRecord { key, .. } => {
-                    name == "options-entry" && key == b"__oxia/term-options"
+                    name == "config-entry" && key == b"__oxia/term-options"
                 }
-                DbError::InvalidTermOptions(_) => {
-                    name == "options-json"
+                DbError::InvalidTermConfig(_) => {
+                    name == "config-json"
                         && message.starts_with("the options of the term don't parse")
                         && std::error::Error::source(&err).is_some()
                 }
@@ -345,72 +345,72 @@ fn test_db_read_term_fails_on_corrupted_records() {
     }
 }
 
-/// The options of a new term are those of its call, as Go's `ToDbOption`
-/// takes them: without a configuration, the notifications are enabled; the features
-/// are sorted by number, with their duplicates; and the key sorting is left
-/// out. A run of Go gave the options of the request. Not in the Go tests.
+/// The configuration of a new term is that of its call, as Go's `ToDbOption`
+/// takes it: without one, the notifications are enabled; the features are sorted
+/// by number, with their duplicates; and the key sorting is left out. A run of Go
+/// gave that of the request. Not in the Go tests.
 #[test]
-fn test_term_options_of_new_term() {
-    assert_eq!(TermOptions::of_new_term(None), options(true, 0, &[]));
+fn test_term_config_of_new_term() {
+    assert_eq!(TermConfig::of_new_term(None), config(true, 0, &[]));
 
-    let config = NewTermConfig {
+    let new_term_config = NewTermConfig {
         notifications_enabled: false,
         key_sorting: Some(Encoder::Natural),
         features: [5, 1, 3, 1, 999].map(EnumValue::from).to_vec(),
     };
-    let expected = options(false, 0, &[1, 1, 3, 5, 999]);
-    assert_eq!(TermOptions::of_new_term(Some(&config)), expected);
+    let expected = config(false, 0, &[1, 1, 3, 5, 999]);
+    assert_eq!(TermConfig::of_new_term(Some(&new_term_config)), expected);
 }
 
-/// The options read from the JSON of every release: those before 0.15 wrote
+/// The configuration read from the JSON of every release: those before 0.15 wrote
 /// only the notifications, 0.15 to 0.17 the key sorting too, and the later
 /// ones the features. A missing field, `null` features and a `null` document
 /// take their defaults, an unknown field is ignored, and the last of a name
 /// given twice is kept; JSON of other types fails. A run of Go read each of
 /// them as they are read.
 #[test]
-fn test_term_options_from_json() {
+fn test_term_config_from_json() {
     let cases = [
         (
             r#"{"NotificationsEnabled":true}"#,
-            Some(options(true, 0, &[])),
+            Some(config(true, 0, &[])),
         ),
         (
             r#"{"NotificationsEnabled":false,"KeySorting":0}"#,
-            Some(options(false, 0, &[])),
+            Some(config(false, 0, &[])),
         ),
         (
             r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":null}"#,
-            Some(options(true, 0, &[])),
+            Some(config(true, 0, &[])),
         ),
         (
             r#"{"NotificationsEnabled":true,"KeySorting":0,"Features":[]}"#,
-            Some(options(true, 0, &[])),
+            Some(config(true, 0, &[])),
         ),
         (
             r#"{"NotificationsEnabled":true,"KeySorting":2,"Features":[1,999]}"#,
-            Some(options(true, 2, &[1, 999])),
+            Some(config(true, 2, &[1, 999])),
         ),
-        ("null", Some(options(false, 0, &[]))),
-        ("{}", Some(options(false, 0, &[]))),
+        ("null", Some(config(false, 0, &[]))),
+        ("{}", Some(config(false, 0, &[]))),
         (
             r#" {"NotificationsEnabled":true,"Unknown":{"a":[1]}} "#,
-            Some(options(true, 0, &[])),
+            Some(config(true, 0, &[])),
         ),
         (
             r#"{"NotificationsEnabled":true,"NotificationsEnabled":false}"#,
-            Some(options(false, 0, &[])),
+            Some(config(false, 0, &[])),
         ),
-        (r#"{"Features":[-1]}"#, Some(options(false, 0, &[-1]))),
+        (r#"{"Features":[-1]}"#, Some(config(false, 0, &[-1]))),
         // Go reads a name in another case as the field, and a null bool or
         // number as missing, which no release writes
         (
             r#"{"notificationsenabled":true}"#,
-            Some(options(false, 0, &[])),
+            Some(config(false, 0, &[])),
         ),
         (r#"{"NotificationsEnabled":null}"#, None),
         (r#"{"KeySorting":null}"#, None),
-        (r#"{"KeySorting":-7}"#, Some(options(false, -7, &[]))),
+        (r#"{"KeySorting":-7}"#, Some(config(false, -7, &[]))),
         ("", None),
         ("{", None),
         ("[]", None),
@@ -424,25 +424,25 @@ fn test_term_options_from_json() {
         ("{} x", None),
     ];
     for (json, expected) in cases {
-        let read = TermOptions::from_json(json.as_bytes()).ok();
+        let read = TermConfig::from_json(json.as_bytes()).ok();
         assert_eq!(read, expected, "{json}");
     }
 }
 
-/// The options with `notifications_enabled`, the key sorting of number
+/// The configuration with `notifications_enabled`, the key sorting of number
 /// `key_sorting`, and the features of numbers `features`.
-fn options(notifications_enabled: bool, key_sorting: i32, features: &[i32]) -> TermOptions {
-    TermOptions {
+fn config(notifications_enabled: bool, key_sorting: i32, features: &[i32]) -> TermConfig {
+    TermConfig {
         notifications_enabled,
         key_sorting,
         features: features.iter().map(|&n| n.into()).collect(),
     }
 }
 
-/// The term `number`, with its `options`.
-fn recorded(number: i64, options: &TermOptions) -> Term {
+/// The term `number`, with its `config`.
+fn recorded(number: i64, config: &TermConfig) -> Term {
     Term {
         number,
-        options: options.clone(),
+        config: config.clone(),
     }
 }

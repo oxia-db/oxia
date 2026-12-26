@@ -181,8 +181,8 @@ fn test_db_golden() {
                         db = open().await;
                     }
                 }
-                let options = golden_term_options(encoder);
-                record_term(&db, 1, &options, GOLDEN_TIMESTAMP)
+                let config = golden_term_config(encoder);
+                record_term(&db, 1, &config, GOLDEN_TIMESTAMP)
                     .await
                     .unwrap();
                 if reopen {
@@ -191,7 +191,7 @@ fn test_db_golden() {
                 }
 
                 let context = format!("shard {shard}, reopen {reopen}");
-                let term = Term { number: 1, options };
+                let term = Term { number: 1, config };
                 assert_eq!(db.term(), term, "{context}");
                 let records = dump(&db).await;
                 let go_records = go_records(shard);
@@ -262,10 +262,10 @@ fn golden_entries() -> Vec<(GoldenEntry, bool)> {
     ]
 }
 
-/// The options of the term that the Go databases record after their entries:
-/// those that `ToDbOption` takes from a new term of the shard's key sorting
-/// with every feature.
-fn golden_term_options(encoder: Encoder) -> TermOptions {
+/// The configuration of the term that the Go databases record after their
+/// entries: the one that `ToDbOption` takes from a new term of the shard's key
+/// sorting with every feature.
+fn golden_term_config(encoder: Encoder) -> TermConfig {
     let config = NewTermConfig {
         notifications_enabled: true,
         key_sorting: Some(encoder),
@@ -274,7 +274,7 @@ fn golden_term_options(encoder: Encoder) -> TermOptions {
             .map(|&feature| feature.into())
             .collect(),
     };
-    TermOptions::of_new_term(Some(&config))
+    TermConfig::of_new_term(Some(&config))
 }
 
 /// The levels of the database in `dir` that hold tables, with how many each

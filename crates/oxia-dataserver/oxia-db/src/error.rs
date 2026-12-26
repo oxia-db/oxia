@@ -87,9 +87,9 @@ pub enum DbError {
         /// The key of the record.
         key: &'static [u8],
     },
-    /// The record of the options of the term holds no options in JSON.
+    /// The record of the configuration of the term holds no configuration in JSON.
     #[error("the options of the term don't parse: {0}")]
-    InvalidTermOptions(#[source] serde_json::Error),
+    InvalidTermConfig(#[source] serde_json::Error),
     /// The record of the filter of a split child holds no filter in JSON.
     #[error("invalid split filter: {0}")]
     InvalidSplitFilter(#[source] serde_json::Error),

@@ -128,8 +128,8 @@ impl<F: Fs> Inner<F> {
 /// - A record goes by the hash of its partition key, or of its key without
 ///   one, or when its entry doesn't decode. Its secondary index entries and its
 ///   session shadow key go with it: one left without its record is kept.
-/// - The commit offset, the last version id, the term, its options and the
-///   features are kept, as are the sessions, which can own records on both
+/// - The commit offset, the last version id, the term, its configuration and
+///   the features are kept, as are the sessions, which can own records on both
 ///   sides, and the internal keys that the filter doesn't know.
 /// - The checksum goes: it no longer holds once filtered.
 /// - A notification batch keeps the notifications of the keys whose hash is in
