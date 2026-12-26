@@ -14,10 +14,11 @@
 
 //! A shard that follows the leader of its term.
 
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
+use super::snapshot;
 use super::upstream::Upstream;
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
@@ -43,7 +44,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
         Follower { upstream }
     }
 
-    /// The leader truncated the log: the shard reports that it follows.
+    /// The leader truncated the log, or sent a snapshot: the shard reports that it follows.
     pub(crate) fn join(&self) {
         self.replica().env().published.follow();
     }
@@ -127,5 +128,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         }
         let ended = self.follow(stream);
         (Some(self.into()), Ok(ended))
+    }
+
+    async fn install_snapshot(
+        self,
+        term: i64,
+        stream: Stream,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        if self.is_streaming() {
+            return (Some(self.into()), Err(ShardError::Replicating));
+        }
+        snapshot::install(self, term, stream, ctx).await
     }
 }

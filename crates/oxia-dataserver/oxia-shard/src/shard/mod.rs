@@ -36,6 +36,7 @@ mod published;
 mod state;
 mod status;
 
+use oxia_async::CancellationToken;
 use roble::Fs;
 
 pub(crate) use self::env::ShardEnv;
@@ -54,6 +55,8 @@ use crate::{FencedHead, NewTermConfig};
 pub(crate) type Changed<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
 
 /// What a shard does in a role. A change consumes the role, and gives the next one.
+///
+/// One that waits for another server does so as long as `ctx` lasts: cancelled, it waits no longer.
 pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     Sized + Into<ShardState<F, R>>
 {
@@ -88,6 +91,15 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
         term: i64,
         stream: Stream,
     ) -> Changed<F, R, oxia_async::Promise<Result<(), ShardError>>>;
+
+    /// Replaces the log and the database with the snapshot of `stream`, of the leader of
+    /// `term`, or of one that doesn't say it.
+    async fn install_snapshot(
+        self,
+        term: i64,
+        stream: Stream,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()>;
 }
 
 // The tests of a shard, and what those of the other modules ask one

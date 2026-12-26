@@ -93,6 +93,30 @@ fn test_shard_director_get_checks_the_role() {
     });
 }
 
+/// A deleted shard stays, and refuses its calls, until the director forgets
+/// it. The next one of its id is a new one.
+#[test]
+fn test_shard_director_remove_forgets_a_deleted_shard() {
+    simulate(async |env| {
+        let director = &env.director;
+        let shard = director.get_or_create(1).unwrap();
+        shard.open(NAMESPACE, None).await.unwrap();
+        shard.delete(NAMESPACE, -1).await.unwrap();
+        let deleted = director.get(1, None).unwrap();
+        let err = deleted.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+
+        director.remove(1);
+        director.get(1, None).unwrap_err();
+
+        let new = director.get_or_create(1).unwrap();
+        new.open(NAMESPACE, None).await.unwrap();
+        let err = deleted.open(NAMESPACE, None).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        director.close().await;
+    });
+}
+
 /// The shards stay, closed, for the calls that come late, and no other comes.
 #[test]
 fn test_shard_director_close_closes_the_shards() {

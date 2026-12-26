@@ -16,4 +16,5 @@ mod apply;
 mod fixtures;
 mod lifecycle;
 mod replication;
+mod snapshot;
 mod term;

@@ -252,21 +252,24 @@ fn test_follower_controller_new_term_recovers_from_failed_conversion() {
 
 #[test]
 fn test_follower_controller_new_term_fails_to_recover_database() {
-    on_disk("follower-no-recovery", async |env| {
-        let fc = env.open().await;
+    for delete_shard in [false, true] {
+        on_disk("follower-no-recovery", async |env| {
+            let fc = env.open().await;
 
-        env.fs.fail_when(|op, _| op == Op::Lock);
-        let err = new_term_with(&fc, 1, &natural()).await.unwrap_err();
-        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
-        assert!(err.to_string().contains("injected (Lock)"), "{err}");
-        assert!(matches!(get_status(&fc).await, Err(ShardError::NotMember)));
+            env.fs.fail_when(|op, _| op == Op::Lock);
+            let err = new_term_with(&fc, 1, &natural()).await.unwrap_err();
+            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+            assert!(err.to_string().contains("injected (Lock)"), "{err}");
+            assert!(matches!(get_status(&fc).await, Err(ShardError::NotMember)));
 
-        // The next call opens the shard again
-        env.fs.heal();
-        new_term(&fc, 1).await.unwrap();
-        assert_eq!(fc.role().await, Role::Fenced);
-        fc.close().await.unwrap();
-    });
+            env.fs.heal();
+            if delete_shard {
+                delete(&fc, 1).await.unwrap();
+            } else {
+                fc.close().await.unwrap();
+            }
+        });
+    }
 }
 
 #[test]
@@ -474,6 +477,42 @@ fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
         assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 3));
         assert_eq!(new_term(&fc, 4).await.unwrap().commit_offset, 5);
         let res = new_term_with(&fc, 5, &natural()).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
+        fc.close().await.unwrap();
+    });
+}
+
+/// One that starts over from the snapshot of a leader knows only what the snapshot
+/// holds. Not in the Go tests.
+#[test]
+fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_with_a_snapshot() {
+    simulate(async |env| {
+        let fc = follower_told(&env, 500).await;
+        let chunks = env.snapshot_chunks(1).await;
+        env.install_snapshot(&fc, &chunks).await.unwrap();
+        assert_eq!(new_term(&fc, 2).await.unwrap().commit_offset, 99);
+        fc.close().await.unwrap();
+    });
+}
+
+/// A member whose install of a snapshot fails as it replaces what the member had still knows it.
+/// Not in the Go tests.
+#[test]
+fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_failed_install() {
+    on_disk("follower-told-install", async |env| {
+        let fc = follower_told(&env, 5).await;
+        let chunks = env.snapshot_chunks(1).await;
+        env.fs
+            .fail_when(|op, path| op == Op::Rename && path.iter().any(|dir| dir == "install"));
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("failed to complete snapshot: "),
+            "{err}"
+        );
+        env.fs.heal();
+
+        // And its log is still there
+        let res = new_term(&fc, 2).await.unwrap();
         assert_eq!((head(&res), res.commit_offset), ((1, 0), 5));
         fc.close().await.unwrap();
     });

@@ -14,7 +14,9 @@
 
 //! The calls that a shard takes through its [actor](super::actor), and what each does to it.
 
-use oxia_async::{Promise, Resolver, promise};
+use std::rc::Rc;
+
+use oxia_async::{CancellationToken, Promise, Resolver, promise};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
@@ -97,6 +99,17 @@ pub(super) enum Change {
         stream: Stream,
         answer: Answer<Promise<Result<(), ShardError>>>,
     },
+    InstallSnapshot {
+        namespace: String,
+        term: i64,
+        stream: Stream,
+        answer: Answer<()>,
+    },
+    Delete {
+        namespace: String,
+        term: i64,
+        answer: Answer<()>,
+    },
 }
 
 /// A change that ended.
@@ -132,9 +145,10 @@ impl Change {
                 let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
                 (namespace, key_sorting)
             }
-            Change::Truncate { namespace, .. } | Change::Replicate { namespace, .. } => {
-                (namespace, None)
-            }
+            Change::Truncate { namespace, .. }
+            | Change::Replicate { namespace, .. }
+            | Change::InstallSnapshot { namespace, .. }
+            | Change::Delete { namespace, .. } => (namespace, None),
         }
     }
 
@@ -146,16 +160,20 @@ impl Change {
             Change::Open { answer, .. } | Change::Truncate { answer, .. } => {
                 answer.resolve(Err(error));
             }
+            Change::InstallSnapshot { answer, .. } | Change::Delete { answer, .. } => {
+                answer.resolve(Err(error));
+            }
         }
     }
 
-    /// Changes the shard, which is in `state`.
+    /// Changes the shard, which is in `state`. What waits for another server does so in `ctx`.
     ///
     /// The large changes are in boxes of their own: a task has room for the largest, and moving it
     /// about would take most of a stack.
     pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
         self,
         state: ShardState<F, R>,
+        ctx: &CancellationToken,
     ) -> Ended<F, R> {
         match self {
             Change::Open { answer, .. } => {
@@ -183,6 +201,57 @@ impl Change {
                 answer,
                 ..
             } => Ended::new(Box::pin(state.replicate(term, stream)).await, answer),
+            Change::InstallSnapshot {
+                term,
+                stream,
+                answer,
+                ..
+            } => {
+                let installed = Box::pin(state.install_snapshot(term, stream, ctx)).await;
+                Ended::new(installed, answer)
+            }
+            Change::Delete {
+                namespace,
+                term,
+                answer,
+            } => Ended::new(Box::pin(delete(state, &namespace, term)).await, answer),
         }
     }
+}
+
+/// Deletes the files of the shard, which is in `state`, unless `term` is before its own. The
+/// shard then closes.
+async fn delete<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    state: ShardState<F, R>,
+    namespace: &str,
+    term: i64,
+) -> Changed<F, R, ()> {
+    let env = Rc::clone(state.replica().env());
+    let current = state.replica().term().number;
+    if term < current {
+        tracing::warn!(
+            namespace,
+            shard = env.shard,
+            term = current,
+            new_term = term,
+            "Invalid term when deleting shard"
+        );
+        return (Some(state), Err(ShardError::InvalidTerm { term, current }));
+    }
+    tracing::info!(
+        namespace,
+        shard = env.shard,
+        term = current,
+        "Deleting shard"
+    );
+    let files = state.stop().await;
+    // They can take a while to go, and are no member any more: a coordinator that asks meanwhile, as
+    // it adds this member again, would take them for the new one, caught up
+    env.published.close();
+    let deleted = files.delete().await;
+    if deleted.is_ok() {
+        env.ctx.cancel();
+    }
+    let deleted = deleted.map_err(|error| error.unavailable("delete shard failed"));
+    (None, deleted)
 }

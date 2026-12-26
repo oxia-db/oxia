@@ -23,7 +23,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Log as Wal, Permits};
-use oxia_db::tests::{CLOSE_GRACE, follow, logged_test, put, puts, write_entry};
+use oxia_db::tests::{CLOSE_GRACE, follow, put, puts, write_entry};
 use oxia_db::{Database, DatabaseReader, Db, Factory, FactoryConfig, INVALID_OFFSET, WeakDbReader};
 use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteRequest};
 use oxia_proto::proto::__buffa::oneof::log_entry_value;
@@ -169,7 +169,7 @@ pub fn entry_id(term: i64, offset: i64) -> EntryId {
 /// Runs `test` on a runtime of compio, with a directory of its own.
 pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBuf) -> F) {
     let dir = TempDir::new(name);
-    logged_test(|runtime| test(runtime, dir.0.clone()));
+    Runtime::block_on_compio(|runtime| test(runtime, dir.0.clone())).unwrap();
 }
 
 impl LogReader {

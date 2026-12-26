@@ -18,6 +18,7 @@ use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use oxia_db::INVALID_OFFSET;
 use oxia_db::kvstore::tests::{FaultFs, Op, TempDir};
 use oxia_error::Status;
 use oxia_rt::Runtime;
@@ -26,6 +27,33 @@ use crate::director::tests::{NAMESPACE, new_director};
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpcProvider;
 use crate::{Director, Shard, ShardDirector};
+
+/// A shard removes the snapshots that a previous run left of it, and of no
+/// other shard, before it first opens, and leaves those that it makes later as it
+/// goes from one role to the next.
+#[test]
+fn test_shards_director_removes_its_old_snapshots_once() {
+    on_disk("old-snapshots", async |director, _, dir| {
+        let own = old_snapshot(dir, 1);
+        let other = old_snapshot(dir, 2);
+        let sd = director.get_or_create(1).unwrap();
+        assert_eq!(files(&own), ["a"]);
+        sd.open(NAMESPACE, None).await.unwrap();
+        assert!(files(&own).is_empty());
+
+        let checkpoint = sd.checkpoint().await.unwrap();
+        let taken = files(checkpoint.snapshot.base_path());
+        assert!(!taken.is_empty());
+        for term in 1..=2 {
+            sd.new_term(NAMESPACE, term, None).await.unwrap();
+            sd.truncate(NAMESPACE, term, INVALID_OFFSET).await.unwrap();
+            assert_eq!(files(checkpoint.snapshot.base_path()), taken);
+        }
+        assert_eq!(files(&other), ["a"]);
+        checkpoint.snapshot.close().await.unwrap();
+        sd.close().await.unwrap();
+    });
+}
 
 /// A shard that can't remove its old snapshots doesn't open, and tries again
 /// the next time.

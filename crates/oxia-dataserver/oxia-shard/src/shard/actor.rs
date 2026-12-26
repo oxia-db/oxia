@@ -143,7 +143,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
     }
 
     fn change(&mut self, state: Box<ShardState<F, R>>, change: Box<Change>) {
-        self.start(async move { Event::Changed(change.run(*state).await) });
+        let ctx = self.ctx.clone();
+        self.start(async move { Event::Changed(change.run(*state, &ctx).await) });
     }
 
     /// Opens the files of the shard for `change`, which then goes on ahead of the others.

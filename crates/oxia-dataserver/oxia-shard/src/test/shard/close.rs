@@ -14,6 +14,8 @@
 
 //! The tests of a shard's close, and of the calls to a closed shard.
 
+use std::path::Path;
+
 use oxia_db::tests::CapturedLogs;
 
 use crate::Shard;
@@ -34,12 +36,39 @@ fn test_shards_director_get_or_create_follower_after_close() {
 }
 
 #[test]
+fn test_shards_director_checkpoint_fails_when_closed() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.close().await.unwrap();
+
+        let err = sd.checkpoint().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
+
+#[test]
 fn test_shards_director_commit_offset_fails_when_closed() {
     simulate(async |env| {
         let sd = env.shard(1);
         sd.close().await.unwrap();
 
         let err = sd.commit_offset().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
+}
+
+#[test]
+fn test_shards_director_with_database_fails_when_closed() {
+    simulate(async |env| {
+        let sd = env.shard(1);
+        sd.close().await.unwrap();
+
+        let err = sd
+            .with_database(0, async |_: &Path| {
+                panic!("the database of a closed shard was used")
+            })
+            .await
+            .unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err}");
     });
 }

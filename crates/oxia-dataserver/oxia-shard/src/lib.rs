@@ -53,9 +53,12 @@ mod replica;
 pub mod rpc;
 mod shard;
 
+use std::path::Path;
 use std::rc::Rc;
 
+use oxia_db::Checkpoint;
 use oxia_key::compare::Encoder;
+use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
@@ -73,9 +76,12 @@ use self::rpc::{Replies, Requests};
 /// role to the next, one at a time, in the order in which they come. A call goes on to its end even
 /// if its caller goes away. [`get_status`](Self::get_status) doesn't wait for them.
 ///
-/// Once it is [closed](Self::close), or once the server closes, it refuses every call, with
-/// [`ShardError::Closed`].
+/// Once it is [closed](Self::close), or [deleted](Self::delete), or once the server closes, it
+/// refuses every call, with [`ShardError::Closed`].
 pub trait Shard {
+    /// The file system of the database.
+    type Fs: Fs + 'static;
+
     /// The id of the shard.
     #[must_use]
     fn id(&self) -> i64;
@@ -108,6 +114,15 @@ pub trait Shard {
     ///
     /// [`ShardError::NotMember`]: the files of the shard aren't open.
     async fn get_status(&self) -> Result<ShardStatus, ShardError>;
+
+    /// Deletes the shard in `term`, as Go's `DeleteShard`, with its log and its database. The
+    /// caller then has the director [forget](ShardDirector::remove) the shard.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::InvalidTerm`]: the term is before the shard's.
+    /// - Those of the log and of the database. What is left opens again for the next call.
+    async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError>;
 
     // The leaders of other servers
 
@@ -151,6 +166,25 @@ pub trait Shard {
         replies: Replies,
     ) -> Result<(), ShardError>;
 
+    /// Installs the snapshot that the leader of `term` sends, as Go's `InstallSnapshot`: once its
+    /// last chunk is there, it replaces the log and the database, answers the commit offset of the
+    /// snapshot, and makes the shard a follower. Until then, an install that fails leaves the shard
+    /// fenced with all that it had, and after that with the database that is on disk, whole.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Replicating`]: a replication stream is open.
+    /// - [`ShardError::InvalidTerm`]: the snapshot's term isn't the shard's.
+    /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the snapshot's files
+    ///   failed.
+    async fn install_snapshot(
+        &self,
+        namespace: &str,
+        term: i64,
+        requests: Requests,
+        replies: Replies,
+    ) -> Result<(), ShardError>;
+
     // A standalone server, the backups, and the close of the server
 
     /// Opens the shard, if no call did yet, with `key_sorting` if its database is new, and returns
@@ -167,6 +201,27 @@ pub trait Shard {
     ///
     /// [`ShardError::NotMember`]: no call opened the shard.
     async fn commit_offset(&self) -> Result<i64, ShardError>;
+
+    /// Takes a checkpoint of the database, for a backup, as Go's `Checkpoint`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`commit_offset`](Self::commit_offset), and of the database.
+    async fn checkpoint(&self) -> Result<Checkpoint<Self::Fs>, ShardError>;
+
+    /// Runs `f` with the directory of the database, as Go's `WithDatabase`. The shard goes on
+    /// meanwhile, but doesn't close its database, nor put another in its place: it stays the one of
+    /// the checkpoint of `generation`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`commit_offset`](Self::commit_offset), and [`ShardError::DatabaseReplaced`]: the
+    /// database isn't the one of `generation` any more.
+    async fn with_database<T>(
+        &self,
+        generation: u64,
+        f: impl AsyncFnOnce(&Path) -> T,
+    ) -> Result<T, ShardError>;
 
     /// Closes the shard, as the server shuts down. Closing it again does nothing.
     ///
@@ -202,7 +257,7 @@ pub trait ShardDirector {
     /// [`ShardError::Closed`] once the server closes.
     fn get_or_create(&self, id: i64) -> Result<Rc<Self::Shard>, ShardError>;
 
-    /// Forgets the shard `id`.
+    /// Forgets the shard `id`, once it is [deleted](Shard::delete).
     fn remove(&self, id: i64);
 
     /// Closes the shards, all together, then the calls to the followers. Every shard refuses its

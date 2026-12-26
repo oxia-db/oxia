@@ -14,7 +14,7 @@
 
 //! A shard, in whatever role it has.
 
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
@@ -100,5 +100,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         stream: Stream,
     ) -> Changed<F, R, Promise<Result<(), ShardError>>> {
         in_role!(self, role => role.replicate(term, stream).await)
+    }
+
+    async fn install_snapshot(
+        self,
+        term: i64,
+        stream: Stream,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        in_role!(self, role => role.install_snapshot(term, stream, ctx).await)
     }
 }

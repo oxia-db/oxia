@@ -13,12 +13,19 @@
 // limitations under the License.
 
 use std::path::Path;
+use std::time::Duration;
+
+use roble::Disk;
+
+use std::rc::Rc;
 
 use crate::{NewTermConfig, Role, Shard, ShardStatus};
 use oxia_checksum::Checksum;
-use oxia_error::Code;
+use oxia_error::ProtocolError;
+use oxia_error::{Code, Status};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
+use roble::Fs;
 use roble::sim::SimFs;
 
 use super::fixtures::*;
@@ -27,7 +34,10 @@ use crate::rpc::{LocalClient, Stream};
 use crate::shard::{ShardRole, ShardState};
 use buffa::Message;
 use oxia_db::tests::{put, put_raw, puts, record_term, stored_checksum, write_entry};
-use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig};
+use oxia_db::{
+    CheckpointState, Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig,
+};
+use tokio::sync::oneshot;
 
 #[test]
 fn test_follower_restore_commit_offset() {
@@ -80,6 +90,48 @@ fn test_follower_stop_drops_its_handles_on_the_database() {
         assert_eq!(files.log.reader().last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
         files.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_delete_shard() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let stream = env.append_entries(&fc, 1);
+        stream
+            .add_request(add_request(1, 0, &[("a", "0"), ("b", "1")], INVALID_OFFSET))
+            .await;
+        assert_eq!(stream.get_response().await, 0);
+
+        delete(&fc, 1).await.unwrap();
+        assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
+        fc.close().await.unwrap();
+
+        let fc = env.open().await;
+        assert_eq!(fc.role().await, Role::NotMember);
+        assert_eq!(fc.log().await.last_offset(), INVALID_OFFSET);
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_delete_shard_wrong_term() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 2).await.unwrap();
+        let err = delete(&fc, 1).await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::InvalidTerm {
+                    term: 1,
+                    current: 2
+                }
+            ),
+            "{err}"
+        );
+        fc.close().await.unwrap();
     });
 }
 
@@ -222,11 +274,64 @@ fn test_follower_controller_rejects_requests_once_closed() {
         fc.close().await.unwrap();
 
         let stream = env.append_entries(&fc, 1);
-        let err = stream.end().await.unwrap_err();
+        assert!(matches!(stream.end().await, Err(ShardError::Closed)));
+        let err = env.install_snapshot(&fc, &[]).await;
+        let err = err.unwrap_err();
         assert!(matches!(err, ShardError::Closed), "{err:?}");
         assert_eq!(err.status().code(), Code::Unavailable);
         assert!(matches!(get_status(&fc).await, Err(ShardError::Closed)));
+        assert!(matches!(delete(&fc, 1).await, Err(ShardError::Closed)));
     });
+}
+
+/// The calls that wait for a change are refused at once as the shard closes, while the change goes
+/// on: here a new term that converts the database waits for whoever uses it. Go's wait for the lock.
+#[test]
+fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
+    for call in 0..4 {
+        simulate(async move |env| {
+            let fc = env.open().await;
+            new_term(&fc, 1).await.unwrap();
+            let (release, released) = oneshot::channel::<()>();
+            let generation = env.databases.generation(NAMESPACE, SHARD);
+            let passing = {
+                let fc = Rc::clone(&fc);
+                env.runtime.spawn(async move {
+                    let used = async |_: &Path| released.await.unwrap();
+                    fc.with_database(generation, used).await.unwrap();
+                })
+            };
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+            let converting = {
+                let fc = Rc::clone(&fc);
+                env.runtime
+                    .spawn(async move { new_term_with(&fc, 1, &natural()).await })
+            };
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+            let result = {
+                let fc = Rc::clone(&fc);
+                let (_caller, requests, replies) = LocalClient::open(AHEAD);
+                env.runtime.spawn(async move {
+                    match call {
+                        0 => fc.append_entries(NAMESPACE, 1, requests, replies).await,
+                        1 => new_term(&fc, 2).await.map(drop),
+                        2 => truncate(&fc, 1, 0).await.map(drop),
+                        _ => install(&fc, requests, replies).await,
+                    }
+                })
+            };
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+            let close = {
+                let fc = Rc::clone(&fc);
+                env.runtime.spawn(async move { fc.close().await })
+            };
+            assert!(matches!(result.await, Err(ShardError::Closed)));
+            release.send(()).unwrap();
+            passing.await;
+            converting.await.unwrap();
+            close.await.unwrap();
+        });
+    }
 }
 
 #[test]
@@ -236,6 +341,77 @@ fn test_follower_controller_reports_the_features_and_the_checksum_of_the_databas
         assert!(!fc.has_feature(Feature::FEATURE_DB_CHECKSUM).await);
         let checksum = stored_checksum(&fc.db().await.unwrap()).await;
         assert_eq!(checksum, Checksum(0));
+        fc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_follower_controller_checkpoint_reads_the_database() {
+    simulate(async |env| {
+        let fc = env.open().await;
+
+        let checkpoint = fc.checkpoint().await.unwrap();
+        let files = checkpoint.snapshot.base_path();
+        let state = env.databases.read_checkpoint(files).await.unwrap();
+        let empty = CheckpointState {
+            applied_offset: INVALID_OFFSET,
+            term: INVALID_TERM,
+        };
+        assert_eq!(state, empty);
+        checkpoint.snapshot.close().await.unwrap();
+
+        new_term(&fc, 4).await.unwrap();
+        let checkpoint = fc.checkpoint().await.unwrap();
+        let files = checkpoint.snapshot.base_path();
+        let state = env.databases.read_checkpoint(files).await.unwrap();
+        assert_eq!(state.term, 4, "the term is recorded in the database");
+        checkpoint.snapshot.close().await.unwrap();
+
+        let dir = fc
+            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(dir, env.databases.dir(NAMESPACE, SHARD));
+        let err = fc
+            .with_database(checkpoint.generation + 1, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ShardError::DatabaseReplaced), "{err}");
+        assert_eq!(Status::from(err).code(), Code::Unknown);
+
+        fc.close().await.unwrap();
+        let err = fc.checkpoint().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        let err = fc
+            .with_database(checkpoint.generation, async |_: &Path| {})
+            .await
+            .unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        assert_eq!(
+            ProtocolError::from_status(&Status::from(err)),
+            Some(ProtocolError::ResourceUnavailable)
+        );
+    });
+}
+
+#[test]
+fn test_follower_controller_checkpoint_returns_snapshot_error() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        let path = format!("data/snapshots/shard-{SHARD}/snapshot-1/a");
+        env.fs
+            .create(Path::new(&path))
+            .await
+            .unwrap()
+            .close()
+            .await
+            .unwrap();
+
+        let err = fc.checkpoint().await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::Db(DbError::SnapshotExists { .. })),
+            "{err}"
+        );
         fc.close().await.unwrap();
     });
 }
@@ -291,5 +467,34 @@ fn test_follower_controller_new_fails_when_the_log_cant_open() {
         assert!(matches!(err, ShardError::Log(_)), "{err}");
         // The database is closed: it opens again
         env.open_db().await.close().await.unwrap();
+    });
+}
+
+/// A follower whose log can't be removed fails its delete. It fails the install of a snapshot too,
+/// which is in its place by then: it opens with it once the log can go, and not before.
+#[test]
+fn test_follower_controller_delete_fails_when_the_log_cant_be_removed() {
+    use std::os::unix::fs::PermissionsExt;
+
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        append(&fc, 1, 0..1).await;
+        let shards = env.wal_dir.0.join(NAMESPACE);
+        let read_only = std::fs::Permissions::from_mode(0o555);
+        std::fs::set_permissions(&shards, read_only).unwrap();
+
+        let chunks = env.snapshot_chunks(1).await;
+        let err = delete(&fc, 1).await.unwrap_err();
+        assert!(err.to_string().starts_with("delete shard failed"), "{err}");
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(err.to_string().contains("failed to delete WAL"), "{err}");
+        let err = new_term(&fc, 2).await.unwrap_err();
+        assert!(err.to_string().contains("failed to delete WAL"), "{err}");
+
+        let writable = std::fs::Permissions::from_mode(0o755);
+        std::fs::set_permissions(&shards, writable).unwrap();
+        let fenced = new_term(&fc, 2).await.unwrap();
+        assert_eq!(head(&fenced), (INVALID_TERM, 99));
+        fc.close().await.unwrap();
     });
 }
