@@ -161,6 +161,7 @@ oxia-proto = { path = "crates/oxia-share/oxia-proto" }
 oxia-rpc = { path = "crates/oxia-share/oxia-rpc" }
 oxia-rt = { path = "crates/oxia-share/oxia-rt" }
 oxia-server = { path = "crates/oxia-dataserver/oxia-server" }
+oxia-shard = { path = "crates/oxia-dataserver/oxia-shard" }
 oxia-tls = { path = "crates/oxia-share/oxia-tls" }
 oxia-wal = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-wal" }
 oxia-yaml = { path = "crates/oxia-share/oxia-yaml" }

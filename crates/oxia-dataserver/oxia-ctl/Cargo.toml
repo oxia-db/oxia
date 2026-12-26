@@ -37,8 +37,7 @@ thiserror.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-# The helpers of the tests, those of the old database until the new one is there
-oxia-db = { path = "../oxia-dsdp/oxia-db", package = "oxia-dsdp-db", features = ["test-util"] }
+oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
 roble = { workspace = true, features = ["sim"] }
 tracing-subscriber.workspace = true

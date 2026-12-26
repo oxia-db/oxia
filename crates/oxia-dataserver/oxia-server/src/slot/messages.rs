@@ -14,36 +14,25 @@
 
 //! What the ctl slot and the data slots tell each other.
 
-use crate::assignment::Assignments;
-use crate::error::LeadError;
-use grpc_compio::routing::SlotId;
-use oxia_key::compare::Encoder;
+use oxia_ctl::error::CtlError;
+use oxia_ctl::{Binding, Found};
+use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use tokio::sync::oneshot;
 
-/// What a data slot does with the calls that it gets.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SlotStatus {
-    /// It knows no instance that the server is bound to: it asks the ctl slot,
-    /// which waits for a handshake.
-    Pending,
-    /// It serves every call.
-    Serving,
-    /// The server closes: it refuses the calls.
-    Closing,
-}
-
-/// What a data slot tells the ctl slot.
+/// What the ctl slot is told, by a data slot or for a call that the slot serves. The mailbox of
+/// the ctl slot gives the changes of the server one order: two coordinators may call at once, as
+/// one takes over from the other.
 #[derive(Debug)]
-pub enum ToCtl {
+pub(crate) enum ToCtl {
     /// Where is `shard`?
     Find {
         /// The shard of a call.
         shard: i64,
         /// Whether the call opens the shard: if no slot has it, the ctl
-        /// slot assigns it one.
+        /// slot places it on one.
         may_open: bool,
         /// The instance that a call of the internal port names, which must be
-        /// the server's for the shard to be assigned.
+        /// the server's for the shard to be placed.
         instance_id: Option<String>,
         /// Gets the answer.
         reply: oneshot::Sender<Found>,
@@ -54,49 +43,30 @@ pub enum ToCtl {
         /// The shard.
         shard: i64,
     },
+    /// Give `assignments` to the data slots, from `PushShardAssignments`.
+    Assign {
+        /// A new version, whole.
+        assignments: Box<ShardAssignments>,
+        /// Told once they are the latest, for every data slot.
+        reply: oneshot::Sender<Result<(), CtlError>>,
+    },
+    /// Bind the server to `instance_id`, from `Handshake`. Never in a
+    /// standalone server, which has no `MANIFEST`.
+    Bind {
+        /// The instance.
+        instance_id: String,
+        /// Gets whether the handshake bound the server.
+        reply: oneshot::Sender<Result<Binding, CtlError>>,
+    },
 }
 
-/// Where a shard is, and the instance that the server is bound to, which the
-/// data slot keeps.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum Found {
-    /// On `slot`.
-    Slot {
-        /// The slot of the shard.
-        slot: SlotId,
-        /// None in a standalone server.
-        instance_id: Option<String>,
-    },
-    /// On no slot.
-    None {
-        /// None in a standalone server.
-        instance_id: Option<String>,
-    },
-    /// Unknown: no handshake has bound the server yet.
-    NotInitialized,
-}
-
-/// What the ctl slot tells a data slot.
+/// What a data slot is told by the ctl slot.
 #[derive(Debug)]
-pub enum ToData {
-    /// A new version of the assignments, whole, and the slot's own.
-    Assignments(Box<Assignments>),
+pub(crate) enum ToData {
     /// `shard` was deleted, and so left its slot: it may come back on another
     /// one. It goes to every data slot, before the shard has a slot again.
     Left {
         /// The shard.
         shard: i64,
-    },
-    /// Lead `shards`. Only in a standalone server, until its coordinator is
-    /// embedded in it.
-    Lead {
-        /// The shards, which the ctl slot assigned to the slot.
-        shards: Vec<i64>,
-        /// How their keys sort: as they do already, if None.
-        key_sorting: Option<Encoder>,
-        /// Whether they keep the notifications of their changes.
-        notifications_enabled: bool,
-        /// Gets the first failure, or that all of them lead.
-        reply: oneshot::Sender<Result<(), LeadError>>,
     },
 }

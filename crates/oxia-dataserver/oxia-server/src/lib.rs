@@ -12,10 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The Oxia data server, as `oxiad/dataserver` is in Go: its [configuration](config), the gRPC
-//! servers of its [ports](port), the routing of the calls and their services, and the assignments
-//! that each of its slots serves them from. What the coordinator changes in the whole server is in
-//! `oxia-ctl`.
+//! The Oxia data server, as `oxiad/dataserver` is in Go: its [configuration](config), its slots,
+//! the routing of the calls and their services, and the gRPC servers of its [ports](port). Its
+//! shards are in `oxia-shard`, and what the coordinator changes in the whole server in `oxia-ctl`.
 
 pub mod config;
 pub mod error;
