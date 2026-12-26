@@ -50,6 +50,13 @@ tracing.workspace = true
 # The logs of the node, which it writes to stderr: stdout is Maelstrom's
 tracing-subscriber.workspace = true
 
+# The runtime of `main`, as oxia-cli's
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["macros", "polling"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["macros", "polling"] }
+
 [build-dependencies]
 buffa-build.workspace = true
 protox.workspace = true
@@ -57,6 +64,7 @@ protox.workspace = true
 [dev-dependencies]
 grpc-compio.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-rt = { workspace = true, features = ["test-util"] }
 tokio = { workspace = true, features = ["io-util"] }
 
 [lints]

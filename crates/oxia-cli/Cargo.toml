@@ -44,7 +44,6 @@ oxia-server.workspace = true
 oxia-ctl.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
-oxia-rt.workspace = true
 # The MANIFEST of the data server, whose instance id the banner shows
 roble.workspace = true
 serde.workspace = true
@@ -54,6 +53,16 @@ signal-hook.workspace = true
 tracing.workspace = true
 # The changes of the configuration of --sconfig, which the data server applies
 tokio = { workspace = true, features = ["sync"] }
+
+# The runtime of `main`. `polling` beside the default io_uring, as in oxia-rt:
+# compio uses epoll where the kernel refuses io_uring. Under `--cfg compio_sim`,
+# compio is the same release with compio-sim's hooks (compio-dst, whose library
+# is still `compio`).
+[target.'cfg(not(compio_sim))'.dependencies]
+compio = { workspace = true, features = ["macros", "polling"] }
+
+[target.'cfg(compio_sim)'.dependencies]
+compio-dst = { workspace = true, features = ["macros", "polling"] }
 
 # jemalloc as the global allocator wherever it builds, and the system's elsewhere
 # (MSVC). Its background threads, on Linux, give the freed pages back to the
@@ -68,6 +77,7 @@ grpc-compio.workspace = true
 oxia-shard.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
+oxia-rt = { workspace = true, features = ["test-util"] }
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true
 # The signals that the tests of `server` send to their own process, without

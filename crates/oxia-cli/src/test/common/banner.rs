@@ -67,37 +67,34 @@ fn test_pprof_field_shows_disabled() {
     assert_eq!(get_pprof_field(), Field::new("Pprof Endpoint", "disabled"));
 }
 
-#[test]
-fn test_instance_id_field_shows_instance_id() {
+#[compio::test]
+async fn test_instance_id_field_shows_instance_id() {
     let dir = TempDir::new("instance-id");
-    oxia_rt::Runtime::block_on_compio(|_| async {
-        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
-        manifest.set_instance_id("instance-1").await.unwrap();
-    })
-    .expect("compio starts");
+    let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
+    manifest.set_instance_id("instance-1").await.unwrap();
 
     assert_eq!(
-        get_instance_id_field(&dir.0),
+        get_instance_id_field(&dir.0).await,
         Field::new("InstanceID", "instance-1")
     );
 }
 
-#[test]
-fn test_instance_id_field_shows_unassigned() {
+#[compio::test]
+async fn test_instance_id_field_shows_unassigned() {
     let dir = TempDir::new("unassigned");
     assert_eq!(
-        get_instance_id_field(&dir.0),
+        get_instance_id_field(&dir.0).await,
         Field::new("InstanceID", "unassigned")
     );
 }
 
-#[test]
-fn test_instance_id_field_shows_unknown() {
+#[compio::test]
+async fn test_instance_id_field_shows_unknown() {
     let dir = TempDir::new("unknown");
     fs::write(dir.0.join("MANIFEST"), "{not-json").unwrap();
 
     assert_eq!(
-        get_instance_id_field(&dir.0),
+        get_instance_id_field(&dir.0).await,
         Field::new("InstanceID", "unknown")
     );
 }

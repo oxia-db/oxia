@@ -24,7 +24,8 @@ use std::process::ExitCode;
 
 use oxia_maelstrom::maelstrom::node;
 
-fn main() -> ExitCode {
+#[compio::main]
+async fn main() -> ExitCode {
     tracing_subscriber::fmt().with_writer(io::stderr).init();
     let exe = env::current_exe().unwrap_or_default();
     let coordinator = exe.with_file_name("oxia-maelstrom");
@@ -35,7 +36,9 @@ fn main() -> ExitCode {
         io::stdout(),
         &data_dir,
         &coordinator,
-    ) {
+    )
+    .await
+    {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
             tracing::error!(%error, "Failed to run the Maelstrom node");

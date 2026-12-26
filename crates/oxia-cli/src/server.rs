@@ -19,7 +19,6 @@ use std::{fs, thread};
 
 use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
-use oxia_rt::Runtime;
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
 use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
@@ -155,11 +154,16 @@ pub(crate) struct Cmd {
 impl Cmd {
     /// Runs the data server until SIGINT or SIGTERM, once it has printed its
     /// banner to the output that `banner` opens, if any.
-    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
+    pub(crate) async fn exec<W: Write>(
+        &self,
+        banner: Option<impl FnOnce() -> W>,
+    ) -> io::Result<()> {
         // Checked before the banner, as Go does
         let config = self.config().map_err(io::Error::other)?;
         if let Some(out) = banner {
-            print_banner(&mut out(), &config);
+            // Before the output is opened: a lock of stdout is not held across an await
+            let instance_id = banner::get_instance_id_field(&config.storage.database.dir).await;
+            print_banner(&mut out(), instance_id, &config);
         }
         let (publish, config_watch) = watch::channel(config.clone());
         if let Some(path) = &self.sconfig {
@@ -167,7 +171,7 @@ impl Cmd {
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
-        Runtime::block_on_compio(|_| run(config, config_watch, signals))?
+        run(config, config_watch, signals).await
     }
 
     /// The configuration of the flags and of the file, which Go reads over that
@@ -247,10 +251,10 @@ impl Cmd {
     }
 }
 
-fn print_banner(out: &mut impl Write, config: &Config) {
+fn print_banner(out: &mut impl Write, instance_id: Field, config: &Config) {
     let fields = vec![
         Field::new("Component", "DATASERVER"),
-        banner::get_instance_id_field(&config.storage.database.dir),
+        instance_id,
         Field::new("Public Endpoint", &config.server.public.bind_address),
         Field::new("Internal Endpoint", &config.server.internal.bind_address),
         banner::get_metrics_field(&config.observability.metric),

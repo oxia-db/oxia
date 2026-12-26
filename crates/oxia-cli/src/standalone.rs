@@ -21,7 +21,6 @@ use clap::error::ErrorKind;
 use clap::{ArgAction, Args};
 use oxia_config::Duration;
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::Runtime;
 use oxia_server::config::Config;
 use oxia_server::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
 
@@ -83,26 +82,27 @@ pub(crate) struct Cmd {
 impl Cmd {
     /// Runs the standalone server until SIGINT or SIGTERM, once it has printed
     /// its banner to the output that `banner` opens, if any.
-    pub(crate) fn exec<W: Write>(&self, banner: Option<impl FnOnce() -> W>) -> io::Result<()> {
+    pub(crate) async fn exec<W: Write>(
+        &self,
+        banner: Option<impl FnOnce() -> W>,
+    ) -> io::Result<()> {
         let (config, shards) = (self.config(), self.shards());
         if let Some(out) = banner {
             print_banner(&mut out(), &config);
         }
         let signals = catch_signals()?;
         version::register_metric(&Info::current());
-        Runtime::block_on_compio(|_| async move {
-            let config = ServerConfig::standalone(config, shards);
-            let ctx = CancellationToken::new();
-            let started = Server::bootstrap(ctx.clone(), config).await;
-            let server = started.map_err(io::Error::other)?;
-            tracing::info!(
-                public_port = server.public_port(),
-                wal_dir = %self.wal_dir.display(),
-                data_dir = %self.data_dir.display(),
-                "Started the standalone server"
-            );
-            serve(&ctx, server, "standalone server", signals).await
-        })?
+        let config = ServerConfig::standalone(config, shards);
+        let ctx = CancellationToken::new();
+        let started = Server::bootstrap(ctx.clone(), config).await;
+        let server = started.map_err(io::Error::other)?;
+        tracing::info!(
+            public_port = server.public_port(),
+            wal_dir = %self.wal_dir.display(),
+            data_dir = %self.data_dir.display(),
+            "Started the standalone server"
+        );
+        serve(&ctx, server, "standalone server", signals).await
     }
 
     fn shards(&self) -> StandaloneShards {

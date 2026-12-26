@@ -28,7 +28,7 @@ use oxia_rt::Runtime;
 use oxia_server::config::Config;
 use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use roble::FileFs;
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, oneshot};
 
 use crate::error::NodeError;
 use crate::maelstrom::dispatcher::Dispatcher;
@@ -55,12 +55,15 @@ pub const INSTANCE_ID: &str = "maelstrom";
 /// node, with the same input and output. The others run a data server whose
 /// data is in the subdirectory of `data_dir` of their node id.
 ///
+/// It reads `init`, and runs the coordinator, without giving way to the other
+/// tasks of the thread: a node has none then.
+///
 /// # Errors
 ///
 /// If the input ends before `init`, if a message is malformed or can't be
 /// taken, as an answer to no call, if the data server can't start or fails,
-/// or if the coordinator's process can't start or fails.
-pub fn run<W: Write + Send + 'static>(
+/// if a task of the node panics, or if the coordinator's process can't start or fails.
+pub async fn run<W: Write + Send + 'static>(
     input: impl BufRead + Send + 'static,
     writer: W,
     data_dir: &Path,
@@ -98,32 +101,40 @@ pub fn run<W: Write + Send + 'static>(
     let dir = data_dir.join(&init.body.node_id);
     let (sender, mut received) = mpsc::unbounded_channel();
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
-    Runtime::block_on_compio(|runtime| async move {
-        let ctx = CancellationToken::new();
-        let server = start_data_server(ctx.clone(), &dir, &replication).await?;
-        let internal = format!("127.0.0.1:{}", server.internal_port());
-        let public = format!("127.0.0.1:{}", server.public_port());
-        let grpc_provider = GrpcProvider::new(
-            &runtime,
-            Arc::clone(&output),
-            &internal,
-            &public,
-            INSTANCE_ID,
-        );
-        let dispatcher = Dispatcher::new(&runtime, output, grpc_provider, replication);
-        let dispatching = async {
-            while let Some(line) = received.recv().await {
-                let (msg_type, msg, proto) = parse_request(&line?)?;
-                dispatcher.received_message(msg_type, msg, proto)?;
-            }
-            Ok(())
-        };
-        // A data server that fails cancels its context, and its close says why
-        let served = ctx.run_until_cancelled(dispatching).await;
-        let served = served.unwrap_or(Ok(()));
-        let closed = server.close().await;
-        served.and(closed.map_err(NodeError::Close))
-    })?
+    let ctx = CancellationToken::new();
+    // A task that panics ends the node, with an error
+    let (report, mut panicked) = oneshot::channel();
+    let on_panic = ctx.clone();
+    let runtime = Runtime::compio_reporting(move |message| {
+        let _ = report.send(message);
+        on_panic.cancel();
+    });
+    let server = start_data_server(ctx.clone(), &dir, &replication).await?;
+    let internal = format!("127.0.0.1:{}", server.internal_port());
+    let public = format!("127.0.0.1:{}", server.public_port());
+    let grpc_provider = GrpcProvider::new(
+        &runtime,
+        Arc::clone(&output),
+        &internal,
+        &public,
+        INSTANCE_ID,
+    );
+    let dispatcher = Dispatcher::new(&runtime, output, grpc_provider, replication);
+    let dispatching = async {
+        while let Some(line) = received.recv().await {
+            let (msg_type, msg, proto) = parse_request(&line?)?;
+            dispatcher.received_message(msg_type, msg, proto)?;
+        }
+        Ok(())
+    };
+    // A data server that fails cancels its context, and its close says why
+    let served = ctx.run_until_cancelled(dispatching).await;
+    let served = served.unwrap_or(Ok(()));
+    let closed = server.close().await;
+    if let Ok(message) = panicked.try_recv() {
+        return Err(NodeError::Panicked(message));
+    }
+    served.and(closed.map_err(NodeError::Close))
 }
 
 /// Starts the data server of a node, in the context `ctx`, with its data in
