@@ -29,7 +29,7 @@ use roble::Fs;
 
 use crate::ShardReader;
 use crate::error::ShardError;
-use crate::log::Offsets;
+use crate::log::LogReader;
 use crate::replica::Replica;
 
 /// The local replica of a leader, for those who read it: the clients, through their shard, and
@@ -38,7 +38,7 @@ use crate::replica::Replica;
 pub(crate) struct ReplicaReader<F: Fs> {
     shard: i64,
     db: DbReader<F>,
-    offsets: Offsets,
+    log: LogReader,
     /// Whether the term has notifications.
     notifications_enabled: bool,
 }
@@ -49,7 +49,7 @@ impl<F: Fs> ReplicaReader<F> {
         ReplicaReader {
             shard: replica.env().shard,
             db: replica.reader().clone(),
-            offsets: replica.log().offsets().clone(),
+            log: replica.log().clone(),
             notifications_enabled: replica.term().config.notifications_enabled,
         }
     }
@@ -112,7 +112,7 @@ impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
                 INVALID_OFFSET => offset,
                 trimmed => offset.max(trimmed),
             },
-            None => self.offsets.commit_offset(),
+            None => self.log.quorum_commit_offset(),
         };
         let shard = self.shard;
         tracing::debug!(shard, offset, "Sending first dummy notification");

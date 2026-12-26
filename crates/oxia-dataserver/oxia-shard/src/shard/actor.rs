@@ -328,7 +328,7 @@ async fn open<F: Fs + 'static, R: ReplicationRpc + 'static>(
         namespace = env.namespace,
         shard = env.shard,
         term = files.replica.term().number,
-        commit_offset = files.log.offsets().commit_offset(),
+        commit_offset = files.log.reader().quorum_commit_offset(),
         "Opened the shard"
     );
     Ok(Box::new(files.into()))

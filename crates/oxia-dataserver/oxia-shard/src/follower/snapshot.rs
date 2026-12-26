@@ -84,7 +84,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Ok(loaded) => loaded,
         Err(error) => return (Some(files.into()), Err(error)),
     };
-    let heard = files.log.offsets().heard_offset();
+    let heard = files.log.heard_offset();
     let mut files = match replace(files, loaded).await {
         Ok(files) => files,
         Err(error) => {
@@ -179,7 +179,7 @@ async fn replace<F: Fs + 'static, R: 'static>(
         shard = env.shard,
         term = files.replica.term().number,
         snapshot_size = size,
-        commit_offset = files.log.offsets().commit_offset(),
+        commit_offset = files.log.reader().quorum_commit_offset(),
         "Successfully installed snapshot"
     );
     Ok(files)
@@ -197,7 +197,7 @@ async fn take<F: Fs + 'static, R: 'static>(
         filtered.map_err(|error| error.unavailable("failed to filter snapshot for split"))?;
     }
     let response = SnapshotResponse {
-        ack_offset: replica.log().offsets().applied_offset(),
+        ack_offset: replica.log().applied_offset(),
         ..SnapshotResponse::default()
     };
     let sent = replies.send(response.encode_to_vec()).await;

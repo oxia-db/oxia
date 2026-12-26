@@ -30,15 +30,15 @@ use crate::log::tests::{append_all, run};
 #[test]
 fn test_replica_goes_on_with_its_files_once_started_again() {
     run("restarted", async |runtime: Runtime, dir: PathBuf| {
-        let Files { log, replica } = open_in(runtime, &dir, 0).await;
+        let Files { mut log, replica } = open_in(runtime, &dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
         append_all(log.wal(), entries).await;
         let mut replica = started(replica);
-        log.offsets().set_commit(1);
+        log.commit_up_to(1);
         applied_up_to(&replica, 1).await;
         replica.stop().await;
 
-        log.offsets().set_commit(3);
+        log.commit_up_to(3);
         oxia_rt::sleep(Duration::from_millis(50)).await;
         assert_eq!(replica.reader().applied_offset(), 1);
 
@@ -47,7 +47,7 @@ fn test_replica_goes_on_with_its_files_once_started_again() {
         replica.stop().await;
         // It is the same log, as the roles left it
         assert_eq!(replica.log().last_offset(), 3);
-        assert_eq!(log.offsets().applied_offset(), 3);
+        assert_eq!(log.reader().applied_offset(), 3);
         Files { log, replica }.close().await.unwrap();
     });
 }
@@ -85,15 +85,15 @@ fn test_replica_stop_drops_the_handles_of_its_task() {
 #[test]
 fn test_replica_start_ends_the_task_before() {
     run("started-twice", async |runtime: Runtime, dir: PathBuf| {
-        let Files { log, replica } = open_in(runtime, &dir, 0).await;
+        let Files { mut log, replica } = open_in(runtime, &dir, 0).await;
         let entries = (0..4).map(|o| write_entry(o, puts(vec![put("k", o.to_string())])));
         append_all(log.wal(), entries).await;
         let first = started(replica);
-        log.offsets().set_commit(1);
+        log.commit_up_to(1);
         applied_up_to(&first, 1).await;
 
         let mut second = started(first);
-        log.offsets().set_commit(3);
+        log.commit_up_to(3);
         applied_up_to(&second, 3).await;
 
         // A change of the replica itself waits for the task too

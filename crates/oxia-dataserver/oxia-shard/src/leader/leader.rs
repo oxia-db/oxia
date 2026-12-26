@@ -169,8 +169,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
     }
 
     async fn stop(self) -> Files<F, R> {
-        let files = self.close().await;
-        files.log.offsets().forget_heard();
+        let mut files = self.close().await;
+        files.log.forget_heard();
         files
     }
 

@@ -27,7 +27,7 @@ fn test_highest_entry_of_term() {
         let config = log_config_with(&dir, SEGMENT_SIZE);
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let log = opened.unwrap();
-        let of_none = highest_entry_of_term(&log, 1).await.unwrap();
+        let of_none = highest_entry_of_term(log.reader(), 1).await.unwrap();
         assert_eq!(of_none, entry_id(INVALID_TERM, INVALID_OFFSET));
 
         let terms = [1, 1, 1, 3, 3, 4, 7, 7, 7, 7];
@@ -43,10 +43,10 @@ fn test_highest_entry_of_term() {
             (7, entry_id(7, 9)),
             (8, entry_id(7, 9)),
         ] {
-            let highest = highest_entry_of_term(&log, term).await.unwrap();
+            let highest = highest_entry_of_term(log.reader(), term).await.unwrap();
             assert_eq!(highest, expected, "{term}");
         }
-        log.wal().clone().close().await.unwrap();
+        log.close().await.unwrap();
     });
 }
 
@@ -58,11 +58,11 @@ fn test_highest_entry_of_term_fails_on_an_undecodable_entry() {
         let opened = open_log(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let log = opened.unwrap();
         log.wal().append(0, &[0xff]).await.unwrap();
-        let error = highest_entry_of_term(&log, 1).await.unwrap_err();
+        let error = highest_entry_of_term(log.reader(), 1).await.unwrap_err();
         assert!(
             matches!(error, ShardError::InvalidEntry { offset: 0, .. }),
             "{error}"
         );
-        log.wal().clone().close().await.unwrap();
+        log.close().await.unwrap();
     });
 }

@@ -12,13 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::pin::pin;
+
 use buffa::MessageView;
-use oxia_db::tests::{put, puts};
+use oxia_db::tests::{poll_now, put, puts};
 use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::LogEntryView;
 
 use super::*;
 use crate::Shard;
+use crate::files::Files;
 use crate::leader::tests::{SHARD, simulate};
 use crate::log::tests::{entry_at, log_config_with};
 
@@ -37,11 +40,11 @@ fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
         let lc = env.leader(1).await;
         let quorum = lc.quorum().await;
         for _ in 0..2 {
-            let offset = quorum.log.next_offset();
+            let offset = quorum.reader.next_offset();
             let written = quorum.write(request()).await.unwrap();
             assert_eq!(written.await.unwrap().offset, offset);
 
-            let read = entry_at(quorum.log.wal(), offset).await;
+            let read = entry_at(quorum.reader.wal(), offset).await;
             let entry = LogEntryView::decode_view(&read).unwrap();
             assert_eq!((entry.term, entry.offset), (1, offset));
             assert_ne!(entry.timestamp, 0);
@@ -75,7 +78,7 @@ fn the_entries_after_one_that_fails_are_rewound() {
         let quorum = lc.quorum().await;
         let fail = |offset| {
             // The log refuses any entry but the next one
-            let append = quorum.log.wal().append(1000, b"entry");
+            let append = quorum.reader.wal().append(1000, b"entry");
             let (resolver, committed) = promise();
             let answer = Answer::new(offset, Instant::now(), resolver);
             let _ = quorum.appended.send(Appended::Entry { append, answer });
@@ -91,6 +94,32 @@ fn the_entries_after_one_that_fails_are_rewound() {
         }
         lc.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
         lc.close().await.unwrap();
+    });
+}
+
+/// A quorum that ends takes no proposal any more, while it waits for those in flight: the log that
+/// it gives back holds these, and nothing comes after them.
+#[test]
+fn a_quorum_that_ends_takes_no_more_proposals() {
+    simulate(async |env| {
+        let Files { log, replica } = env.open_files().await;
+        let (ctx, head) = (CancellationToken::new(), EntryId::default());
+        let (quorum, answers) = Quorum::new(ctx, &replica, log, head, 1);
+        let in_flight = quorum.write(Proposal::NoOp).await.unwrap();
+        let log = {
+            let mut closing = pin!(quorum.close());
+            assert!(poll_now(closing.as_mut()).is_pending());
+            let err = quorum.write(Proposal::NoOp).await.unwrap_err();
+            assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+            closing.await
+        };
+        let offsets = (log.reader().last_offset(), log.reader().next_offset());
+        assert_eq!(offsets, (0, 1));
+        // No replica took its answer
+        drop(answers);
+        let err = in_flight.await.unwrap_err();
+        assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+        Files { log, replica }.close().await.unwrap();
     });
 }
 

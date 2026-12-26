@@ -20,7 +20,7 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::leader::Serving;
-use crate::log::ShardLog;
+use crate::log::LogReader;
 use crate::{Role, ShardStatus};
 
 /// What a shard publishes, for the calls that don't wait for its changes: its status, for the
@@ -41,7 +41,7 @@ enum Seen<F: Fs, R> {
     Member {
         role: Role,
         term: i64,
-        log: ShardLog,
+        log: LogReader,
     },
     /// The leader, which serves the clients.
     Leader(Serving<F, R>),
@@ -61,7 +61,7 @@ impl<F: Fs, R> Published<F, R> {
     }
 
     /// The shard has `role` in `term`, which isn't the leader's, with `log`.
-    pub(crate) fn join(&self, role: Role, term: i64, log: ShardLog) {
+    pub(crate) fn join(&self, role: Role, term: i64, log: LogReader) {
         self.0.replace(Seen::Member { role, term, log });
     }
 
@@ -115,7 +115,7 @@ impl<F: Fs + 'static, R: 'static> Published<F, R> {
                 term: *term,
                 role: *role,
                 head_offset: log.next_offset() - 1,
-                commit_offset: log.offsets().applied_offset(),
+                commit_offset: log.applied_offset(),
                 // Only a leader reports them
                 stats: None,
                 term_features: None,

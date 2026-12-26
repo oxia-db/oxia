@@ -22,7 +22,7 @@ use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
-use crate::log::ShardLog;
+use crate::log::LogReader;
 use crate::rpc::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
@@ -38,7 +38,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         ctx: &CancellationToken,
     ) -> Result<i64, ShardError> {
         let (env, term) = (&self.env, self.term);
-        let (log, leader_head) = (&self.log, &self.leader_head);
+        let (log, leader_head) = (&self.reader, &self.leader_head);
         tracing::debug!(
             namespace = env.namespace,
             shard = env.shard,
@@ -67,7 +67,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 INVALID_OFFSET
             });
         }
-        let leader_commit_offset = log.offsets().commit_offset();
+        let leader_commit_offset = log.quorum_commit_offset();
         if leader_head.term == INVALID_TERM && head.offset <= leader_commit_offset {
             return Ok(INVALID_OFFSET);
         }
@@ -164,11 +164,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// committed entries up to `offset`, and that has no other entry, as Go's
     /// `canStreamAfter`.
     fn can_stream_after(&self, offset: i64) -> bool {
-        let commit_offset = self.log.offsets().commit_offset();
+        let commit_offset = self.reader.quorum_commit_offset();
         if offset == INVALID_OFFSET || offset > commit_offset {
             return false;
         }
-        let first_offset = self.log.first_offset();
+        let first_offset = self.reader.first_offset();
         if first_offset == INVALID_OFFSET {
             return offset == commit_offset;
         }
@@ -182,8 +182,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
 ///
 /// # Errors
 ///
-/// Those of [`ShardLog::entry_id`].
-async fn highest_entry_of_term(log: &ShardLog, term: i64) -> Result<EntryId, ShardError> {
+/// Those of [`LogReader::entry_id`].
+async fn highest_entry_of_term(log: &LogReader, term: i64) -> Result<EntryId, ShardError> {
     let (first, last) = (log.first_offset(), log.last_offset());
     if last == INVALID_OFFSET {
         return log.entry_id(INVALID_OFFSET).await;

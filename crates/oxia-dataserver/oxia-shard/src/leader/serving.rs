@@ -22,7 +22,7 @@ use roble::Fs;
 use super::session::Sessions;
 use super::{Leader, ReplicaReader};
 use crate::leader::quorum::Quorum;
-use crate::log::Offsets;
+use crate::log::LogReader;
 use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [publishes](crate::shard::Published) while it
@@ -35,7 +35,7 @@ pub(crate) struct Serving<F: Fs, R> {
     pub(crate) sessions: Rc<Sessions>,
     /// For the reads.
     pub(crate) replica: Rc<ReplicaReader<F>>,
-    pub(super) offsets: Offsets,
+    pub(super) log: LogReader,
     pub(super) term: Term,
 }
 
@@ -47,7 +47,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
             quorum: Rc::clone(&leader.quorum),
             sessions: Rc::clone(&leader.sessions),
             replica: Rc::new(ReplicaReader::new(replica)),
-            offsets: replica.log().offsets().clone(),
+            log: replica.log().clone(),
             term: replica.term().clone(),
         }
     }
@@ -58,7 +58,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
             term: self.term.number,
             role: Role::Leader,
             head_offset: self.quorum.head_offset(),
-            commit_offset: self.offsets.commit_offset(),
+            commit_offset: self.log.quorum_commit_offset(),
             stats: None,
             term_features: Some(self.term.config.features.clone()),
         }

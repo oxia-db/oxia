@@ -31,7 +31,7 @@ use tokio::sync::mpsc;
 
 use super::Replica;
 use crate::error::ShardError;
-use crate::log::{ShardLog, to_offset};
+use crate::log::{LogReader, WatchedOffset, to_offset};
 use crate::shard::{Committed, ShardEnv};
 
 /// Who waits for the entry of a proposal to be applied. Dropped, it tells them that the entry
@@ -95,7 +95,8 @@ pub(crate) type Answers = mpsc::UnboundedReceiver<Answer>;
 pub(crate) struct Applying<F: Fs, R> {
     env: Rc<ShardEnv<F, R>>,
     term: i64,
-    log: ShardLog,
+    log: LogReader,
+    applied: WatchedOffset,
     /// The hash range of the split child that this member observes the parent for:
     /// it filters the entries of the parent.
     split_hash_range: Option<HashRange>,
@@ -114,6 +115,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
             env: Rc::clone(replica.env()),
             term: replica.term().number,
             log: replica.log().clone(),
+            applied: replica.applied().clone(),
             split_hash_range: None,
             answers: None,
             answer: None,
@@ -150,14 +152,14 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
     /// is due, until `ctx` is cancelled: it then ends after the entry that it applies, or after the
     /// trim, as neither is ever cut, and gives `db` back.
     pub(super) async fn run(mut self, mut db: Db<F>, ctx: CancellationToken) -> Db<F> {
-        let mut commit = self.log.offsets().subscribe();
+        let mut commit = self.log.subscribe_quorum_commit();
         let mut cancelled = pin!(ctx.cancelled());
         // One timer from a trim to the next: the entries between the two only look at it
         let mut next_trim = pin!(oxia_rt::sleep_until(db.next_trim()));
         // From the first failure of an entry until it applies
         let (mut back_off, mut retry_at) = (None, None);
         loop {
-            let next = u64::try_from(next_offset(&db)).unwrap_or(0);
+            let next = next_offset(&db);
             let next_entry = async {
                 if let Some(retry_at) = retry_at {
                     oxia_rt::sleep_until(retry_at).await;
@@ -227,7 +229,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 return Err(error);
             }
         };
-        self.log.offsets().set_applied(offset);
+        self.applied.set(offset);
         if let Some(answer) = self.answer.take_if(|answer| answer.offset == offset) {
             let result = match applied {
                 Applied::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),

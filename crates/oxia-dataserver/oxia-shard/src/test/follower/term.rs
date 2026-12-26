@@ -18,12 +18,11 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_key::compare::Encoder;
-use oxia_proto::replication::{Feature, LogEntry};
+use oxia_proto::replication::{Append, Feature, LogEntry};
 
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::leader::tests::become_leader;
-use crate::log::tests::append_all;
 use oxia_db::kvstore::tests::Op;
 use oxia_db::tests::put_raw;
 use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM};
@@ -371,10 +370,19 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
             value: vec![0xff],
             ..entry(1, 0)
         };
-        let entries = [broken, entry(1, 1), entry(1, 2)];
-        append_all(&fc.wal().await, entries).await;
+        let stream = env.append_entries(&fc, 1);
+        for (offset, entry) in (0..).zip([broken, entry(1, 1), entry(1, 2)]) {
+            let append = Append {
+                term: 1,
+                entry: entry.into(),
+                commit_offset: 1,
+                ..Append::default()
+            };
+            stream.add_request(append).await;
+            assert_eq!(stream.get_response().await, offset);
+        }
+        stream.end().await.unwrap();
         new_term(&fc, 2).await.unwrap();
-        fc.log().await.offsets().set_commit(1);
         let err = truncate(&fc, 2, 0).await.unwrap_err();
         assert!(
             err.to_string().starts_with(

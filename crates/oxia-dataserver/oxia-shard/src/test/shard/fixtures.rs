@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use fanwal::Log;
+use fanwal::Log as Wal;
 use oxia_db::{DatabaseReader, DbReader, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
@@ -29,7 +29,7 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
-use crate::log::ShardLog;
+use crate::log::LogReader;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{ShardHandle, ShardRole, ShardState};
 use crate::{Keys, Role, Shard, ShardReader, ShardWriter};
@@ -140,19 +140,19 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         self.ask(|state| state.replica().reader().clone()).await
     }
 
-    pub(crate) async fn log(&self) -> ShardLog {
+    pub(crate) async fn log(&self) -> LogReader {
         let log = self.ask(|state| state.replica().log().clone());
         log.await.expect("the shard is open")
     }
 
     /// fanwal's own handle on the log.
-    pub(crate) async fn wal(&self) -> Log {
+    pub(crate) async fn wal(&self) -> Wal {
         self.log().await.wal().clone()
     }
 
     /// The offset of the last entry applied.
     pub async fn applied_offset(&self) -> i64 {
-        let applied = self.ask(|state| state.replica().log().offsets().applied_offset());
+        let applied = self.ask(|state| state.replica().log().applied_offset());
         applied.await.unwrap_or(INVALID_OFFSET)
     }
 

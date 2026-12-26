@@ -73,7 +73,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     leadership: &Leadership,
     ctx: &CancellationToken,
 ) -> Changed<F, R, ()> {
-    let head = match files.log.last_entry_id().await {
+    let head = match files.log.reader().last_entry_id().await {
         Ok(head) => head,
         Err(error) => return (Some(files.into()), Err(error)),
     };
@@ -135,8 +135,8 @@ async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
         quorum.add_follower(follower, replica, ctx).await?;
     }
     commit_log(replica, quorum, ctx).await?;
-    let commit_offset = replica.log().offsets().commit_offset();
-    replica.apply_up_to(applying, commit_offset).await?;
+    let quorum_commit_offset = replica.log().quorum_commit_offset();
+    replica.apply_up_to(applying, quorum_commit_offset).await?;
     let sessions = replica.reader().sessions().await;
     let sessions = sessions.inspect_err(|error| {
         tracing::error!(
@@ -158,16 +158,15 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
     quorum: &Quorum<F, R>,
     ctx: &CancellationToken,
 ) -> Result<(), ShardError> {
-    let (offsets, head_offset) = (replica.log().offsets(), quorum.head_offset());
-    if head_offset <= offsets.applied_offset() {
+    let (log, head_offset) = (replica.log(), quorum.head_offset());
+    if head_offset <= log.applied_offset() {
         return Ok(());
     }
     let no_op = quorum.write(Proposal::NoOp).await?;
-    let mut commit = offsets.subscribe();
-    let offset = u64::try_from(head_offset + 1).unwrap_or(0);
+    let mut commit = log.subscribe_quorum_commit();
     tokio::select! {
         biased;
-        () = commit.wait(offset) => Ok(()),
+        () = commit.wait(head_offset + 1) => Ok(()),
         // Nothing applies it yet: the log dropped it
         dropped = no_op => dropped.map(drop),
         () = ctx.cancelled() => Err(replica.env().interrupted()),
@@ -205,7 +204,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         orphaned_ephemerals: Vec<Vec<u8>>,
     ) -> Result<(), ShardError> {
         let (env, db) = (self.replica.env(), self.replica.reader());
-        let applied_offset = self.replica.log().offsets().applied_offset();
+        let applied_offset = self.replica.log().applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         if let Some(interval) = env.config.checksum_interval {

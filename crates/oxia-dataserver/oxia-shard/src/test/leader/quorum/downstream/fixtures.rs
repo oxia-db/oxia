@@ -16,15 +16,17 @@ use crate::files::Files;
 use crate::files::tests::open_files;
 use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::leader::quorum::votes::{Votes, tests::votes};
+use crate::log::Log;
 use crate::log::tests::{TempDir, append_all, databases, log_config_with};
 use crate::replica::Replica;
-use fanwal::Log;
+use fanwal::Log as Wal;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::Append;
 use oxia_proto::replication::LogEntry;
 use oxia_rt::Runtime;
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -51,8 +53,9 @@ pub(super) struct Env {
     pub(super) fs: SimFs,
     /// The copy of a leader of term 1.
     pub(super) replica: Rc<Replica<SimFs, FakeReplicationRpc>>,
-    /// Its log, whose entries and commit offset the test moves by hand.
-    pub(super) wal: Log,
+    /// Its log, whose entries and quorum commit offset the test moves by hand.
+    log: Rc<RefCell<Log>>,
+    pub(super) wal: Wal,
     pub(super) provider: Rc<FakeReplicationRpc>,
     pub(super) appended: usize,
 }
@@ -91,13 +94,13 @@ impl Env {
         durable_offset: i64,
         commit_offset: i64,
     ) -> Rc<Votes> {
-        let offsets = self.replica.log().offsets();
-        offsets.set_commit(commit_offset);
-        votes(replication_factor, durable_offset, offsets)
+        let mut log = self.log.borrow_mut();
+        log.commit_up_to(commit_offset);
+        votes(replication_factor, durable_offset, &log.quorum_commit())
     }
 
     pub(super) fn commit_offset(&self) -> i64 {
-        self.replica.log().offsets().commit_offset()
+        self.replica.log().quorum_commit_offset()
     }
 
     /// Sends the entries to the follower `f1`, which holds those up to `ack_offset`.
@@ -271,15 +274,19 @@ async fn with_env(runtime: Runtime, writes: &[WriteRequest], test: &impl AsyncFn
     let rpc = Rc::clone(&provider);
     let opened = open_files(runtime, fs.clone(), log_config, rpc, SHARD).await;
     let Files { log, replica } = opened;
-    let replica = Rc::new(replica);
+    let (log, replica) = (Rc::new(RefCell::new(log)), Rc::new(replica));
     test(Env {
         fs,
-        wal: log.wal().clone(),
+        wal: replica.log().wal().clone(),
+        log: Rc::clone(&log),
         replica: Rc::clone(&replica),
         provider,
         appended: 0,
     })
     .await;
+    let log = Rc::into_inner(log)
+        .expect("the test has ended")
+        .into_inner();
     let replica = Rc::into_inner(replica).expect("the test has ended");
     Files { log, replica }.close().await.unwrap();
 }

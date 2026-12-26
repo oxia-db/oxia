@@ -21,7 +21,7 @@ use oxia_key::compare::Encoder;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::{ShardHooks, ShardLog};
+use crate::log::{Log, ShardHooks, WatchedOffset};
 use crate::replica::Replica;
 use crate::shard::ShardEnv;
 
@@ -34,7 +34,7 @@ use crate::shard::ShardEnv;
 /// The database opens first, and closes last. The log opens after the last entry that the database
 /// applied, and has it flushed before it trims.
 pub(crate) struct Files<F: Fs, R> {
-    pub(crate) log: ShardLog,
+    pub(crate) log: Log,
     pub(crate) replica: Replica<F, R>,
 }
 
@@ -50,15 +50,16 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
         let db = databases
             .open(&env.namespace, env.shard, key_sorting)
             .await?;
-        let log = ShardLog::open(
+        let applied = WatchedOffset::at(db.reader().applied_offset());
+        let log = Log::open(
             &env.config.log_config,
             &env.config.log_buffer,
             ShardHooks::new(&env.namespace, env.shard, db.reader().downgrade()),
-            db.reader().applied_offset(),
+            &applied,
         );
         match log.await {
             Ok(log) => {
-                let replica = Replica::new(env, log.clone(), db);
+                let replica = Replica::new(env, log.reader().clone(), db, applied);
                 Ok(Files { log, replica })
             }
             Err(error) => {
@@ -73,10 +74,10 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
     /// [recovers](Self::recover).
     pub(crate) async fn convert(self, key_sorting: Encoder) -> Result<Self, ShardError> {
         let env = Rc::clone(self.replica.env());
-        let heard = self.log.offsets().heard_offset();
+        let heard = self.log.heard_offset();
         self.close().await?;
-        let files = Files::open(env, Some(key_sorting)).await?;
-        files.log.offsets().hear(heard);
+        let mut files = Files::open(env, Some(key_sorting)).await?;
+        files.log.hear(heard);
         Ok(files)
     }
 
@@ -95,8 +96,8 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
                 "Failed to recover database, the shard is closed until its next call"
             );
         });
-        let files = opened.ok()?;
-        files.log.offsets().hear(heard);
+        let mut files = opened.ok()?;
+        files.log.hear(heard);
         Some(files)
     }
 
@@ -110,14 +111,14 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
     /// - [`ShardError::Unavailable`]: the log failed, or refused to drop an entry that a
     ///   majority committed.
     pub(crate) async fn truncate(&mut self, head_offset: i64) -> Result<i64, ShardError> {
-        let commit_offset = self.log.offsets().applied_offset();
+        let commit_offset = self.log.reader().applied_offset();
         if head_offset < commit_offset {
             return Err(ShardError::TruncateBelowCommitOffset {
                 offset: head_offset,
                 commit_offset,
             });
         }
-        let last_offset = self.log.last_offset();
+        let last_offset = self.log.reader().last_offset();
         if last_offset == INVALID_OFFSET {
             return Ok(INVALID_OFFSET);
         }
@@ -137,7 +138,7 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
                 "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
             ))
         })?;
-        Ok(self.log.last_offset())
+        Ok(self.log.reader().last_offset())
     }
 
     /// Closes the log, then the database, once every reader of it is dropped, such as those of the
@@ -151,9 +152,8 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
 
     /// Closes the log and the database, as [`close`](Self::close) does, and removes their files.
     pub(crate) async fn delete(self) -> Result<(), ShardError> {
-        let env = Rc::clone(self.replica.env());
         let db = self.replica.into_db().await;
-        let log = self.log.delete(&env).await;
+        let log = self.log.delete().await;
         db.delete().await?;
         log
     }
@@ -166,9 +166,8 @@ impl<F: Fs + 'static, R: 'static> Files<F, R> {
     ///
     /// [`ShardError::Unavailable`]: the log or the database failed.
     pub(crate) async fn delete_log(self) -> Result<(), ShardError> {
-        let env = Rc::clone(self.replica.env());
         let db = self.replica.into_db().await;
-        let log = self.log.delete(&env).await;
+        let log = self.log.delete().await;
         let db = db.close().await.map_err(ShardError::from);
         log.map_err(|error| error.unavailable("failed to delete WAL"))?;
         db.map_err(|error| error.unavailable("failed to close Database"))

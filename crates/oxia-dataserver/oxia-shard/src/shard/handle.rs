@@ -349,7 +349,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
     }
 
     async fn commit_offset(&self) -> Result<i64, ShardError> {
-        self.look(|state| state.replica().log().offsets().applied_offset())
+        self.look(|state| state.replica().log().applied_offset())
             .await
     }
 

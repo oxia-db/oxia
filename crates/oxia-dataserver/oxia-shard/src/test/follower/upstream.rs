@@ -20,6 +20,7 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::rpc::LocalClient;
+use oxia_db::Database;
 use oxia_db::tests::{CapturedLogs, logged_test};
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;
@@ -27,7 +28,9 @@ use roble::sim::SimFs;
 
 use super::*;
 use crate::Role;
+use crate::files::Files;
 use crate::files::tests::open_in;
+use crate::log::LogReader;
 use crate::log::tests::{TempDir, append_all, entry_at};
 use crate::rpc::tests::FakeReplicationRpc;
 
@@ -46,8 +49,24 @@ fn test_upstream_duplicate_ack_only_synced() {
         }
         env.add_request(cumulative(4)).await;
         assert_eq!(env.get_response().await, 4);
-        assert_eq!(env.log.last_offset(), 4);
+        assert_eq!(env.reader.last_offset(), 4);
         upstream.close().await;
+    });
+}
+
+/// An entry that the leader sends again while it is on its way to the disk gets its ack once it is
+/// there, and only one.
+#[test]
+fn test_upstream_acks_an_entry_in_flight_once_it_is_durable() {
+    simulate(async |env| {
+        for _ in 0..2 {
+            env.add_request(append(0)).await;
+        }
+        let upstream = env.upstream().await;
+        assert_eq!(env.get_response().await, 0);
+        assert_eq!(env.reader.durable_offset(), 0);
+        upstream.close().await;
+        assert!(env.responses().await.is_empty());
     });
 }
 
@@ -94,7 +113,7 @@ fn test_upstream_reject_gap_on_empty_wal() {
             "{err}"
         );
         upstream.close().await;
-        assert_eq!(env.log.next_offset(), 0);
+        assert_eq!(env.reader.next_offset(), 0);
         assert!(env.responses().await.is_empty());
     });
 }
@@ -108,13 +127,14 @@ fn test_upstream_commit_offset_advertisement() {
         let upstream = env.upstream().await;
         for (advertised, committed) in [(0, 0), (5, 1)] {
             env.add_request(advertisement(advertised)).await;
-            env.eventually(|| env.log.offsets().heard_offset() == advertised)
+            env.eventually(|| env.reader.quorum_commit_offset() == committed)
                 .await;
-            assert_eq!(env.log.offsets().commit_offset(), committed);
         }
         // An advertisement alone makes no follower
         assert_ne!(env.shard.published.role(), Role::Follower);
-        upstream.close().await;
+        let log = upstream.close().await;
+        assert_eq!(log.heard_offset(), 5);
+        assert_eq!(log.reader().quorum_commit_offset(), 1);
         assert!(env.responses().await.is_empty());
     });
 }
@@ -124,7 +144,7 @@ fn test_upstream_commit_offset_advertisement() {
 #[test]
 fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
     simulate(async |env| {
-        env.log.reset(10, 0).await.unwrap();
+        env.reader.wal().reset(10, 0).await.unwrap();
         let upstream = env.upstream().await;
         for offset in 10..50 {
             let request = Append {
@@ -135,9 +155,9 @@ fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
             assert_eq!(env.get_response().await, offset);
         }
         assert_eq!(env.shard.published.role(), Role::Follower);
-        let first = entry_at(env.log.wal(), 10).await;
+        let first = entry_at(env.reader.wal(), 10).await;
         assert_eq!(first.meta().previous_checksum, Some(1234));
-        let second = entry_at(env.log.wal(), 11).await;
+        let second = entry_at(env.reader.wal(), 11).await;
         assert_eq!(second.meta().previous_checksum, first.meta().checksum);
         upstream.close().await;
     });
@@ -175,7 +195,7 @@ fn test_upstream_fails_when_an_append_fails() {
     simulate(async |env| {
         env.append_and_sync(0..1).await;
         let mut upstream = env.upstream().await;
-        env.log.wal().clone().close().await.unwrap();
+        env.reader.wal().clone().close().await.unwrap();
         // Two appends in flight: the second goes with the first that fails
         for offset in 1..3 {
             env.add_request(append(offset)).await;
@@ -198,13 +218,13 @@ fn test_upstream_close_waits_for_the_entries_in_flight() {
         for offset in 0..5 {
             env.add_request(append(offset)).await;
         }
-        while env.log.next_offset() == 0 {
+        while env.reader.next_offset() == 0 {
             yield_now().await;
         }
-        assert_eq!(env.log.end_offset(), 0);
+        assert_eq!(env.reader.durable_offset(), INVALID_OFFSET);
         upstream.close().await;
-        assert!(env.log.end_offset() > 0);
-        assert_eq!(env.log.next_offset(), env.log.end_offset());
+        assert!(env.reader.durable_offset() >= 0);
+        assert_eq!(env.reader.next_offset(), env.reader.durable_offset() + 1);
     });
 }
 
@@ -218,7 +238,7 @@ fn test_upstream_logs_requests_at_debug_level() {
             assert_eq!(env.get_response().await, 0);
         }
         env.add_request(advertisement(0)).await;
-        env.eventually(|| env.log.offsets().heard_offset() == 0)
+        env.eventually(|| env.reader.quorum_commit_offset() == 0)
             .await;
         upstream.close().await;
         let logs = logs.lines("oxia_shard::follower::upstream");
@@ -283,7 +303,9 @@ const AHEAD: usize = 16;
 struct Env {
     runtime: Runtime,
     shard: Rc<ShardEnv<SimFs, FakeReplicationRpc>>,
-    log: ShardLog,
+    /// The log, until the upstream has it.
+    log: RefCell<Option<Log>>,
+    reader: LogReader,
     caller: Rc<LocalClient>,
     end: RefCell<Option<Stream>>,
 }
@@ -299,21 +321,22 @@ impl Serving {
         (&mut self.ended).await.unwrap()
     }
 
-    async fn close(self) {
-        self.upstream.close().await;
+    async fn close(self) -> Log {
+        self.upstream.close().await
     }
 }
 
 impl Env {
     async fn upstream(&self) -> Serving {
-        let upstream = Upstream::new(Rc::clone(&self.shard), 1, self.log.clone());
+        let log = self.log.borrow_mut().take().unwrap();
+        let upstream = Upstream::new(Rc::clone(&self.shard), 1, log);
         let stream = self.end.borrow_mut().take().unwrap();
         let (upstream, ended) = upstream.follow(stream).await;
         Serving { upstream, ended }
     }
 
     async fn append_and_sync(&self, offsets: std::ops::Range<i64>) {
-        append_all(self.log.wal(), offsets.map(entry)).await;
+        append_all(self.reader.wal(), offsets.map(entry)).await;
     }
 
     async fn add_request(&self, append: Append) {
@@ -390,19 +413,21 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
         let test = test.clone();
         async move {
             let wal_dir = TempDir::new("upstream");
-            let files = open_in(runtime.clone(), &wal_dir.0, 0).await;
-            files.replica.publish(Role::Fenced);
+            let Files { log, replica } = open_in(runtime.clone(), &wal_dir.0, 0).await;
+            replica.publish(Role::Fenced);
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             test(Env {
                 runtime,
-                shard: Rc::clone(files.replica.env()),
-                log: files.log.clone(),
+                shard: Rc::clone(replica.env()),
+                reader: log.reader().clone(),
+                log: RefCell::new(Some(log)),
                 caller: Rc::new(caller),
                 end: RefCell::new(Some(Stream { requests, replies })),
             })
             .await;
             // A test may have closed the log
-            let _ = files.close().await;
+            let _ = replica.log().wal().clone().close().await;
+            replica.into_db().await.close().await.unwrap();
         }
     });
 }

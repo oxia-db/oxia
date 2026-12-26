@@ -15,7 +15,9 @@
 //! The tests of the changes of term and of role.
 
 use crate::log::tests::entry_at;
-use crate::{NewTermConfig, Role, Shard, ShardWriter};
+use crate::shard::{ShardRole, ShardState};
+use crate::{Leadership, NewTermConfig, Role, Shard, ShardWriter};
+use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{
@@ -561,15 +563,29 @@ fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
 #[test]
 fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
     simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 1).await.unwrap();
-        lc.log().await.offsets().hear(5);
-        lc.close_log().await;
+        let mut files = env.open_files().await;
+        files.log.hear(5);
+        let (state, fenced) = ShardState::from(files).new_term(1, None).await;
+        assert_eq!(fenced.unwrap().commit_offset, 5);
+        let state = state.unwrap();
+        let wal = state.replica().log().wal().clone();
+        wal.close().await.unwrap();
+
         let features = [Feature::FEATURE_DB_CHECKSUM];
-        let err = become_leader(&lc, 1, 1, &features).await.unwrap_err();
+        let leadership = Leadership {
+            features_supported: features.map(EnumValue::from).to_vec(),
+            ..become_leader_request(1, 1, &[])
+        };
+        let (state, led) = state
+            .become_leader(&leadership, &CancellationToken::new())
+            .await;
+        let err = led.unwrap_err();
         assert!(matches!(err, ShardError::Log(_)), "{err}");
-        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 1));
-        assert_eq!(lc.log().await.offsets().heard_offset(), 5);
-        let _ = lc.close().await;
+        let state = state.unwrap();
+        let term = state.replica().term().number;
+        assert_eq!((state.role(), term), (Role::Fenced, 1));
+        let (state, fenced) = state.new_term(2, None).await;
+        assert_eq!(fenced.unwrap().commit_offset, 5);
+        let _ = state.unwrap().stop().await.close().await;
     });
 }

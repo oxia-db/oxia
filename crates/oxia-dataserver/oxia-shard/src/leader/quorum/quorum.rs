@@ -15,7 +15,7 @@
 //! The quorum of the term that this member leads: its proposals, and what makes them
 //! durable.
 
-use std::cell::{Cell, RefCell};
+use std::cell::{Cell, RefCell, RefMut};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::time::Instant;
@@ -31,21 +31,24 @@ use super::downstream::Downstream;
 use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
-use crate::log::ShardLog;
+use crate::log::{Log, LogReader};
 use crate::replica::{Answer, Answers, Replica};
 use crate::shard::{Committed, ShardEnv};
 use crate::{LogConfig, Promise, Role, ShardWriter};
 
-/// The quorum of the term that this member leads. It is the only writer of the log
-/// while the term lasts: it gives the entries their offsets, sends them to the
-/// followers, counts who holds them, and moves the commit offset once a majority does.
+/// The quorum of the term that this member leads. It has the log while the term lasts, and alone
+/// writes it: it gives the entries their offsets, sends them to the followers, counts who holds
+/// them, and moves the quorum commit offset once a majority does.
 ///
 /// A proposal is answered by the [`Replica`] of the leader, which applies its entry once it is
 /// committed.
 pub(crate) struct Quorum<F: Fs, R> {
     pub(super) env: Rc<ShardEnv<F, R>>,
     pub(super) term: i64,
-    pub(super) log: ShardLog,
+    /// The log, until the quorum [closes](Self::close).
+    log: RefCell<Option<Log>>,
+    /// For everyone who reads it meanwhile.
+    pub(super) reader: LogReader,
     /// Where the log ended when the member became the leader, which the truncation of the
     /// followers compares theirs with.
     pub(super) leader_head: EntryId,
@@ -55,8 +58,6 @@ pub(crate) struct Quorum<F: Fs, R> {
     pub(super) downstreams: RefCell<BTreeMap<Member, Downstream>>,
     /// What the task that settles the appends waits for.
     appended: mpsc::UnboundedSender<Appended>,
-    /// The buffer that the entries are encoded in.
-    encoded: RefCell<Vec<u8>>,
     frozen: Cell<bool>,
     pub(super) tasks: Tasks,
 }
@@ -76,7 +77,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     pub(crate) fn new(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
-        log: ShardLog,
+        mut log: Log,
         leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers) {
@@ -86,8 +87,8 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             &env.namespace,
             env.shard,
             replication_factor,
-            log.next_offset() - 1,
-            log.offsets().clone(),
+            log.reader().durable_offset(),
+            log.quorum_commit(),
         );
         let (appended, to_settle) = mpsc::unbounded_channel();
         let (to_apply, answers) = mpsc::unbounded_channel();
@@ -101,13 +102,13 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         let quorum = Quorum {
             env: Rc::clone(env),
             term: replica.term().number,
-            log,
+            reader: log.reader().clone(),
+            log: RefCell::new(Some(log)),
             max_entry_size: max_entry_size(&env.config.log_config),
             leader_head,
             votes,
             downstreams: RefCell::default(),
             appended,
-            encoded: RefCell::default(),
             frozen: Cell::new(false),
             tasks,
         };
@@ -129,11 +130,30 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         self.tasks.ctx()
     }
 
+    /// The log, to append to it.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended, or the quorum is frozen. The clients route their
+    /// writes again: to the next leader, or to the split children, once the split completes.
+    fn writable(&self) -> Result<RefMut<'_, Log>, ShardError> {
+        let is_writable = !self.tasks.ctx().is_cancelled() && !self.frozen.get();
+        let log = self.log.borrow_mut();
+        let log = RefMut::filter_map(log, |log| log.as_mut().filter(|_| is_writable));
+        let role = Role::Leader;
+        log.map_err(|_| ShardError::NotLeader { role })
+    }
+
     /// Appends the entry of the value that `value` gives for its offset.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`write`](ShardWriter::write).
     fn append(&self, value: impl FnOnce(i64) -> Vec<u8>) -> Result<Promise<Committed>, ShardError> {
+        let mut log = self.writable()?;
         let env = &self.env;
         let proposed_at = Instant::now();
-        let offset = self.log.next_offset();
+        let offset = log.reader().next_offset();
         let entry = LogEntry {
             term: self.term,
             offset,
@@ -153,8 +173,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         if size > max {
             return Err(ShardError::EntryTooLarge { size, max });
         }
-        let mut encoded = self.encoded.borrow_mut();
-        let append = self.log.append(&entry, &mut encoded);
+        let append = log.append(&entry);
         let (resolver, committed) = promise();
         let answer = Answer::new(offset, proposed_at, resolver);
         // The task takes them until the term ends, and then those left
@@ -207,14 +226,15 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
 
     /// Ends the term: takes no more proposals, stops sending the entries, and waits for
     /// those in flight. Returns the log, which then ends where the member says it does.
-    pub(crate) async fn close(&self) -> ShardLog {
+    pub(crate) async fn close(&self) -> Log {
         self.tasks.ctx().cancel();
         let downstreams = self.downstreams.take();
         for downstream in downstreams.into_values() {
             downstream.close().await;
         }
         self.tasks.close().await;
-        self.log.clone()
+        let log = self.log.take();
+        log.expect("the leader closes its quorum once")
     }
 }
 
@@ -230,11 +250,6 @@ impl<F: Fs + 'static, R: 'static> ShardWriter for Quorum<F, R> {
     /// - [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
     /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
     async fn write(&self, proposal: Proposal) -> Result<Promise<Committed>, ShardError> {
-        if self.tasks.ctx().is_cancelled() || self.frozen.get() {
-            // The clients route their writes again: to the next leader, or to the split
-            // children, once the split completes
-            return Err(ShardError::NotLeader { role: Role::Leader });
-        }
         let shard = self.env.shard;
         self.append(|offset| proposal.into_value(shard, offset))
     }

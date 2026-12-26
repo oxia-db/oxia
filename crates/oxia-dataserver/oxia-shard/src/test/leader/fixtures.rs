@@ -19,7 +19,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use buffa::Message;
-use fanwal::{Buffer, Log};
+use fanwal::{Buffer, Log as Wal};
 use oxia_async::CancellationToken;
 use oxia_db::tests::{follow, put, puts, record_term, stored_checksum, write_entry};
 use oxia_db::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
@@ -76,7 +76,7 @@ impl Env {
     }
 
     /// The files of the shard, for a test of a role that no shard runs.
-    pub(super) async fn open_files(&self) -> Files<SimFs, FakeReplicationRpc> {
+    pub(in crate::leader) async fn open_files(&self) -> Files<SimFs, FakeReplicationRpc> {
         let (config, ctx) = (Rc::new(self.config()), CancellationToken::new());
         let env = ShardEnv::new(NAMESPACE, SHARD, config, ctx, Rc::default());
         let opened = Files::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
@@ -224,7 +224,7 @@ impl Env {
     }
 
     /// Opens the log of the shard of `namespace`, which starts at 0.
-    pub(crate) async fn open_wal(&self, namespace: &str) -> Log {
+    pub(crate) async fn open_wal(&self, namespace: &str) -> Wal {
         let opened = open_log(&self.wal, namespace, SHARD, INVALID_OFFSET);
         opened.await.unwrap().wal().clone()
     }

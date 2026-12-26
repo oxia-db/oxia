@@ -12,37 +12,43 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the offsets of a shard.
+//! The tests of the offsets that a log watches.
+
+use std::pin::pin;
+
+use oxia_db::tests::poll_now;
 
 use super::*;
 
-/// The applied offset moves the committed one, never back.
 #[test]
-fn test_offsets_set_applied_commits() {
-    let offsets = Offsets::at(INVALID_OFFSET);
-    let both = || (offsets.applied_offset(), offsets.commit_offset());
-    offsets.set_commit(INVALID_OFFSET);
-    offsets.set_applied(INVALID_OFFSET);
-    assert_eq!(both(), (INVALID_OFFSET, INVALID_OFFSET));
-    offsets.set_applied(1);
-    assert_eq!(both(), (1, 1));
-    offsets.set_commit(0);
-    assert_eq!(both(), (1, 1));
-    offsets.set_commit(2);
-    assert_eq!(both(), (1, 2));
+fn test_watched_offset_never_goes_back() {
+    let offset = WatchedOffset::at(INVALID_OFFSET);
+    let moves = [
+        (INVALID_OFFSET, INVALID_OFFSET),
+        (1, 1),
+        (0, 1),
+        (INVALID_OFFSET, 1),
+        (2, 2),
+    ];
+    for (to, expected) in moves {
+        offset.set(to);
+        assert_eq!(offset.get(), expected, "{to}");
+    }
+    assert_eq!(WatchedOffset::at(7).get(), 7);
 }
 
-/// What a leader told a member is no commit offset of its own, and goes back only to that.
+/// Whoever waits for an offset hears of it through any clone, once it is reached or passed.
 #[test]
-fn test_offsets_hear_is_not_a_commit() {
-    let offsets = Offsets::at(1);
-    let both = || (offsets.commit_offset(), offsets.heard_offset());
-    assert_eq!(both(), (1, 1));
-    offsets.clone().hear(5);
-    offsets.hear(3);
-    assert_eq!(both(), (1, 5));
-    offsets.set_commit(2);
-    assert_eq!(both(), (2, 5));
-    offsets.forget_heard();
-    assert_eq!(both(), (2, 2));
+fn test_watched_offset_wakes_who_waits_for_it() {
+    let offset = WatchedOffset::at(INVALID_OFFSET);
+    let mut subscription = offset.subscribe();
+    {
+        let mut waiting = pin!(subscription.wait(1));
+        for (to, is_reached) in [(INVALID_OFFSET, false), (0, false), (3, true)] {
+            offset.clone().set(to);
+            assert_eq!(poll_now(waiting.as_mut()).is_ready(), is_reached, "{to}");
+        }
+    }
+    assert!(poll_now(pin!(subscription.wait(3))).is_ready());
+    assert!(poll_now(pin!(subscription.wait(4))).is_pending());
 }

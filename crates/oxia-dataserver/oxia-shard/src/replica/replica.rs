@@ -22,7 +22,7 @@ use roble::Fs;
 
 use super::Applying;
 use crate::error::ShardError;
-use crate::log::ShardLog;
+use crate::log::{LogReader, WatchedOffset};
 use crate::shard::ShardEnv;
 use crate::{NewTermConfig, Role, SplitRange};
 
@@ -39,7 +39,9 @@ pub(crate) struct Replica<F: Fs, R> {
     /// The term that the database recorded.
     term: Term,
     /// What it applies.
-    log: ShardLog,
+    log: LogReader,
+    /// How far: the log trims up to there.
+    applied: WatchedOffset,
     owner: Owner<F>,
 }
 
@@ -83,8 +85,8 @@ impl<F: Fs> Owner<F> {
 
 impl<F: Fs> Task<F> {
     /// Ends the task, after the entry that it applies, if it applies one, and returns the
-    /// database. All else that it has goes with it: its handle on the log, its cursor, and the
-    /// answers that it hasn't given, which fail.
+    /// database. All else that it has goes with it: its cursor on the log, and the answers that it
+    /// hasn't given, which fail.
     async fn end(&mut self) -> Db<F> {
         self.tasks.close().await;
         let db = (&mut self.db).await;
@@ -104,7 +106,7 @@ impl<F: Fs, R> Replica<F, R> {
     }
 
     /// The log, for everyone who reads it.
-    pub(crate) fn log(&self) -> &ShardLog {
+    pub(crate) fn log(&self) -> &LogReader {
         &self.log
     }
 
@@ -134,14 +136,26 @@ impl<F: Fs, R> Replica<F, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Replica<F, R> {
-    /// The copy of the shard of `env` that `db` holds, which `log` is applied to.
-    pub(crate) fn new(env: Rc<ShardEnv<F, R>>, log: ShardLog, db: Db<F>) -> Self {
+    /// The copy of the shard of `env` that `db` holds, which `log` is applied to. It moves
+    /// `applied`, which the log watches.
+    pub(crate) fn new(
+        env: Rc<ShardEnv<F, R>>,
+        log: LogReader,
+        db: Db<F>,
+        applied: WatchedOffset,
+    ) -> Self {
         Replica {
             env,
             term: db.reader().term(),
             log,
+            applied,
             owner: Owner::Replica(db),
         }
+    }
+
+    /// The applied offset, for the [`Applying`] of this replica, which moves it.
+    pub(super) fn applied(&self) -> &WatchedOffset {
+        &self.applied
     }
 
     /// Applies the entries of the log up to `offset`, which are committed, with `applying`, which
@@ -164,6 +178,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
             env,
             term,
             log,
+            applied,
             owner,
         } = self;
         let tasks = Tasks::new(env.config.runtime.clone(), ctx);
@@ -182,6 +197,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
             env,
             term,
             log,
+            applied,
             owner: Owner::Task(task),
         }
     }

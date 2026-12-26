@@ -34,7 +34,7 @@ use roble::Fs;
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::error::ShardError;
-use crate::log::{ShardLog, to_offset};
+use crate::log::{LogReader, to_offset};
 use crate::replica::Replica;
 use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 use crate::shard::ShardEnv;
@@ -44,7 +44,7 @@ pub(super) struct Sending<F: Fs, R> {
     ctx: CancellationToken,
     env: Rc<ShardEnv<F, R>>,
     term: i64,
-    log: ShardLog,
+    log: LogReader,
     /// What a snapshot is taken of.
     db: DbReader<F>,
     member: String,
@@ -158,7 +158,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     /// The member acknowledged the entries up to `offset`. An ack past the log is ignored: no
     /// leader sent it that entry.
     fn ack(&self, offset: i64) {
-        if offset >= self.log.end_offset() {
+        if offset > self.log.durable_offset() {
             tracing::warn!(
                 namespace = self.env.namespace,
                 shard = self.shard,
@@ -185,7 +185,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let holds_none = self.ack_offset.get() == INVALID_OFFSET;
         let seeding = self.target.is_observer() && holds_none;
         if seeding {
-            let mut commit = self.log.offsets().subscribe();
+            let mut commit = self.log.subscribe_quorum_commit();
             let committed = self.ctx.run_until_cancelled(commit.wait(0));
             committed.await.ok_or(ShardError::StreamEnded)?;
         }
@@ -337,17 +337,16 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         stream: &R::Replicate,
         cursor: &mut Cursor,
     ) -> Result<(), ShardError> {
-        let offsets = self.log.offsets();
-        let mut commit = offsets.subscribe();
+        let mut commit = self.log.subscribe_quorum_commit();
         let mut sent_commit_offset = INVALID_OFFSET;
         loop {
-            let advanced = u64::try_from(sent_commit_offset + 1).unwrap_or(0);
+            let advanced = sent_commit_offset + 1;
             let read = tokio::select! {
                 biased;
                 read = cursor.next() => Some(read?.ok_or(fanwal::Error::Closed)?),
                 () = commit.wait(advanced), if self.target.advertises_commit() => None,
             };
-            let commit_offset = offsets.commit_offset();
+            let commit_offset = self.log.quorum_commit_offset();
             let append = self.append_of(read, commit_offset)?;
             stream.send(&append).await?;
             sent_commit_offset = commit_offset;

@@ -68,14 +68,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
     /// of the term doesn't truncate the shard below it.
     async fn head(&self) -> Result<FencedHead, ShardError> {
         let Files { log, replica } = &self.files;
-        let (env, offsets) = (replica.env(), log.offsets());
-        let mut head_entry_id = log.last_entry_id().await?;
+        let (env, reader) = (replica.env(), log.reader());
+        let mut head_entry_id = reader.last_entry_id().await?;
         if head_entry_id.offset == INVALID_OFFSET {
             // A log without an entry, as after a snapshot, ends where the database does, at an
             // entry of no term
-            head_entry_id.offset = offsets.applied_offset();
+            head_entry_id.offset = reader.applied_offset();
         }
-        let commit_offset = offsets.commit_offset().max(offsets.heard_offset());
+        let commit_offset = reader.quorum_commit_offset().max(log.heard_offset());
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
@@ -182,7 +182,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let key_sorting = config.and_then(|config| config.key_sorting);
     if let Some(key_sorting) = key_sorting.filter(|wanted| *wanted != current) {
         let env = Rc::clone(files.replica.env());
-        let heard = files.log.offsets().heard_offset();
+        let heard = files.log.heard_offset();
         files = match files.convert(key_sorting).await {
             Ok(converted) => converted,
             Err(error) => {

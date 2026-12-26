@@ -93,7 +93,7 @@ fn test_follower_stop_drops_its_handles_on_the_database() {
             format!("{:?}", files.replica.reader()),
             "DbReader { handles: 1, .. }"
         );
-        assert_eq!(files.log.last_offset(), 0);
+        assert_eq!(files.log.reader().last_offset(), 0);
         assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
         files.close().await.unwrap();
     });

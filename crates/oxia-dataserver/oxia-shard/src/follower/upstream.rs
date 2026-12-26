@@ -26,12 +26,12 @@ use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::log::ShardLog;
+use crate::log::Log;
 use crate::rpc::Stream;
 use crate::shard::ShardEnv;
 
 /// Follower ← leader: appends the entries that the leader sends at the offsets that
-/// it gave them, acknowledges those that are durable, and moves the commit offset.
+/// it gave them, acknowledges those that are durable, and moves the quorum commit offset.
 ///
 /// It has the log of the follower, which it alone writes, from one stream of the leader to the
 /// next: each has a task of its own, which has the log until the stream has ended.
@@ -45,19 +45,19 @@ pub(super) struct Upstream<F: Fs, R> {
 /// Who has the log of a follower.
 enum Owner {
     /// The upstream: the leader opened no stream yet.
-    Upstream(ShardLog),
+    Upstream(Log),
     /// The task of the last stream of the leader, which may have ended.
     Stream {
         tasks: Tasks,
         /// The log, which the task gives back as it ends.
-        log: Promise<ShardLog>,
+        log: Promise<Log>,
     },
 }
 
 impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
     /// Has the entries of the leader of `term` of the shard of `env` go to `log`, once a stream
     /// brings some.
-    pub(super) fn new(env: Rc<ShardEnv<F, R>>, term: i64, log: ShardLog) -> Self {
+    pub(super) fn new(env: Rc<ShardEnv<F, R>>, term: i64, log: Log) -> Self {
         Upstream {
             env,
             term,
@@ -79,7 +79,6 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
             log,
             in_flight: VecDeque::new(),
             cumulative_acks: false,
-            encoded: Vec::new(),
         };
         let (give_back, log) = promise();
         let (resolver, ended) = promise();
@@ -100,7 +99,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
 
     /// Ends the stream, if one is open, and waits for the entries in flight. Returns the log, which
     /// then ends where the member says it does.
-    pub(super) async fn close(self) -> ShardLog {
+    pub(super) async fn close(self) -> Log {
         match self.owner {
             Owner::Upstream(log) => log,
             Owner::Stream { tasks, log } => {
@@ -122,11 +121,10 @@ struct Receiving<F: Fs, R> {
     env: Rc<ShardEnv<F, R>>,
     /// The term of the shard, which is that of the leader.
     term: i64,
-    log: ShardLog,
+    log: Log,
     in_flight: VecDeque<InFlight>,
     /// Whether the leader takes an ack for the entries before it too.
     cumulative_acks: bool,
-    encoded: Vec<u8>,
 }
 
 impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
@@ -148,7 +146,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
                     self.take_request(&request).await?
                 }
             };
-            self.move_commit_offset();
+            self.move_quorum_commit_offset();
             for offset in acks.into_iter().flatten() {
                 let ack = Ack {
                     offset,
@@ -166,7 +164,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
     /// Takes the entries that the same sync made durable as the one at `first`, and
     /// returns their acks: one for all of them, if the leader takes it so.
     fn take_durable(&mut self, first: i64) -> RangeInclusive<i64> {
-        let last = self.log.last_offset();
+        let last = self.log.reader().durable_offset();
         let durable = self.in_flight.partition_point(|entry| entry.offset <= last);
         self.in_flight.drain(..durable);
         self.acks(first, last)
@@ -194,8 +192,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             return Err(ShardError::InvalidTerm { term, current });
         }
         self.cumulative_acks = request.cumulative_acks_supported;
-        let offsets = self.log.offsets();
-        offsets.hear(request.commit_offset);
+        self.log.hear(request.commit_offset);
         let Some(entry) = request.entry.as_option() else {
             tracing::debug!(
                 namespace = env.namespace,
@@ -214,7 +211,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
         );
         env.published.follow();
 
-        let next = self.log.next_offset();
+        let next = self.log.reader().next_offset();
         if entry.offset < next {
             tracing::debug!(
                 namespace = env.namespace,
@@ -223,9 +220,9 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
                 offset = entry.offset,
                 "Ignoring duplicated entry"
             );
-            // What it applied, it holds, even if a snapshot brought it and not the log.
-            // One in flight gets its ack once it is durable
-            let held = self.log.last_offset().max(offsets.applied_offset());
+            // It holds what a snapshot brought too. An entry in flight gets its ack once it is
+            // durable
+            let held = self.log.reader().durable_offset();
             return Ok((entry.offset <= held).then(|| {
                 let first = entry.offset;
                 self.acks(first, if self.cumulative_acks { held } else { first })
@@ -238,7 +235,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             });
         }
         if let Some(previous_crc) = request.previous_entry_crc
-            && self.log.last_offset() == INVALID_OFFSET
+            && self.log.reader().last_offset() == INVALID_OFFSET
             && self.in_flight.is_empty()
         {
             // The log is empty, and has no entry before this one, as after a snapshot: only the
@@ -254,16 +251,17 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
         };
         self.in_flight.push_back(InFlight {
             offset: entry.offset,
-            append: self.log.append(&entry, &mut self.encoded),
+            append: self.log.append(&entry),
         });
         Ok(None)
     }
 
     /// An entry is committed here once the leader committed it, and it is durable
     /// here: the log never drops it from then on.
-    fn move_commit_offset(&self) {
-        let offsets = self.log.offsets();
-        offsets.set_commit(offsets.heard_offset().min(self.log.last_offset()));
+    fn move_quorum_commit_offset(&mut self) {
+        let durable_offset = self.log.reader().durable_offset();
+        let offset = self.log.heard_offset().min(durable_offset);
+        self.log.commit_up_to(offset);
     }
 
     /// Waits for the entries in flight, which are durable then, or dropped.
@@ -271,7 +269,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
         while !self.in_flight.is_empty() {
             let _ = next_settled(&mut self.in_flight).await;
         }
-        self.move_commit_offset();
+        self.move_quorum_commit_offset();
     }
 }
 
