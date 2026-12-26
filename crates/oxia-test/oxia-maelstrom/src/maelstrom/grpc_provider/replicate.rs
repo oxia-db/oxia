@@ -24,7 +24,7 @@ use std::time::Duration;
 use buffa::Message as _;
 use http::{HeaderMap, HeaderValue};
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_dsapi::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
+use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
 use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 
@@ -90,8 +90,8 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
 
     /// Runs the replicate stream of a leader to the data server, as Go's
     /// `runReplicateStream`, until either ends it, and then tears it down:
-    /// its late appends are dropped, and the leader is told, so that its
-    /// follower cursor opens a new one.
+    /// its late appends are dropped, and the leader is told, so that it
+    /// opens a new one.
     async fn run_replicate_stream(
         self: Rc<Self>,
         key: (String, i64),
@@ -251,7 +251,7 @@ impl ReplicateServerStream {
         if advanced || gap_timer.is_none() {
             let gap = self.next_seq.get();
             let stream = Rc::clone(self);
-            let sleep = runtime.sleep(REPLICATE_STREAM_GAP_TIMEOUT);
+            let sleep = oxia_rt::sleep(REPLICATE_STREAM_GAP_TIMEOUT);
             *gap_timer = Some(runtime.spawn(async move {
                 sleep.await;
                 stream.on_gap_timeout(gap);
