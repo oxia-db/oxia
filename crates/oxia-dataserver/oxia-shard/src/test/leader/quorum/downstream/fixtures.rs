@@ -40,9 +40,9 @@ use roble::sim::SimFs;
 use tokio::sync::mpsc;
 
 use crate::rpc::tests::{FakeReplicationRpc, SnapshotEvent};
-use oxia_db::Database;
 use oxia_db::kvstore::tests::metric;
 use oxia_db::tests::write;
+use oxia_db::{Database, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 
@@ -186,8 +186,21 @@ impl Env {
         ack_offset: i64,
         advertise_commit: bool,
     ) -> Member {
-        let target = Target::Follower { advertise_commit };
+        let target = Target::Follower {
+            advertise_commit,
+            needs_snapshot: false,
+        };
         self.attach(name, target, ack_offset, Some(votes.join(ack_offset)))
+    }
+
+    /// Sends the entries to the follower `f1`, which needs a snapshot before them.
+    pub(super) fn follower_needing_snapshot(&self, votes: &Counted) -> Member {
+        let target = Target::Follower {
+            advertise_commit: false,
+            needs_snapshot: true,
+        };
+        let voter = votes.join(INVALID_OFFSET);
+        self.attach("f1", target, INVALID_OFFSET, Some(voter))
     }
 
     /// Sends the entries to the member `f1` of a split child.

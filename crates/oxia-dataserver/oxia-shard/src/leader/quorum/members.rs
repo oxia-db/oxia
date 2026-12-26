@@ -17,6 +17,7 @@
 
 use buffa::EnumValue;
 use oxia_async::CancellationToken;
+use oxia_db::INVALID_TERM;
 use oxia_metrics::{KeyValue, SyncGauge, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{EntryId, Feature};
@@ -129,10 +130,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         })?;
         let features = &replica.term().config.features;
         let advertise_commit = Feature::FEATURE_COMMIT_ADVERTISEMENT;
+        // A leader elected with an empty log has no entry in common with a follower that
+        // has some: tailing the log, the follower would keep them
+        let needs_snapshot = head.term != INVALID_TERM && self.leader_head.term == INVALID_TERM;
         let target = Target::Follower {
             advertise_commit: features
                 .iter()
                 .any(|f| f.as_known() == Some(advertise_commit)),
+            needs_snapshot,
         };
         let gauge = ack_offset_gauge(
             "oxia_server_follower_ack_offset_count",

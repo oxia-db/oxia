@@ -110,17 +110,18 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     pub(super) async fn run(self) {
         let (env, term) = (&self.env, self.term);
         let mut back_off = new_back_off();
-        let mut needs_snapshot = false;
+        // Set until a snapshot is installed
+        let mut needs_snapshot = self.target.needs_snapshot();
         loop {
-            let result = self.send_from_last_ack(needs_snapshot).await;
+            let result = self.send_from_last_ack(&mut needs_snapshot).await;
             if self.ctx.is_cancelled() {
                 return;
             }
             let Err(error) = result else { continue };
             // The log trimmed the entries that the member needs: it gets a snapshot at
             // once
-            needs_snapshot = matches!(error, ShardError::Log(fanwal::Error::Trimmed { .. }));
-            if needs_snapshot {
+            if matches!(error, ShardError::Log(fanwal::Error::Trimmed { .. })) {
+                needs_snapshot = true;
                 tracing::info!(
                     namespace = env.namespace,
                     shard = self.shard,
@@ -196,8 +197,8 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     }
 
     /// Sends a snapshot, if the member needs one, then the entries after its last
-    /// ack.
-    async fn send_from_last_ack(&self, needs_snapshot: bool) -> Result<(), ShardError> {
+    /// ack. A sent snapshot clears `needs_snapshot`.
+    async fn send_from_last_ack(&self, needs_snapshot: &mut bool) -> Result<(), ShardError> {
         // A member of a split child starts from a snapshot of the parent that
         // holds an entry: installing it records the split filter, and the
         // member's log starts after that entry
@@ -210,7 +211,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         }
         // A member that holds nothing, of a log that doesn't start at the first entry,
         // needs one too
-        if needs_snapshot || seeding || holds_none && self.log.start_offset() > 0 {
+        if *needs_snapshot || seeding || holds_none && self.log.start_offset() > 0 {
             let timer = self.metrics.transfer_time.timer();
             if let Err(error) = self.send_snapshot().await {
                 timer.discard();
@@ -218,6 +219,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
                 return Err(error);
             }
             timer.stop();
+            *needs_snapshot = false;
             if seeding && self.ack_offset.get() == INVALID_OFFSET {
                 return Err(ShardError::SnapshotWithoutEntry);
             }
