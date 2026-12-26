@@ -78,7 +78,7 @@ pub(super) fn are_free(ports: [u16; 2]) -> bool {
 
 /// A server whose leaders panic as they call a follower.
 pub(super) async fn start_panicking(options: Options) -> Server<FileFs, FakeReplicationRpc> {
-    let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, |_, _| {
+    let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, |_| {
         let rpc = FakeReplicationRpc::default();
         *rpc.get_replicate_stream.borrow_mut() =
             Box::new(|follower| panic!("the call of {follower}"));

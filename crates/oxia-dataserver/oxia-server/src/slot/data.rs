@@ -336,9 +336,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static, C> fmt::Debug for DataSlot<F,
 }
 
 /// Makes on a data slot the provider through which its leaders call their followers: from
-/// the slot's runtime, and a function that gives the id of the instance that the server is
-/// bound to, empty until the slot knows it.
-pub(crate) type NewRpc<R> = Box<dyn Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync>;
+/// a function that gives the id of the instance that the server is bound to, empty until the
+/// slot knows it.
+pub(crate) type NewRpc<R> = Box<dyn Fn(Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync>;
 
 /// Makes the state of each data slot of a server.
 pub(crate) struct SlotFactory<F, R> {
@@ -373,10 +373,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
     pub(crate) fn build(&self, runtime: Runtime) -> Data<F, R> {
         let instance_id = InstanceId::default();
         let known = Rc::clone(&instance_id);
-        let rpc = (self.new_rpc)(
-            &runtime,
-            Box::new(move || known.get().cloned().unwrap_or_default()),
-        );
+        let rpc = (self.new_rpc)(Box::new(move || known.get().cloned().unwrap_or_default()));
         let director = Rc::new(Director::new(self.director_config(&runtime, rpc)));
         DataSlot::new(runtime, director, self.assignments.clone(), instance_id)
     }

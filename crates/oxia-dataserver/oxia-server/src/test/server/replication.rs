@@ -33,7 +33,6 @@ use oxia_proto::replication::{
     NewTermOptions, NewTermRequest, NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
 };
 use oxia_rpc::client::Client;
-use oxia_rt::Runtime;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_shard::wal::INVALID_OFFSET;
 use roble::FileFs;
@@ -416,7 +415,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
     let (events, received) = mpsc::channel();
     let new_rpc = {
         let events = Mutex::new(events);
-        move |_: &Runtime, instance_id: Box<dyn Fn() -> String>| {
+        move |instance_id: Box<dyn Fn() -> String>| {
             let rpc = FakeReplicationRpc::default();
             let opened = events.lock().unwrap().clone();
             let closed = opened.clone();

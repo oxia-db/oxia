@@ -12,8 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use buffa::Message;
+use bytes::Bytes;
 use clap::Parser;
-
+use http::{HeaderMap, HeaderName};
+use oxia_proto::replication::{BecomeLeaderRequest, EntryId, HandshakeRequest, NewTermRequest};
+use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use roble::FileFs;
 
@@ -226,7 +231,8 @@ fn test_serve_ends_the_process_when_a_slot_panics() {
     panic!("the process goes on");
 }
 
-/// Runs a server whose first slot panics once the server serves.
+/// Runs a server whose slot panics once the server serves: a leader's task, as it calls its
+/// follower.
 fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
     let mut options = Options::default();
     options.server.cores = 1;
@@ -235,26 +241,55 @@ fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
     options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     options.storage.database.dir = dir.join("db");
     options.storage.wal.dir = dir.join("wal");
-    let (panic, panics) = tokio::sync::oneshot::channel::<()>();
-    let panics = std::sync::Mutex::new(Some(panics));
     Runtime::block_on_compio(|_| async move {
-        let server = Server::bootstrap(ServerConfig::with_rpc(
-            options,
-            FileFs,
-            move |runtime, _| {
-                let panics = panics.lock().unwrap().take().unwrap();
-                let bug = async {
-                    panics.await.unwrap();
-                    panic!("a bug");
-                };
-                runtime.spawn(bug).detach();
-                ReplicationRpcProvider::new(None, String::new)
-            },
-        ));
+        let new_rpc = |_| ReplicationRpcProvider::new(None, || panic!("a bug"));
+        let server = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, new_rpc));
         let server = server.await.unwrap();
-        panic.send(()).unwrap();
+        lead_with_a_follower(server.internal_port()).await;
         serve(server, "data server", catch_signals()?).await
     })?
+}
+
+/// Has the shard 0 of the server on `port` lead, with a follower that it then calls.
+async fn lead_with_a_follower(port: u16) {
+    let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+    let client = Client::new(endpoint.connect_lazy());
+    let instance = [(METADATA_INSTANCE_ID, "instance-1")];
+    let instance = instance.map(|(name, id)| (HeaderName::from_static(name), id.parse().unwrap()));
+    let instance = HeaderMap::from_iter(instance);
+    let call = async |method: &str, request: Bytes| {
+        let path = format!("/replication.OxiaCoordination/{method}");
+        client.invoke(&path, request, instance.clone(), None).await
+    };
+    let handshake = HandshakeRequest {
+        instance_id: "instance-1".into(),
+        ..HandshakeRequest::default()
+    };
+    let new_term = NewTermRequest {
+        namespace: "default".into(),
+        term: 1,
+        ..NewTermRequest::default()
+    };
+    let no_entry = EntryId {
+        term: -1,
+        offset: -1,
+        ..EntryId::default()
+    };
+    let become_leader = BecomeLeaderRequest {
+        namespace: "default".into(),
+        term: 1,
+        replication_factor: 2,
+        follower_maps: [("127.0.0.1:1".to_owned(), no_entry)].into_iter().collect(),
+        ..BecomeLeaderRequest::default()
+    };
+    for (method, request) in [
+        ("Handshake", handshake.encode_to_bytes()),
+        ("NewTerm", new_term.encode_to_bytes()),
+    ] {
+        call(method, request).await.unwrap();
+    }
+    // The leader calls its follower meanwhile, whatever this answers
+    let _ = call("BecomeLeader", become_leader.encode_to_bytes()).await;
 }
 
 /// Replaces the file at `path` with `content` at once, as a rename, so that

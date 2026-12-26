@@ -18,7 +18,6 @@ use std::fmt;
 use std::rc::Rc;
 
 use oxia_proto::replication::KeySortingType;
-use oxia_rt::Runtime;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_tls::TlsError;
 use roble::{FileFs, Fs};
@@ -74,9 +73,7 @@ impl ServerConfig {
     pub fn standalone(mut options: Options, shards: StandaloneShards) -> Self {
         // Its shards have no checksums of their databases
         options.scheduler.checksum.interval = oxia_config::Duration::from_secs(-1);
-        let new_rpc = |_: &Runtime, _: Box<dyn Fn() -> String>| {
-            ReplicationRpcProvider::new(None, String::new)
-        };
+        let new_rpc = |_: Box<dyn Fn() -> String>| ReplicationRpcProvider::new(None, String::new);
         ServerConfig {
             standalone: Some(shards),
             ..Self::with_rpc(options, FileFs, new_rpc)
@@ -91,7 +88,7 @@ impl<F: Fs> ServerConfig<F> {
     pub fn on(options: Options, fs: F) -> Self {
         let rpc = |options: &Options| {
             let tls = options.replication.tls.try_into_client_tls_conf()?;
-            let new_rpc = move |_: &Runtime, instance_id: Box<dyn Fn() -> String>| {
+            let new_rpc = move |instance_id: Box<dyn Fn() -> String>| {
                 ReplicationRpcProvider::new(tls.clone(), instance_id)
             };
             Ok(Box::new(new_rpc) as NewRpc<_>)
@@ -108,14 +105,13 @@ impl<F: Fs> ServerConfig<F> {
 impl<F: Fs, R: 'static> ServerConfig<F, R> {
     /// As [`on`](ServerConfig::on), with the calls of the leaders to their followers through the
     /// provider that `new_rpc` makes on each data slot, as Go's `NewWithGrpcProvider` takes its
-    /// `ReplicationRpcProvider`: from the slot's runtime, for the tasks of the provider, and a
-    /// function that gives the id of the instance that the server is bound to, empty until the
-    /// slot knows it. The server closes each provider last.
+    /// `ReplicationRpcProvider`: from a function that gives the id of the instance that the
+    /// server is bound to, empty until the slot knows it. The server closes each provider last.
     #[must_use]
     pub fn with_rpc(
         options: Options,
         fs: F,
-        new_rpc: impl Fn(&Runtime, Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync + 'static,
+        new_rpc: impl Fn(Box<dyn Fn() -> String>) -> Rc<R> + Send + Sync + 'static,
     ) -> Self {
         ServerConfig {
             options,

@@ -370,7 +370,7 @@ fn test_slot_factory_takes_the_interval_of_the_checksums() {
     for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
         let mut options = Options::default();
         options.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
-        let new_rpc = |_: &Runtime, _| ReplicationRpcProvider::new(None, String::new);
+        let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
         let factory = SlotFactory::new(options, FileFs, Box::new(new_rpc), watch().1);
         let rpc = ReplicationRpcProvider::new(None, String::new);
         let config = factory.director_config(&Runtime::compio(), rpc);
@@ -385,7 +385,7 @@ fn test_slot_factory_takes_the_interval_of_the_checksums() {
 fn test_slot_factory_sizes_the_cache_of_the_logs() {
     let mut options = Options::default();
     options.storage.wal.cache_size_mb = 3;
-    let new_rpc = |_: &Runtime, _| ReplicationRpcProvider::new(None, String::new);
+    let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
     let factory = SlotFactory::new(options, FileFs, Box::new(new_rpc), watch().1);
     let permits = &factory.permits;
     assert_eq!(permits.memory_limit(), 3 << 20);

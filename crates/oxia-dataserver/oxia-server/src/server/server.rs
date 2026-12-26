@@ -268,7 +268,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Server<F, R> {
 
 /// Waits until every slot serves, and the `standalone` shards lead, if there
 /// are any, or until a slot fails, or one of its tasks.
-async fn wait_started<F: Fs + 'static, R: ReplicationRpc + 'static>(
+pub(super) async fn wait_started<F: Fs + 'static, R: ReplicationRpc + 'static>(
     data: &SlotsHandle<Data<F, R>>,
     ctl: &SlotHandle<CtlSlot<F, R>>,
     panics: &mut UnboundedReceiver<DataServerError>,

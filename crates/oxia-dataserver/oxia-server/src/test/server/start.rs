@@ -13,19 +13,20 @@
 // limitations under the License.
 
 use std::fs::{self, File};
+use std::future::pending;
 use std::iter;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
-use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
-use std::sync::Mutex;
-use std::sync::mpsc::{Sender, channel};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
+use grpc_compio::BoxError;
+use grpc_compio::server::{Slot, SlotBridge, SlotContext, Slots};
 use http::HeaderMap;
 use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
+use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
@@ -35,6 +36,7 @@ use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use tokio::sync::mpsc::unbounded_channel;
 
 use super::fixtures::{
     DataDir, HEALTH_CHECK, NEW_TERM, READ, WRITE, are_free, authenticate, bind_instance, connect,
@@ -43,6 +45,8 @@ use super::fixtures::{
 };
 use crate::error::DataServerError;
 use crate::option::Options;
+use crate::server::server::wait_started;
+use crate::slot::{CtlSlot, Data};
 use crate::{DataServer, Server, ServerConfig, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
@@ -251,7 +255,7 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
     let mut options = options(1, &dir);
     options.storage.wal.dir.clone_from(&dir.0);
     run(async |_| {
-        let rpc = |_: &Runtime, _: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
+        let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
             unreachable!("the options are refused")
         };
         let started = Server::bootstrap(ServerConfig::with_rpc(options.clone(), FileFs, rpc)).await;
@@ -436,7 +440,7 @@ fn test_server_start_fails_when_a_slot_panics() {
         let started = Server::bootstrap(ServerConfig::with_rpc(
             options,
             FileFs,
-            |_, _| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") },
+            |_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") },
         ));
         let error = started.await.err().unwrap().to_string();
         // Either of them first
@@ -445,47 +449,38 @@ fn test_server_start_fails_when_a_slot_panics() {
     });
 }
 
-/// So does a task of a slot that panics while another slot still starts.
+/// So does a task of a slot that panics while a slot still starts, which the start doesn't wait
+/// for: here neither slot is ever ready.
 #[test]
 fn test_server_start_fails_when_a_task_panics() {
-    /// Panics once it runs. It is dropped after the server has heard of it.
-    struct Panicking {
-        _dropped: Sender<()>,
-    }
-
-    impl Future for Panicking {
-        type Output = ();
-
-        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-            panic!("a task")
-        }
-    }
-
-    let _ports = ports();
-    let dir = DataDir::new("slots-panic-task");
+    type TestData = Data<FileFs, FakeReplicationRpc>;
+    type TestCtl = CtlSlot<FileFs, FakeReplicationRpc>;
     run(async |_| {
-        let (sender, dropped) = channel();
-        let (task, dropped) = (
-            Mutex::new(Some(Panicking { _dropped: sender })),
-            Mutex::new(dropped),
-        );
-        let started = Server::bootstrap(ServerConfig::with_rpc(
-            options(2, &dir),
-            FileFs,
-            move |runtime, _| {
-                let task = task.lock().unwrap().take();
-                match task {
-                    Some(task) => runtime.spawn(task).detach(),
-                    // The other slot, which isn't ready before
-                    None => drop(dropped.lock().unwrap().recv()),
-                }
-                Rc::new(FakeReplicationRpc::default())
-            },
-        ));
-        let error = started.await.err().unwrap().to_string();
-        // Either of them has the task
-        let error = error.replace("data-1", "data-0");
-        assert_eq!(error, "data-0 panicked: a task");
+        let bridge = SlotBridge::<TestCtl, TestData>::new();
+        let data = Slots::new("data", 1)
+            .mailbox(|_: SlotContext| pending::<Result<TestData, BoxError>>())
+            .bridge(&bridge)
+            .serve();
+        let ctl = Slot::new("ctl")
+            .mailbox(|_: SlotContext| pending::<Result<TestCtl, BoxError>>())
+            .bridge(&bridge)
+            .serve();
+        let (panicked, mut panics) = unbounded_channel();
+        let slot = "data-0".to_owned();
+        let runtime = Runtime::compio_reporting(move |message| {
+            let _ = panicked.send(DataServerError::Panicked { slot, message });
+        });
+        let error = {
+            let mut started = pin!(wait_started(&data, &ctl, &mut panics, None));
+            assert!(poll_now(started.as_mut()).is_pending());
+            runtime.spawn(async { panic!("a task") }).detach();
+            started.await.unwrap_err()
+        };
+        assert_eq!(error.to_string(), "data-0 panicked: a task");
+        data.shutdown_with_grace(Duration::ZERO);
+        data.await.unwrap();
+        ctl.shutdown_with_grace(Duration::ZERO);
+        ctl.await.unwrap();
     });
 }
 
