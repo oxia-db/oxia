@@ -312,8 +312,13 @@ async fn delete_shard(
     let request = DeleteShardRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
-    let deleted = director.get(shard, None)?;
-    deleted.delete(&namespace, term).await?;
+    let deleted = async {
+        let shard = director.get(shard, None)?;
+        shard.delete(&namespace, term).await
+    };
+    deleted
+        .await
+        .inspect_err(|error| tracing::warn!(shard, term, %error, "DeleteShard failed"))?;
     leave(shard).await;
     Ok(DeleteShardResponse::default().encode_to_bytes())
 }

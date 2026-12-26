@@ -17,7 +17,7 @@ use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{DeleteShardRequest, FreezeShardRequest, FreezeShardResponse};
 use oxia_shard::{Shard, ShardDirector};
 
-use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, simulate};
+use super::fixtures::{DELETE_SHARD, FREEZE_SHARD, NAMESPACE, capture_logs, simulate};
 
 #[test]
 fn test_internal_freeze_shard_error() {
@@ -88,20 +88,29 @@ fn test_internal_delete_shard() {
 
 #[test]
 fn test_internal_delete_shard_invalid_term() {
-    simulate(async |env| {
-        let shard = env.leader(1, 1).await;
-        let request = DeleteShardRequest {
-            namespace: NAMESPACE.into(),
-            shard: 1,
-            term: 0,
-            ..DeleteShardRequest::default()
-        };
-        let (response, status) = env.call(DELETE_SHARD, &request).await;
-        assert!(response.is_none());
-        assert_eq!(
-            ProtocolError::from_status(&status),
-            Some(ProtocolError::InvalidTerm)
-        );
-        shard.close().await.unwrap();
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let shard = env.leader(1, 1).await;
+            let request = DeleteShardRequest {
+                namespace: NAMESPACE.into(),
+                shard: 1,
+                term: 0,
+                ..DeleteShardRequest::default()
+            };
+            let (response, status) = env.call(DELETE_SHARD, &request).await;
+            assert!(response.is_none());
+            assert_eq!(
+                ProtocolError::from_status(&status),
+                Some(ProtocolError::InvalidTerm)
+            );
+            shard.close().await.unwrap();
+        });
     });
+    let refused = logs.iter().filter(|line| line.contains("WARN"));
+    let refused: Vec<_> = refused.collect();
+    assert_eq!(refused.len(), 1, "{logs:#?}");
+    assert!(
+        refused[0].contains("DeleteShard failed shard=1 term=0 error="),
+        "{logs:#?}"
+    );
 }
