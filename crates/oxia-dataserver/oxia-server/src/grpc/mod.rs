@@ -20,7 +20,7 @@
 //! - `router`: which services are on the port, and what it has checked of their calls;
 //! - `method`: where the call has its shard, if its method is for one. The `slot` module says which
 //!   data slot has that shard, and grpc-compio takes the call there;
-//! - `checks`: what the port checks of the call there, its authority or its instance;
+//! - `admission`: whether the port admits the call there, by its authority or its instance;
 //! - `service`: the service of the call, which runs it on the shard.
 //!
 //! The Go server leaves gRPC to grpc-go 1.85, and grpc-compio does what
@@ -30,19 +30,19 @@
 //! ends the call at once with its status, whatever the service returns after,
 //! and a deadline that passes resets the call with `CANCEL`.
 
-mod checks;
+mod admission;
 mod method;
 mod router;
 mod server;
 mod service;
 
-pub(crate) use self::checks::{CalledAuthority, refuse_authority};
+pub(crate) use self::admission::{CalledAuthority, refuse_authority};
 pub(crate) use self::router::{internal_router, public_router};
 pub(crate) use self::server::GrpcServer;
 pub use self::server::build_server;
 #[cfg(test)]
 pub(crate) use self::{
-    checks::{AuthorityCheck, InstanceCheck},
+    admission::{AuthorityCheck, InstanceCheck},
     method::{find_method, opens_shard, route_call},
     router::{internal_routes, public_routes},
 };

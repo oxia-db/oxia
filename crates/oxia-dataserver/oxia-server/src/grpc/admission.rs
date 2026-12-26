@@ -12,8 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What each port checks of a call before its service gets it, as Go's
-//! interceptors do. The public port checks the authority that the call was sent to
+//! Whether a port admits a call, before its service gets it, as Go's interceptors
+//! decide. The public port checks the authority that the call was sent to
 //! (`authority.go`), and the internal port the instance of the cluster that the
 //! call comes from (`instance_id.go`), so that a server takes no call of another
 //! cluster's coordinator or leaders.
@@ -222,5 +222,5 @@ fn check_instance_id(
 }
 
 #[cfg(test)]
-#[path = "../test/grpc/checks.rs"]
+#[path = "../test/grpc/admission.rs"]
 mod tests;

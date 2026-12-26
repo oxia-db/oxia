@@ -9,7 +9,7 @@ D52 fix. What a hop costs was measured on two cores of a virtual machine, by a s
 phase 0 (§13).
 
 The code is in `oxia-server` ([implementation plan](implementation-plan.md) §2): the gRPC
-servers of the ports, with the shard of each call and its checks (`grpc`: §2, §3, §7), and
+servers of the ports, with the shard of each call and its admission (`grpc`: §2, §3, §7), and
 their services, which run each call on its shard and serve the requests with no shard
 (`grpc::service`: §8, §9); and the slots, with which one has a shard, as each knows it, and
 the messages that they send each other (`slot`: §5, §6). The table of the shards (§6) and

@@ -30,7 +30,7 @@ use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_shard::ShardDirector;
 
 use super::GrpcServer;
-use super::checks::{AuthorityCheck, InstanceCheck};
+use super::admission::{AuthorityCheck, InstanceCheck};
 use super::method::{opens_shard, route_call};
 use super::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 use crate::slot::{DataSlot, ShardPlacement};
