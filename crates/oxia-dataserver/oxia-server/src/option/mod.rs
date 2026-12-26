@@ -1,0 +1,28 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The options of a data server, from `oxiad/dataserver/option`: the keys of
+//! its configuration file, their defaults and their checks.
+//!
+//! As in Go, a value that isn't set is the zero value of its key, and its
+//! default replaces it: a key that is `0` or empty has its default too.
+
+mod dirs;
+mod option;
+
+pub use self::option::{
+    ChecksumSchedulerOptions, DEFAULT_WAL_CACHE_SIZE_MB, DatabaseOptions, FeatureFlagsOptions,
+    NotificationOptions, Options, PortOptions, ReplicationOptions, SchedulerOptions, ServerOptions,
+    StorageOptions, WalOptions,
+};

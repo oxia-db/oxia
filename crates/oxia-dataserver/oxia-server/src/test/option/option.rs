@@ -14,14 +14,15 @@
 
 use std::fs::Permissions;
 use std::io::ErrorKind;
-use std::iter;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::process::{Command, Output};
+use std::{env, fs, iter};
 
 use oxia_config::{LogOptions, MetricOptions};
 use oxia_yaml::CodecError;
 
 use super::*;
+use crate::option::dirs::current_dir;
 
 /// The case of Go's `TestServer_ConfigurationLoading`, in `cmd/server`: every
 /// key that the file sets, and the defaults of the others.
