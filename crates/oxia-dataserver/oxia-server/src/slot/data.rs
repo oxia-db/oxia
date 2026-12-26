@@ -63,6 +63,8 @@ type InstanceId = Rc<OnceCell<String>>;
 
 /// A data slot: the shards that run there, and what their calls need.
 pub(crate) struct DataSlot<D: ShardDirector> {
+    /// Runs the tasks of the slot: those of its shards, and of their handlers.
+    runtime: Runtime,
     status: Cell<SlotStatus>,
     director: Rc<D>,
     /// The latest assignments that the slot has heard of.
@@ -92,6 +94,7 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<Director<F, 
         let follow = async move { followed.follow(latest).await };
         runtime.spawn(follow).detach();
         DataSlot {
+            runtime,
             status: Cell::new(SlotStatus::Pending),
             director,
             assignments,
@@ -103,6 +106,11 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<Director<F, 
 }
 
 impl<D: ShardDirector + 'static> DataSlot<D> {
+    /// What runs the tasks of the slot.
+    pub(crate) fn runtime(&self) -> &Runtime {
+        &self.runtime
+    }
+
     /// The shards that the slot runs.
     pub(crate) fn director(&self) -> &Rc<D> {
         &self.director

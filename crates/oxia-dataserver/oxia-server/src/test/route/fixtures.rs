@@ -35,7 +35,8 @@ use tokio::sync::oneshot;
 
 use crate::port::build_server;
 use crate::route::{
-    AuthorityCheck, CalledAuthority, InstanceCheck, Placed, find_method, route_call,
+    AuthorityCheck, CalledAuthority, InstanceCheck, Placed, find_method, internal_routes,
+    route_call,
 };
 use crate::slot::ToCtl;
 use crate::slot::tests::fixtures::{
@@ -69,14 +70,22 @@ pub(crate) enum Start {
     Unbound,
     /// It is bound to the instance of [`ID`], and checks no authority.
     Bound,
+    /// As [`Bound`](Self::Bound), with the services of the internal port, which
+    /// answer in place of [`Whereabouts`].
+    Serving,
 }
 
 impl Start {
+    /// Whether the internal port has its services.
+    fn has_services(self) -> bool {
+        matches!(self, Start::Serving)
+    }
+
     /// What its ctl slot starts with.
     fn of_ctl_slot(self) -> fixtures::Start {
         match self {
             Start::Unbound => fixtures::Start::Unbound,
-            Start::Bound => fixtures::Start::Bound,
+            Start::Bound | Start::Serving => fixtures::Start::Bound,
         }
     }
 }
@@ -124,7 +133,10 @@ impl TestServer {
             .add_server(move |slot_ctx: SlotContext<TestData>| {
                 let ports = Arc::clone(&internal);
                 async move {
-                    let router = serve(&slot_ctx, Port::Internal, &ports).await?;
+                    let mut router = serve(&slot_ctx, Port::Internal, &ports).await?;
+                    if start.has_services() {
+                        router = router.add_routes(internal_routes(&slot_ctx));
+                    }
                     Ok::<_, BoxError>(router.layer(InstanceCheck { slot_ctx }))
                 }
             })

@@ -15,8 +15,11 @@
 //! How the handler of a call runs, and what it streams.
 //!
 //! A handler runs on the task of its call, and is dropped as the client goes
-//! away ([`stream_replies`]).
+//! away: one that reads ([`stream_replies`]), and one that has a shard change,
+//! which goes on without it. One that has something left to do once the shard
+//! answers runs on a task of its own, to its end: two channels join a stream to
+//! its call ([`stream_apart`]).
 
 mod handler;
 
-pub(crate) use self::handler::{ReplyStream, stream_replies};
+pub(crate) use self::handler::{ReplyStream, stream_apart, stream_replies};

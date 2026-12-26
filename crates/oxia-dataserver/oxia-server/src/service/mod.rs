@@ -12,12 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services of the two ports, one per file, with their logic: [`HealthService`], on both.
+//! The services of the two ports, one per file, with their logic: [`ReplicationService`] on the
+//! internal one, and [`HealthService`] on both. A call comes to its service on the slot of its
+//! shard, once it is checked ([`route`](crate::route)).
 
 mod health;
+mod replication;
 mod stream;
 
 pub(crate) use self::health::HealthService;
+pub(crate) use self::replication::ReplicationService;
 
 #[cfg(test)]
 #[path = "../test/service/mod.rs"]
