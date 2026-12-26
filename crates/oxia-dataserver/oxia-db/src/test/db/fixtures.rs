@@ -29,14 +29,17 @@ pub struct Stores {
     pub runtime: Runtime,
 }
 
-/// Opens the database of `shard` of `namespace`, with `encoder`, or with its own without one.
+/// Opens the database of `shard` of `namespace`, with `encoder`, or with its own without one, and
+/// with the notifications enabled, whatever its term, as Go's `NewDB`.
 pub async fn open<F: Fs>(
     factory: &Factory<F>,
     namespace: &str,
     shard: i64,
     encoder: Option<Encoder>,
 ) -> Db<F> {
-    factory.open(namespace, shard, encoder).await.unwrap()
+    let db = factory.open(namespace, shard, encoder).await.unwrap();
+    enable_notifications(&db, true);
+    db
 }
 
 /// The fixtures read a database through any of its handles.
@@ -50,6 +53,11 @@ impl<F: Fs> AsRef<DbReader<F>> for DbReader<F> {
     fn as_ref(&self) -> &DbReader<F> {
         self
     }
+}
+
+/// Enables the notifications of the writes of `db` from now on, or disables them, as a term does.
+pub fn enable_notifications<F: Fs>(db: &Db<F>, enabled: bool) {
+    db.reader.inner.notifications_tracker.set_enabled(enabled);
 }
 
 /// Records `term`, with its `config`, at the time `timestamp`.
@@ -252,6 +260,24 @@ pub async fn put_raw<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8], value: &[u
     batch.commit().await.unwrap();
 }
 
+/// Every record of the store, internal ones included, with its value as it
+/// is stored, in the order of the store.
+pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
+    let mut it = db
+        .reader
+        .inner
+        .kv
+        .range_scan(b"", b"", IteratorConfig::SHOW_INTERNAL_KEYS)
+        .await
+        .unwrap();
+    let mut records = Vec::new();
+    while it.is_valid() {
+        records.push((it.key().to_vec(), it.value().to_vec()));
+        it.next().await.unwrap();
+    }
+    records
+}
+
 /// Whether the store holds `key`, as Go's `keyExists`.
 pub async fn key_exists<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8]) -> bool {
     stored_value(db, key).await.is_some()
@@ -273,6 +299,50 @@ pub fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
     pin!(future).poll(&mut Context::from_waker(Waker::noop()))
 }
 
+/// The notification batch that the write at `offset` recorded, if it is
+/// stored, as Go's `readNotificationBatch`.
+pub async fn notification_batch<F: Fs>(
+    db: &impl AsRef<DbReader<F>>,
+    offset: i64,
+) -> Option<NotificationBatch> {
+    let batch = stored_value(db, &batch_key(offset)).await?;
+    Some(NotificationBatch::decode_from_slice(&batch).unwrap())
+}
+
+/// Reads the next batches of `reader` as Go's `ReadNextNotifications` does,
+/// and decodes them as the clients get them, as Go's `readNotifications`, or
+/// returns `None` where that read waits, rather than wait.
+pub async fn read_notifications<F: Fs>(
+    reader: &mut NotificationsReader<F>,
+) -> Result<Option<Vec<NotificationBatch>>, DbError> {
+    loop {
+        match poll_now(reader.wait()) {
+            Poll::Pending => return Ok(None),
+            Poll::Ready(waited) => waited?,
+        }
+        if reader.read().await? {
+            break;
+        }
+    }
+    let decoded = reader
+        .batches
+        .iter()
+        .map(|(offset, bytes)| {
+            let batch = NotificationBatch::decode_from_slice(bytes).unwrap();
+            assert_eq!(batch.offset, offset);
+            batch
+        })
+        .collect();
+    Ok(Some(decoded))
+}
+
+/// Applies at `offset` a put of the key `k<offset>`, as Go's
+/// `writeNotification`.
+pub async fn write_notification(db: &mut Db<SimFs>, offset: i64) {
+    let request = puts(vec![put(format!("k{offset}"), "v")]);
+    write(db, &request, offset).await.unwrap();
+}
+
 /// The text that a subscriber of the tests logs: each writer that it makes
 /// appends to it.
 #[derive(Clone, Default)]
@@ -292,5 +362,21 @@ impl io::Write for Logs {
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
+    }
+}
+
+/// A waker that counts the times it wakes.
+#[derive(Debug, Default)]
+pub struct WakeCounter(AtomicUsize);
+
+impl WakeCounter {
+    pub fn count(&self) -> usize {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+impl Wake for WakeCounter {
+    fn wake(self: Arc<Self>) {
+        self.0.fetch_add(1, Ordering::Relaxed);
     }
 }

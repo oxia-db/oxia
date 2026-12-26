@@ -161,6 +161,18 @@ pub(crate) async fn read_number(
     number.map(Some).ok_or(DbError::InvalidNumber { key })
 }
 
+/// Appends `value` to `out` as Go's `%016x` formats it, in the keys of the
+/// notification batches: 16 hexadecimal digits, or, for a negative value, a
+/// sign and 15 digits of its magnitude, at least.
+pub(crate) fn push_hex16(value: i64, out: &mut Vec<u8>) {
+    let written = if value < 0 {
+        write!(out, "-{:015x}", value.unsigned_abs())
+    } else {
+        write!(out, "{value:016x}")
+    };
+    written.expect("a Vec takes every write");
+}
+
 /// The entry of the record at `key`, which `value` holds.
 pub(crate) fn decode_entry<'a>(
     key: &[u8],

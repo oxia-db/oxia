@@ -56,6 +56,12 @@ impl<F: Fs> Db<F> {
     ) -> Result<(), DbError> {
         let (inner, scratch) = (&*self.reader.inner, &mut self.scratch);
         let mut batch = inner.kv.write_batch();
+        scratch.notifications.start(
+            inner.notifications_tracker.enabled(),
+            inner.shard,
+            offset,
+            timestamp,
+        );
         let mut operations = Operations {
             batch: &mut batch,
             scratch,
@@ -73,8 +79,12 @@ impl<F: Fs> Db<F> {
             version_id,
             timestamp,
         )?;
+        scratch.notifications.write(&mut batch)?;
         batch.commit().await?;
         self.version_id = version_id;
+        inner
+            .notifications_tracker
+            .committed(&scratch.notifications);
         Ok(())
     }
 

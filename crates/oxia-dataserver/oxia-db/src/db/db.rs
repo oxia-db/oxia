@@ -20,6 +20,7 @@ use std::rc::Rc;
 
 use buffa::SizeCache;
 use oxia_key::compare::Encoder;
+use oxia_metrics::labels_for_shard;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::LogEntryView;
 use roble::{FileFs, Fs};
@@ -29,6 +30,7 @@ use super::inner::{COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY
 use super::records::read_number;
 use super::term::{Term, read_term};
 use crate::kvstore::{GetBuf, Kv};
+use crate::notifications::{self, Notifications, Tracker};
 use crate::{Database, DbError, Factory};
 
 /// The [`Database`] of a shard, on roble. A [`Factory`] opens it.
@@ -49,13 +51,15 @@ pub struct Db<F: Fs = FileFs> {
 pub(crate) struct Scratch {
     /// The response of an entry that nobody waits for.
     pub(super) response: WriteResponse,
+    pub(super) notifications: Notifications,
     /// The sizes of the messages of an entry, as it is encoded.
     pub(crate) sizes: SizeCache,
 }
 
 impl<F: Fs> Db<F> {
     /// Opens the database of `shard` of `namespace`: see [`Factory::open`]. It reads what the
-    /// changes chain from one to the next.
+    /// changes chain from one to the next, and the notifications are enabled as the term that it
+    /// recorded says.
     pub(crate) async fn open(
         factory: &Factory<F>,
         namespace: &str,
@@ -72,11 +76,17 @@ impl<F: Fs> Db<F> {
         let version_id = read_number(&kv, LAST_VERSION_ID_KEY, &mut buf)
             .await?
             .unwrap_or(INVALID_OFFSET);
+        let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
         let term = read_term(&kv, &mut buf).await?;
+        let labels = labels_for_shard(namespace, shard);
+        let notifications_tracker = Tracker::new(last_notification_offset, &labels);
+        notifications_tracker.set_enabled(term.config.notifications_enabled);
         let inner = Inner {
             kv,
+            shard,
             applied_offset: Cell::new(applied_offset),
             term: RefCell::new(term),
+            notifications_tracker,
             in_progress: Rc::default(),
             close_grace: factory.config.close_grace,
         };

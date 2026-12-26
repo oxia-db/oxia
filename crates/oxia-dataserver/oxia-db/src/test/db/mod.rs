@@ -18,6 +18,7 @@
 mod fixtures;
 mod get;
 mod harness;
+mod notification_batches;
 mod process_write;
 mod rejections;
 mod requests;
@@ -26,14 +27,16 @@ mod writes;
 
 use std::io;
 use std::pin::pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::task::{Context, Poll, Waker};
+use std::task::{Context, Poll, Wake, Waker};
 
 use buffa::{EnumValue, Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, PutRequest,
-    PutResponse, SecondaryIndex, Status, WriteRequest, WriteRequestView, WriteResponse,
+    DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, NotificationBatch,
+    NotificationEntry, NotificationType, PutRequest, PutResponse, SecondaryIndex, Status,
+    WriteRequest, WriteRequestView, WriteResponse,
 };
 use oxia_proto::proto::{LogEntryValue, StorageEntry};
 use oxia_proto::replication::LogEntry;
@@ -46,7 +49,11 @@ use super::term::read_term;
 use super::*;
 use crate::kvstore::tests::cold;
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
-use crate::{Database, DbError, Factory, FactoryConfig, TermConfig};
+use crate::notifications::notification_key;
+use crate::{
+    Database, DatabaseReader, DbError, Factory, FactoryConfig, NotificationsReader, TermConfig,
+    notifications,
+};
 
 pub use self::fixtures::*;
 pub use self::harness::{CapturedLogs, OnDisk, logged, logged_test, output};

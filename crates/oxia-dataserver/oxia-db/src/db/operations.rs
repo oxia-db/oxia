@@ -108,6 +108,9 @@ impl<F: Fs> Operations<'_, '_, F> {
                 .unwrap_or_default(),
         };
         put_entry(self.batch, &mut self.scratch.sizes, key, &entry)?;
+        self.scratch
+            .notifications
+            .modified(key, version_id, modifications_count);
 
         response.status = Status::OK.into();
         let version = response.version.get_or_insert_default();
@@ -148,6 +151,7 @@ impl<F: Fs> Operations<'_, '_, F> {
             Status::UNEXPECTED_VERSION_ID
         } else if existing.is_some() {
             self.batch.delete(delete.key)?;
+            self.scratch.notifications.deleted(delete.key);
             tracing::debug!(
                 target: LOG_TARGET,
                 key = %delete.key.escape_ascii(), "Applied delete operation"

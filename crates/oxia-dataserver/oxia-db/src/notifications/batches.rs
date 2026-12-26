@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use super::notifications::parse_notification_batch;
-use crate::DbError;
+//! The batches that a read of the notifications returns.
 
 /// Notification batches, encoded, as they are stored, in the order of their
 /// offsets, as a read returns them. They are kept from one read to the next,
@@ -59,34 +58,16 @@ impl NotificationBatches {
 
     /// Adds the batch at `offset`, of `bytes`, which carries `notifications`
     /// notifications.
-    pub(crate) fn push(
-        &mut self,
-        offset: i64,
-        bytes: impl IntoIterator<Item = u8>,
-        notifications: usize,
-    ) {
+    pub fn push(&mut self, offset: i64, bytes: impl IntoIterator<Item = u8>, notifications: usize) {
         self.bytes.extend(bytes);
         self.batches.push((offset, self.bytes.len()));
         self.notifications += notifications;
-    }
-
-    /// Adds the batch at `offset`, encoded in `bytes`, counting its
-    /// notifications.
-    pub(crate) fn push_encoded(&mut self, offset: i64, bytes: &[u8]) -> Result<(), DbError> {
-        let (_, notifications) =
-            parse_notification_batch(bytes).map_err(DbError::CorruptedNotificationBatch)?;
-        self.push(offset, bytes.iter().copied(), notifications);
-        Ok(())
     }
 
     pub(super) fn clear(&mut self) {
         self.bytes.clear();
         self.batches.clear();
         self.notifications = 0;
-    }
-
-    pub(super) fn first_offset(&self) -> Option<i64> {
-        self.batches.first().map(|&(offset, _)| offset)
     }
 
     pub(super) fn last_offset(&self) -> Option<i64> {

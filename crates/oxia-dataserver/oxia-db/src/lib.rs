@@ -19,6 +19,10 @@
 //! A [`Database`] has one owner, which alone changes it, and gives everyone else a
 //! [`DatabaseReader`]: a [`Db`], which a [`Factory`] opens, and its [`DbReader`]s. A write is a
 //! batch of its own.
+//!
+//! A write also keeps the notifications of its records (`notifications`).
+//!
+//! Not ported yet: Go's log of an open that finds no notification.
 
 mod db;
 mod error;
@@ -37,6 +41,7 @@ mod kvstore;
     reason = "what uses it comes in the next patches"
 )]
 pub mod kvstore;
+mod notifications;
 
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ReadRequestView, WriteResponse};
@@ -50,6 +55,7 @@ pub use self::db::{
 pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
 pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
+pub use self::notifications::{NotificationBatches, NotificationsReader};
 
 // The tests of `db`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
@@ -107,7 +113,8 @@ pub trait Database {
     ) -> Result<(), DbError>;
 
     /// Records `term`, which the shard is fenced in, as of `timestamp`, in milliseconds since the
-    /// epoch: it isn't in the log. It is durable once recorded.
+    /// epoch: it isn't in the log. It is durable once recorded, and the entries applied from then
+    /// on record notifications if its configuration says so.
     ///
     /// # Errors
     ///
@@ -118,7 +125,7 @@ pub trait Database {
     /// Closes the database, which flushes it, once every reader is dropped, with the reads in
     /// progress, which have one each. Those of the clients have a
     /// [moment](FactoryConfig::close_grace) to end, and it then [ends](DbReader::end_on_close) those
-    /// left.
+    /// left. The readers of its notifications hold none: they end.
     ///
     /// # Errors
     ///
@@ -169,6 +176,9 @@ pub trait DatabaseReader: Clone {
         &self,
         request: &'request ReadRequestView<'request>,
     ) -> Gets<'request, Self::Fs>;
+
+    /// The notifications of the entries after the offset `after`.
+    fn notifications(&self, after: i64) -> NotificationsReader<Self::Fs>;
 
     /// A snapshot of the files, for a member that starts from them, or for a backup. It holds every
     /// change made before it, and the database takes others meanwhile. It must run to its end, as a
