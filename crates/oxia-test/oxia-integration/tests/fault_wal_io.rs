@@ -18,7 +18,6 @@
 
 #![cfg(compio_sim)]
 
-use oxia_shard::DEFAULT_SEGMENT_SIZE;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeSet;
 use std::future::Future;
@@ -44,10 +43,6 @@ const KV_READ_ERRORS: &str = "oxia_server_kv_read_errors_count_total";
 const WAL_FAULT: Duration = Duration::from_secs(12 * 60);
 
 const MIB: usize = 1024 * 1024;
-
-/// The writes of a MiB that fill a segment of the log, and a few more: the
-/// leader trims that segment once applied.
-const TRIMMED_MIB: usize = DEFAULT_SEGMENT_SIZE as usize / MIB + 6;
 
 const PADS: usize = 5;
 
@@ -231,15 +226,7 @@ fn test_wal_restarts_after_a_snapshot_install() {
                 .filter(|i| *i != follower)
                 .fold(Group::outside(), |others, i| others.and(cluster.machine(i)));
             net::partition(cluster.machine(follower), others);
-            let trims = counter(TRIMS);
-            let value = vec![b'b'; MIB];
-            // More than a segment, which the leader trims once applied
-            for n in 0..TRIMMED_MIB {
-                let key = format!("big-{n}");
-                let written = client.write(leader, &key, &value).await;
-                history.record(&key, &value, &written);
-            }
-            wait_for(|| counter(TRIMS) > trims).await;
+            client.outgrow_segment(leader, &mut history).await;
             let snapshots = counter(SNAPSHOTS);
             net::heal_all();
             wait_for(|| counter(SNAPSHOTS) > snapshots).await;
@@ -507,8 +494,6 @@ fn marked_values(disk: Disk) -> BTreeSet<Vec<u8>> {
     }
     values
 }
-
-const TRIMS: &str = "fanwal_trims_total";
 
 const SNAPSHOTS: &str = "oxia_server_snapshots_completed_count_total";
 

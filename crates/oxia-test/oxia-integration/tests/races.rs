@@ -18,7 +18,6 @@
 
 #![cfg(compio_sim)]
 
-use oxia_shard::DEFAULT_SEGMENT_SIZE;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
@@ -544,10 +543,6 @@ const SLOW_READ: Duration = Duration::from_secs(20);
 
 const MIB: usize = 1024 * 1024;
 
-/// The writes of a MiB that fill a segment of the log, and a few more: the
-/// leader trims that segment once applied.
-const TRIMMED_MIB: usize = DEFAULT_SEGMENT_SIZE as usize / MIB + 6;
-
 async fn put_small(client: &Client<'_>, leader: usize, count: usize, history: &mut History) {
     for n in 0..count {
         let (key, value) = (format!("small-{n}"), format!("{n}"));
@@ -568,21 +563,10 @@ async fn lag_behind_trimmed_log(
         .filter(|i| *i != follower)
         .fold(Group::outside(), |others, i| others.and(cluster.machine(i)));
     net::partition(cluster.machine(follower), others);
-    // More than a segment, which the leader trims once applied
-    let trims = counter(TRIMS);
-    let value = vec![b'b'; MIB];
-    for n in 0..TRIMMED_MIB {
-        let key = format!("big-{n}");
-        let written = client.write(leader, &key, &value).await;
-        history.record(&key, &value, &written);
-    }
-    wait_for(|| counter(TRIMS) > trims).await;
+    client.outgrow_segment(leader, history).await;
     coordinator
         .check_status(leader)
         .await
         .expect("the leader answers")
         .head_offset
 }
-
-// fanwal's, which trims a sealed segment once the database applied it
-const TRIMS: &str = "fanwal_trims_total";

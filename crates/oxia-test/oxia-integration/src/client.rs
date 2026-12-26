@@ -24,15 +24,26 @@ use oxia_proto::io::oxia::proto::v1::{
     Status as KvStatus, WriteRequest, WriteResponse,
 };
 use oxia_rpc::client::{ClientPool, ClientStream};
+use oxia_shard::DEFAULT_SEGMENT_SIZE;
 
 use super::cluster::Cluster;
 use super::coordinator::SHARD;
+use super::history::History;
+use super::metrics::counter;
 
 #[cfg(test)]
 #[path = "test/client.rs"]
 mod tests;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+const MIB: usize = 1024 * 1024;
+
+/// The writes of a MiB that fill a segment of the log, and a few more.
+const OUTGROWN_MIB: usize = DEFAULT_SEGMENT_SIZE as usize / MIB + 6;
+
+/// The segments that fanwal trimmed, on every server.
+const TRIMS: &str = "fanwal_trims_total";
 
 /// A client of a shard, outside the machines of the cluster, which calls the
 /// public port of the server it is told is the leader.
@@ -202,6 +213,22 @@ impl<'c> Client<'c> {
             ..SessionHeartbeat::default()
         };
         self.call(i, "KeepAlive", &request).await.map(drop)
+    }
+
+    /// Writes more than a segment of the log through `leader`, a MiB at a time, and
+    /// waits until it trimmed one, which its database applied: a follower that
+    /// misses these entries then needs a snapshot.
+    pub async fn outgrow_segment(&self, leader: usize, history: &mut History) {
+        let trims = counter(TRIMS);
+        let value = vec![b'b'; MIB];
+        for n in 0..OUTGROWN_MIB {
+            let key = format!("big-{n}");
+            let written = self.write(leader, &key, &value).await;
+            history.record(&key, &value, &written);
+        }
+        while counter(TRIMS) == trims {
+            oxia_rt::sleep(Duration::from_millis(100)).await;
+        }
     }
 
     async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
