@@ -285,8 +285,9 @@ data slot subscribes to the watch before it serves. A task of the slot waits for
 next version, keeps the slot's own reference to it, and wakes the streams of its
 clients. So the slots share each version, and copy only what a client is sent. A slot
 that was busy while several came takes the last one, as each client does in the Go
-server. The calls read the reference of their slot, and take no lock for it
-([architecture](2-architecture.md) §2).
+server. The calls read the reference of their slot, which no other core touches
+([architecture](2-architecture.md) §2). The last that has a version frees it, whichever
+slot that is.
 
 **The updates get one order.** A coordinator that was deposed and doesn't know it yet
 can push while the new one does, each through a slot of its own. The updates go through

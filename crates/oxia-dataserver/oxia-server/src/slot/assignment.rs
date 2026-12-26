@@ -38,7 +38,7 @@ use tokio::sync::Notify;
 ///
 /// The slot owns it: it [follows](Self::follow) the versions that the ctl gives, and closes
 /// it, or drops it, when the server shuts down. The slots share each version, and its watch: the
-/// calls read the reference that the slot keeps, and take no lock (D39). The stream of
+/// calls read the reference that the slot keeps, which no other thread touches (D39). The stream of
 /// each client that asks for the assignments borrows what it shares through a
 /// [`ClientUpdates`]. The tasks of a slot run one at a time, and none of them
 /// holds a borrow across a wait.

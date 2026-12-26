@@ -47,6 +47,9 @@ members = [
 resolver = "3"
 
 [workspace.dependencies]
+# The latest version of a value that several threads watch, which they read
+# without a lock (`oxia_async::watch`).
+arc-swap = "1.9"
 # The exponential backoff of the retries, as Go's cenkalti/backoff: without the
 # default features, which add the sleepers of tokio, std and the browser.
 backon = { version = "1.7", default-features = false }

@@ -14,8 +14,9 @@
 
 //! The latest version of a value, for the tasks that watch it, whatever their threads.
 
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::Arc;
 
+use arc_swap::ArcSwapOption;
 use tokio::sync::Notify;
 
 #[cfg(test)]
@@ -33,8 +34,9 @@ pub struct Publisher<T>(Arc<Latest<T>>);
 /// simulation runs them in the same order at each run of a seed. tokio's `watch` keeps them in
 /// several lists, and picks the list of each at random.
 ///
-/// A clone has seen the versions that its original has, and goes on by itself. All of them share
-/// a lock: a task that reads the value often keeps the version that it got last.
+/// A clone has seen the versions that its original has, and goes on by itself. None takes a lock,
+/// but a look at what all the threads share costs more than one at what a thread has alone: a
+/// task that reads the value often keeps the version that it got last.
 #[derive(Clone, Debug)]
 pub struct Watch<T> {
     latest: Arc<Latest<T>>,
@@ -45,12 +47,12 @@ pub struct Watch<T> {
 #[derive(Debug)]
 struct Latest<T> {
     /// None before the first.
-    version: Mutex<Option<Version<T>>>,
+    version: ArcSwapOption<Version<T>>,
     /// Wakes the tasks that wait for the next.
     replaced: Notify,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Debug)]
 struct Version<T> {
     /// From 1.
     number: u64,
@@ -61,7 +63,7 @@ struct Version<T> {
 #[must_use]
 pub fn watch<T>() -> (Publisher<T>, Watch<T>) {
     let latest = Arc::new(Latest {
-        version: Mutex::new(None),
+        version: ArcSwapOption::empty(),
         replaced: Notify::new(),
     });
     let watch = Watch {
@@ -71,16 +73,18 @@ pub fn watch<T>() -> (Publisher<T>, Watch<T>) {
     (Publisher(latest), watch)
 }
 
-impl<T> Publisher<T> {
-    /// Makes `value` the latest version, and wakes the tasks that wait for one.
+impl<T: Clone> Publisher<T> {
+    /// Makes `value` the latest version, and wakes the tasks that wait for one. The versions of
+    /// two threads that publish at once come one after the other.
+    ///
+    /// The version that it replaces is freed by the last that has it, on whichever thread.
     pub fn publish(&self, value: T) {
-        let former = {
-            let mut latest = self.0.lock();
+        // Again if another thread published meanwhile
+        self.0.version.rcu(|latest| {
             let number = latest.as_ref().map_or(1, |version| version.number + 1);
-            latest.replace(Version { number, value })
-        };
-        // Freed without the lock
-        drop(former);
+            let value = value.clone();
+            Some(Arc::new(Version { number, value }))
+        });
         self.0.replaced.notify_waiters();
     }
 }
@@ -97,24 +101,13 @@ impl<T: Clone> Watch<T> {
         loop {
             // It hears of every version from here on: none is lost between the look and the wait
             let replaced = self.latest.replaced.notified();
-            let latest = self
-                .latest
-                .lock()
-                .as_ref()
-                .filter(|latest| latest.number > self.seen)
-                .cloned();
-            if let Some(Version { number, value }) = latest {
-                self.seen = number;
-                return value;
+            if let Some(latest) = &*self.latest.version.load()
+                && latest.number > self.seen
+            {
+                self.seen = latest.number;
+                return latest.value.clone();
             }
             replaced.await;
         }
-    }
-}
-
-impl<T> Latest<T> {
-    fn lock(&self) -> MutexGuard<'_, Option<Version<T>>> {
-        // Only the clone of a value runs under the lock, which changes nothing if it panics
-        self.version.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }

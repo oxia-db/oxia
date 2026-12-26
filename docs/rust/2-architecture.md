@@ -126,9 +126,10 @@ thing, the latest assignments. For the rest, they send each other the messages o
   changes them. The ctl stores each version once, with what the calls look up in it. A
   task of each data slot waits for the next version, and keeps the slot's own reference
   to it ([routing](3-routing.md) §9). The calls read that reference and never the watch:
-  each call of a client checks its authority against the assignments, and all the cores
-  would take the lock of the watch for it (D39). The watch is Oxia's own
-  (`oxia_async::watch`), which wakes the slots in the order in which they came to wait.
+  each call of a client checks its authority against the assignments, and a look at the
+  watch, which takes no lock but which all the cores share, costs more than one at what a
+  core has alone (D39). The watch is Oxia's own (`oxia_async::watch`), which wakes the
+  slots in the order in which they came to wait.
   tokio's picks an order at random, so a seed of the simulation would not give the same
   run twice ([testing](5-testing.md) §5).
 - **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.

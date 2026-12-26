@@ -23,6 +23,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+arc-swap.workspace = true
 oxia-rt.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }

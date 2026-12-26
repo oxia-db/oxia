@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::pin::pin;
+use std::sync::{Barrier, Mutex};
 use std::task::{Context, Poll, Wake, Waker};
 use std::thread;
 
@@ -159,4 +160,28 @@ fn tasks_of_other_threads_watch_a_value() {
     for watching in watching {
         assert_eq!(watching.join().unwrap(), VERSIONS);
     }
+}
+
+/// The versions of two threads get a number each, and the last of either is the latest.
+#[test]
+fn threads_publish_at_once() {
+    const VERSIONS: u64 = 10_000;
+    let (publisher, mut watch) = watch();
+    let start = Barrier::new(2);
+    thread::scope(|scope| {
+        for publishing in 0..2 {
+            let (publisher, start) = (&publisher, &start);
+            scope.spawn(move || {
+                start.wait();
+                for version in 1..=VERSIONS {
+                    publisher.publish((publishing, version));
+                }
+            });
+        }
+    });
+    let Poll::Ready((_, last)) = poll_now(watch.next()) else {
+        panic!("no version")
+    };
+    assert_eq!(last, VERSIONS);
+    assert_eq!(watch.seen, 2 * VERSIONS);
 }
