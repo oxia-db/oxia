@@ -25,20 +25,30 @@ publish.workspace = true
 [dependencies]
 buffa.workspace = true
 bytes.workspace = true
+fanwal.workspace = true
 http.workspace = true
+oxia-db.workspace = true
 oxia-error.workspace = true
+oxia-key.workspace = true
+oxia-metrics.workspace = true
 oxia-proto.workspace = true
 oxia-rpc.workspace = true
 oxia-rt.workspace = true
 oxia-tls.workspace = true
+roble.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
+tracing.workspace = true
+grpc-compio = { workspace = true, optional = true }
+oxia-config = { workspace = true, optional = true }
 
 [dev-dependencies]
 grpc-compio.workspace = true
-oxia-config.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
+oxia-config.workspace = true
+oxia-db = { workspace = true, features = ["test-util"] }
 oxia-rt = { workspace = true, features = ["test-util"] }
+roble = { workspace = true, features = ["sim"] }
 
 [lints]
 workspace = true
@@ -46,4 +56,4 @@ workspace = true
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["oxia-rpc/test-util", "oxia-rt/test-util"]
+test-util = ["dep:grpc-compio", "dep:oxia-config", "oxia-rpc/test-util", "oxia-db/test-util", "oxia-rt/test-util", "roble/sim"]

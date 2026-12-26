@@ -15,7 +15,7 @@
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go: each member of a
 //! shard has its log and its database, and leads its term, or follows the leader of it.
 //!
-//! So far, it has the calls between the members of a shard ([`rpc`]).
+//! So far, it has the calls between the members of a shard ([`rpc`]), and the log of one (`log`).
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data server
 //! runs their calls on the shards.
@@ -25,8 +25,17 @@
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
 
+mod config;
 pub mod error;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "what uses it comes in the next patches"
+)]
+mod log;
 pub mod rpc;
+
+pub use self::config::{DEFAULT_SEGMENT_SIZE, LogConfig};
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
