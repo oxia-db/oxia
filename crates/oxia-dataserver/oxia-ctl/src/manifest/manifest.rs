@@ -57,6 +57,12 @@ pub struct Manifest<F: Fs> {
 impl<F: Fs> Manifest<F> {
     /// Opens the `MANIFEST` in `dir`, the database's directory. Without one, it
     /// creates the directory and an unbound `MANIFEST`, as Go's `NewManifest`.
+    ///
+    /// # Errors
+    ///
+    /// - [`CtlError::ReadManifest`]: the `MANIFEST` can't be read.
+    /// - [`CtlError::DecodeManifest`]: it isn't the JSON of its document.
+    /// - [`CtlError::WriteManifest`]: there is none, and it can't be created.
     pub async fn open(fs: F, dir: &Path) -> Result<Self, CtlError> {
         let instance_id = match read(&fs, &dir.join(FILE_NAME)).await? {
             Some(instance_id) => instance_id,
@@ -78,14 +84,19 @@ impl<F: Fs> Manifest<F> {
         self.instance_id.get().map(String::as_str)
     }
 
-    /// Binds the server to the instance `id`: binding it to its own id again does
-    /// nothing, and to another id fails with [`CtlError::OtherInstanceId`].
-    ///
-    /// The server stays unbound if the write fails, even when only the sync of
-    /// the directory failed, and the new `MANIFEST` is in place, as in Go.
+    /// Binds the server to the instance `id`, for good: binding it to its own id
+    /// again does nothing.
     ///
     /// The caller waits for a call to end before the next one: two at once could
     /// leave another id in the `MANIFEST` than the one that the server has.
+    ///
+    /// # Errors
+    ///
+    /// - [`CtlError::EmptyInstanceId`]: the id is empty.
+    /// - [`CtlError::OtherInstanceId`]: the server is bound to another instance.
+    /// - [`CtlError::WriteManifest`]: the `MANIFEST` can't be written. The server stays unbound,
+    ///   even when only the sync of the directory failed, and the new `MANIFEST` is in place, as
+    ///   in Go.
     pub async fn set_instance_id(&self, id: &str) -> Result<Binding, CtlError> {
         if id.is_empty() {
             return Err(CtlError::EmptyInstanceId);
@@ -108,6 +119,11 @@ impl<F: Fs> Manifest<F> {
 /// The id of the instance in the `MANIFEST` in `dir`, as Go's `ReadInstanceID`
 /// reads it: `None` without a `MANIFEST`, which it doesn't create, or before a
 /// cluster binds the server.
+///
+/// # Errors
+///
+/// - [`CtlError::ReadManifest`]: the `MANIFEST` can't be read.
+/// - [`CtlError::DecodeManifest`]: it isn't the JSON of its document.
 pub async fn read_instance_id<F: Fs>(fs: &F, dir: &Path) -> Result<Option<String>, CtlError> {
     Ok(read(fs, &dir.join(FILE_NAME)).await?.flatten())
 }
