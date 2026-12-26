@@ -67,7 +67,7 @@ pub(super) async fn lead_cold(env: Env) -> (Env, Rc<Sd>) {
     let value = "v".repeat(1024);
     for i in 0..200 {
         let request = puts(vec![put(format!("k{i:03}"), &value)]);
-        led.write(request).await.unwrap();
+        led.write_and_wait(request).await.unwrap();
     }
     led.close().await.unwrap();
     let (runtime, dir) = (env.director.runtime().clone(), Path::new(""));

@@ -49,7 +49,7 @@ pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
 pub use self::leader::{FollowerHead, Leadership, NewFollower, Observer, Reader, Subscription};
-pub use self::shard::{Role, Shard, ShardStatus};
+pub use self::shard::{Promise, Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;

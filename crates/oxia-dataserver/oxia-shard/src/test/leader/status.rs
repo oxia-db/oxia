@@ -236,7 +236,7 @@ fn test_leader_controller_freeze() {
 fn test_leader_controller_freeze_covers_accepted_writes() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
+        let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
         assert_eq!(lc.get_status().await.unwrap().head_offset, INVALID_OFFSET);
 
         let head_offset = freeze(&lc, 1, true).await.unwrap();

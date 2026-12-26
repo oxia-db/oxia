@@ -114,7 +114,7 @@ pub(crate) fn capture_logs_at(level: tracing::Level, run: impl FnOnce()) -> Vec<
 }
 
 pub(crate) async fn write(lc: &Lc, key: &str) -> Result<WriteResponse, ShardError> {
-    lc.write(puts(vec![put(key, key)])).await
+    lc.write_and_wait(puts(vec![put(key, key)])).await
 }
 
 pub(crate) async fn read_all(

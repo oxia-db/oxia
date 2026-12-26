@@ -105,6 +105,6 @@ pub(in crate::leader::session) async fn put_ephemeral(lc: &Lc, key: &[u8], sessi
         session_id: Some(session_id),
         ..put(key, key)
     };
-    let response = lc.write(puts(vec![request])).await.unwrap();
+    let response = lc.write_and_wait(puts(vec![request])).await.unwrap();
     assert_eq!(response.puts[0].status, Status::OK);
 }

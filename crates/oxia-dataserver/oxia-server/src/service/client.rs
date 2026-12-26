@@ -33,6 +33,7 @@ use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequestView, GetSequenceUpdatesResponse, KeepAliveResponse, ListRequestView,
     ListResponse, NotificationsRequestView, RangeScanRequestView, RangeScanResponse,
     ReadRequestView, ReadResponse, SessionHeartbeatView, ShardAssignmentsRequest, WriteRequest,
+    WriteResponse,
 };
 use oxia_proto::replication::Feature;
 use oxia_proto::services::v1::oxia_client_server::OxiaClient;
@@ -40,7 +41,7 @@ use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
-use oxia_shard::{Role, ShardDirector};
+use oxia_shard::{Promise, Role, ShardDirector};
 use tokio::sync::mpsc;
 
 use super::stream::{
@@ -205,8 +206,8 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let shard = require_shard(request.shard)?;
         let failed = |error| self.complain("Failed to perform write operation", shard, error);
         let leader = self.director.get_leader(shard).map_err(failed)?;
-        let proposed = leader.propose_write(request).await.map_err(failed)?;
-        Ok(proposed.await.map_err(failed)?.encode_to_bytes())
+        let written = leader.write(request).await.map_err(failed)?;
+        Ok(written.await.map_err(failed)?.encode_to_bytes())
     }
 
     /// The writes of a stream are answered in their order. A client that doesn't take the
@@ -222,7 +223,9 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let refused = |error| self.complain(failed, shard, error);
         let leader = self.director.get_leader(shard).map_err(refused)?;
         let reader = leader.reader().await.map_err(refused)?;
-        let (slots, mut written) = mpsc::channel(MAX_WRITE_STREAM_PENDING_WRITES);
+        // The writes that the shard took, in their order
+        let (slots, mut written) =
+            mpsc::channel::<Promise<WriteResponse>>(MAX_WRITE_STREAM_PENDING_WRITES);
         let receiving = async move {
             loop {
                 let slot = slots.reserve().await;
@@ -231,7 +234,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
                     break;
                 };
                 let request = decode_write(&message)?;
-                slot.send(leader.propose_write(request).await?);
+                slot.send(leader.write(request).await?);
             }
             // The stream ends with the last response
             drop(slots);

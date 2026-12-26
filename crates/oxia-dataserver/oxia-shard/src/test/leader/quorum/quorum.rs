@@ -25,7 +25,7 @@ use crate::replica::tests::{entry_at, log_config_with};
 pub(crate) fn append_value<F: Fs + 'static, R: 'static>(
     quorum: &Quorum<F, R>,
     value: Vec<u8>,
-) -> Proposed {
+) -> Promise<WriteResponse> {
     quorum.append(|_| value).unwrap()
 }
 
@@ -93,7 +93,7 @@ fn the_entries_after_one_that_fails_are_rewound() {
                 assert_eq!(rewound, offset > 0, "{round}: {error}");
             }
         }
-        lc.write(puts(vec![put("a", "v")])).await.unwrap();
+        lc.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
         lc.close().await.unwrap();
     });
 }

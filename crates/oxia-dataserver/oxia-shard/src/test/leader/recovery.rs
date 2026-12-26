@@ -46,7 +46,7 @@ fn test_leader_controller_crash_after_a_trim_past_rejected_writes() {
                 expected_version_id: Some(999),
                 ..put("r", &value)
             };
-            lc.write(puts(vec![rejected])).await.unwrap();
+            lc.write_and_wait(puts(vec![rejected])).await.unwrap();
         }
         env.eventually(async || lc.wal().await.first_offset() > 0)
             .await;
@@ -76,7 +76,7 @@ fn test_leader_controller_crash_after_wal_trim() {
         let lc = env.leader(1).await;
         let value = "v".repeat(64 * 1024);
         for i in 0..count {
-            lc.write(puts(vec![put(format!("key-{i:04}"), &value)]))
+            lc.write_and_wait(puts(vec![put(format!("key-{i:04}"), &value)]))
                 .await
                 .unwrap();
         }

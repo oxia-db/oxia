@@ -17,14 +17,12 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
-use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
 use std::time::Instant;
 
 use buffa::Message;
 use fanwal::Append;
-use oxia_async::{CancellationToken, Promise, Resolver, Tasks, promise};
+use oxia_async::{CancellationToken, Resolver, Tasks, promise};
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::replication::{EntryId, LogEntry};
 use roble::Fs;
@@ -36,7 +34,7 @@ use super::{Proposal, Votes};
 use crate::error::ShardError;
 use crate::replica::{Answer, Answers, Replica, ShardLog};
 use crate::shard::ShardEnv;
-use crate::{LogConfig, Role};
+use crate::{LogConfig, Promise, Role};
 
 /// The quorum of the term that this member leads. It is the only writer of the log
 /// while the term lasts: it gives the entries their offsets, sends them to the
@@ -69,31 +67,6 @@ enum Appended {
     Entry { append: Append, answer: Answer },
     /// Nothing: the promise is kept once every entry before it is settled.
     Settled(Resolver<()>),
-}
-
-/// A proposal, whose entry is in the log. Awaiting it returns what its apply did, or
-/// [`ShardError::NotApplied`] once the term ended before that.
-#[derive(Debug)]
-pub(crate) struct Proposed {
-    offset: i64,
-    applied: Promise<Result<WriteResponse, ShardError>>,
-}
-
-impl Proposed {
-    /// The offset of its entry.
-    pub(crate) fn offset(&self) -> i64 {
-        self.offset
-    }
-}
-
-impl Future for Proposed {
-    type Output = Result<WriteResponse, ShardError>;
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let offset = self.offset;
-        let applied = Pin::new(&mut self.applied).poll(cx);
-        applied.map(|applied| applied.unwrap_or(Err(ShardError::NotApplied { offset })))
-    }
 }
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
@@ -155,13 +128,14 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         self.tasks.ctx()
     }
 
-    /// Appends the entry of `proposal`, and sends it to the followers once it is durable.
+    /// Appends the entry of `proposal`, and sends it to the followers once it is durable. The
+    /// promise is what its apply does.
     ///
     /// # Errors
     ///
     /// - [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
     /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
-    pub(crate) fn propose(&self, proposal: Proposal) -> Result<Proposed, ShardError> {
+    pub(crate) fn propose(&self, proposal: Proposal) -> Result<Promise<WriteResponse>, ShardError> {
         if self.tasks.ctx().is_cancelled() || self.frozen.get() {
             // The clients route their writes again: to the next leader, or to the split
             // children, once the split completes
@@ -172,7 +146,10 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     }
 
     /// Appends the entry of the value that `value` gives for its offset.
-    fn append(&self, value: impl FnOnce(i64) -> Vec<u8>) -> Result<Proposed, ShardError> {
+    fn append(
+        &self,
+        value: impl FnOnce(i64) -> Vec<u8>,
+    ) -> Result<Promise<WriteResponse>, ShardError> {
         let env = &self.env;
         let proposed_at = Instant::now();
         let offset = self.log.next_offset();
@@ -205,7 +182,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         };
         // The task takes them until the term ends, and then those left
         let _ = self.appended.send(Appended::Entry { append, answer });
-        Ok(Proposed { offset, applied })
+        Ok(Promise::new(offset, applied))
     }
 
     /// Waits until the entries proposed so far are durable, or dropped by the log.
@@ -221,7 +198,10 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// # Errors
     ///
     /// The log dropped it.
-    pub(crate) async fn durable(&self, proposed: &mut Proposed) -> Result<(), ShardError> {
+    pub(crate) async fn durable(
+        &self,
+        proposed: &mut Promise<WriteResponse>,
+    ) -> Result<(), ShardError> {
         tokio::select! {
             biased;
             // Applied already, or dropped

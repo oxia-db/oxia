@@ -38,7 +38,7 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
         // A shard led here, with two entries
         let led = lead(&env, 1, 1, None).await;
         for key in ["a", "b"] {
-            led.write(puts(vec![put(key, "v")])).await.unwrap();
+            led.write_and_wait(puts(vec![put(key, "v")])).await.unwrap();
         }
         assert_eq!(led.commit_offset().await.unwrap(), 1);
         let checkpoint = led.checkpoint().await.unwrap();
@@ -93,7 +93,7 @@ fn test_shards_director_get_or_create_follower() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
         assert_eq!((sd.role().await, sd.term().await), (Role::Leader, 2));
-        sd.write(puts(vec![put("a", "v")])).await.unwrap();
+        sd.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
 
         // Should fail if the term is wrong
         let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
@@ -103,7 +103,10 @@ fn test_shards_director_get_or_create_follower() {
         // Will step down if the term is correct
         assert_eq!(sd.truncate(NAMESPACE, 2, 0).await.unwrap(), 0);
         assert_eq!((sd.role().await, sd.term().await), (Role::Follower, 2));
-        let err = sd.write(puts(vec![put("b", "v")])).await.unwrap_err();
+        let err = sd
+            .write_and_wait(puts(vec![put("b", "v")]))
+            .await
+            .unwrap_err();
         let role = Role::Follower;
         assert!(
             matches!(err, ShardError::NotLeader { role: r } if r == role),
@@ -113,7 +116,7 @@ fn test_shards_director_get_or_create_follower() {
         // And leads again
         lead_again(&sd, 2).await.unwrap();
         assert_eq!(sd.role().await, Role::Leader);
-        sd.write(puts(vec![put("b", "v")])).await.unwrap();
+        sd.write_and_wait(puts(vec![put("b", "v")])).await.unwrap();
         assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
         sd.close().await.unwrap();
     });
@@ -125,7 +128,7 @@ fn test_shards_director_get_or_create_follower() {
 fn test_shards_director_get_or_create_follower_for_a_stream() {
     simulate(async |env| {
         let sd = lead(&env, 1, 2, None).await;
-        sd.write(puts(vec![put("a", "v")])).await.unwrap();
+        sd.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
         // Both of a leader that sends nothing
         let replicate = async |term| {
             let (client, requests, replies) = LocalClient::open(1);
@@ -216,7 +219,10 @@ fn test_shards_director_open_with_an_invalid_namespace() {
         sd.new_term(INVALID_NAMESPACE, 1, None).await.unwrap_err();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
-        let err = sd.write(puts(vec![put("a", "v")])).await.unwrap_err();
+        let err = sd
+            .write_and_wait(puts(vec![put("a", "v")]))
+            .await
+            .unwrap_err();
         let role = Role::NotMember;
         assert!(
             matches!(err, ShardError::NotLeader { role: r } if r == role),
@@ -235,7 +241,7 @@ fn test_shards_director_open_with_the_key_sorting_of_the_term() {
     ] {
         simulate_once(async |env| {
             let sd = lead(&env, 1, 1, Some(key_sorting)).await;
-            sd.write(puts(vec![put("aa", "v"), put("a/b", "v")]))
+            sd.write_and_wait(puts(vec![put("aa", "v"), put("a/b", "v")]))
                 .await
                 .unwrap();
             let request = ListRequestView {

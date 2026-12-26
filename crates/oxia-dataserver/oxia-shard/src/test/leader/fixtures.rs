@@ -102,7 +102,7 @@ impl Env {
         let value = "v".repeat(1024);
         for i in 0..200 {
             let request = puts(vec![put(format!("k{i:03}"), &value)]);
-            lc.write(request).await.unwrap();
+            lc.write_and_wait(request).await.unwrap();
         }
         lc.close().await.unwrap();
         self.open_cold().await

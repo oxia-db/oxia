@@ -29,7 +29,9 @@ use crate::error::ShardError;
 fn test_shards_director_delete_shard_leader() {
     simulate(async |env| {
         let sd = lead(&env, 1, 1, None).await;
-        sd.write(puts(vec![put("k1", "hello")])).await.unwrap();
+        sd.write_and_wait(puts(vec![put("k1", "hello")]))
+            .await
+            .unwrap();
 
         sd.delete(NAMESPACE, 1).await.unwrap();
         let err = sd.get_status().await.unwrap_err();
@@ -51,7 +53,9 @@ fn test_shards_director_delete_shard_leader_error() {
 
         // The shard still leads
         assert_eq!(sd.role().await, Role::Leader);
-        sd.write(puts(vec![put("k1", "hello")])).await.unwrap();
+        sd.write_and_wait(puts(vec![put("k1", "hello")]))
+            .await
+            .unwrap();
         sd.close().await.unwrap();
     });
 }
@@ -93,7 +97,9 @@ fn test_shards_director_delete_shard_twice_at_once() {
         first.await.unwrap();
 
         let reopened = lead(&env, 1, 1, None).await;
-        let written = reopened.write(puts(vec![put("k1", "hello")])).await;
+        let written = reopened
+            .write_and_wait(puts(vec![put("k1", "hello")]))
+            .await;
         written.unwrap();
         reopened.close().await.unwrap();
 
@@ -132,7 +138,9 @@ fn test_shards_director_delete_shard_not_hosted() {
     simulate(async |env| {
         // A previous instance of the node wrote an entry in the shard
         let sd = lead(&env, 1, 1, None).await;
-        sd.write(puts(vec![put("k1", "hello")])).await.unwrap();
+        sd.write_and_wait(puts(vec![put("k1", "hello")]))
+            .await
+            .unwrap();
         sd.close().await.unwrap();
 
         let sd = env.shard(1);

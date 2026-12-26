@@ -72,7 +72,7 @@ fn test_leader_controller_notifies_two_puts_of_a_new_key_once() {
         env.eventually(async || batches.borrow().len() == 1).await;
 
         let response = lc
-            .write(puts(vec![put("k", "0"), put("k", "1")]))
+            .write_and_wait(puts(vec![put("k", "0"), put("k", "1")]))
             .await
             .unwrap();
         env.eventually(async || batches.borrow().len() == 2).await;
@@ -322,7 +322,7 @@ fn test_leader_controller_get_notifications_fails_when_the_confirmation_fails() 
 fn test_leader_controller_get_sequence_updates() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(puts(vec![sequential(1), sequential(2), sequential(3)]))
+        lc.write_and_wait(puts(vec![sequential(1), sequential(2), sequential(3)]))
             .await
             .unwrap();
 
@@ -339,7 +339,7 @@ fn test_leader_controller_get_sequence_updates() {
         let writes = async {
             let last = keys.recv().await.unwrap();
             assert_eq!(last, format!("a-{:020}", 6).into_bytes());
-            lc.write(puts(vec![sequential(5)])).await.unwrap();
+            lc.write_and_wait(puts(vec![sequential(5)])).await.unwrap();
             let last = keys.recv().await.unwrap();
             assert_eq!(last, format!("a-{:020}", 11).into_bytes());
             // Which ends the updates, without an error

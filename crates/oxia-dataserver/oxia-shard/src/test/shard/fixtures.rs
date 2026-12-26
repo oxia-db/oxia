@@ -108,8 +108,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         reader.until_ended(notified).await?
     }
 
-    pub async fn write(&self, request: WriteRequest) -> Result<WriteResponse, ShardError> {
-        self.propose_write(request).await?.await
+    /// Writes `request`, and waits for its answer.
+    pub async fn write_and_wait(&self, request: WriteRequest) -> Result<WriteResponse, ShardError> {
+        self.write(request).await?.await
     }
 }
 

@@ -14,8 +14,8 @@
 
 //! The [`Quorum`] of the term that this member leads, the only writer of its log:
 //!
-//! - it takes the [`Proposal`]s, and appends the entry of each at the next offset. What
-//!   [`propose`](Quorum::propose) returns tells what the entry did, once it is applied;
+//! - it takes the [`Proposal`]s, and appends the entry of each at the next offset. The
+//!   [`Promise`](crate::Promise) of each tells what the entry did, once it is applied;
 //! - it commits an entry once a [majority](majority()) of the members holds it, by their [`Votes`];
 //! - it has a [`Downstream`](downstream::Downstream) send the entries to each other member: to the
 //!   followers, which vote, and to the observers, which don't (`members`), from the last entry that
@@ -36,7 +36,7 @@ mod votes;
 use self::majority::majority;
 pub use self::members::{FollowerHead, NewFollower, Observer};
 pub(crate) use self::proposal::Proposal;
-pub(crate) use self::quorum::{Proposed, Quorum};
+pub(crate) use self::quorum::Quorum;
 use self::votes::{Voter, Votes};
 
 // What the tests of the leader look for in its log, or append to it

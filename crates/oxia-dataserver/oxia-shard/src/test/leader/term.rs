@@ -88,7 +88,10 @@ fn test_leader_controller_become_leader_rf1() {
         assert_eq!(lc.log().await.last_offset(), INVALID_OFFSET);
         assert_eq!(lc.log().await.next_offset(), 0);
 
-        let response = lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
+        let response = lc
+            .write_and_wait(puts(vec![put("a", "value-a")]))
+            .await
+            .unwrap();
         assert_eq!(response.puts.len(), 1);
         assert_eq!(response.puts[0].status, Status::OK);
         let version = response.puts[0].version.as_option().unwrap();
@@ -488,7 +491,7 @@ fn test_leader_controller_new_term_waits_for_pending_syncs() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
-        let proposed = lc.propose_write(puts(vec![put("b", "b")]));
+        let proposed = lc.write(puts(vec![put("b", "b")]));
         let proposed = proposed.await.unwrap();
         assert_eq!(lc.log().await.last_offset(), 0);
 
@@ -542,7 +545,7 @@ fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
                         ..put(format!("{:0100}", batch * 100 + i), "")
                     })
                     .collect();
-                lc.write(puts(records)).await.unwrap();
+                lc.write_and_wait(puts(records)).await.unwrap();
             }
             close_session(&lc, session).await.unwrap();
             lc.close().await.unwrap();

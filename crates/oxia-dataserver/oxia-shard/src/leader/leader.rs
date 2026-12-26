@@ -19,14 +19,13 @@ use std::rc::Rc;
 use buffa::EnumValue;
 use oxia_async::{CancellationToken, Promise, Tasks};
 use oxia_db::{Database, INVALID_TERM, feature};
-use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::session::Sessions;
 use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
-use crate::leader::quorum::{Proposal, Proposed, Quorum};
+use crate::leader::quorum::Quorum;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
@@ -52,12 +51,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
 
     pub(crate) fn sessions(&self) -> &Rc<Sessions> {
         &self.sessions
-    }
-
-    /// Appends `request` to the log. The writes are applied, and answered, in the order in
-    /// which they are proposed.
-    pub(crate) fn propose_write(&self, request: WriteRequest) -> Result<Proposed, ShardError> {
-        self.quorum.propose(Proposal::Write(request))
     }
 
     /// Attaches a follower, or an observer, to the shard that leads its term, and waits for it as

@@ -309,7 +309,7 @@ fn test_session_manager_session_calls_on_node_not_leading() {
 fn test_session_manager_reopening() {
     simulate(async |env| {
         let lc = leader(&env, Encoder::Hierarchical, &[]).await;
-        lc.write(puts(vec![
+        lc.write_and_wait(puts(vec![
             put("/ledgers", "a"),
             put("/admin", "a"),
             put("/test", "a"),
@@ -374,7 +374,7 @@ fn test_session_manager_initialize_skips_malformed_sessions() {
         ];
         let mut request = puts(malformed_keys.iter().map(|key| put(key, "")).collect());
         request.puts[1].value = vec![0xff];
-        lc.write(request).await.unwrap();
+        lc.write_and_wait(request).await.unwrap();
 
         let lc = reopen(&env, lc, Encoder::Natural).await;
         lc.keep_alive(id).await.unwrap();
@@ -396,7 +396,7 @@ fn test_session_manager_initialize_fails_when_reads_fail() {
             let large = "x".repeat(20 * 1024);
             let lc = leader(&env, Encoder::Hierarchical, &[]).await;
             let id = lc.create_session(60_000, large.as_bytes()).await.unwrap();
-            lc.write(puts(vec![put(shadow_of(99, b"orphan"), "")]))
+            lc.write_and_wait(puts(vec![put(shadow_of(99, b"orphan"), "")]))
                 .await
                 .unwrap();
             lc.flush_db().await;
@@ -461,7 +461,7 @@ fn test_session_manager_close_deletes_ephemeral_records() {
                 {
                     request.puts.push(ephemeral(key, closed));
                 }
-                lc.write(request).await.unwrap();
+                lc.write_and_wait(request).await.unwrap();
 
                 close_session(&lc, closed).await.unwrap();
 
@@ -493,7 +493,7 @@ fn test_session_manager_delete_ephemeral_record() {
         let id = create_session(&lc, 60_000).await.unwrap();
         let mut put = ephemeral("/a", id);
         put.secondary_indexes.push(index("idx", "0"));
-        lc.write(puts(vec![put])).await.unwrap();
+        lc.write_and_wait(puts(vec![put])).await.unwrap();
         let index_key = index_key_of(b"/a", "idx", "0");
         assert!(lc.value_of(&shadow_of(id, b"/a")).await.is_some());
         assert!(lc.value_of(&index_key).await.is_some());
@@ -505,12 +505,12 @@ fn test_session_manager_delete_ephemeral_record() {
             }],
             ..WriteRequest::default()
         };
-        lc.write(delete).await.unwrap();
+        lc.write_and_wait(delete).await.unwrap();
         assert_eq!(lc.value_of(b"/a").await, None);
         assert_eq!(lc.value_of(&shadow_of(id, b"/a")).await, None);
         assert_eq!(lc.value_of(&index_key).await, None);
 
-        lc.write(puts(vec![self::put("/a", "regular")]))
+        lc.write_and_wait(puts(vec![self::put("/a", "regular")]))
             .await
             .unwrap();
         close_session(&lc, id).await.unwrap();
@@ -532,20 +532,20 @@ fn test_session_manager_delete_orphaned_ephemeral_records() {
         {
             request.puts.push(ephemeral(key, closed));
         }
-        lc.write(request).await.unwrap();
+        lc.write_and_wait(request).await.unwrap();
         close_session(&lc, closed).await.unwrap();
         for key in EPHEMERAL_KEYS_ABOVE_SLASH {
             assert!(lc.value_of(key.as_bytes()).await.is_some(), "{key}");
         }
 
-        lc.write(puts(vec![
+        lc.write_and_wait(puts(vec![
             put("a", "regular"),
             ephemeral_with("A", "live", live),
         ]))
         .await
         .unwrap();
         let not_ephemeral = shadow_of(closed, b"not-ephemeral");
-        lc.write(puts(vec![
+        lc.write_and_wait(puts(vec![
             put(&not_ephemeral, ""),
             put("not-ephemeral", "regular"),
         ]))
@@ -657,7 +657,7 @@ fn test_leader_controller_duplicate_new_term_with_session() {
         let id = lc.create_session(5000, b"my-identity").await.unwrap();
         let key = b"/namespace/sn/system/0xe0000000_0xf0000000";
         let response = lc
-            .write(puts(vec![ephemeral_with(
+            .write_and_wait(puts(vec![ephemeral_with(
                 std::str::from_utf8(key).unwrap(),
                 "value-a",
                 5,

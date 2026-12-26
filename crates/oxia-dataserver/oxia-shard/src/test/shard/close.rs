@@ -81,7 +81,7 @@ fn test_shards_director_close_when_the_database_fails_to_close() {
             simulate_once(async |env| {
                 let sd = if leading {
                     let sd = lead(&env, 1, 1, None).await;
-                    sd.write(puts(vec![put("k", "v")])).await.unwrap();
+                    sd.write_and_wait(puts(vec![put("k", "v")])).await.unwrap();
                     sd
                 } else {
                     let sd = env.shard(1);

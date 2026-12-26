@@ -279,7 +279,7 @@ fn test_leader_controller_split_child_copies_parent() {
                 puts,
                 ..WriteRequest::default()
             };
-            lc.write(request).await.unwrap()
+            lc.write_and_wait(request).await.unwrap()
         };
 
         let seeded = write(vec![put(&left[0], None), put(&right[0], None)]).await;
@@ -304,7 +304,7 @@ fn test_leader_controller_split_child_copies_parent() {
             puts: vec![rejected],
             ..WriteRequest::default()
         };
-        let err = lc.write(request).await.unwrap_err();
+        let err = lc.write_and_wait(request).await.unwrap_err();
         assert!(matches!(err, ShardError::WriteRejected(_)), "{err}");
         let get = GetRequest {
             key: left[1].as_bytes().to_vec(),

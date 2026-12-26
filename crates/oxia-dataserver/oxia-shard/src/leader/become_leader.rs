@@ -257,11 +257,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
                     key,
                     ..DeleteRequest::default()
                 });
-                last = Some(self.propose_write(WriteRequest {
+                let request = WriteRequest {
                     shard: Some(env.shard),
                     deletes: deletes.collect(),
                     ..WriteRequest::default()
-                })?);
+                };
+                last = Some(self.quorum.propose(Proposal::Write(request))?);
             }
             if let Some(mut last) = last {
                 // The log drops it with any before it

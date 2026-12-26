@@ -105,7 +105,7 @@ fn test_leader_controller_rejected_write() {
             Some(&b"s-00000000000000000001-00000000000000000001"[..])
         );
 
-        let err = lc.write(sequential_put(&[1])).await.unwrap_err();
+        let err = lc.write_and_wait(sequential_put(&[1])).await.unwrap_err();
         assert!(
             matches!(
                 err,
@@ -132,7 +132,7 @@ fn test_leader_controller_write_larger_than_wal_segment() {
         let large = || puts(vec![put("large", vec![0; 256 * 1024])]);
 
         for key in ["a", "b"] {
-            let err = lc.write(large()).await.unwrap_err();
+            let err = lc.write_and_wait(large()).await.unwrap_err();
             assert!(
                 matches!(err, ShardError::EntryTooLarge { max, .. } if max == largest),
                 "{err}"
@@ -246,7 +246,7 @@ fn test_leader_controller_concurrent_write() {
 fn test_leader_controller_applies_a_write_whose_caller_left() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        drop(lc.propose_write(puts(vec![put("a", "a")])).await.unwrap());
+        drop(lc.write(puts(vec![put("a", "a")])).await.unwrap());
         oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(lc.applied_offset().await, 0);
         assert_eq!(lc.value_of(b"a").await.as_deref(), Some(&b"a"[..]));
@@ -260,7 +260,7 @@ fn test_leader_controller_applies_a_write_whose_caller_left() {
 fn test_leader_controller_write_is_answered_during_a_later_sync() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let propose = |key| lc.propose_write(puts(vec![put(key, key)]));
+        let propose = |key| lc.write(puts(vec![put(key, key)]));
         let (first, second) = (propose("a").await.unwrap(), propose("b").await.unwrap());
         first.await.unwrap();
         let third = propose("c").await.unwrap();
@@ -276,7 +276,7 @@ fn test_leader_controller_write_is_answered_during_a_later_sync() {
 fn test_leader_controller_new_term_fails_the_entries_not_applied() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let proposed = lc.propose_write(puts(vec![put("a", "0")])).await.unwrap();
+        let proposed = lc.write(puts(vec![put("a", "0")])).await.unwrap();
         new_term(&lc, 2).await.unwrap();
         let err = proposed.await.unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
@@ -300,7 +300,7 @@ fn test_leader_controller_concurrent_proposals_and_state_changes() {
                     }
                     oxia_rt::sleep(Duration::from_millis(1)).await;
                     let key = format!("{writer}-{i:07}");
-                    match lc.write(puts(vec![put(&key, &key)])).await {
+                    match lc.write_and_wait(puts(vec![put(&key, &key)])).await {
                         Ok(response) => {
                             assert_eq!(response.puts[0].status, Status::OK);
                             acked.borrow_mut().push(key);
@@ -426,7 +426,7 @@ fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         lc.close_log().await;
-        let propose = |key| lc.propose_write(puts(vec![put(key, key)]));
+        let propose = |key| lc.write(puts(vec![put(key, key)]));
         let first = propose("a").await.unwrap();
         let err = first.await.unwrap_err();
         assert!(

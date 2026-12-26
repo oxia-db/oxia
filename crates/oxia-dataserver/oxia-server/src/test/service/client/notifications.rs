@@ -230,7 +230,7 @@ fn test_public_rpc_server_get_sequence_updates_stops_without_its_client() {
             partition_key: Some("x".into()),
             ..put("a", "v")
         };
-        led.write(puts(vec![sequential])).await.unwrap();
+        led.write_and_wait(puts(vec![sequential])).await.unwrap();
         let request = message(&GetSequenceUpdatesRequest {
             shard: SHARD,
             key: b"a".to_vec(),

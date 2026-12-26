@@ -51,7 +51,7 @@ fn test_leader_controller_read_allocations() {
         let lc = env.leader(1).await;
         let value = "v".repeat(1024);
         let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.map(|key| put(key, &value)).into()))
+        lc.write_and_wait(puts(keys.map(|key| put(key, &value)).into()))
             .await
             .unwrap();
         let gets = Vec::from(keys.map(get_value));
@@ -98,7 +98,7 @@ fn test_leader_controller_list() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+        lc.write_and_wait(puts(keys.iter().map(|key| put(*key, "0")).collect()))
             .await
             .unwrap();
 
@@ -114,7 +114,7 @@ fn test_leader_controller_range_scan() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         let keys = ["/a", "/b", "/c", "/d"];
-        lc.write(puts(keys.iter().map(|key| put(*key, "0")).collect()))
+        lc.write_and_wait(puts(keys.iter().map(|key| put(*key, "0")).collect()))
             .await
             .unwrap();
 
@@ -138,7 +138,7 @@ fn test_leader_controller_range_scan_allocations() {
         let value = "v".repeat(1024);
         // A scan reads ahead: the last two keep it off the internal keys, which are longer
         let keys = ["/a", "/b", "/c", "/d", "/e", "/f"];
-        lc.write(puts(keys.map(|key| put(key, &value)).into()))
+        lc.write_and_wait(puts(keys.map(|key| put(key, &value)).into()))
             .await
             .unwrap();
         assert_eq!(range_scan(&lc, "/a", "/g", false).await.len(), 6);
@@ -219,9 +219,11 @@ fn test_leader_controller_close_waits_for_inflight_read() {
 fn test_leader_controller_read_does_not_wait_for_stalled_append() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
+        lc.write_and_wait(puts(vec![put("a", "value-a")]))
+            .await
+            .unwrap();
 
-        let appended = lc.propose_write(puts(vec![put("b", "value-b")])).await;
+        let appended = lc.write(puts(vec![put("b", "value-b")])).await;
         assert_eq!(lc.log().await.last_offset(), 0);
         let response = read_one(&lc, get_value("a")).await;
         assert_eq!(response.value, Some(b"value-a".to_vec()));

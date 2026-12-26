@@ -14,9 +14,9 @@
 
 //! The tests of the apply of the committed entries, and its retries.
 
-use crate::Leadership;
+use crate::{Leadership, Promise};
 use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::PutRequest;
+use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteResponse};
 use std::pin::Pin;
 use std::task::{Context, Waker};
 use std::time::Duration;
@@ -30,7 +30,7 @@ use super::requests::{
     new_term, new_term_with_features, read_value, write,
 };
 use crate::error::ShardError;
-use crate::leader::quorum::{Proposal, Proposed, append_value};
+use crate::leader::quorum::{Proposal, append_value};
 use buffa::EnumValue;
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::proto::LogEntryValue;
@@ -97,7 +97,7 @@ fn test_leader_controller_failed_apply_until_new_term() {
         let lc = env.leader(1).await;
         let value = "v".repeat(1024);
         for i in 0..200 {
-            lc.write(puts(vec![put(format!("k{i:03}"), &value)]))
+            lc.write_and_wait(puts(vec![put(format!("k{i:03}"), &value)]))
                 .await
                 .unwrap();
         }
@@ -219,7 +219,7 @@ fn test_leader_controller_retries_failed_apply_from_wal() {
             session_id: Some(session),
             ..put("k100", "s")
         };
-        let written = lc.write(puts(vec![request])).await;
+        let written = lc.write_and_wait(puts(vec![request])).await;
         env.fs.stop_failing();
         let failed = env.fs.ops() - ops >= n;
         if let Ok(response) = &written {
@@ -234,7 +234,7 @@ fn test_leader_controller_retries_failed_apply_from_wal() {
 }
 
 /// Whether `proposed` is answered already.
-fn is_answered(proposed: &mut Proposed) -> bool {
+fn is_answered(proposed: &mut Promise<WriteResponse>) -> bool {
     let mut cx = Context::from_waker(Waker::noop());
     Pin::new(proposed).poll(&mut cx).is_ready()
 }

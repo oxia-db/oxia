@@ -20,7 +20,7 @@ use std::rc::Rc;
 use oxia_proto::io::oxia::proto::v1::{WriteRequest, WriteResponse};
 use roble::Fs;
 
-use super::Shard;
+use super::{Promise, Shard};
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, Quorum};
 use crate::leader::session::Sessions;
@@ -47,25 +47,21 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         self.ask_leader(Reader::new)
     }
 
-    /// Appends `request`, a write of a client, to the log, as Go's `Write`, and returns what
-    /// waits for it to be applied to the database. The writes proposed one after the other are
-    /// applied, and answered, in that order.
+    /// Writes `request`, as Go's `Write`. It returns once the shard took the write, in the order
+    /// of the calls: it waits for nothing but room to take it, never for the disk or for another
+    /// write. The promise is its answer, once it is applied.
     ///
     /// # Errors
     ///
     /// Those of [`reader`](Self::reader), and [`ShardError::EntryTooLarge`]: the write
-    /// doesn't fit in a segment of the log. Then, as the write waits:
+    /// doesn't fit in a segment of the log. Then, with the promise:
     ///
     /// - [`ShardError::WriteRejected`]: the write was rejected, and applied with no effect.
     /// - [`ShardError::NotApplied`]: the term ended before it was applied, as it or an
     ///   entry before it kept failing to apply: the next leader applies it.
     /// - [`ShardError::Rewound`]: an append before it failed, and the log dropped it.
     /// - Those of the log.
-    pub async fn propose_write(
-        &self,
-        request: WriteRequest,
-    ) -> Result<impl Future<Output = Result<WriteResponse, ShardError>> + use<F, R>, ShardError>
-    {
+    pub async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
         self.ask_leader(|leader| leader.quorum.propose(Proposal::Write(request)))?
     }
 
@@ -76,7 +72,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// # Errors
     ///
     /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
-    /// - Those of [`propose_write`](Self::propose_write).
+    /// - Those of [`write`](Self::write).
     pub async fn create_session(
         &self,
         timeout_ms: u32,
@@ -102,7 +98,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///
     /// # Errors
     ///
-    /// Those of [`keep_alive`](Self::keep_alive) and [`propose_write`](Self::propose_write).
+    /// Those of [`keep_alive`](Self::keep_alive) and [`write`](Self::write).
     pub async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
         let (sessions, quorum) = self.sessions()?;
         sessions.close_session(&quorum, session_id).await

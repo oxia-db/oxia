@@ -22,15 +22,17 @@
 mod changes;
 mod clients;
 mod env;
+mod promise;
 mod published;
 mod shard;
 mod state;
 mod status;
 
-use oxia_async::{CancellationToken, Promise};
+use oxia_async::CancellationToken;
 use roble::Fs;
 
 pub(crate) use self::env::ShardEnv;
+pub use self::promise::Promise;
 pub(crate) use self::published::Published;
 pub use self::shard::Shard;
 pub(crate) use self::state::ShardState;
@@ -103,7 +105,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-    ) -> Changed<F, R, Promise<Result<(), ShardError>>>;
+    ) -> Changed<F, R, oxia_async::Promise<Result<(), ShardError>>>;
 
     /// Replaces the log and the database with the snapshot of `stream`, of the leader of
     /// `term`, or of one that doesn't say it.
