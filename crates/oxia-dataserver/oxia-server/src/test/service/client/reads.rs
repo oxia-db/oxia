@@ -12,25 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::rc::Rc;
+
 use buffa::{Message, MessageView};
-use oxia_dsapi::stream::LocalClient;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_db::tests::{get_value, put, puts};
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListRequestView,
-    ListResponse, NotificationsRequest, RangeScanRequest as PbRangeScanRequest,
-    RangeScanRequestView, RangeScanResponse, ReadRequest as PbReadRequest, ReadRequestView,
-    ReadResponse,
+    ListResponse, RangeScanRequest as PbRangeScanRequest, RangeScanRequestView, RangeScanResponse,
+    ReadRequest as PbReadRequest, ReadRequestView, ReadResponse,
 };
 use oxia_proto::replication::Feature;
+use oxia_shard::Shard;
+use oxia_shard::tests::{simulate, simulate_once};
 
-use super::fixtures::{Calls, SHARD, ToCaller, expected_keys, lead, many_keys, message};
-use crate::controller::shard_director::tests::simulate;
-use crate::handler::public;
-use crate::handler::public::reads::{
+use super::fixtures::{Calls, ToCaller, expected_keys, fence, lead, lead_cold, many_keys, message};
+use crate::service::client::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
-use oxia_db::tests::{get_value, put, puts};
 
 #[test]
 fn test_public_rpc_server_read() {
@@ -72,13 +71,13 @@ fn test_public_rpc_server_read() {
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert!(responses.is_empty());
 
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let (_, status) = calls.call(&led, "Read", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -106,13 +105,13 @@ fn test_public_rpc_server_list() {
             .collect();
         assert_eq!(listed, keys);
 
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let (_, status) = calls.call(&led, "List", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -147,13 +146,13 @@ fn test_public_rpc_server_range_scan() {
             [MAX_TOTAL_SCAN_BATCH_COUNT, MAX_TOTAL_SCAN_BATCH_COUNT, 100]
         );
 
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let (_, status) = calls.call(&led, "RangeScan", &request).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -270,7 +269,7 @@ fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
                 );
             }
             assert_eq!(scanned, expected_keys(case.responses));
-            led.close_controller().await;
+            led.close().await.unwrap();
         });
     }
 }
@@ -282,7 +281,7 @@ fn test_public_rpc_server_list_and_range_scan_end_inclusive() {
 fn test_public_rpc_server_read_and_range_scan_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         let half = vec![b'v'; MAX_TOTAL_READ_VALUE_SIZE / 2];
         // A Read counts the 3 bytes of the length of a value too
@@ -312,7 +311,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
         let bytes = request.encode_to_vec();
         let mut gets = Vec::new();
         leader
-            .read(
+            .read_each(
                 &ReadRequestView::decode_view(&bytes).unwrap(),
                 async |response: &GetResponse| {
                     gets.push(response.clone());
@@ -353,7 +352,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
             let bytes = request.encode_to_vec();
             let mut records = Vec::new();
             leader
-                .range_scan(
+                .scan_each(
                     &RangeScanRequestView::decode_view(&bytes).unwrap(),
                     async |record: &GetResponse| {
                         records.push(record.clone());
@@ -380,7 +379,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
             assert!(responses == expected, "{start} to {end}");
         }
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -390,7 +389,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
 fn test_public_rpc_server_list_messages() {
     simulate(async |env| {
         let led = lead(&env, &[Feature::FEATURE_RANGE_END_INCLUSIVE]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         // Each key counts for 1 KiB, with the 2 bytes of its length, and the
         // first one for a byte less
@@ -421,7 +420,7 @@ fn test_public_rpc_server_list_messages() {
             let bytes = request.encode_to_vec();
             let mut keys = Vec::new();
             leader
-                .list(
+                .list_each(
                     &ListRequestView::decode_view(&bytes).unwrap(),
                     async |key: &[u8]| {
                         keys.push(key.to_vec());
@@ -448,8 +447,54 @@ fn test_public_rpc_server_list_messages() {
             assert!(responses == expected, "{counts:?}");
         }
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
+}
+
+/// A read that fails at an operation of the disk, whichever it is, ends its call with the
+/// failure, and the next one reads.
+#[test]
+fn test_public_rpc_server_reads_fail_with_the_disk() {
+    let gets = ["k100", "k150"].map(get_value).to_vec();
+    let read = message(&PbReadRequest {
+        gets,
+        ..PbReadRequest::default()
+    });
+    let list = message(&PbListRequest {
+        start_inclusive: "k100".into(),
+        end_exclusive: "k150".into(),
+        ..PbListRequest::default()
+    });
+    let range_scan = message(&PbRangeScanRequest {
+        start_inclusive: "k100".into(),
+        end_exclusive: "k150".into(),
+        ..PbRangeScanRequest::default()
+    });
+    for (method, request) in [("Read", read), ("List", list), ("RangeScan", range_scan)] {
+        let mut failed = 0;
+        for n in 1.. {
+            let mut reached = false;
+            simulate_once(async |env| {
+                let (env, led) = lead_cold(env).await;
+                let calls = Calls::new(&env);
+                let ops = env.fs.ops();
+                env.fs.fail_at(n);
+                let status = calls.end_of(&led, method, &request).await;
+                env.fs.stop_failing();
+                reached = env.fs.ops() - ops >= n;
+                let expected = if reached { Code::Unknown } else { Code::Ok };
+                assert_eq!(status.code(), expected, "{method} {n}: {status}");
+                let status = calls.end_of(&led, method, &request).await;
+                assert_eq!(status.code(), Code::Ok, "{method} {n}: {status}");
+                led.close().await.unwrap();
+            });
+            if !reached {
+                break;
+            }
+            failed += 1;
+        }
+        assert!(failed > 0, "{method}");
+    }
 }
 
 /// A client that goes away once it has a response, while the shard waits for
@@ -524,38 +569,6 @@ fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
         let (responses, status) = calls.call(&led, "List", &list(&keys[1])).await;
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert_eq!(responses.len(), 1);
-        led.close_controller().await;
-    });
-}
-
-/// A read whose client is gone stops at its next reply.
-#[test]
-fn test_public_rpc_server_read_client_gone() {
-    simulate(async |env| {
-        let led = lead(&env, &[]).await;
-        let write = puts(vec![put("a", "v")]);
-        Calls::new(&env).call(&led, "Write", &write).await;
-        let request = PbReadRequest {
-            shard: Some(SHARD),
-            gets: vec![GetRequest {
-                key: "a".into(),
-                ..GetRequest::default()
-            }],
-            ..PbReadRequest::default()
-        };
-        let (client, _requests, replies) = LocalClient::open(1);
-        drop(client);
-        let request = message(&request);
-        let read = public::read(&env.director, &request, &replies).await;
-        assert_eq!(read.unwrap_err().code(), Code::Cancelled);
-        // From the first entry on
-        let request = message(&NotificationsRequest {
-            shard: SHARD,
-            start_offset_exclusive: Some(-1),
-            ..NotificationsRequest::default()
-        });
-        let sent = public::get_notifications(&env.director, &request, &replies).await;
-        assert_eq!(sent.unwrap_err().code(), Code::Cancelled);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }

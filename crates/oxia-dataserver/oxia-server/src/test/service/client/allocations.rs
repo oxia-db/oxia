@@ -21,19 +21,20 @@ use std::task::Poll;
 
 use buffa::MessageView;
 use bytes::Bytes;
+use oxia_db::tests::{get_value, poll_now, put, puts};
 use oxia_error::Code;
 use oxia_proto::io::oxia::proto::v1::{
     GetResponse, ListRequest, ListRequestView, RangeScanRequest, RangeScanRequestView, ReadRequest,
     ReadRequestView,
 };
 use oxia_rt::allocation::allocated_bytes;
+use oxia_shard::Shard;
+use oxia_shard::tests::{Sd, simulate};
 
 use super::fixtures::{Calls, finish, lead, message, serve};
-use crate::controller::shard_director::tests::{Sd, simulate};
-use crate::handler::public::reads::{
+use crate::service::client::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
-use oxia_db::tests::{get_value, poll_now, put, puts};
 
 /// A Read allocates only the buffers of its messages, each of them once but
 /// the first, which grows as the gets come, and none for a next message that
@@ -42,7 +43,7 @@ use oxia_db::tests::{get_value, poll_now, put, puts};
 fn test_public_rpc_server_read_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         // Three fill a message
         let value = vec![b'v'; 700 * 1024];
@@ -59,7 +60,7 @@ fn test_public_rpc_server_read_allocations() {
             });
             let (leader_n, read) = allocated_bytes(|| {
                 let request = ReadRequestView::decode_view(&request).unwrap();
-                poll_now(leader.read(&request, async |_: &GetResponse| Ok(())))
+                poll_now(leader.read_each(&request, async |_: &GetResponse| Ok(())))
             });
             assert!(matches!(read, Poll::Ready(Ok(()))));
             let (n, messages) = serve_now(&calls, &led, "Read", request);
@@ -78,7 +79,7 @@ fn test_public_rpc_server_read_allocations() {
         assert_eq!(messages.len(), 2);
         assert_eq!(two_n - one_n, buffer_of_last(messages));
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -89,7 +90,7 @@ fn test_public_rpc_server_read_allocations() {
 fn test_public_rpc_server_list_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         // Each key counts for 1.5 KiB, with the 2 bytes of its length. With
         // 1 KiB, the doubling of the first buffer would end at the length of a
@@ -109,7 +110,7 @@ fn test_public_rpc_server_list_allocations() {
             });
             let (leader_n, list) = allocated_bytes(|| {
                 let request = ListRequestView::decode_view(&request).unwrap();
-                poll_now(leader.list(&request, async |_: &[u8]| Ok(())))
+                poll_now(leader.list_each(&request, async |_: &[u8]| Ok(())))
             });
             assert!(matches!(list, Poll::Ready(Ok(()))));
             let (n, messages) = serve_now(&calls, &led, "List", request);
@@ -126,7 +127,7 @@ fn test_public_rpc_server_list_allocations() {
             last_n = n;
         }
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -137,7 +138,7 @@ fn test_public_rpc_server_list_allocations() {
 fn test_public_rpc_server_range_scan_allocations() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        let leader = led.leader().unwrap();
+        let leader = Rc::clone(&led);
         let calls = Calls::new(&env);
         let key = |i: usize| format!("a-{i:04}");
         let records = (0..3 * MAX_TOTAL_SCAN_BATCH_COUNT).map(|i| put(key(i), "v"));
@@ -153,7 +154,7 @@ fn test_public_rpc_server_range_scan_allocations() {
             });
             let (leader_n, scan) = allocated_bytes(|| {
                 let request = RangeScanRequestView::decode_view(&request).unwrap();
-                poll_now(leader.range_scan(&request, async |_: &GetResponse| Ok(())))
+                poll_now(leader.scan_each(&request, async |_: &GetResponse| Ok(())))
             });
             assert!(matches!(scan, Poll::Ready(Ok(()))));
             let (n, messages) = serve_now(&calls, &led, "RangeScan", request);
@@ -172,7 +173,7 @@ fn test_public_rpc_server_range_scan_allocations() {
             last_n = n;
         }
         drop(leader);
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -181,7 +182,7 @@ fn test_public_rpc_server_range_scan_allocations() {
 fn serve_now(calls: &Calls, led: &Rc<Sd>, method: &str, request: Bytes) -> (u64, Vec<Bytes>) {
     // Room for all of them
     let (caller, end) = calls.open_with(led, method, Some(request), 16);
-    let (n, served) = allocated_bytes(|| poll_now(serve(led, end)));
+    let (n, served) = allocated_bytes(|| poll_now(serve(end)));
     assert_eq!(served, Poll::Ready(()));
     let Poll::Ready((messages, status)) = poll_now(finish(&caller)) else {
         panic!("the call has ended");

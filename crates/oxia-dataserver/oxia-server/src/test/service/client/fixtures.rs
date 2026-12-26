@@ -13,72 +13,72 @@
 // limitations under the License.
 
 use std::cell::RefCell;
-use std::future::{pending, poll_fn};
-use std::pin::pin;
+use std::future::poll_fn;
+use std::path::Path;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::Poll;
-use std::time::Duration;
 
+use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
+use futures_core::Stream;
 use oxia_config::DEFAULT_NAMESPACE;
+use oxia_db::tests::{Logs, put, puts};
 use oxia_error::Status;
-use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
+use oxia_proto::io::oxia::proto::v1::ReadRequest;
 use oxia_proto::replication::Feature;
-
-use crate::controller::shard_director::ShardDirector;
-use crate::controller::term::Leadership;
-use crate::handler::public;
-use crate::rpc::rpc_provider::ReplicationRpcProvider;
+use oxia_shard::rpc::{LocalClient, ReplicationRpcProvider, Replies};
+use oxia_shard::tests::{Env, Sd, new_director};
+use oxia_shard::{Director, Leadership, Shard};
+use roble::Fs;
 use roble::sim::SimFs;
-
-use crate::controller::shard_director::tests::{Env, Sd};
-use oxia_db::tests::Logs;
-use oxia_dsapi::stream::{LocalClient, Replies, Requests};
 use tokio::sync::oneshot;
+
+use crate::service::client::Handlers;
+use crate::service::stream::{ReplyStream, stream_replies};
 
 pub(super) const SHARD: i64 = 1;
 
 /// The messages that wait for either end of a call.
 pub(super) const AHEAD: usize = 2;
 
-/// The director of [`SHARD`], whose leader leads term 1 alone, with
-/// `features`.
+/// The shard [`SHARD`], which leads term 1 alone, with `features`.
 pub(super) async fn lead(env: &Env, features: &[Feature]) -> Rc<Sd> {
-    lead_with(env, features, 1).await
-}
-
-pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_factor: u32) -> Rc<Sd> {
-    let director = env.shard(SHARD);
-    let leader = director
-        .get_or_create_leader(DEFAULT_NAMESPACE, None)
-        .await
-        .unwrap();
-    leader.new_term(1, None).await.unwrap();
+    let led = env.shard(SHARD);
+    led.new_term(DEFAULT_NAMESPACE, 1, None).await.unwrap();
+    #[allow(clippy::needless_update, reason = "a leader gets followers too")]
     let leadership = Leadership {
         term: 1,
-        replication_factor,
+        replication_factor: 1,
         features_supported: features.iter().map(|f| (*f).into()).collect(),
         ..Leadership::default()
     };
-    leader.become_leader(&leadership, pending()).await.unwrap();
-    director
+    let leading = led.become_leader(DEFAULT_NAMESPACE, leadership);
+    leading.await.unwrap();
+    led
 }
 
-pub(super) async fn settle(director: &Sd) {
-    director.runtime().sleep(Duration::from_secs(1)).await;
+/// The leader of [`SHARD`] with the records `k000` to `k199` on disk, and none of them cached,
+/// on a new director.
+pub(super) async fn lead_cold(env: Env) -> (Env, Rc<Sd>) {
+    let led = lead(&env, &[]).await;
+    let value = "v".repeat(1024);
+    for i in 0..200 {
+        let request = puts(vec![put(format!("k{i:03}"), &value)]);
+        led.write_and_wait(request).await.unwrap();
+    }
+    led.close().await.unwrap();
+    let (runtime, dir) = (env.director.runtime().clone(), Path::new(""));
+    let director = new_director(env.fs.clone(), runtime, dir, &env.wal_dir.0);
+    let env = Env { director, ..env };
+    let led = lead(&env, &[]).await;
+    (env, led)
 }
 
-pub(super) async fn within(director: &Sd, call: impl Future<Output = ()>) -> bool {
-    let mut call = pin!(call);
-    let mut settled = pin!(settle(director));
-    poll_fn(|cx| {
-        if call.as_mut().poll(cx).is_ready() {
-            return Poll::Ready(true);
-        }
-        settled.as_mut().poll(cx).map(|()| false)
-    })
-    .await
+/// Takes the lead from `led`, whose clients then look for another leader.
+pub(super) async fn fence(led: &Sd) {
+    led.new_term(DEFAULT_NAMESPACE, 2, None).await.unwrap();
 }
 
 /// The keys, from "a", that take two responses of a List and of a RangeScan.
@@ -93,11 +93,6 @@ pub(super) fn expected_keys(responses: &[&[&str]]) -> Vec<Vec<Vec<u8>>> {
         .iter()
         .map(|keys| keys.iter().map(|key| key.as_bytes().to_vec()).collect())
         .collect()
-}
-
-/// Sends `request` on the stream of `caller`, once it may.
-pub(super) async fn write_on(caller: &CallerEnd, request: &WriteRequest) {
-    caller.send(Bytes::from(request.encode_to_vec())).await;
 }
 
 /// The responses that are left on the stream of `caller`, and the status
@@ -128,14 +123,6 @@ pub(super) struct CallerEnd {
 }
 
 impl CallerEnd {
-    pub(super) async fn send(&self, message: impl Into<Bytes>) {
-        self.client.send(message).await;
-    }
-
-    pub(super) async fn half_close(&self) {
-        self.client.finish().await;
-    }
-
     pub(super) async fn next(&self) -> ToCaller {
         if let Some(message) = self.client.next().await {
             return ToCaller::Message(message);
@@ -147,73 +134,100 @@ impl CallerEnd {
 
 /// The shard's end of a call to `method`.
 pub(super) struct CallEnd {
-    director: Rc<Director>,
+    handlers: Rc<TestHandlers>,
     method: String,
     /// The request, which the transport read before the handler runs.
     request: Option<Bytes>,
-    requests: Requests,
     replies: Replies,
     status: oneshot::Sender<Status>,
 }
 
-type Director = ShardDirector<SimFs, ReplicationRpcProvider>;
+type TestDirector<F> = Director<F, ReplicationRpcProvider>;
+type TestHandlers = Handlers<TestDirector<SimFs>>;
+
+/// The replies of `handlers` to a call of `method` with `request`, as the transport gets them.
+pub(super) async fn stream_of<F: Fs + 'static>(
+    handlers: &Rc<Handlers<TestDirector<F>>>,
+    method: &str,
+    request: Bytes,
+) -> ReplyStream {
+    let (handlers, method) = (Rc::clone(handlers), method.to_owned());
+    stream_replies(|replies| async move {
+        match method.as_str() {
+            "Read" => handlers.read(&request, &replies).await,
+            "List" => handlers.list(&request, &replies).await,
+            "RangeScan" => handlers.range_scan(&request, &replies).await,
+            name => unreachable!("{name} doesn't stream its replies"),
+        }
+    })
+}
+
+/// The next reply of `stream`, or the status that it ends with, if it isn't `Ok`.
+pub(super) async fn next_reply(stream: &mut ReplyStream) -> Option<Result<Bytes, Status>> {
+    poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
+}
+
+/// Sends the client the replies of `stream`, as the transport does: it takes none while the one
+/// before it has to wait, and drops the stream once the client is gone.
+async fn send_stream(mut stream: ReplyStream, replies: &Replies) -> Result<(), Status> {
+    while let Some(reply) = next_reply(&mut stream).await {
+        if replies.send(reply?).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
 
 /// Serves `end`, as the service of the data server does.
-pub(super) async fn serve(led: &Sd, end: CallEnd) {
+pub(super) async fn serve(end: CallEnd) {
     let CallEnd {
-        director,
+        handlers,
         method,
         request,
-        requests,
         replies,
         status,
     } = end;
-    let served = if method == "WriteStream" {
-        public::write_stream(&director, led.shard(), requests, replies).await
-    } else {
-        let request = request.unwrap();
-        let handled = async {
-            let (director, request) = (&*director, &request[..]);
-            let answered = match method.as_str() {
-                "Read" => return public::read(director, request, &replies).await,
-                "List" => return public::list(director, request, &replies).await,
-                "RangeScan" => return public::range_scan(director, request, &replies).await,
-                "GetNotifications" => {
-                    return public::get_notifications(director, request, &replies).await;
-                }
-                "GetSequenceUpdates" => {
-                    return public::get_sequence_updates(director, request, &replies).await;
-                }
-                "Write" => public::write(director, request).await,
-                "CreateSession" => public::create_session(director, request).await,
-                "KeepAlive" => public::keep_alive(director, request).await,
-                "CloseSession" => public::close_session(director, request).await,
-                name => unreachable!("{name} is not for a shard"),
-            };
-            let _ = replies.send(answered?).await;
-            Ok(())
+    let request = request.unwrap();
+    let handled = async {
+        let answered = match method.as_str() {
+            "Write" => handlers.write(&request).await,
+            method => {
+                let stream = stream_of(&handlers, method, request).await;
+                return send_stream(stream, &replies).await;
+            }
         };
-        if ["Write", "CreateSession", "CloseSession"].contains(&method.as_str()) {
-            // To its end
-            handled.await
-        } else {
-            let (mut handled, mut gone) = (pin!(handled), pin!(replies.client_gone()));
-            poll_fn(|cx| match gone.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Ok(())),
-                Poll::Pending => handled.as_mut().poll(cx),
-            })
-            .await
-        }
+        let _ = replies.send(answered?).await;
+        Ok(())
     };
+    let (mut handled, mut gone) = (pin!(handled), pin!(replies.client_gone()));
+    let served = poll_fn(|cx| match gone.as_mut().poll(cx) {
+        Poll::Ready(()) => Poll::Ready(Ok(())),
+        Poll::Pending => handled.as_mut().poll(cx),
+    });
+    let served = served.await;
     let _ = status.send(served.err().unwrap_or_else(|| Status::ok("")));
 }
 
-/// The calls of the public port to the shards of a core.
-pub(super) struct Calls(Rc<Director>);
+/// The handlers of the calls to the shards of the slot of `env`, and to those whose leaders
+/// the `assignments` name.
+pub(super) fn handlers(env: &Env, assignments: ShardAssignmentsDispatcher) -> Rc<TestHandlers> {
+    Rc::new(Handlers {
+        director: Rc::clone(&env.director),
+        assignments: Rc::new(assignments),
+    })
+}
+
+/// The calls of the clients to the shards of a slot.
+pub(super) struct Calls(Rc<TestHandlers>);
 
 impl Calls {
     pub(super) fn new(env: &Env) -> Self {
-        Calls(Rc::clone(&env.director))
+        Self::with_assignments(env, ShardAssignmentsDispatcher::new())
+    }
+
+    /// As [`new`](Self::new), with the `assignments` that name the leaders on other servers.
+    pub(super) fn with_assignments(env: &Env, assignments: ShardAssignmentsDispatcher) -> Self {
+        Calls(handlers(env, assignments))
     }
 
     /// Opens a call of `method` of `OxiaClient`.
@@ -234,18 +248,17 @@ impl Calls {
         request: Option<Bytes>,
         ahead: usize,
     ) -> (CallerEnd, CallEnd) {
-        let (client, requests, replies) = LocalClient::open(ahead);
+        let (client, _, replies) = LocalClient::open(ahead);
         let (status, ended) = oneshot::channel();
-        let request = request.map(|request| name_shard(led.shard(), &request));
+        let request = request.map(|request| name_shard(led.id(), &request));
         let caller = CallerEnd {
             client,
             status: RefCell::new(ended),
         };
         let end = CallEnd {
-            director: Rc::clone(&self.0),
+            handlers: Rc::clone(&self.0),
             method: method.to_owned(),
             request,
-            requests,
             replies,
             status,
         };
@@ -256,26 +269,32 @@ impl Calls {
     /// meanwhile: until the returned task ends.
     pub(super) fn stream(
         &self,
-        director: &Rc<Sd>,
+        led: &Rc<Sd>,
         method: &str,
         request: Option<Bytes>,
     ) -> (CallerEnd, oxia_rt::JoinHandle<()>) {
-        let (caller, end) = self.open(director, method, request);
-        let director = Rc::clone(director);
-        let runtime = director.runtime().clone();
-        let served = runtime.spawn(async move { serve(&director, end).await });
+        let (caller, end) = self.open(led, method, request);
+        let served = self.0.director.runtime().spawn(serve(end));
         (caller, served)
+    }
+
+    /// The status that a call of `method` with `request` ends with.
+    pub(super) async fn end_of(&self, led: &Rc<Sd>, method: &str, request: &Bytes) -> Status {
+        let (caller, served) = self.stream(led, method, Some(request.clone()));
+        let (_, status) = finish(&caller).await;
+        served.await;
+        status
     }
 
     /// Calls `method` with `request`: its responses, and the status it ends
     /// with.
     pub(super) async fn call(
         &self,
-        director: &Rc<Sd>,
+        led: &Rc<Sd>,
         method: &str,
         request: &impl Message,
     ) -> (Vec<Bytes>, Status) {
-        let (caller, served) = self.stream(director, method, Some(message(request)));
+        let (caller, served) = self.stream(led, method, Some(message(request)));
         let answer = finish(&caller).await;
         served.await;
         answer
@@ -296,8 +315,8 @@ pub(super) fn message(request: &impl Message) -> Bytes {
     Bytes::from(request.encode_to_vec())
 }
 
-/// The lines that `run` logs from the module, from the debug level on.
-pub(in crate::handler::public) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
+/// The lines that `run` logs from the service, from the debug level on.
+pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
     // With a second subscriber, each log asks the subscriber of its thread
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
     let logs = Logs::default();
@@ -312,7 +331,7 @@ pub(in crate::handler::public) fn capture_logs(run: impl FnOnce()) -> Vec<String
     tracing::subscriber::with_default(subscriber, run);
     logs.text()
         .lines()
-        .filter(|line| line.contains(" oxia_dsdp::handler::public::"))
+        .filter(|line| line.contains(" oxia_server::service::client: "))
         .map(str::to_owned)
         .collect()
 }
