@@ -2592,6 +2592,7 @@ dependencies = [
  "proc-macro2",
  "protox",
  "quote",
+ "thiserror",
 ]
 
 [[package]]

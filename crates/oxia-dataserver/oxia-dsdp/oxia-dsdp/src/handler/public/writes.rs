@@ -129,42 +129,11 @@ fn decode_write(mut message: &[u8]) -> Result<WriteRequest, Status> {
     WriteRequest::decode(&mut message).map_err(decode_error)
 }
 
-/// Checks that the keys of `request` are UTF-8, as Go's `ValidateKeys`.
+/// Refuses `request` if a key of it isn't UTF-8.
 fn validate_keys(request: &WriteRequest) -> Result<(), Status> {
-    let invalid = |what: &str, key: &[u8]| {
-        Status::new(
-            Code::InvalidArgument,
-            format!(
-                "oxia: {what} is not valid UTF-8: {:?}",
-                key.escape_ascii().to_string()
-            ),
-        )
-    };
-    for put in &request.puts {
-        if std::str::from_utf8(&put.key).is_err() {
-            return Err(invalid("put key", &put.key));
-        }
-    }
-    for delete in &request.deletes {
-        if std::str::from_utf8(&delete.key).is_err() {
-            return Err(invalid("delete key", &delete.key));
-        }
-    }
-    for range in &request.delete_ranges {
-        if std::str::from_utf8(&range.start_inclusive).is_err()
-            || std::str::from_utf8(&range.end_exclusive).is_err()
-        {
-            return Err(Status::new(
-                Code::InvalidArgument,
-                format!(
-                    "oxia: delete range bound is not valid UTF-8: [{:?}, {:?})",
-                    range.start_inclusive.escape_ascii().to_string(),
-                    range.end_exclusive.escape_ascii().to_string()
-                ),
-            ));
-        }
-    }
-    Ok(())
+    request
+        .validate_keys()
+        .map_err(|error| Status::new(Code::InvalidArgument, format!("oxia: {error}")))
 }
 
 #[cfg(test)]
