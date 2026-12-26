@@ -312,7 +312,7 @@ Director          the shards of a data slot, by their id
 └─ ShardHandle    the handle on the actor of a shard, which has its state, one of:
    ├─ NotMember   Files
    ├─ Fenced      Files
-   ├─ Follower    Replica, Upstream, which has the Log
+   ├─ Follower    Upstream, which has the Log and the Replica
    └─ Leader      Replica, Quorum, which has the Log and a Downstream for each other
                   member, Sessions
 
@@ -337,16 +337,16 @@ it runs, which also trims the old notifications between two entries. Once it has
 the task gives the database back to the replica, which records the next term in it, or
 keeps the range of a split child. Everyone else gets a reader.
 
-The quorum and the upstream have nothing of the database. A leader gives a reader of it to
-those of its parts that need one: each downstream, for the snapshot of a member behind the
-log, and two of its own tasks (below), the record of the checksums and the deferred filter
-of a split child.
+Who appends to the log has nothing of the database: neither the quorum, nor the loop of
+the upstream. A leader gives a reader of it to those of its parts that need one: each
+downstream, for the snapshot of a member behind the log, and two of its own tasks (below),
+the record of the checksums and the deferred filter of a split child.
 
 What a state has beside its replica:
 
 | Part | Of | What it does |
 |---|---|---|
-| `Upstream` | A follower | Appends the entries of the leader's stream at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. It has the log for as long as the shard follows, from one stream of the leader to the next. |
+| `Upstream` | A follower | Has the files for as long as the shard follows. It appends the entries of the leader's streams at the offsets that the leader gave them, acknowledges those that are durable, and moves the quorum commit offset to what the leader committed. |
 | `Quorum` | A leader | Appends the proposals to the log, which it has until the term ends, counts the members that hold each entry, and moves the quorum commit offset once a majority does. |
 | `Downstream` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
 | `Sessions` | A leader | Creates the sessions of the clients during its term, keeps them alive, closes them, and expires those that are due. The sessions themselves are records of the database (§5), from which the next leader restores them. |
@@ -368,6 +368,15 @@ member applies it to its database (§5): a replica whose database fails to take 
 again until it does, or until its state ends. The two are apart because they are two
 stages (D52): a proposal may never be applied, and a committed entry always is, by every
 member.
+
+**The upstream is an actor too** (D53). One task alone has the log, the entries in flight,
+and the stream of the leader, as plain fields. Its loop waits for the end of its context,
+the next stream, the oldest entry in flight, or the next message of the leader. The leader
+opens one stream after another, as its connections break. The next one ends the one before
+at once, and is served once no entry of that one is in flight: the log can still drop them,
+and the next stream starts from where the log then ends. An ack that the leader doesn't take
+holds up nothing. What is left to acknowledge is a range of offsets, however many they are,
+and the follower goes on with the entries.
 
 **The sessions are an actor too** (D53). One task alone has the live ones, their
 deadlines, and what is in flight, as plain fields. Its loop waits for the end of its

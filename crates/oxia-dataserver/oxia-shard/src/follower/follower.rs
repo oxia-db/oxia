@@ -14,8 +14,6 @@
 
 //! A shard that follows the leader of its term.
 
-use std::rc::Rc;
-
 use oxia_async::{CancellationToken, Promise};
 use oxia_db::INVALID_TERM;
 use roble::Fs;
@@ -26,7 +24,7 @@ use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
 use crate::files::Files;
 use crate::leader;
-use crate::replica::{Applying, Replica};
+use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
 use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
@@ -34,8 +32,7 @@ use crate::{FencedHead, Leadership, NewTermConfig, Role, SplitRange};
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
 pub(crate) struct Follower<F: Fs, R> {
-    replica: Replica<F, R>,
-    /// The streams of the leader, whose entries go to the log.
+    /// What has the files, for the entries of the streams of the leader.
     upstream: Upstream<F, R>,
     /// The range of the split child that the member observes the parent for, in this term.
     split: Option<SplitRange>,
@@ -45,36 +42,24 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
     /// The follower of `files`, whose role ended: it has nothing of the leader yet, and keeps
     /// only what is in the range of `split`, if any, of what it applies.
     pub(crate) fn new(files: Files<F, R>, split: Option<SplitRange>) -> Self {
-        let Files { log, replica } = files;
-        let env = Rc::clone(replica.env());
         // Another member leads: the streams that the clients opened here end
-        env.end_streams();
+        files.replica.env().end_streams();
         // A stream alone makes no follower, as in Go, but its first entry does
-        replica.publish(Role::Fenced);
-        let ctx = env.ctx.child_token();
+        files.replica.publish(Role::Fenced);
         let hash_range = split.as_ref().map(|split| split.hash_range.clone());
-        let applying = Applying::new(&replica).filter(hash_range);
-        Follower {
-            upstream: Upstream::new(env, replica.term().number, log),
-            replica: replica.start(ctx, applying),
-            split,
-        }
+        let upstream = Upstream::start(files, hash_range);
+        Follower { upstream, split }
     }
 
     /// The leader truncated the log, or sent a snapshot: the shard reports that it follows.
     pub(crate) fn join(&self) {
-        self.replica.env().published.follow();
+        self.replica().env().published.follow();
     }
 
-    /// Takes the entries of `stream`, once the one before has ended. The promise is kept once
-    /// `stream` ends.
-    pub(crate) async fn follow(
-        mut self,
-        stream: Stream,
-    ) -> (Self, Promise<Result<(), ShardError>>) {
-        let (upstream, ended) = self.upstream.follow(stream).await;
-        self.upstream = upstream;
-        (self, ended)
+    /// Takes the entries of `stream`, in place of the one before. The promise is kept once `stream`
+    /// ends.
+    pub(crate) fn follow(&mut self, stream: Stream) -> Promise<Result<(), ShardError>> {
+        self.upstream.follow(stream)
     }
 
     pub(super) fn is_streaming(&self) -> bool {
@@ -84,14 +69,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Follower<F, R> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<F, R> {
     fn replica(&self) -> &Replica<F, R> {
-        &self.replica
+        self.upstream.replica()
     }
 
-    async fn stop(mut self) -> Files<F, R> {
-        let log = self.upstream.close().await;
-        self.replica.stop().await;
-        let replica = self.replica;
-        Files { log, replica }
+    async fn stop(self) -> Files<F, R> {
+        self.upstream.close().await
     }
 
     async fn new_term(
@@ -99,7 +81,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Changed<F, R, FencedHead> {
-        if let Err(error) = check_new_term(&self.replica, term, config) {
+        if let Err(error) = check_new_term(self.replica(), term, config) {
             return (Some(self.into()), Err(error));
         }
         fence(self.stop().await, term, config).await
@@ -110,7 +92,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         leadership: &Leadership,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        if let Err(error) = self.replica.check_term(leadership.term) {
+        if let Err(error) = self.replica().check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
         leader::become_leader(self.stop().await, leadership, ctx).await
@@ -123,7 +105,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         } else if role == Role::Follower {
             Some(ShardError::InvalidStatus { role })
         } else {
-            self.replica.check_term(term).err()
+            self.replica().check_term(term).err()
         };
         if let Some(error) = refused {
             return (Some(self.into()), Err(error));
@@ -151,12 +133,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
             return (Some(self.into()), Err(ShardError::Replicating));
         }
         if term != INVALID_TERM
-            && let Err(error) = self.replica.check_term(term)
+            && let Err(error) = self.replica().check_term(term)
         {
             return (Some(self.into()), Err(error));
         }
         if is_streaming {
-            let env = self.replica.env();
+            let env = self.replica().env();
             tracing::warn!(
                 namespace = env.namespace,
                 shard = env.shard,
@@ -173,8 +155,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
                 self.join();
             }
         }
-        let (follower, ended) = self.follow(stream).await;
-        (Some(follower.into()), Ok(ended))
+        let ended = self.follow(stream);
+        (Some(self.into()), Ok(ended))
     }
 
     async fn install_snapshot(

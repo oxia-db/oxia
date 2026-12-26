@@ -16,12 +16,13 @@
 
 use std::cell::RefCell;
 use std::future::poll_fn;
+use std::pin::Pin;
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::rpc::LocalClient;
 use oxia_db::Database;
-use oxia_db::tests::{CapturedLogs, logged_test};
+use oxia_db::tests::{CapturedLogs, logged_test, poll_now};
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
@@ -132,9 +133,10 @@ fn test_upstream_commit_offset_advertisement() {
         }
         // An advertisement alone makes no follower
         assert_ne!(env.shard.published.role(), Role::Follower);
-        let log = upstream.close().await;
-        assert_eq!(log.heard_offset(), 5);
-        assert_eq!(log.reader().quorum_commit_offset(), 1);
+        upstream.close().await;
+        assert_eq!(env.reader.quorum_commit_offset(), 1);
+        let heard_offset = env.files.borrow().as_ref().unwrap().log.heard_offset();
+        assert_eq!(heard_offset, 5);
         assert!(env.responses().await.is_empty());
     });
 }
@@ -200,6 +202,25 @@ fn test_upstream_fails_when_an_append_fails() {
         for offset in 1..3 {
             env.add_request(append(offset)).await;
         }
+        let err = upstream.ended().await.unwrap_err();
+        let closed = ShardError::Log(fanwal::Error::Closed);
+        assert_eq!(err.to_string(), closed.to_string());
+        upstream.close().await;
+        assert!(env.responses().await.is_empty());
+    });
+}
+
+/// So does a log that can't start over at the first entry of the leader, chained after its CRC.
+#[test]
+fn an_empty_log_that_fails_to_start_over_ends_the_stream() {
+    simulate(async |env| {
+        let mut upstream = env.upstream().await;
+        env.reader.wal().clone().close().await.unwrap();
+        env.add_request(Append {
+            previous_entry_crc: Some(1234),
+            ..append(0)
+        })
+        .await;
         let err = upstream.ended().await.unwrap_err();
         let closed = ShardError::Log(fanwal::Error::Closed);
         assert_eq!(err.to_string(), closed.to_string());
@@ -283,6 +304,217 @@ fn test_upstream_rejects_another_term_and_undecodable_messages() {
     });
 }
 
+/// The next stream ends the one before at once, and is served once the entries in flight are
+/// durable: the leader, which sends them again, then gets their acks.
+#[test]
+fn the_next_stream_waits_for_the_entries_in_flight() {
+    simulate(async |env| {
+        let mut term = env.stepped();
+        let mut first = term.open(AHEAD);
+        for offset in 0..3 {
+            first.send(&append(offset));
+        }
+        term.run();
+        assert_eq!(env.reader.next_offset(), 3);
+        assert_eq!(env.reader.durable_offset(), INVALID_OFFSET);
+
+        let mut next = term.open(AHEAD);
+        for offset in 0..4 {
+            next.send(&append(offset));
+        }
+        term.run();
+        assert!(matches!(first.ended(), Some(Err(ShardError::StreamEnded))));
+        assert!(term.upstream.is_streaming());
+        assert_eq!(env.reader.next_offset(), 3, "it is served already");
+
+        env.write_up_to(2).await;
+        term.run();
+        assert_eq!(next.acks(), [0, 1, 2]);
+        assert_eq!(env.reader.next_offset(), 4);
+        env.write_up_to(3).await;
+        term.run();
+        assert_eq!(next.acks(), [3]);
+        assert!(next.ended().is_none());
+        assert!(first.acks().is_empty());
+        env.files.replace(Some(term.close().await));
+        assert!(matches!(next.ended(), Some(Err(ShardError::StreamEnded))));
+    });
+}
+
+/// A stream that the leader closes ends at once too, whatever is in flight of it: it isn't open any
+/// more, and the next one still waits for its entries.
+#[test]
+fn a_stream_ends_before_its_last_entries_are_durable() {
+    simulate(async |env| {
+        let mut term = env.stepped();
+        let mut first = term.open(AHEAD);
+        first.send(&append(0));
+        first.finish();
+        term.run();
+        assert!(matches!(first.ended(), Some(Ok(()))));
+        assert!(!term.upstream.is_streaming());
+        assert_eq!(env.reader.durable_offset(), INVALID_OFFSET);
+
+        let mut next = term.open(AHEAD);
+        next.send(&append(1));
+        term.run();
+        assert_eq!(env.reader.next_offset(), 1, "it is served already");
+        env.write_up_to(0).await;
+        term.run();
+        env.write_up_to(1).await;
+        term.run();
+        assert_eq!(next.acks(), [1]);
+        assert!(first.acks().is_empty());
+        env.files.replace(Some(term.close().await));
+    });
+}
+
+/// Of the streams that wait for the entries in flight, the last one counts. It ends as the shard
+/// stops following, once these entries are durable.
+#[test]
+fn a_stream_that_waits_gives_way_to_the_next() {
+    simulate(async |env| {
+        let mut term = env.stepped();
+        let first = term.open(AHEAD);
+        first.send(&append(0));
+        term.run();
+        let mut second = term.open(AHEAD);
+        term.run();
+        assert!(second.ended().is_none());
+        let mut third = term.open(AHEAD);
+        third.send(&append(1));
+        term.run();
+        assert!(matches!(second.ended(), Some(Err(ShardError::StreamEnded))));
+        assert!(third.ended().is_none());
+
+        env.files.replace(Some(term.close().await));
+        assert!(matches!(third.ended(), Some(Err(ShardError::StreamEnded))));
+        assert_eq!(env.reader.durable_offset(), 0);
+        assert_eq!(env.reader.next_offset(), 1);
+    });
+}
+
+/// A leader that reads no ack holds up nothing: the member goes on with its entries, and with what
+/// it commits. The acks that wait come once it reads them: one for each entry, in their order.
+#[test]
+fn the_acks_that_wait_hold_up_nothing() {
+    simulate(async |env| {
+        let mut term = env.stepped();
+        let mut leader = term.open(1);
+        for (offsets, last) in [(0..3, 2), (3..6, 5)] {
+            for offset in offsets {
+                leader.send(&append(offset));
+            }
+            term.run();
+            env.write_up_to(last).await;
+        }
+        leader.send(&Append {
+            cumulative_acks_supported: false,
+            ..advertisement(4)
+        });
+        term.run();
+        assert_eq!(env.reader.quorum_commit_offset(), 4);
+        for offset in 0..6 {
+            assert_eq!(leader.acks(), [offset]);
+            term.run();
+        }
+        assert!(leader.acks().is_empty());
+        env.files.replace(Some(term.close().await));
+    });
+}
+
+/// A leader that takes cumulative acks gets one for all the entries whose ack waited.
+#[test]
+fn one_cumulative_ack_is_for_all_those_that_wait() {
+    simulate(async |env| {
+        let mut term = env.stepped();
+        let mut leader = term.open(1);
+        for offset in 0..6 {
+            leader.send(&cumulative(offset));
+            term.run();
+            env.write_up_to(offset).await;
+            term.run();
+        }
+        assert_eq!(leader.acks(), [0]);
+        term.run();
+        assert_eq!(leader.acks(), [5]);
+        term.run();
+        assert!(leader.acks().is_empty());
+        env.files.replace(Some(term.close().await));
+    });
+}
+
+/// A leader that sends an entry again, from before those whose acks wait, gets the acks from it on:
+/// what waits is one range of durable entries.
+#[test]
+fn an_entry_that_comes_again_is_acknowledged_with_those_after_it() {
+    simulate(async |env| {
+        env.append_and_sync(0..6).await;
+        let mut term = env.stepped();
+        let mut leader = term.open(1);
+        for offset in [4, 5, 2] {
+            leader.send(&append(offset));
+            term.run();
+        }
+        let mut acks = Vec::new();
+        for _ in 0..6 {
+            acks.extend(leader.acks());
+            term.run();
+        }
+        assert_eq!(acks, [4, 2, 3, 4, 5]);
+        env.files.replace(Some(term.close().await));
+    });
+}
+
+/// An append that fails ends the stream that brought the entry, and not the one that waits, which
+/// goes on from where the log ends.
+#[test]
+fn a_failed_append_does_not_end_the_next_stream() {
+    simulate(async |env| {
+        let (mut upstream, mut actor) = Upstream::new(env.files.take().unwrap(), None);
+        let mut open = |actor: &mut Actor<_, _>| {
+            let (caller, requests, replies) = LocalClient::open(AHEAD);
+            let ended = upstream.follow(Stream { requests, replies });
+            let opened = actor.streams.try_recv().unwrap();
+            actor.on_stream(opened);
+            (caller, ended)
+        };
+        let (_first, mut first_ended) = open(&mut actor);
+        // The log takes no more entries
+        env.reader.wal().clone().close().await.unwrap();
+        let message = append(0).encode_to_vec();
+        actor.on_request(Ok(Some(message.into()))).await;
+        let (_next, mut next_ended) = open(&mut actor);
+        assert!(matches!(
+            poll_now(&mut first_ended),
+            Poll::Ready(Ok(Err(ShardError::StreamEnded)))
+        ));
+        assert!(actor.stream.is_none());
+
+        let appended = next_appended(&mut actor.in_flight).await;
+        appended.as_ref().unwrap_err();
+        actor.on_appended(appended);
+        assert!(actor.stream.is_some());
+        assert!(poll_now(&mut next_ended).is_pending());
+        drop(open);
+        let ((), files) = tokio::join!(actor.run(), upstream.close());
+        env.files.replace(Some(files));
+    });
+}
+
+/// Every shard that follows has the future of this loop.
+#[test]
+fn the_future_of_the_loop_is_small() {
+    simulate(async |env| {
+        let (upstream, actor) = Upstream::new(env.files.take().unwrap(), None);
+        let run = actor.run();
+        let size = size_of_val(&run);
+        assert!(size <= 1536, "{size}");
+        let ((), files) = tokio::join!(run, upstream.close());
+        env.files.replace(Some(files));
+    });
+}
+
 /// Lets the other tasks run, once each.
 async fn yield_now() {
     let mut yielded = false;
@@ -299,12 +531,14 @@ async fn yield_now() {
 /// The messages that wait for either end of the call.
 const AHEAD: usize = 16;
 
+type TestFiles = Files<SimFs, FakeReplicationRpc>;
+
 /// A follower in term 1, and a call of its leader.
 struct Env {
     runtime: Runtime,
     shard: Rc<ShardEnv<SimFs, FakeReplicationRpc>>,
-    /// The log, until the upstream has it.
-    log: RefCell<Option<Log>>,
+    /// The files, but while an upstream has them.
+    files: Rc<RefCell<Option<TestFiles>>>,
     reader: LogReader,
     caller: Rc<LocalClient>,
     end: RefCell<Option<Stream>>,
@@ -314,6 +548,7 @@ struct Env {
 struct Serving {
     upstream: Upstream<SimFs, FakeReplicationRpc>,
     ended: Promise<Result<(), ShardError>>,
+    files: Rc<RefCell<Option<TestFiles>>>,
 }
 
 impl Serving {
@@ -321,18 +556,104 @@ impl Serving {
         (&mut self.ended).await.unwrap()
     }
 
-    async fn close(self) -> Log {
-        self.upstream.close().await
+    async fn close(self) {
+        let files = self.upstream.close().await;
+        self.files.replace(Some(files));
+    }
+}
+
+/// An upstream whose loop runs only when the test says so. The disk goes on only while the test
+/// waits: until then, what the loop appends is in flight.
+struct Stepped {
+    upstream: Upstream<SimFs, FakeReplicationRpc>,
+    actor: Pin<Box<dyn Future<Output = ()>>>,
+}
+
+impl Stepped {
+    /// Opens the next stream of the leader, which takes `room` acks before it reads one.
+    fn open(&mut self, room: usize) -> Leader {
+        let (messages, requests) = mpsc::channel(AHEAD);
+        let (replies, acks) = mpsc::channel(room);
+        let (requests, replies) = (Requests::new(requests), Replies::new(replies));
+        let ended = self.upstream.follow(Stream { requests, replies });
+        Leader {
+            messages,
+            acks,
+            ended,
+        }
+    }
+
+    /// Runs the loop until it waits.
+    fn run(&mut self) {
+        assert!(poll_now(self.actor.as_mut()).is_pending());
+    }
+
+    /// Closes the upstream, whose loop runs to its end.
+    async fn close(self) -> TestFiles {
+        let ((), files) = tokio::join!(self.actor, self.upstream.close());
+        files
+    }
+}
+
+/// The leader's end of a stream.
+struct Leader {
+    messages: mpsc::Sender<Option<Bytes>>,
+    acks: mpsc::Receiver<Bytes>,
+    ended: Promise<Result<(), ShardError>>,
+}
+
+impl Leader {
+    fn send(&self, append: &Append) {
+        let message = append.encode_to_vec().into();
+        self.messages.try_send(Some(message)).unwrap();
+    }
+
+    /// Closes the stream: it has sent every entry.
+    fn finish(&self) {
+        self.messages.try_send(None).unwrap();
+    }
+
+    /// The acks that it reads now, without those that wait for their room.
+    fn acks(&mut self) -> Vec<i64> {
+        let acks = std::iter::from_fn(|| self.acks.try_recv().ok());
+        acks.map(|ack| Ack::decode_from_slice(&ack).unwrap().offset)
+            .collect()
+    }
+
+    /// How the stream ended, if it did.
+    fn ended(&mut self) -> Option<Result<(), ShardError>> {
+        match poll_now(&mut self.ended) {
+            Poll::Ready(ended) => Some(ended.unwrap()),
+            Poll::Pending => None,
+        }
     }
 }
 
 impl Env {
     async fn upstream(&self) -> Serving {
-        let log = self.log.borrow_mut().take().unwrap();
-        let upstream = Upstream::new(Rc::clone(&self.shard), 1, log);
+        let files = self.files.take().unwrap();
+        let mut upstream = Upstream::start(files, None);
         let stream = self.end.borrow_mut().take().unwrap();
-        let (upstream, ended) = upstream.follow(stream).await;
-        Serving { upstream, ended }
+        let ended = upstream.follow(stream);
+        Serving {
+            upstream,
+            ended,
+            files: Rc::clone(&self.files),
+        }
+    }
+
+    fn stepped(&self) -> Stepped {
+        let (upstream, actor) = Upstream::new(self.files.take().unwrap(), None);
+        Stepped {
+            upstream,
+            actor: Box::pin(actor.run()),
+        }
+    }
+
+    /// Lets the disk write the entries up to `offset`, while the loop of the upstream doesn't run.
+    async fn write_up_to(&self, offset: i64) {
+        self.eventually(|| self.reader.durable_offset() == offset)
+            .await;
     }
 
     async fn append_and_sync(&self, offsets: std::ops::Range<i64>) {
@@ -413,21 +734,25 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
         let test = test.clone();
         async move {
             let wal_dir = TempDir::new("upstream");
-            let Files { log, replica } = open_in(runtime.clone(), &wal_dir.0, 0).await;
-            replica.publish(Role::Fenced);
+            let opened = open_in(runtime.clone(), &wal_dir.0, 0).await;
+            opened.replica.publish(Role::Fenced);
+            let (shard, reader) = (Rc::clone(opened.replica.env()), opened.log.reader().clone());
+            let files = Rc::new(RefCell::new(Some(opened)));
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             test(Env {
                 runtime,
-                shard: Rc::clone(replica.env()),
-                reader: log.reader().clone(),
-                log: RefCell::new(Some(log)),
+                shard,
+                files: Rc::clone(&files),
+                reader,
                 caller: Rc::new(caller),
                 end: RefCell::new(Some(Stream { requests, replies })),
             })
             .await;
-            // A test may have closed the log
-            let _ = replica.log().wal().clone().close().await;
-            replica.into_db().await.close().await.unwrap();
+            let Files { log, replica } = files.take().expect("the test closed its upstream");
+            let db = replica.into_db().await;
+            // A test may have closed it
+            let _ = log.close().await;
+            db.close().await.unwrap();
         }
     });
 }

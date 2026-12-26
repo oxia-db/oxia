@@ -73,8 +73,18 @@ impl Replies {
     ///
     /// [`ShardError::Cancelled`] once the client is gone.
     pub async fn send(&self, message: impl Into<Bytes>) -> Result<(), ShardError> {
-        let sent = self.0.send(message.into()).await;
-        sent.map_err(|_| ShardError::Cancelled)
+        self.reserve().await?.send(message.into());
+        Ok(())
+    }
+
+    /// Waits until there is room for a message, and takes it: the message can be made then. Dropped,
+    /// it takes none.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::Cancelled`] once the client is gone.
+    pub(crate) async fn reserve(&self) -> Result<mpsc::Permit<'_, Bytes>, ShardError> {
+        self.0.reserve().await.map_err(|_| ShardError::Cancelled)
     }
 
     /// Waits until the client is gone.

@@ -151,8 +151,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         {
             return (Some(self.into()), Err(error));
         }
-        let follower = Follower::new(self.stop().await, split);
-        let (follower, ended) = follower.follow(stream).await;
+        let mut follower = Follower::new(self.stop().await, split);
+        let ended = follower.follow(stream);
         (Some(follower.into()), Ok(ended))
     }
 

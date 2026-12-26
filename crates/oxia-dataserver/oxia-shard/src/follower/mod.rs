@@ -15,8 +15,9 @@
 //! A shard that follows the leader of its term, the [`Follower`], from
 //! `oxiad/dataserver/controller/follow`:
 //!
-//! - it takes the entries of the leader into its log, from one [`Stream`](crate::rpc::Stream) at a time, acknowledges
-//!   them once they are durable, and learns from it which are committed (`upstream`);
+//! - it takes the entries of the leader into its log, from one [`Stream`](crate::rpc::Stream) at a
+//!   time, acknowledges them once they are durable, and learns from it which are committed. One loop
+//!   does so for as long as the shard follows (`upstream`);
 //! - it applies those that are, as every role does;
 //! - when the leader no longer has the entries that it misses, it goes on from a [`snapshot`] of the
 //!   leader, which takes the place of its log and of its database.
