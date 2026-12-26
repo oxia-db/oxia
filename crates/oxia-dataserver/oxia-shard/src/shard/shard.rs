@@ -48,7 +48,7 @@ pub struct Shard<F: Fs + 'static, R: ReplicationRpc + 'static> {
     metrics: Rc<DirectorMetrics>,
     /// The context of the shard, the parent of those of its roles. Cancelled, the shard is
     /// closed, or closes once the change that is under way ends.
-    ctx: CancellationToken,
+    pub(super) ctx: CancellationToken,
     /// None while its files aren't open: no call opened the shard since the server started,
     /// or they didn't open again after a failure, or the shard is closed.
     ///

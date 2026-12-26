@@ -26,7 +26,7 @@ mod shard;
 mod state;
 mod status;
 
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use roble::Fs;
 
 pub(crate) use self::env::ShardEnv;
@@ -44,6 +44,9 @@ use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
 pub(crate) type Changed<F, R, T> = (Option<ShardState<F, R>>, Result<T, ShardError>);
 
 /// What a shard does in a role. A change consumes the role, and gives the next one.
+///
+/// One that waits for another server does so in its own context, `ctx`: cancelled, it waits no
+/// longer. The role that it starts lives in the context of the shard, and outlasts it.
 pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     Sized + Into<ShardState<F, R>>
 {
@@ -78,11 +81,11 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     async fn new_term(self, term: i64, config: Option<&NewTermConfig>)
     -> Changed<F, R, FencedHead>;
 
-    /// Leads the shard in the term of `leadership`, unless `cancelled` completes first.
+    /// Leads the shard in the term of `leadership`, once its followers agree.
     async fn become_leader(
         self,
         leadership: &Leadership,
-        cancelled: impl Future<Output = ()>,
+        ctx: &CancellationToken,
     ) -> Changed<F, R, ()>;
 
     /// Drops the entries of the log after `head_offset`, the last one in common with the
@@ -105,6 +108,7 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
+        ctx: &CancellationToken,
     ) -> Changed<F, R, ()>;
 }
 

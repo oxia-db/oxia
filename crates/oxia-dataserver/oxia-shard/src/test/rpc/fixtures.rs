@@ -80,6 +80,8 @@ pub struct FakeReplicationRpc {
     pub send: Rc<SendHook>,
     pub manual_acks: Cell<bool>,
     pub block_snapshot: Rc<Cell<bool>>,
+    /// Whether the followers leave a truncation without an answer.
+    pub block_truncate: Cell<bool>,
     pub streams: RefCell<Vec<Opened>>,
     /// The followers whose replicate streams ended, in that order.
     pub ended: Rc<RefCell<Vec<String>>>,
@@ -112,6 +114,7 @@ impl Default for FakeReplicationRpc {
             send: Rc::new(RefCell::new(Box::new(|_| Ok(())))),
             manual_acks: Cell::default(),
             block_snapshot: Rc::default(),
+            block_truncate: Cell::default(),
             streams: RefCell::default(),
             ended: Rc::default(),
             snapshots: RefCell::default(),
@@ -279,6 +282,9 @@ impl ReplicationRpc for FakeReplicationRpc {
         self.truncates
             .borrow_mut()
             .push((follower.to_owned(), request.clone()));
+        if self.block_truncate.get() {
+            std::future::pending::<()>().await;
+        }
         (self.truncate.borrow_mut())(follower, request)
     }
 

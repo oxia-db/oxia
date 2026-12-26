@@ -16,6 +16,7 @@
 //! and the observers of its shard, such as the members of a split child.
 
 use buffa::EnumValue;
+use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, SyncGauge, Unit, new_sync_gauge};
 use oxia_proto::io::oxia::proto::v1::Int32HashRange;
 use oxia_proto::replication::{EntryId, Feature};
@@ -88,19 +89,22 @@ pub(super) enum Member {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// Attaches `follower`, once its log ends where it matches the one of the leader: it gets the
     /// entries of `replica`, the leader's, and a snapshot of its database first if it needs one.
-    /// One already attached is left as it is.
+    /// One already attached is left as it is. It waits for the follower as long as `ctx` lasts.
     ///
     /// # Errors
     ///
     /// - [`ShardError::InvalidTerm`]: its head entry has a later term than the leader's.
     /// - [`ShardError::FollowerAhead`]: it committed entries that the leader doesn't have.
     /// - [`ShardError::Rpc`]: its truncation failed.
+    /// - [`ShardError::Cancelled`], or [`ShardError::Closed`] if the shard closes: `ctx` was
+    ///   cancelled before its answer.
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for it.
     /// - Those of the log.
     pub(crate) async fn add_follower(
         &self,
         follower: &FollowerHead,
         replica: &Replica<F, R>,
+        ctx: &CancellationToken,
     ) -> Result<(), ShardError> {
         let member = Member::Follower(follower.name.clone());
         if self.downstreams.borrow().contains_key(&member) {
@@ -108,7 +112,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         }
         let env = &self.env;
         let (name, head) = (&follower.name, &follower.head_entry_id);
-        let agreed = self.agree(name, env.shard, head, follower.commit_offset);
+        let agreed = self.agree(name, env.shard, head, follower.commit_offset, ctx);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::warn!(
                 namespace = env.namespace,
@@ -172,6 +176,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         observer: &Observer,
         member: &FollowerHead,
         replica: &Replica<F, R>,
+        ctx: &CancellationToken,
     ) -> Result<(), ShardError> {
         let env = &self.env;
         let (name, head) = (&member.name, &member.head_entry_id);
@@ -185,7 +190,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         }
         // The commit offset of an observer is of the shard that it observes for, not of
         // the leader's
-        let agreed = self.agree(name, shard, head, None);
+        let agreed = self.agree(name, shard, head, None, ctx);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::error!(
                 namespace = env.namespace,

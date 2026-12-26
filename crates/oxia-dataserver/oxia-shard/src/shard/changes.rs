@@ -16,6 +16,7 @@
 //! between terms and roles, and what a call asks of a shard in any role.
 
 use std::path::Path;
+use std::pin::pin;
 
 use oxia_db::{Checkpoint, Database};
 use roble::Fs;
@@ -81,8 +82,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         leadership: &Leadership,
         cancelled: impl Future<Output = ()>,
     ) -> Result<(), ShardError> {
+        let ctx = self.ctx.child_token();
         self.change(namespace, None, async |state| {
-            state.become_leader(leadership, cancelled).await
+            let mut led = pin!(state.become_leader(leadership, &ctx));
+            tokio::select! {
+                biased;
+                changed = &mut led => changed,
+                () = cancelled => {
+                    ctx.cancel();
+                    led.await
+                }
+            }
         })
         .await
     }
@@ -173,7 +183,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ) -> Result<(), ShardError> {
         let stream = Stream { requests, replies };
         self.change(namespace, None, async |state| {
-            state.install_snapshot(term, split, stream).await
+            state.install_snapshot(term, split, stream, &self.ctx).await
         })
         .await
     }
@@ -200,7 +210,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     pub async fn add_follower(&self, new_follower: &NewFollower) -> Result<(), ShardError> {
         let state = self.state.write().await;
         let leader = self.leader_in(state.as_ref(), new_follower.term)?;
-        leader.add_follower(new_follower).await
+        leader.add_follower(new_follower, &self.ctx).await
     }
 
     /// Detaches from the shard, which leads `term`, the observer `follower` of

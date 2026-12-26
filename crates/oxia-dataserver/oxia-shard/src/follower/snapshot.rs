@@ -18,6 +18,7 @@ use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use bytes::Bytes;
+use oxia_async::CancellationToken;
 use oxia_db::{Change, Database, DbError, INVALID_TERM, SnapshotLoader};
 use oxia_proto::replication::{SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
@@ -35,7 +36,7 @@ use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 ///
 /// The log goes at the first chunk, and the database once the last one is on disk. If the
 /// install fails, the shard goes on, fenced, with the database that is on disk: its own
-/// until then, whole.
+/// until then, whole. It fails too if `ctx` is cancelled while it waits for a chunk.
 ///
 /// # Errors
 ///
@@ -46,6 +47,7 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
     role: impl ShardRole<F, R>,
     split: Option<SplitRange>,
     stream: Stream,
+    ctx: &CancellationToken,
 ) -> Changed<F, R, ()> {
     let Stream {
         mut requests,
@@ -58,12 +60,12 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         term = role.replica().term().number,
         "Installing snapshot..."
     );
-    let first = match first_chunk(role.replica(), &mut requests).await {
+    let first = match first_chunk(role.replica(), &mut requests, ctx).await {
         Ok(Some(first)) => first,
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
     };
-    let replaced = replace(role.stop().await, &first, &mut requests).await;
+    let replaced = replace(role.stop().await, &first, &mut requests, ctx).await;
     let replica = match replaced {
         Ok(replica) => replica,
         Err(error) => {
@@ -84,9 +86,10 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
 async fn first_chunk<F: Fs, R>(
     replica: &Replica<F, R>,
     requests: &mut Requests,
+    ctx: &CancellationToken,
 ) -> Result<Option<Bytes>, ShardError> {
-    let (env, term) = (replica.env(), replica.term().number);
-    let first = next_chunk(env, requests, "failed to read first snapshot chunk");
+    let term = replica.term().number;
+    let first = next_chunk(requests, ctx, "failed to read first snapshot chunk");
     let Some(first) = first.await? else {
         return Ok(None);
     };
@@ -105,6 +108,7 @@ async fn replace<F: Fs + 'static, R: 'static>(
     replica: Replica<F, R>,
     first: &Bytes,
     requests: &mut Requests,
+    ctx: &CancellationToken,
 ) -> Result<Replica<F, R>, ShardError> {
     let env = Rc::clone(replica.env());
     replica.delete_log().await?;
@@ -112,7 +116,7 @@ async fn replace<F: Fs + 'static, R: 'static>(
     let loader = databases.load_snapshot(&env.namespace, env.shard).await;
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let loaded = async {
-        let size = load_chunks(&env, &mut loader, first, requests).await?;
+        let size = load_chunks(&env, &mut loader, first, requests, ctx).await?;
         let completed = loader.complete().await;
         completed.map_err(failed("failed to complete snapshot"))?;
         Ok::<_, ShardError>(size)
@@ -162,9 +166,10 @@ async fn load_chunks<F: Fs, R>(
     loader: &mut SnapshotLoader<F>,
     first: &Bytes,
     requests: &mut Requests,
+    ctx: &CancellationToken,
 ) -> Result<usize, ShardError> {
     let mut size = load_chunk(env, loader, first).await?;
-    while let Some(chunk) = next_chunk(env, requests, "failed to read snapshot chunk").await? {
+    while let Some(chunk) = next_chunk(requests, ctx, "failed to read snapshot chunk").await? {
         size += load_chunk(env, loader, &chunk).await?;
     }
     Ok(size)
@@ -191,14 +196,14 @@ async fn load_chunk<F: Fs, R>(
     Ok(chunk.content.len())
 }
 
-/// The next chunk of a snapshot, or none once the leader has sent them all. The shard may
-/// close before it comes.
-async fn next_chunk<F: Fs, R>(
-    env: &ShardEnv<F, R>,
+/// The next chunk of a snapshot, or none once the leader has sent them all. It may never come: it
+/// waits as long as `ctx` lasts.
+async fn next_chunk(
     requests: &mut Requests,
+    ctx: &CancellationToken,
     context: &'static str,
 ) -> Result<Option<Bytes>, ShardError> {
-    match env.ctx.run_until_cancelled(requests.next()).await {
+    match ctx.run_until_cancelled(requests.next()).await {
         Some(Ok(next)) => Ok(next),
         Some(Err(_)) | None => Err(ShardError::StreamEnded.unavailable(context)),
     }

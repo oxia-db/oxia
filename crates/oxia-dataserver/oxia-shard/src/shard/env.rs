@@ -26,6 +26,7 @@ use oxia_metrics::{
 use roble::Fs;
 
 use crate::DirectorConfig;
+use crate::error::ShardError;
 
 /// What the parts of a shard on this server share, whatever its role: its name, what it runs
 /// with, its contexts and its metrics.
@@ -74,6 +75,16 @@ impl<F: Fs, R> ShardEnv<F, R> {
     pub(crate) fn end_streams(&self) {
         let next = Rc::new(self.ctx.child_token());
         self.streams.replace(next).cancel();
+    }
+
+    /// Why a change whose context is cancelled waits for another server no longer: the shard
+    /// closes, or no one wants the change any more.
+    pub(crate) fn interrupted(&self) -> ShardError {
+        if self.ctx.is_cancelled() {
+            ShardError::Closed
+        } else {
+            ShardError::Cancelled
+        }
     }
 
     pub(crate) fn now_millis(&self) -> u64 {

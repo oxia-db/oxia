@@ -14,7 +14,7 @@
 
 //! A shard without a term.
 
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -65,7 +65,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         fence(self.replica, term, config).await
     }
 
-    async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Changed<F, R, ()> {
+    async fn become_leader(self, _: &Leadership, _: &CancellationToken) -> Changed<F, R, ()> {
         let role = Role::NotMember;
         (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
@@ -90,7 +90,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         _: i64,
         split: Option<SplitRange>,
         stream: Stream,
+        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        snapshot::install(self, split, stream).await
+        snapshot::install(self, split, stream, ctx).await
     }
 }

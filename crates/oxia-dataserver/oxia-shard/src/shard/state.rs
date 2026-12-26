@@ -14,7 +14,7 @@
 
 //! A shard, in whatever role it has.
 
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
@@ -108,9 +108,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
     async fn become_leader(
         self,
         leadership: &Leadership,
-        cancelled: impl Future<Output = ()>,
+        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        in_role!(self, role => role.become_leader(leadership, cancelled).await)
+        in_role!(self, role => role.become_leader(leadership, ctx).await)
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
@@ -131,7 +131,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
+        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        in_role!(self, role => role.install_snapshot(term, split, stream).await)
+        in_role!(self, role => role.install_snapshot(term, split, stream, ctx).await)
     }
 }

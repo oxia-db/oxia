@@ -17,7 +17,7 @@
 use std::cell::Cell;
 use std::rc::Rc;
 
-use oxia_async::Promise;
+use oxia_async::{CancellationToken, Promise};
 use oxia_db::INVALID_TERM;
 use roble::Fs;
 
@@ -127,12 +127,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
     async fn become_leader(
         self,
         leadership: &Leadership,
-        cancelled: impl Future<Output = ()>,
+        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
         if let Err(error) = self.replica.check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
-        leader::become_leader(self.stop().await, leadership, cancelled).await
+        leader::become_leader(self.stop().await, leadership, ctx).await
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
@@ -195,11 +195,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         _: i64,
         split: Option<SplitRange>,
         stream: Stream,
+        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
         if self.is_streaming() {
             return (Some(self.into()), Err(ShardError::Replicating));
         }
         let split = split.or_else(|| self.split.clone());
-        snapshot::install(self, split, stream).await
+        snapshot::install(self, split, stream, ctx).await
     }
 }

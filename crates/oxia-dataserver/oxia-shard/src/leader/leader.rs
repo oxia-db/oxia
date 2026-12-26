@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::{Promise, Tasks};
+use oxia_async::{CancellationToken, Promise, Tasks};
 use oxia_db::{Database, INVALID_TERM, feature};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
 use oxia_proto::replication::Feature;
@@ -60,7 +60,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         self.quorum.propose(Proposal::Write(request))
     }
 
-    /// Attaches a follower, or an observer, to the shard that leads its term.
+    /// Attaches a follower, or an observer, to the shard that leads its term, and waits for it as
+    /// long as `ctx` lasts.
     ///
     /// # Errors
     ///
@@ -70,7 +71,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     ///   another follower.
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - Those of [`Quorum::add_follower`].
-    pub(crate) async fn add_follower(&self, new_follower: &NewFollower) -> Result<(), ShardError> {
+    pub(crate) async fn add_follower(
+        &self,
+        new_follower: &NewFollower,
+        ctx: &CancellationToken,
+    ) -> Result<(), ShardError> {
         let (quorum, head) = (&self.quorum, &new_follower.head);
         if let Some(supported) = &new_follower.features_supported {
             self.check_features(&head.name, supported)?;
@@ -79,12 +84,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             if observer.split_hash_range.is_some() && self.replica.db().is_split_pending() {
                 return Err(ShardError::SplitFilterPending);
             }
-            return quorum.add_observer(observer, head, &self.replica).await;
+            return quorum
+                .add_observer(observer, head, &self.replica, ctx)
+                .await;
         }
         if !quorum.has_follower(&head.name) && quorum.is_full() {
             return Err(ShardError::AllFollowersAttached);
         }
-        quorum.add_follower(head, &self.replica).await
+        quorum.add_follower(head, &self.replica, ctx).await
     }
 
     /// Checks that `follower`, which supports the features `supported`, supports those that
@@ -212,7 +219,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         fence(self.stop().await, term, config).await
     }
 
-    async fn become_leader(self, _: &Leadership, _: impl Future<Output = ()>) -> Changed<F, R, ()> {
+    async fn become_leader(self, _: &Leadership, _: &CancellationToken) -> Changed<F, R, ()> {
         let role = Role::Leader;
         (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
@@ -241,11 +248,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
+        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
         if let Err(error) = self.check_stream_term(term) {
             return (Some(self.into()), Err(error));
         }
         let fenced = self.step_down().await;
-        fenced.install_snapshot(term, split, stream).await
+        fenced.install_snapshot(term, split, stream, ctx).await
     }
 }

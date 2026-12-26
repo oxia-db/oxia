@@ -15,6 +15,7 @@
 //! Where the log of a member matches the one of the leader, from
 //! `truncateFollowerIfNeeded`.
 
+use oxia_async::CancellationToken;
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{EntryId, TruncateRequest};
 use roble::Fs;
@@ -26,14 +27,15 @@ use crate::rpc::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// The last entry that `member` has in common with the leader: its log, which ended
-    /// at `head`, ends there, once it is truncated if it diverges after it.
-    /// [`INVALID_OFFSET`] when only a snapshot brings the member up to date.
+    /// at `head`, ends there, once it is truncated if it diverges after it, which it waits for as
+    /// long as `ctx` lasts. [`INVALID_OFFSET`] when only a snapshot brings the member up to date.
     pub(super) async fn agree(
         &self,
         member: &str,
         shard: i64,
         head: &EntryId,
         commit_offset: Option<i64>,
+        ctx: &CancellationToken,
     ) -> Result<i64, ShardError> {
         let (env, term) = (&self.env, self.term);
         let (log, leader_head) = (&self.log, &self.leader_head);
@@ -124,10 +126,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         {
             return Ok(needs_snapshot());
         }
-        self.truncate(member, shard, last_common).await
+        self.truncate(member, shard, last_common, ctx).await
     }
 
-    async fn truncate(&self, member: &str, shard: i64, head: EntryId) -> Result<i64, ShardError> {
+    async fn truncate(
+        &self,
+        member: &str,
+        shard: i64,
+        head: EntryId,
+        ctx: &CancellationToken,
+    ) -> Result<i64, ShardError> {
         let env = &self.env;
         let request = TruncateRequest {
             namespace: env.namespace.as_bytes().to_vec(),
@@ -136,10 +144,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             head_entry_id: head.into(),
             ..TruncateRequest::default()
         };
-        // The shard may close meanwhile
+        // The member may never answer
         let truncated = env.config.rpc.truncate(member, &request);
-        let truncated = self.tasks.ctx().run_until_cancelled(truncated).await;
-        let head = truncated.ok_or(ShardError::Closed)??.head_entry_id;
+        let truncated = ctx.run_until_cancelled(truncated).await;
+        let head = truncated.ok_or_else(|| env.interrupted())??.head_entry_id;
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,

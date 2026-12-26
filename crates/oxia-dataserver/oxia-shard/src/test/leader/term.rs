@@ -18,6 +18,7 @@ use crate::replica::tests::entry_at;
 use crate::{NewTermConfig, Role};
 use oxia_proto::io::oxia::proto::v1::Status;
 use std::future::ready;
+use std::time::Duration;
 
 use oxia_db::tests::{
     commit_offset, control_entry, feature_enable, get_value, put, put_raw, puts, write_entry,
@@ -458,6 +459,26 @@ fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_co
         assert_eq!(err.to_string(), "context canceled");
         assert_eq!(lc.role().await, Role::Fenced);
         assert_eq!(env.rpc.open.get(), 0);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The election stops too while it waits for a follower that never truncates its log. Not in the
+/// Go tests.
+#[test]
+fn test_leader_controller_become_leader_fails_when_canceled_before_a_follower_truncates_its_log() {
+    simulate(async |env| {
+        env.append_writes(0..2).await;
+        env.rpc.block_truncate.set(true);
+        let lc = env.open().await;
+        new_term(&lc, 2).await.unwrap();
+        let leadership = become_leader_request(2, 2, &[("f1", 0, 3)]);
+        let asked = env.eventually(async || !env.rpc.truncates.borrow().is_empty());
+        let led = lc.become_leader(NAMESPACE, &leadership, asked);
+        let led = oxia_rt::timeout(Duration::from_secs(10), led).await;
+        let err = led.expect("it waits for the follower").unwrap_err();
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
     });
 }

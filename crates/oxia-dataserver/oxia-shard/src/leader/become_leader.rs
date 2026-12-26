@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use buffa::EnumValue;
-use oxia_async::Tasks;
+use oxia_async::{CancellationToken, Tasks};
 use oxia_db::{Database, StoredSessions, feature};
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
@@ -53,13 +53,14 @@ pub struct Leadership {
 /// Leads the shard of `replica`, whose role ended, in its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
 /// those that its database doesn't hold, and serves the clients from then on. On a failure, the
-/// shard is fenced again.
+/// shard is fenced again. It waits for the followers as long as `ctx` lasts, as Go's with the
+/// context of its call.
 ///
 /// # Errors
 ///
 /// - Those of [`Quorum::add_follower`].
-/// - [`ShardError::Cancelled`]: `cancelled` completed while the leader waited for its
-///   followers to commit its entries, as the context of Go's call.
+/// - [`ShardError::Cancelled`]: `ctx` was cancelled while the leader waited for its followers to
+///   commit its entries.
 /// - [`ShardError::Closed`]: the shard closed meanwhile.
 /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
 ///   doesn't support.
@@ -67,7 +68,7 @@ pub struct Leadership {
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     mut replica: Replica<F, R>,
     leadership: &Leadership,
-    cancelled: impl Future<Output = ()>,
+    ctx: &CancellationToken,
 ) -> Changed<F, R, ()> {
     let head = match replica.log().last_entry_id().await {
         Ok(head) => head,
@@ -82,7 +83,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
         leadership.replication_factor,
     );
     let mut applying = Applying::new(&replica).answering(answers);
-    let caught_up = catch_up(&replica, &quorum, &mut applying, leadership, cancelled).await;
+    let caught_up = catch_up(&replica, &quorum, &mut applying, leadership, ctx).await;
     let stored_sessions = match caught_up {
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
@@ -118,12 +119,12 @@ async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
     quorum: &Quorum<F, R>,
     applying: &mut Applying<F, R>,
     leadership: &Leadership,
-    cancelled: impl Future<Output = ()>,
+    ctx: &CancellationToken,
 ) -> Result<StoredSessions, ShardError> {
     for follower in &leadership.followers {
-        quorum.add_follower(follower, replica).await?;
+        quorum.add_follower(follower, replica, ctx).await?;
     }
-    commit_log(replica, quorum, cancelled).await?;
+    commit_log(replica, quorum, ctx).await?;
     let commit_offset = replica.log().offsets().commit_offset();
     applying.apply_up_to(commit_offset).await?;
     let sessions = replica.db().sessions().await;
@@ -145,7 +146,7 @@ async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
 async fn commit_log<F: Fs + 'static, R: 'static>(
     replica: &Replica<F, R>,
     quorum: &Quorum<F, R>,
-    cancelled: impl Future<Output = ()>,
+    ctx: &CancellationToken,
 ) -> Result<(), ShardError> {
     let (offsets, head_offset) = (replica.log().offsets(), quorum.head_offset());
     if head_offset <= offsets.applied_offset() {
@@ -159,8 +160,7 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
         () = commit.wait(offset) => Ok(()),
         // Nothing applies it yet: the log dropped it
         dropped = &mut no_op => dropped.map(drop),
-        () = cancelled => Err(ShardError::Cancelled),
-        () = replica.env().ctx.cancelled() => Err(ShardError::Closed),
+        () = ctx.cancelled() => Err(replica.env().interrupted()),
     }
 }
 
