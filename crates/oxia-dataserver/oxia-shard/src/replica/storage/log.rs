@@ -26,35 +26,14 @@ use oxia_metrics::{labels_for_shard, meter_provider};
 use roble::Fs;
 
 use super::Offsets;
+use crate::LogConfig;
 use crate::error::ShardError;
 use crate::shard::ShardEnv;
-
-/// The size of a segment of a log, as Go's default.
-pub const DEFAULT_SEGMENT_SIZE: u64 = 64 * 1024 * 1024;
 
 /// The format of the logs: the Go WAL's, so that every shard can go back to the
 /// Go server. fanwal's own, [`Format::V2`], is an opt-in for later: its entries take more
 /// room in a segment, which the quorum counts in the size of the largest.
 const LOG_FORMAT: Format = Format::V1;
-
-/// Where the logs of the shards are, and the size of their segments.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LogConfig {
-    /// The directory of the logs: a shard's log is in
-    /// `<base_dir>/<namespace>/shard-<shard>`, as in Go.
-    pub base_dir: PathBuf,
-    /// The size of a segment file: whole blocks of 32 KiB, at least 64 KiB.
-    pub segment_size: u64,
-}
-
-impl Default for LogConfig {
-    fn default() -> Self {
-        LogConfig {
-            base_dir: PathBuf::from("data/wal"),
-            segment_size: DEFAULT_SEGMENT_SIZE,
-        }
-    }
-}
 
 /// The directory of the log of `shard` of `namespace`:
 /// `<base_dir>/<namespace>/shard-<shard>`, as in Go.

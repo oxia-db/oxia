@@ -45,11 +45,10 @@ use std::rc::Rc;
 
 use roble::Fs;
 
-pub use self::config::DirectorConfig;
+pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
 pub use self::leader::{FollowerHead, Leadership, NewFollower, Observer, Reader, Subscription};
-pub use self::replica::storage::{DEFAULT_SEGMENT_SIZE, LogConfig};
 pub use self::shard::{Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.

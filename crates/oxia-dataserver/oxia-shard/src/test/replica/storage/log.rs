@@ -34,6 +34,7 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::DEFAULT_SEGMENT_SIZE;
 
 /// The size of the segments of the logs of the tests: the smallest.
 pub const SEGMENT_SIZE: u64 = 64 * 1024;
