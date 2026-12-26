@@ -26,10 +26,57 @@ use oxia_rt::allocation::allocated_bytes;
 
 use super::*;
 use crate::sec_indexes::tests::*;
+use crate::split::deferred_filter::tests::{new_split_child_db, split_keys_with};
 use crate::tests::{
     get, index, new_kv, poll_now, put, put_records, put_statuses, puts, session_of, simulate, write,
 };
 use crate::{Database, DatabaseReader, DbError};
+
+#[test]
+fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_split_child() {
+    simulate(async move |stores| {
+        let (left, right) = split_keys_with("key-{}", 1);
+        let records = [(&left[0], "a"), (&right[0], "b")];
+        let write = records.map(|(key, secondary_key)| PutRequest {
+            secondary_indexes: vec![index("idx", secondary_key)],
+            ..put(key, key)
+        });
+        let child = new_split_child_db(&stores, &puts(write.into())).await;
+        let cases = [
+            (KeyComparisonType::FLOOR, "b\x01", Some(&left[0])),
+            (KeyComparisonType::LOWER, "b\x01", Some(&left[0])),
+            (KeyComparisonType::FLOOR, "b\x00", Some(&left[0])),
+            (KeyComparisonType::LOWER, "b\x00", Some(&left[0])),
+            (KeyComparisonType::CEILING, "a\x01", None),
+        ];
+        for (comparison, key, expected) in cases {
+            let request = get_request("idx", key, comparison);
+            let response = get_index(&child, &request).await.unwrap();
+            match expected {
+                Some(expected) => {
+                    assert_eq!(
+                        response.status.as_known(),
+                        Some(Status::OK),
+                        "{comparison:?}"
+                    );
+                    assert_eq!(
+                        response.key.as_deref(),
+                        Some(expected.as_bytes()),
+                        "{comparison:?}"
+                    );
+                }
+                None => {
+                    assert_eq!(
+                        response.status.as_known(),
+                        Some(Status::KEY_NOT_FOUND),
+                        "{comparison:?}"
+                    );
+                }
+            }
+        }
+        child.close().await.unwrap();
+    });
+}
 
 /// A get through an index finds the entries of that index only, around the
 /// edges of its entries, next to which the entries of the other indexes sort.

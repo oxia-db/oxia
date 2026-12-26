@@ -65,6 +65,7 @@ use crate::kvstore::tests::{Op, cold, kv_metric, on_disk};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig, WriteBatch};
 use crate::notifications::notification_key;
 use crate::sequences::waiters::tests::{receive_now, received, sequences};
+use crate::split::deferred_filter::tests::set_left_child_filter;
 use crate::{
     Database, DatabaseReader, DbError, Factory, FactoryConfig, NotificationsReader, SplitRange,
     TermConfig, notifications,

@@ -15,8 +15,10 @@
 //! What a split child holds of the data of its parent.
 //!
 //! It filters the snapshot of its parent, and the parent's entries, to its hash
-//! range ([`filter`]).
+//! range ([`filter`]), or holds all the records of its parent, with a deferred
+//! filter that its reads and its own writes apply ([`deferred_filter`]).
 
+pub(crate) mod deferred_filter;
 pub(crate) mod filter;
 mod split;
 

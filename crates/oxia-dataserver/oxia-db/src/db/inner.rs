@@ -28,6 +28,7 @@ use crate::feature::Features;
 use crate::kvstore::Kv;
 use crate::notifications::Tracker;
 use crate::sequences::waiters::SequenceWaiters;
+use crate::split::deferred_filter::DeferredSplitFilter;
 
 /// The statistics of a database.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -38,6 +39,9 @@ pub struct Stats {
     pub read_ops_total: u64,
     /// The operations of the writes since the database opened.
     pub write_ops_total: u64,
+    /// Whether the shard is a split child that still holds records of its
+    /// parent outside its hash range: it can't be split until it deletes them.
+    pub split_filter_pending: bool,
 }
 
 /// The target of the logs of the operations and of the statistics, which the
@@ -108,6 +112,10 @@ pub(crate) struct Inner<F: Fs> {
     pub(super) read_ops_total: Cell<u64>,
     /// The operations of the writes applied, as Go's `writeOpsTotal`.
     pub(super) write_ops_total: Cell<u64>,
+    /// The deferred filter of a split child that still holds records outside
+    /// its hash range: its reads and its own writes skip them. The split sets
+    /// it. A read takes it before it reads the store, and keeps it.
+    pub(crate) deferred_split_filter: RefCell<Option<Rc<DeferredSplitFilter>>>,
     pub(super) metrics: Metrics,
 }
 
@@ -132,6 +140,7 @@ impl<F: Fs> Inner<F> {
             db_size_bytes,
             read_ops_total: self.read_ops_total.get(),
             write_ops_total: self.write_ops_total.get(),
+            split_filter_pending: self.deferred_split_filter.borrow().is_some(),
         }
     }
 

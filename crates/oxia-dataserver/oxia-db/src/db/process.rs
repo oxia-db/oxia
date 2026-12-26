@@ -30,6 +30,7 @@ use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY, LOG_TAR
 use super::operations::Operations;
 use super::records::{feature_flag_key, put_number};
 use crate::notifications::NOTIFICATIONS_PREFIX;
+use crate::split::deferred_filter::DeferredSplitFilter;
 use crate::{DbError, feature};
 
 impl<F: Fs> Db<F> {
@@ -38,11 +39,15 @@ impl<F: Fs> Db<F> {
     ///
     /// A request that is rejected has no effect: its batch only records the offset, as applied.
     /// On an error, nothing is committed. Either way, the response says nothing.
+    ///
+    /// The writes that a split child leads itself have a `split_filter` while it still holds
+    /// records of the other child: for them, those don't exist.
     pub(super) async fn process_write(
         &mut self,
         request: WriteRequestView<'_>,
         offset: i64,
         timestamp: u64,
+        split_filter: Option<&DeferredSplitFilter>,
         response: &mut WriteResponse,
     ) -> Result<Applied, DbError> {
         // A clone, for the timer to last as long as the write, which borrows the whole database
@@ -54,7 +59,9 @@ impl<F: Fs> Db<F> {
             .delete_ranges
             .add(request.delete_ranges.len() as u64);
         let _timer = metrics.batch_write_latency.timer();
-        let applied = self.apply_write(request, offset, timestamp, response).await;
+        let applied = self
+            .apply_write(request, offset, timestamp, split_filter, response)
+            .await;
         if !matches!(applied, Ok(Applied::Done)) {
             // What the operations before the failure did isn't committed: Go
             // returns no response
@@ -70,6 +77,7 @@ impl<F: Fs> Db<F> {
         request: WriteRequestView<'_>,
         offset: i64,
         timestamp: u64,
+        split_filter: Option<&DeferredSplitFilter>,
         response: &mut WriteResponse,
     ) -> Result<Applied, DbError> {
         let (inner, scratch) = (&*self.reader.inner, &mut self.scratch);
@@ -80,6 +88,9 @@ impl<F: Fs> Db<F> {
             offset,
             timestamp,
         );
+        scratch
+            .notifications
+            .set_split_filter(split_filter.cloned());
         scratch.generated_keys.clear();
         let mut operations = Operations {
             batch: &mut batch,
@@ -88,6 +99,7 @@ impl<F: Fs> Db<F> {
             version_id: self.version_id,
             timestamp,
             records_deleted: false,
+            split_filter,
         };
         let ops = request.puts.len() + request.deletes.len() + request.delete_ranges.len();
         let applied = operations.apply(request, response).await;

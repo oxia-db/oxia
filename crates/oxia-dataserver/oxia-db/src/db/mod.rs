@@ -41,14 +41,15 @@ pub use self::apply::{Applied, Rejection};
 pub use self::cursors::{Gets, Keys, Records};
 pub use self::db::Db;
 pub(super) use self::inner::{
-    CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY,
+    CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, Inner, LAST_VERSION_ID_KEY,
 };
 pub use self::inner::{INVALID_OFFSET, Stats};
 pub(super) use self::iter::PrefixIter;
 pub(super) use self::reader::InProgress;
 pub use self::reader::{DbReader, EndOnClose, WeakDbReader};
 pub(super) use self::records::{
-    PointReader, decode_entry, push_hex16, put_internal, put_number, read_number, set_not_found,
+    PointReader, decode_entry, push_hex16, put_internal, put_number, read_number, set_found,
+    set_not_found,
 };
 pub use self::term::{INVALID_TERM, NewTermConfig, Term, TermConfig};
 

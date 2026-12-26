@@ -16,6 +16,7 @@
 //! committed after it don't change what it returns. It has a reader of its own, which keeps the
 //! database open.
 
+use std::rc::Rc;
 use std::time::Instant;
 
 use oxia_proto::io::oxia::proto::v1::GetResponse;
@@ -25,13 +26,18 @@ use roble::Fs;
 use super::inner::SCANNED_AS_STORED_PREFIX;
 use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::kvstore::{self, KeyIter};
+use crate::sec_indexes::keys::parse_secondary_index_key;
+use crate::split::deferred_filter::{self, DeferredSplitFilter};
 use crate::{DbError, DbReader};
 
-/// The records of a list, from [`DbReader::list_records`], as Go's `listIterator`.
+/// The records of a list, from [`DbReader::list_records`], as Go's `listIterator`. On a split child
+/// that still holds records of the other child, it skips those, as Go's `keptRecordsIterator`, but
+/// for the internal keys.
 #[derive(Debug)]
 pub(crate) struct ListIter<F: Fs> {
     pub(super) db: DbReader<F>,
     pub(super) it: KeyIter<F>,
+    pub(super) filter: Option<Rc<DeferredSplitFilter>>,
     pub(super) end_inclusive: bool,
     /// When it was made, which its latency runs from.
     pub(super) made_at: Instant,
@@ -71,8 +77,24 @@ impl<F: Fs> ListIter<F> {
 
     /// Moves to the next record, and returns whether there is one.
     pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
-        self.it.next().await
+        self.it.next().await?;
+        skip_records(&mut self.it, self.filter.as_deref()).await?;
+        Ok(self.it.is_valid())
     }
+}
+
+/// Moves `it` past the records that a split child with `filter`, if any, doesn't keep.
+pub(super) async fn skip_records<F: Fs>(
+    it: &mut KeyIter<F>,
+    filter: Option<&DeferredSplitFilter>,
+) -> Result<(), DbError> {
+    let Some(filter) = filter else {
+        return Ok(());
+    };
+    while it.is_valid() && !filter.keeps_value(it.key(), it.value()) {
+        it.next().await?;
+    }
+    Ok(())
 }
 
 /// The records of a range scan, from [`DbReader::scan_records`].
@@ -129,6 +151,9 @@ impl<F: Fs> RangeScanIter<F> {
 pub(crate) struct PrefixIter<F: Fs> {
     pub(super) db: DbReader<F>,
     pub(super) it: kvstore::PrefixIter<F>,
+    /// The filter that the moves apply to the entries of an index, and the encoded key where
+    /// they stop applying it, or an empty one.
+    pub(super) kept: Option<(Rc<DeferredSplitFilter>, Vec<u8>)>,
     /// When it was made for a list, if it was, which the latency of the list runs from.
     pub(super) listed_at: Option<Instant>,
 }
@@ -147,6 +172,85 @@ impl<F: Fs> Drop for PrefixIter<F> {
 }
 
 impl<F: Fs> PrefixIter<F> {
+    /// Makes the moves skip the entries of the secondary indexes that a split
+    /// child with `filter` doesn't keep (see [`PrefixIter::keeps_index_entry`]),
+    /// but those from `end` on, if not empty, which the reads of an index
+    /// don't go past, as Go's `keptIndexEntries`. Without a filter, it skips
+    /// none. It doesn't move.
+    pub(crate) fn keep_index_entries(
+        &mut self,
+        filter: Option<Rc<DeferredSplitFilter>>,
+        end: &[u8],
+    ) {
+        self.kept = filter.map(|filter| {
+            let mut buf = Vec::new();
+            let encoded = if end.is_empty() {
+                Vec::new()
+            } else {
+                let encoder = self.db.inner.kv.encoder();
+                encoder.encode(end, &mut buf).to_vec()
+            };
+            (filter, encoded)
+        });
+    }
+
+    /// Whether a split child with `filter` keeps the entry of a secondary
+    /// index at `index_key`, at the point in time of the iterator, as Go's
+    /// `KeepsIndexEntry`: it keeps the record of the entry, and the record has
+    /// the entry. A key that is no entry is kept: the reads of the index
+    /// handle it.
+    pub(crate) async fn keeps_index_entry(
+        &mut self,
+        filter: &DeferredSplitFilter,
+        index_key: &[u8],
+    ) -> Result<bool, DbError> {
+        let mut primary_key = Vec::new();
+        let Ok(Some(_)) = parse_secondary_index_key(index_key, &mut primary_key) else {
+            return Ok(true);
+        };
+        let value = self.it.lookup(&primary_key).await?;
+        Ok(deferred_filter::keeps_index_entry(
+            filter,
+            index_key,
+            &primary_key,
+            value,
+        ))
+    }
+
+    async fn skip(&mut self, forward: bool) -> Result<bool, DbError> {
+        let Some((filter, end)) = self.kept.take() else {
+            return Ok(self.it.is_valid());
+        };
+        let skipped = self.skip_with(&filter, &end, forward).await;
+        self.kept = Some((filter, end));
+        skipped
+    }
+
+    async fn skip_with(
+        &mut self,
+        filter: &DeferredSplitFilter,
+        end: &[u8],
+        forward: bool,
+    ) -> Result<bool, DbError> {
+        let encoder = self.db.inner.kv.encoder();
+        let mut encoded = Vec::new();
+        while self.it.is_valid() {
+            let key = self.it.key().to_vec();
+            if !end.is_empty() && encoder.encode(&key, &mut encoded) >= end {
+                return Ok(true);
+            }
+            if self.keeps_index_entry(filter, &key).await? {
+                return Ok(true);
+            }
+            if forward {
+                self.it.next().await?;
+            } else {
+                self.it.prev().await?;
+            }
+        }
+        Ok(false)
+    }
+
     /// Whether it is on a key.
     pub(crate) fn is_valid(&self) -> bool {
         self.it.is_valid()
@@ -159,22 +263,26 @@ impl<F: Fs> PrefixIter<F> {
 
     /// Moves to the next key with the prefix.
     pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
-        self.it.next().await
+        self.it.next().await?;
+        self.skip(true).await
     }
 
     /// Moves to the previous key with the prefix.
     pub(crate) async fn prev(&mut self) -> Result<bool, DbError> {
-        self.it.prev().await
+        self.it.prev().await?;
+        self.skip(false).await
     }
 
     /// Moves to the first key with the prefix at or after `key`.
     pub(crate) async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        self.it.seek_ge(key).await
+        self.it.seek_ge(key).await?;
+        self.skip(true).await
     }
 
     /// Moves to the last key with the prefix before `key`.
     pub(crate) async fn seek_lt(&mut self, key: &[u8]) -> Result<bool, DbError> {
-        self.it.seek_lt(key).await
+        self.it.seek_lt(key).await?;
+        self.skip(false).await
     }
 
     /// Writes to `response` the record at `key`, wherever it sorts, as a get

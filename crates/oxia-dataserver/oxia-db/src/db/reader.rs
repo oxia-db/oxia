@@ -143,6 +143,10 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
         self.inner.kv.encoder()
     }
 
+    fn is_split_pending(&self) -> bool {
+        self.inner.deferred_split_filter.borrow().is_some()
+    }
+
     async fn stats(&self) -> Stats {
         self.inner.stats().await
     }

@@ -25,7 +25,6 @@ use crate::tests::{
     split, status_of, write_entry,
 };
 use crate::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
-use oxia_proto::replication::Feature;
 
 /// The left child of a parent that has every hash.
 fn left_child() -> SplitRange {
@@ -44,33 +43,34 @@ fn keys() -> [String; 2] {
 }
 
 /// The database of a child that starts from the snapshot of its parent.
-async fn of_parent(stores: &Stores) -> Db<SimFs> {
+async fn of_parent(stores: &Stores, features: &[Feature]) -> Db<SimFs> {
     let mut db = stores.open(Encoder::Natural).await;
-    write_parent(&mut db).await;
+    write_parent(&mut db, features).await;
     db
 }
 
 /// Makes `db` the database of the parent: a record of each child, up to the entry 1, and the term
-/// 3.
-async fn write_parent<F: Fs>(db: &mut Db<F>) {
+/// 3, which pins `features`.
+async fn write_parent<F: Fs>(db: &mut Db<F>, features: &[Feature]) {
     let checksum = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
     follow(db, &control_entry(0, checksum)).await.unwrap();
     let records = keys().map(|key| put(key, "v")).to_vec();
     follow(db, &write_entry(1, puts(records))).await.unwrap();
     let config = TermConfig {
         notifications_enabled: true,
+        features: features.iter().map(|&feature| feature.into()).collect(),
         ..TermConfig::default()
     };
     record_term(db, 3, &config, 0).await.unwrap();
 }
 
-/// The records of the other child go, and the checksum of the parent with them. The filter records
-/// the term of the parent, for its entries, and the entries applied stay so: all of it once it
-/// opens again too.
+/// Without the deferred filter, the records of the other child go, and the checksum of the parent
+/// with them. The filter records the term of the parent, for its entries, and the entries applied
+/// stay so: all of it once it opens again too.
 #[test]
 fn a_split_deletes_the_records_of_the_other_child() {
     simulate(async |stores| {
-        let mut db = of_parent(&stores).await;
+        let mut db = of_parent(&stores, &[]).await;
         assert_ne!(db.checksum(), Checksum(0));
         split(&mut db, &left_child()).await.unwrap();
 
@@ -86,6 +86,40 @@ fn a_split_deletes_the_records_of_the_other_child() {
             };
             assert_eq!(db.split_filter, Some(filter));
             assert_eq!(db.checksum(), Checksum(0));
+            assert!(!db.reader().is_split_pending());
+            assert_eq!(db.reader().applied_offset(), 1);
+        };
+        check(&db).await;
+        db.close().await.unwrap();
+        let db = stores.open(Encoder::Natural).await;
+        check(&db).await;
+        db.close().await.unwrap();
+    });
+}
+
+/// With the deferred filter, which the term of the parent pins, the child holds the records of the
+/// other one, and its reads skip them.
+#[test]
+fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
+    simulate(async |stores| {
+        let mut db = of_parent(&stores, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]).await;
+        let checksum = db.checksum();
+        split(&mut db, &left_child()).await.unwrap();
+
+        let check = async |db: &Db<SimFs>| {
+            let [kept, other] = keys();
+            for key in [&kept, &other] {
+                assert!(key_exists(db, key.as_bytes()).await, "{key}");
+            }
+            assert_eq!(status_of(db, &kept).await, Status::OK);
+            assert_eq!(status_of(db, &other).await, Status::KEY_NOT_FOUND);
+            assert!(db.reader().is_split_pending());
+            let filter = db.reader.inner.deferred_split_filter().unwrap();
+            let range = left_child().hash_range;
+            assert_eq!((filter.min_hash, filter.max_hash), (range.min, range.max));
+            assert_eq!(filter.parent_term, 3);
+            assert_eq!(db.split_filter, None);
+            assert_eq!(db.checksum(), checksum);
             assert_eq!(db.reader().applied_offset(), 1);
         };
         check(&db).await;
@@ -101,27 +135,29 @@ fn a_split_deletes_the_records_of_the_other_child() {
 /// would tell the offset of a child, and keep them.
 #[test]
 fn a_child_never_has_the_records_of_the_other_one() {
-    for stop in Stop::ALL {
-        let mut installed = Vec::new();
-        for n in 1.. {
-            let (reached, has_records) = stop_install(stop, n);
-            installed.push(has_records);
-            if !reached {
-                break;
+    for features in [&[][..], &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]] {
+        for stop in Stop::ALL {
+            let mut installed = Vec::new();
+            for n in 1.. {
+                let (reached, has_records) = stop_install(features, stop, n);
+                installed.push(has_records);
+                if !reached {
+                    break;
+                }
             }
+            assert!(!installed[0], "{features:?}, {stop:?}");
+            assert_eq!(installed.pop(), Some(true), "{features:?}, {stop:?}");
         }
-        assert!(!installed[0], "{stop:?}");
-        assert_eq!(installed.pop(), Some(true), "{stop:?}");
     }
 }
 
-/// Stops the install of the snapshot of the parent at its operation `n`. Returns whether it got
-/// there, and whether the member then has its records.
-fn stop_install(stop: Stop, n: u64) -> (bool, bool) {
+/// Stops the install of the snapshot of the parent, of `features`, at its operation `n`. Returns
+/// whether it got there, and whether the member then has its records.
+fn stop_install(features: &[Feature], stop: Stop, n: u64) -> (bool, bool) {
     simulate_on(DirFs::default(), async |factory, fs| {
         let parent = factory.open(NAMESPACE, 2, Some(Encoder::Natural)).await;
         let mut parent = parent.unwrap();
-        write_parent(&mut parent).await;
+        write_parent(&mut parent, features).await;
         parent.close().await.unwrap();
         let files = files_in(&fs, &factory.dir(NAMESPACE, 2)).await;
         // The store goes on after some failures, such as that of the removal of an old file
@@ -132,7 +168,7 @@ fn stop_install(stop: Stop, n: u64) -> (bool, bool) {
         let child = factory.open(NAMESPACE, 1, Some(Encoder::Natural)).await;
         let child = child.unwrap();
         let [kept, other] = keys();
-        let at = format!("{stop:?} at {n}");
+        let at = format!("{features:?}, {stop:?} at {n}");
         assert_eq!(
             status_of(&child, &other).await,
             Status::KEY_NOT_FOUND,

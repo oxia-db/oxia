@@ -237,7 +237,9 @@ pub async fn process_write<F: Fs>(
     timestamp: u64,
     response: &mut WriteResponse,
 ) -> Result<Applied, DbError> {
-    db.process_write(request, offset, timestamp, response).await
+    let filter = db.reader.inner.deferred_split_filter();
+    db.process_write(request, offset, timestamp, filter.as_deref(), response)
+        .await
 }
 
 /// Applies `request`, a write of the term of the shard, at `offset` and at the time
@@ -266,6 +268,20 @@ pub async fn write<F: Fs>(
     offset: i64,
 ) -> Result<WriteResponse, WriteFailure> {
     write_at(db, request, offset, 0).await
+}
+
+/// Applies `request` at `offset` to a split child, as its parent applied it.
+pub async fn write_of_parent<F: Fs>(
+    db: &mut Db<F>,
+    request: &WriteRequest,
+    offset: i64,
+) -> WriteResponse {
+    let bytes = request.encode_to_vec();
+    let view = WriteRequestView::decode_view(&bytes).unwrap();
+    let mut response = WriteResponse::default();
+    let written = db.process_write(view, offset, 0, None, &mut response).await;
+    assert_eq!(written.unwrap(), Applied::Done);
+    response
 }
 
 /// Applies `entry`, the one after the last applied, as a follower does.

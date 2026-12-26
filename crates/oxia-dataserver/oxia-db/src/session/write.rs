@@ -104,9 +104,9 @@ pub(crate) async fn on_delete<F: Fs>(
     Ok(())
 }
 
-/// Deletes the ephemeral record at `key`, of a session that ends, and notifies its deletion. With
-/// FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, the entries of its secondary indexes, which its entry
-/// lists, go with it.
+/// Deletes the ephemeral record at `key`, of a session that ends, and notifies its deletion,
+/// unless a split child doesn't keep it. With FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP, the
+/// entries of its secondary indexes, which its entry lists, go with it.
 async fn delete_ephemeral_record<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     notifications: &mut Notifications,
@@ -114,14 +114,21 @@ async fn delete_ephemeral_record<F: Fs>(
     features: Features,
     buf: &mut Vec<u8>,
 ) -> Result<(), DbError> {
-    if features.contains(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP)
-        && let Some(value) = batch.get(key).await?
-    {
-        let entry = decode_entry(key, &value)?;
+    let index_cleanup = features.contains(Feature::FEATURE_EPHEMERAL_SECONDARY_INDEX_CLEANUP);
+    let value = if index_cleanup || notifications.needs_deleted_record() {
+        batch.get(key).await?
+    } else {
+        None
+    };
+    let entry = value
+        .as_deref()
+        .map(|value| decode_entry(key, value))
+        .transpose()?;
+    if index_cleanup && let Some(entry) = &entry {
         delete_entries(batch, key, &entry.secondary_indexes, buf)?;
     }
     batch.delete(key)?;
-    notifications.deleted(key);
+    notifications.deleted_record(key, entry.as_ref());
     Ok(())
 }
 

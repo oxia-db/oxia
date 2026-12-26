@@ -132,17 +132,21 @@ impl<F: Fs> Db<F> {
             None => return Err(DbError::UnknownEntryType),
         };
 
+        let deferred = self.reader.inner.deferred_split_filter();
         let recorded = self.split_filter;
         let recorded = recorded.filter(|filter| entry.term <= filter.parent_term);
         let recorded = recorded.map(|filter| filter.hash_range());
-        let range = range.or(recorded.as_ref());
+        let range = range.filter(|_| deferred.is_none()).or(recorded.as_ref());
+        // The entries that the parent wrote, whole, depend on the records of the other child
+        let deferred = deferred.filter(|filter| range.is_some() || entry.term > filter.parent_term);
         let mut applied = None;
         for mut write in requests.writes {
             if let Some(range) = range {
                 write = filter_write_request_for_split(write, range).unwrap_or_default();
             }
+            let deferred = deferred.as_deref();
             applied = Some(
-                self.process_write(write, offset, timestamp, response)
+                self.process_write(write, offset, timestamp, deferred, response)
                     .await?,
             );
         }

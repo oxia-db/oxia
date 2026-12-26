@@ -117,6 +117,10 @@ pub enum DbError {
     /// or which a control request enables.
     #[error("features not supported by this binary: {0:?}")]
     UnsupportedFeatures(Vec<EnumValue<Feature>>),
+    /// The record of the deferred filter of a split child holds no filter in
+    /// JSON.
+    #[error("invalid deferred split filter: {0}")]
+    InvalidDeferredSplitFilter(#[source] serde_json::Error),
     /// A control request that the database doesn't apply: an unknown one.
     #[error("unsupported control request")]
     UnsupportedControlRequest,

@@ -34,6 +34,7 @@ use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
 use crate::sec_indexes::has_valid_names;
 use crate::sequences::{self, SequentialKey};
+use crate::split::deferred_filter::DeferredSplitFilter;
 
 /// The operations of a write request, which it applies to the batch of the request.
 pub(super) struct Operations<'w, 'b, F: Fs> {
@@ -46,6 +47,9 @@ pub(super) struct Operations<'w, 'b, F: Fs> {
     /// Whether a range deletion of internal keys deleted notification
     /// batches, which can't stay cached.
     pub(super) records_deleted: bool,
+    /// The filter of a split child that still holds records of the other child: for the
+    /// operations, those don't exist.
+    pub(super) split_filter: Option<&'w DeferredSplitFilter>,
 }
 
 /// The kinds of operations of a write request.
@@ -107,6 +111,34 @@ impl<F: Fs> Operations<'_, '_, F> {
         Ok(None)
     }
 
+    /// `value`, the record that the write found at `key`, if any. A split child that doesn't
+    /// keep it drops it: for the write, the record doesn't exist.
+    async fn filter_entry(
+        &mut self,
+        key: &[u8],
+        value: Option<Vec<u8>>,
+    ) -> Result<Option<Vec<u8>>, DbError> {
+        let (Some(filter), Some(bytes)) = (self.split_filter, value.as_deref()) else {
+            return Ok(value);
+        };
+        let Ok(entry) = decode_entry(key, bytes) else {
+            return Ok(value);
+        };
+        if filter.keeps(key, &entry) {
+            return Ok(value);
+        }
+        let Scratch {
+            internal_keys,
+            dropped,
+            ..
+        } = &mut *self.scratch;
+        internal_keys
+            .delete(self.batch, dropped, key, &entry, self.features)
+            .await?;
+        self.batch.delete(key)?;
+        Ok(None)
+    }
+
     /// Applies `put`, and returns why the request is rejected, if it is.
     async fn put(
         &mut self,
@@ -144,7 +176,8 @@ impl<F: Fs> Operations<'_, '_, F> {
                 }
             }
         } else {
-            self.batch.get(put.key).await?
+            let existing = self.batch.get(put.key).await?;
+            self.filter_entry(put.key, existing).await?
         };
         let key: &[u8] = if sequential {
             &self.scratch.key
@@ -237,6 +270,7 @@ impl<F: Fs> Operations<'_, '_, F> {
         response: &mut DeleteResponse,
     ) -> Result<(), DbError> {
         let existing = self.batch.get(delete.key).await?;
+        let existing = self.filter_entry(delete.key, existing).await?;
         let existing = existing
             .as_deref()
             .map(|value| decode_entry(delete.key, value))

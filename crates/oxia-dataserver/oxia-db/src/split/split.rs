@@ -15,9 +15,12 @@
 //! How the database of a split child starts, from a snapshot of its parent.
 
 use oxia_proto::io::oxia::proto::v1::HashRange;
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use super::deferred_filter::DeferredSplitFilter;
 use super::filter::{SplitFilter, filter_db_for_split};
+use crate::db::Term;
 use crate::{Db, DbError};
 
 /// The hash range of a split child, whose member observes the parent for it, as the
@@ -32,15 +35,28 @@ impl<F: Fs> Db<F> {
     /// Makes the database, which holds a snapshot of the parent, the one of the child of `range`,
     /// and flushes it: see [`Factory::split_snapshot`](crate::Factory::split_snapshot).
     ///
-    /// It deletes the other records, and records the filter of the entries of the parent that the
-    /// child still gets: the checksum no longer holds then, and starts over.
+    /// With the deferred filter, it only records the filter. Otherwise it deletes the other
+    /// records, and records the filter of the entries of the parent that the child still gets: the
+    /// checksum no longer holds then, and starts over.
     pub(crate) async fn keep_range(
         &mut self,
         range: &SplitRange,
         timestamp: u64,
     ) -> Result<(), DbError> {
-        let parent_term = self.reader.inner.term.borrow().number;
+        let Term {
+            number: parent_term,
+            config,
+        } = self.reader.inner.term.borrow().clone();
         let (min_hash, max_hash) = (range.hash_range.min, range.hash_range.max);
+        let deferred = Some(Feature::FEATURE_SPLIT_DEFERRED_FILTER);
+        if config.features.iter().any(|f| f.as_known() == deferred) {
+            let filter = DeferredSplitFilter {
+                min_hash,
+                max_hash,
+                parent_term,
+            };
+            return self.set_deferred_split_filter(filter, timestamp).await;
+        }
         filter_db_for_split(&self.reader.inner.kv, &range.hash_range).await?;
         self.reset_checksum();
         let filter = SplitFilter {

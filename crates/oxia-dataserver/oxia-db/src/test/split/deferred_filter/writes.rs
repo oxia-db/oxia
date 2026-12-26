@@ -12,30 +12,29 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    DeleteRequest, KeyComparisonType, PutRequest, Status, WriteRequest, WriteRequestView,
-    WriteResponse,
+    DeleteRequest, KeyComparisonType, PutRequest, Status, WriteRequest,
 };
 use oxia_rt::Runtime;
 
-use super::super::split_deferred_filter::*;
+use super::super::*;
 use super::fixtures::*;
-use crate::split_filter::SPLIT_FILTER_KEY;
-use crate::split_filter::tests::{key_in_range, split_ranges};
+use crate::split::filter::SPLIT_FILTER_KEY;
+use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{
-    FAILURE_KEY, FakeCallback, Stores, entry_of, get, key_exists, put, put_raw, simulate,
+    Stores, WriteFailure, delete_statuses, entry_of, get, index_key_of, key_exists, open, put,
+    put_raw, shadow_of, simulate, text, write, write_of_parent,
 };
-use crate::{Db, DbError, NoOpCallback};
+use crate::{Database, DbError};
 
 #[test]
 fn test_deferred_split_filter_child_write_keeps_internal_keys() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let key = "__oxia/internal";
         put_raw(&db, key.as_bytes(), &entry_of("v")).await;
-        db.set_deferred_split_filter(filter_excluding(key), None, 0)
+        db.set_deferred_split_filter(filter_excluding(key), 0)
             .await
             .unwrap();
         let request = WriteRequest {
@@ -45,7 +44,7 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
             }],
             ..WriteRequest::default()
         };
-        let response = write(&db, &request, 1).await.unwrap();
+        let response = write(&mut db, &request, 1).await.unwrap();
         assert_eq!(response.deletes[0].status.as_known(), Some(Status::OK));
         assert!(!key_exists(&db, key.as_bytes()).await);
         db.close().await.unwrap();
@@ -55,24 +54,29 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
 #[test]
 fn test_deferred_split_filter_recovery() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        assert!(db.deferred_split_filter().is_none());
+        let mut db = stores.open(Encoder::Natural).await;
+        assert!(db.reader.inner.deferred_split_filter().is_none());
 
         put_raw(&db, SPLIT_FILTER_KEY, &entry_of("{}")).await;
         let filter = DeferredSplitFilter {
             min_hash: 10,
             max_hash: 20,
             parent_term: 5,
-            cursor: Vec::new(),
         };
-        db.set_deferred_split_filter(filter.clone(), None, 0)
+        db.set_deferred_split_filter(filter.clone(), 0)
             .await
             .unwrap();
-        assert_eq!(db.deferred_split_filter().as_deref(), Some(&filter));
+        assert_eq!(
+            db.reader.inner.deferred_split_filter().as_deref(),
+            Some(&filter)
+        );
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.deferred_split_filter().as_deref(), Some(&filter));
+        assert_eq!(
+            db.reader.inner.deferred_split_filter().as_deref(),
+            Some(&filter)
+        );
         db.close().await.unwrap();
     });
 }
@@ -80,14 +84,12 @@ fn test_deferred_split_filter_recovery() {
 #[test]
 fn test_deferred_split_filter_parent_writes() {
     simulate(async move |stores| {
-        let parent = Db::open(&stores.factory, "parent", 1, Some(Encoder::Natural))
-            .await
-            .unwrap();
-        let child = stores.open(Encoder::Natural).await;
+        let mut parent = open(&stores.factory, "parent", 1, Some(Encoder::Natural)).await;
+        let mut child = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
-        put_deferred_split_records(&parent, &records).await;
-        put_deferred_split_records(&child, &records).await;
-        set_left_child_filter(&child).await;
+        put_deferred_split_records(&mut parent, &records).await;
+        put_deferred_split_records(&mut child, &records).await;
+        set_left_child_filter(&mut child).await;
 
         let mut requests = Vec::new();
         for (i, record) in records.iter().enumerate() {
@@ -118,29 +120,8 @@ fn test_deferred_split_filter_parent_writes() {
 
         for (i, request) in requests.iter().enumerate() {
             let offset = i as i64 + 1;
-            let bytes = request.encode_to_vec();
-            let mut parent_response = WriteResponse::default();
-            parent
-                .process_write(
-                    WriteRequestView::decode_view(&bytes).unwrap(),
-                    offset,
-                    0,
-                    &mut NoOpCallback,
-                    &mut parent_response,
-                )
-                .await
-                .unwrap();
-            let mut child_response = WriteResponse::default();
-            child
-                .process_split_parent_write(
-                    WriteRequestView::decode_view(&bytes).unwrap(),
-                    offset,
-                    0,
-                    &mut NoOpCallback,
-                    &mut child_response,
-                )
-                .await
-                .unwrap();
+            let parent_response = write(&mut parent, request, offset).await.unwrap();
+            let child_response = write_of_parent(&mut child, request, offset).await;
             assert_eq!(parent_response, child_response, "write {i}");
         }
 
@@ -159,10 +140,10 @@ fn test_deferred_split_filter_parent_writes() {
 fn test_deferred_split_filter_child_writes() {
     simulate(async move |stores| {
         let (left, _) = split_ranges();
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
-        put_deferred_split_records(&db, &records).await;
-        set_left_child_filter(&db).await;
+        put_deferred_split_records(&mut db, &records).await;
+        set_left_child_filter(&mut db).await;
         let dropped: Vec<_> = records.iter().filter(|record| !record.kept).collect();
         let (created, deleted) = (dropped[0], dropped[1]);
 
@@ -174,7 +155,7 @@ fn test_deferred_split_filter_child_writes() {
             }],
             ..WriteRequest::default()
         };
-        let response = write(&db, &request, 100).await.unwrap();
+        let response = write(&mut db, &request, 100).await.unwrap();
         assert_eq!(response.puts[0].status.as_known(), Some(Status::OK));
         assert_eq!(response.puts[0].version.modifications_count, 0);
         let found = get(&db, &get_request(&created.key, KeyComparisonType::EQUAL))
@@ -190,7 +171,7 @@ fn test_deferred_split_filter_child_writes() {
             deletes: vec![deleted.delete()],
             ..WriteRequest::default()
         };
-        let response = write(&db, &request, 101).await.unwrap();
+        let response = write(&mut db, &request, 101).await.unwrap();
         assert_eq!(
             response.deletes[0].status.as_known(),
             Some(Status::KEY_NOT_FOUND)
@@ -204,55 +185,72 @@ fn test_deferred_split_filter_child_writes() {
     });
 }
 
+/// The internal keys of a record that the child doesn't keep go with it, as a write of the child
+/// finds it: its shadow key, and the entries of its indexes. Not in the Go tests, which fail the
+/// callback that deletes them.
 #[test]
-fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
+fn the_internal_keys_of_a_dropped_record_go_with_it() {
     simulate(async move |stores| {
-        let (_, right) = split_ranges();
-        let db = stores.open(Encoder::Natural).await;
-        let key = key_in_range("other-{}", &right);
-        put_raw(&db, key.as_bytes(), &[0xff, 0xff]).await;
-        set_left_child_filter(&db).await;
+        const SESSION_ID: i64 = 5;
+        let (left, right) = split_keys_with("key-{}", 4);
+        let records = split_child_records(SESSION_ID, &left, &right);
+        let mut db = new_split_child_db(&stores, &records).await;
+        // The record at `key`, its entry of the index, and its shadow key
+        let keys_of = |key: &str| {
+            let record = records.puts.iter().find(|put| put.key == key.as_bytes());
+            let secondary_key = text(&record.unwrap().secondary_indexes[0].secondary_key);
+            let key = key.as_bytes();
+            let entry = index_key_of(key, "idx", &secondary_key);
+            [key.to_vec(), entry, shadow_of(SESSION_ID, key)]
+        };
+        let reader = db.reader().clone();
+        let held = async |key: &str| {
+            let mut held = Vec::new();
+            for key in keys_of(key) {
+                held.push(key_exists(&reader, &key).await);
+            }
+            held
+        };
+        // Every other record is of the session
+        for key in [&left[0], &right[0], &right[2]] {
+            assert_eq!(held(key).await, [true; 3], "{key}");
+        }
 
         let request = WriteRequest {
-            puts: vec![put(&key, "child")],
+            deletes: vec![DeleteRequest {
+                key: right[0].as_bytes().to_vec(),
+                ..DeleteRequest::default()
+            }],
             ..WriteRequest::default()
         };
-        let err = write(&db, &request, 100).await.unwrap_err();
-        assert!(matches!(err, DbError::CorruptedRecord { .. }), "{err}");
-        assert!(key_exists(&db, key.as_bytes()).await);
+        let response = write(&mut db, &request, 2).await.unwrap();
+        assert_eq!(delete_statuses(&response), [Status::KEY_NOT_FOUND]);
+        assert_eq!(held(&right[0]).await, [false; 3]);
+        assert_eq!(held(&right[2]).await, [true; 3]);
+
+        assert_eq!(held(&left[0]).await, [true; 3]);
+        drop(reader);
         db.close().await.unwrap();
     });
 }
 
 #[test]
-fn test_deferred_split_filter_child_write_fails_when_drop_callback_fails() {
+fn test_deferred_split_filter_child_write_fails_on_unreadable_record() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        put_raw(&db, FAILURE_KEY.as_bytes(), &entry_of("v")).await;
-        db.set_deferred_split_filter(filter_excluding(FAILURE_KEY), None, 0)
-            .await
-            .unwrap();
+        let (_, right) = split_ranges();
+        let mut db = stores.open(Encoder::Natural).await;
+        let key = key_in_range("other-{}", &right);
+        put_raw(&db, key.as_bytes(), &[0xff, 0xff]).await;
+        set_left_child_filter(&mut db).await;
 
         let request = WriteRequest {
-            deletes: vec![DeleteRequest {
-                key: FAILURE_KEY.into(),
-                ..DeleteRequest::default()
-            }],
+            puts: vec![put(&key, "child")],
             ..WriteRequest::default()
         };
-        let bytes = request.encode_to_vec();
-        let err = db
-            .process_write(
-                WriteRequestView::decode_view(&bytes).unwrap(),
-                0,
-                0,
-                &mut FakeCallback::failure(),
-                &mut WriteResponse::default(),
-            )
-            .await
-            .unwrap_err();
-        assert!(matches!(err, DbError::CorruptedRecord { .. }), "{err}");
-        assert!(key_exists(&db, FAILURE_KEY.as_bytes()).await);
+        let err = write(&mut db, &request, 100).await.unwrap_err();
+        let corrupted = matches!(err, WriteFailure::Failed(DbError::CorruptedRecord { .. }));
+        assert!(corrupted, "{err}");
+        assert!(key_exists(&db, key.as_bytes()).await);
         db.close().await.unwrap();
     });
 }
@@ -263,17 +261,17 @@ fn test_db_set_deferred_split_filter_fails_when_write_fails() {
         let mut failures = 0;
         for n in 1..=20 {
             let stores = Stores::new(runtime.clone(), true);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             let filter = DeferredSplitFilter {
                 max_hash: u32::MAX / 2,
                 parent_term: 1,
                 ..DeferredSplitFilter::default()
             };
             stores.fs.fail_at(n);
-            let result = db.set_deferred_split_filter(filter, None, 0).await;
+            let result = db.set_deferred_split_filter(filter, 0).await;
             stores.fs.stop_failing();
             if result.is_err() {
-                assert!(db.deferred_split_filter().is_none());
+                assert!(db.reader.inner.deferred_split_filter().is_none());
             }
             let _ = db.close().await;
             failures += usize::from(result.is_err());

@@ -14,36 +14,29 @@
 
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, NotificationType, PutRequest, WriteRequest};
 
-use super::fixtures::{
-    apply, in_child, new_split_child_db, session_metadata, split_child_records, split_keys_with,
-    stored,
+use super::fixtures::{new_split_child_db, session_put, split_child_records, split_keys_with};
+use crate::Database;
+use crate::tests::{
+    enable_notifications, key_exists, notification_batch, put, session_of, simulate, text, write,
+    write_of_parent,
 };
-use crate::controller::lead::leader_controller::tests::simulate;
-use oxia_db::tests::session_of;
-use oxia_db::tests::{notification_batch, text};
 
 #[test]
 fn test_session_delete_deferred_split_filter_notifications() {
-    simulate(async |env| {
+    simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
-        let mut write = split_child_records(5, &left, &right);
+        let mut records = split_child_records(5, &left, &right);
         let other_session = 6;
         let (other_left, other_right) = split_keys_with("other-{}", 1);
-        write.puts.push(PutRequest {
-            key: session_of(other_session),
-            value: session_metadata(),
-            ..PutRequest::default()
-        });
+        records.puts.push(session_put(other_session));
         for key in [&other_left[0], &other_right[0]] {
-            write.puts.push(PutRequest {
-                key: key.as_bytes().to_vec(),
-                value: b"v".to_vec(),
+            records.puts.push(PutRequest {
                 session_id: Some(other_session),
-                ..PutRequest::default()
+                ..put(key, "v")
             });
         }
-        let db = new_split_child_db(&env, &write).await;
-        db.enable_notifications(true);
+        let mut db = new_split_child_db(&stores, &records).await;
+        enable_notifications(&db, true);
 
         let end_session = |id| WriteRequest {
             deletes: vec![DeleteRequest {
@@ -52,8 +45,8 @@ fn test_session_delete_deferred_split_filter_notifications() {
             }],
             ..WriteRequest::default()
         };
-        apply(&db, &end_session(other_session), 2, true).await;
-        apply(&db, &end_session(5), 3, false).await;
+        write_of_parent(&mut db, &end_session(other_session), 2).await;
+        write(&mut db, &end_session(5), 3).await.unwrap();
 
         let deleted = async |offset| {
             let batch = notification_batch(&db, offset).await.unwrap();
@@ -74,17 +67,18 @@ fn test_session_delete_deferred_split_filter_notifications() {
         let mut parent_deleted = vec![other_left[0].clone(), other_right[0].clone()];
         parent_deleted.sort();
         assert_eq!(deleted(2).await, parent_deleted);
-        let mut expected: Vec<String> = write
+        let mut expected: Vec<String> = records
             .puts
             .iter()
-            .filter(|put| put.session_id == Some(5) && in_child(&put.key))
+            .filter(|put| put.session_id == Some(5))
             .map(|put| text(&put.key))
+            .filter(|key| left.contains(key))
             .collect();
         expected.sort();
         assert_eq!(deleted(3).await, expected);
 
-        for put in write.puts.iter().filter(|put| put.session_id.is_some()) {
-            assert!(!stored(&db, &put.key).await, "{}", text(&put.key));
+        for put in records.puts.iter().filter(|put| put.session_id.is_some()) {
+            assert!(!key_exists(&db, &put.key).await, "{}", text(&put.key));
         }
         db.close().await.unwrap();
     });
