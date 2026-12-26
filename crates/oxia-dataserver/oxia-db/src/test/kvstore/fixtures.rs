@@ -1,0 +1,249 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cmp::Ordering;
+use std::fmt::Debug;
+use std::future::Future;
+use std::pin::pin;
+use std::task::{Context, Poll, Waker};
+
+use oxia_key::compare::Encoder;
+use oxia_rt::Runtime;
+use roble::Fs;
+use roble::sim::SimFs;
+
+use super::super::*;
+use crate::{DbError, Factory, FactoryConfig};
+
+/// The namespace of the stores of the tests.
+pub(crate) const NAMESPACE: &str = "default";
+
+pub(crate) const NO_INTERNAL_KEYS: IteratorConfig = IteratorConfig::NO_INTERNAL_KEYS;
+pub(crate) const SHOW_INTERNAL_KEYS: IteratorConfig = IteratorConfig::SHOW_INTERNAL_KEYS;
+
+pub(crate) const ENCODERS: [Encoder; 2] = [Encoder::Natural, Encoder::Hierarchical];
+
+/// With the natural encoding, a regular key is stored as it is: a key whose
+/// bytes sort after the encoded internal prefix, `ff ff "oxia/"`, is stored
+/// after the internal keys, which a scan has to seek over rather than leave
+/// out with its upper bound.
+pub(crate) const KEY_BEFORE_INTERNAL_REGION: &[u8] = b"\xff\xffa";
+pub(crate) const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
+
+/// Runs `test` in a simulation, with a factory of stores on a simulated
+/// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
+pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
+    let fs = SimFs::new();
+    Runtime::block_on_compio(async move |runtime| {
+        let config = FactoryConfig {
+            cache_size_mb: 1,
+            ..FactoryConfig::default()
+        };
+        let factory = Factory::new(fs.clone(), runtime, config);
+        test(factory, fs).await
+    })
+    .expect("compio starts")
+}
+
+/// The store of shard 1, with `encoder`.
+pub(crate) async fn new_kv<F: Fs>(factory: &Factory<F>, encoder: Encoder) -> Kv<F> {
+    factory.new_kv(NAMESPACE, 1, Some(encoder)).await.unwrap()
+}
+
+/// Puts each key with the value "v-" followed by the key, in one batch.
+pub(crate) async fn put_all<F: Fs>(kv: &Kv<F>, keys: &[&[u8]]) {
+    let mut batch = kv.write_batch();
+    for key in keys {
+        batch.put(key, &[b"v-", *key].concat()).unwrap();
+    }
+    batch.commit().await.unwrap();
+}
+
+/// The key and the value that `comparison` finds from `key`, as text.
+pub(crate) async fn get(
+    kv: &Kv<SimFs>,
+    key: &[u8],
+    comparison: Comparison,
+) -> Option<(String, String)> {
+    let mut buf = GetBuf::new();
+    let found = kv
+        .get(key, comparison, NO_INTERNAL_KEYS, &mut buf)
+        .await
+        .unwrap();
+    found.then(|| (text(buf.key()), text(buf.value())))
+}
+
+/// The key that `comparison` finds from `key`, as text.
+pub(crate) async fn get_key(
+    kv: &Kv<SimFs>,
+    key: &[u8],
+    comparison: Comparison,
+    config: IteratorConfig,
+) -> Option<String> {
+    let mut buf = GetBuf::new();
+    let found = kv.get(key, comparison, config, &mut buf).await.unwrap();
+    found.then(|| text(buf.key()))
+}
+
+pub(crate) fn found(key: &str, value: &str) -> Option<(String, String)> {
+    Some((key.to_owned(), value.to_owned()))
+}
+
+/// The store of `shard`, with the natural encoding and `keys`, closed and
+/// opened again by a factory whose caches are empty: its reads wait on the
+/// disk.
+pub(crate) async fn new_cold_kv(factory: &Factory<SimFs>, shard: i64, keys: &[&[u8]]) -> Kv<SimFs> {
+    let kv = factory
+        .new_kv(NAMESPACE, shard, Some(Encoder::Natural))
+        .await
+        .unwrap();
+    put_all(&kv, keys).await;
+    kv.close().await.unwrap();
+    let cold = cold(factory);
+    cold.new_kv(NAMESPACE, shard, None).await.unwrap()
+}
+
+/// A factory of its own over the same files, whose caches are empty: the reads of its stores wait
+/// on the disk, and fail when it fails.
+pub(crate) fn cold<F: Fs>(factory: &Factory<F>) -> Factory<F> {
+    let (fs, runtime) = (factory.env.fs.clone(), factory.env.runtime.clone());
+    Factory {
+        wal: factory.wal,
+        ..Factory::new(fs, runtime, factory.config.clone())
+    }
+}
+
+/// Puts `put`, with the value "v-" followed by the key, and deletes `delete`,
+/// in one batch.
+pub(crate) async fn put_and_delete(kv: &Kv<SimFs>, put: &[u8], delete: &[u8]) {
+    let mut batch = kv.write_batch();
+    batch.put(put, &[b"v-", put].concat()).unwrap();
+    batch.delete(delete).unwrap();
+    batch.commit().await.unwrap();
+}
+
+/// Runs `future` to its end, with each of its operations of the filesystem
+/// waiting once on the disk, and runs `wait` while it waits, with the number of
+/// the wait, from 1. Returns its output, and how many times it waited.
+pub(crate) async fn run_with_disk_waits<T>(
+    fs: &SimFs,
+    future: impl Future<Output = T>,
+    mut wait: impl AsyncFnMut(usize),
+) -> (T, usize) {
+    let mut future = pin!(future);
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut waits = 0;
+    fs.pause_at(1);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+            return (output, waits);
+        }
+        waits += 1;
+        wait(waits).await;
+        // The operation that it waits on runs when it is polled again: the
+        // next one waits
+        fs.pause_at(2);
+    }
+}
+
+/// A store whose key "b" is in a table, and "c" and "d" in another, as Go's
+/// `newKVWithUnreadableSST`, closed.
+pub(crate) async fn new_kv_with_two_tables(factory: &Factory<SimFs>) {
+    let kv = new_kv(factory, Encoder::Natural).await;
+    let tables: [&[&[u8]]; 2] = [&[b"b"], &[b"c", b"d"]];
+    for keys in tables {
+        put_all(&kv, keys).await;
+        kv.flush().await.unwrap();
+    }
+    kv.close().await.unwrap();
+}
+
+/// Runs `read` on the store of shard 1, opened by a factory of its own, whose
+/// caches are empty, once with each operation of the filesystem that the read
+/// does failing in turn. The read fails, or returns what it returns when
+/// nothing fails.
+pub(crate) async fn assert_read_failures<T: PartialEq + Debug>(
+    factory: &Factory<SimFs>,
+    fs: &SimFs,
+    read: impl AsyncFn(&Kv<SimFs>) -> Result<T, DbError>,
+) {
+    let open = async || {
+        let cold = cold(factory);
+        cold.new_kv(NAMESPACE, 1, None).await.unwrap()
+    };
+    let kv = open().await;
+    let expected = read(&kv).await.unwrap();
+    kv.close().await.unwrap();
+
+    let mut failures = 0;
+    for n in 1.. {
+        let kv = open().await;
+        let ops = fs.ops();
+        fs.fail_at(n);
+        let result = read(&kv).await;
+        fs.stop_failing();
+        let failed = fs.ops() - ops >= n;
+        match result {
+            Ok(found) => assert_eq!(found, expected, "operation {n}"),
+            Err(err) => {
+                assert!(
+                    err.to_string().contains("simulated failure"),
+                    "operation {n}: {err}"
+                );
+                failures += 1;
+            }
+        }
+        kv.close().await.unwrap();
+        if !failed {
+            break;
+        }
+    }
+    assert!(failures > 0);
+}
+
+/// Polls `future` once: a read that the cache serves completes without waiting.
+pub(crate) fn poll_now<F: Future>(future: F) -> Poll<F::Output> {
+    pin!(future).poll(&mut Context::from_waker(Waker::noop()))
+}
+
+/// How the two keys compare in the order of the store.
+pub(crate) fn compare(kv: &Kv<SimFs>, a: &[u8], b: &[u8]) -> Ordering {
+    encoded(kv.encoder(), a).cmp(&encoded(kv.encoder(), b))
+}
+
+pub(crate) fn encoded(encoder: Encoder, key: &[u8]) -> Vec<u8> {
+    encoder.encode(key, &mut Vec::new()).to_vec()
+}
+
+/// A key, or a value, as text: its ASCII, and its other bytes escaped.
+pub(crate) fn text(bytes: &[u8]) -> String {
+    bytes.escape_ascii().to_string()
+}
+
+/// The value of the metric `name` of the shard 1 of `namespace`, as the
+/// endpoint of the metrics gives it.
+pub fn kv_metric(name: &str, namespace: &str) -> Option<f64> {
+    metric(name, &[&format!("oxia_namespace=\"{namespace}\"")])
+}
+
+/// The value of the series of the metric `name` whose labels have each of
+/// `labels`, written `key="value"`, as the endpoint of the metrics gives it.
+pub fn metric(name: &str, labels: &[&str]) -> Option<f64> {
+    oxia_metrics::gather().lines().find_map(|line| {
+        let (series, value) = line.rsplit_once(' ')?;
+        let series = series.strip_prefix(name)?.strip_prefix('{')?;
+        let matches = labels.iter().all(|label| series.contains(label));
+        matches.then(|| value.parse().unwrap())
+    })
+}

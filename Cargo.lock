@@ -2509,6 +2509,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-db"
+version = "0.0.0-dev"
+dependencies = [
+ "compio",
+ "compio-dst",
+ "oxia-key",
+ "oxia-metrics",
+ "oxia-rt",
+ "roble",
+ "thiserror",
+]
+
+[[package]]
 name = "oxia-dsapi"
 version = "0.0.0-dev"
 dependencies = [
