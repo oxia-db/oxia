@@ -395,7 +395,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Cursor<F, R> {
             );
             self.acker.borrow_mut().ack(ack.offset);
             self.offsets.set_ack_offset(ack.offset);
-            *self.back_off.borrow_mut() = new_back_off(&self.runtime);
+            *self.back_off.borrow_mut() = new_back_off();
         }
     }
 }

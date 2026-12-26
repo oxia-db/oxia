@@ -281,7 +281,7 @@ impl FollowerCursor {
             db,
             offsets: Rc::clone(&offsets),
             role,
-            back_off: RefCell::new(new_back_off(runtime)),
+            back_off: RefCell::new(new_back_off()),
             closing: Cell::new(false),
             sending_snapshot: Cell::new(false),
             snapshot_metrics,

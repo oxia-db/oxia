@@ -192,7 +192,7 @@ impl<F: Fs> Applying<F> {
         mut result: Result<ApplyResponse, LeaderError>,
         callback: &mut WrapperUpdateCallback,
     ) -> Result<ApplyResponse, LeaderError> {
-        let mut backoff = new_back_off(&self.runtime);
+        let mut backoff = new_back_off();
         while let Err(error) = &result
             && !is_applied(&result)
         {

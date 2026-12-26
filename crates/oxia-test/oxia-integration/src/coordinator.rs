@@ -231,8 +231,7 @@ impl<'c> Coordinator<'c> {
     /// `ErrInvalidTerm`.
     pub async fn add_follower_with_retries(&self, i: usize) -> Result<(), Status> {
         let term = self.term.get();
-        let mut back_off =
-            new_back_off_with_initial_interval(self.cluster.runtime(), ELECTION_RETRY);
+        let mut back_off = new_back_off_with_initial_interval(ELECTION_RETRY);
         loop {
             if self.term.get() != term {
                 return Err(Status::new(Code::Aborted, "a new term started"));
@@ -399,7 +398,7 @@ impl<'c> Coordinator<'c> {
     /// a server that its health checks, which bind it, find available
     /// (`openAssignmentsStream`).
     async fn push_assignments_with_retries(&self, i: usize, leader: usize) {
-        let mut back_off = new_back_off(self.cluster.runtime());
+        let mut back_off = new_back_off();
         while self.handshake(i).await.is_err() || self.push_assignments(i, leader).await.is_err() {
             let wait = back_off.next().expect("the backoff never ends");
             self.cluster.runtime().sleep(wait).await;
