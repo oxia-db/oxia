@@ -14,7 +14,10 @@
 
 //! The tests of the shards that a director holds.
 
+use std::pin::pin;
 use std::rc::Rc;
+
+use oxia_db::tests::poll_now;
 
 use super::fixtures::{NAMESPACE, lead, simulate};
 use crate::error::ShardError;
@@ -117,5 +120,28 @@ fn test_shard_director_close_closes_the_shards() {
                 assert!(matches!(err, ShardError::Closed), "{err}");
             }
         }
+    });
+}
+
+/// The shards close one at a time, and a client that reads from one holds it up. Those that wait
+/// for their turn refuse their calls: another member may lead them already.
+#[test]
+fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
+    simulate(async |env| {
+        let first = lead(&env, 1, 1, None).await;
+        let second = lead(&env, 2, 1, None).await;
+        let reading = first.reader().await.unwrap();
+        let mut closing = pin!(env.director.close());
+        assert!(poll_now(closing.as_mut()).is_pending());
+        for err in [
+            second.new_term(NAMESPACE, 2, None).await.unwrap_err(),
+            second.reader().await.unwrap_err(),
+            second.keep_alive(0).await.unwrap_err(),
+            second.get_status().await.unwrap_err(),
+        ] {
+            assert!(matches!(err, ShardError::Closed), "{err}");
+        }
+        drop(reading);
+        closing.await;
     });
 }

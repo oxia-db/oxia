@@ -39,8 +39,8 @@ use crate::{DirectorConfig, Role};
 /// has with it, until another one opens the shard. The calls of the clients go to the leader,
 /// together, once the change that is under way ends.
 ///
-/// Once it is [closed](Self::close), or [deleted](Self::delete), it refuses every call, with
-/// [`ShardError::Closed`].
+/// Once it is [closed](Self::close), or [deleted](Self::delete), or once the server closes, it
+/// refuses every call, with [`ShardError::Closed`].
 pub struct Shard<F: Fs + 'static, R: ReplicationRpc + 'static> {
     id: i64,
     pub(super) config: Rc<DirectorConfig<F, R>>,
@@ -134,9 +134,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         namespace: &str,
         key_sorting: Option<Encoder>,
     ) -> Result<ShardState<F, R>, ShardError> {
-        if self.ctx.is_cancelled() {
-            return Err(ShardError::Closed);
-        }
+        self.check_open()?;
         if let Some(open) = state.take() {
             return Ok(open);
         }
@@ -191,7 +189,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         &self,
         state: Option<&'a ShardState<F, R>>,
     ) -> Result<&'a ShardState<F, R>, ShardError> {
-        state.ok_or_else(|| self.closed_or(ShardError::NotMember))
+        self.check_open()?;
+        state.ok_or(ShardError::NotMember)
     }
 
     /// The leader of the shard, which `state` holds.
@@ -204,19 +203,25 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         &self,
         state: Option<&'a ShardState<F, R>>,
     ) -> Result<&'a Leader<F, R>, ShardError> {
+        self.check_open()?;
         let role = Role::NotMember;
-        let state = state.ok_or_else(|| self.closed_or(ShardError::NotLeader { role }))?;
-        state.leader()
+        state.ok_or(ShardError::NotLeader { role })?.leader()
     }
 
-    /// Why the shard has nothing open: it is closed, or no call opened it, which `unopened`
-    /// says.
-    fn closed_or(&self, unopened: ShardError) -> ShardError {
+    /// Checks that the shard isn't closed, and doesn't close.
+    ///
+    /// The director closes its shards one at a time. One that waits for its turn still has its
+    /// leader, but refuses to be fenced: another member may lead the shard meanwhile, and what
+    /// this one has is then old.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::Closed`].
+    fn check_open(&self) -> Result<(), ShardError> {
         if self.ctx.is_cancelled() {
-            ShardError::Closed
-        } else {
-            unopened
+            return Err(ShardError::Closed);
         }
+        Ok(())
     }
 
     /// Closes the shard, as the server shuts down. Closing it again does nothing.
