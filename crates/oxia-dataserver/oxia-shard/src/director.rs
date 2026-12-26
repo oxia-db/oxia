@@ -80,10 +80,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
         let shard = shards.entry(id).or_insert_with(|| {
             let (config, metrics) = (Rc::clone(&self.config), Rc::clone(&self.metrics));
             Rc::new(ShardHandle::new(
+                self.ctx.child_token(),
                 id,
                 config,
                 metrics,
-                self.ctx.child_token(),
             ))
         });
         Ok(Rc::clone(shard))

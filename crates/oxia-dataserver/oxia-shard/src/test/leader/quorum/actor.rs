@@ -704,8 +704,8 @@ async fn attach(
         commit_offset: None,
     };
     match observer {
-        Some(observer) => quorum.add_observer(&observer, &head, replica, &ctx).await,
-        None => quorum.add_follower(&head, replica, &ctx).await,
+        Some(observer) => quorum.add_observer(&ctx, &observer, &head, replica).await,
+        None => quorum.add_follower(&ctx, &head, replica).await,
     }
 }
 

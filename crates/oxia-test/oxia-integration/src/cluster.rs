@@ -205,7 +205,7 @@ impl Cluster {
                 async move {
                     let (started, closing) = main.expect("the cluster boots a process once");
                     let config = ServerConfig::on(config, SimFileFs);
-                    match Server::bootstrap(config, CancellationToken::new()).await {
+                    match Server::bootstrap(CancellationToken::new(), config).await {
                         Ok(server) => {
                             let _ = started.send(Ok(()));
                             // Closed by [`Cluster::close`], or once the cluster is gone

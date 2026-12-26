@@ -170,7 +170,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     config.storage.wal.dir = dir.join("wal");
     config.observability.metric.enabled = Some(false);
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
-        let started = Server::bootstrap(ServerConfig::new(config), CancellationToken::new()).await;
+        let started = Server::bootstrap(CancellationToken::new(), ServerConfig::new(config)).await;
         let server = started.unwrap();
         let (internal, public) = (server.internal_port(), server.public_port());
         let buffer = Buffer::default();

@@ -577,7 +577,7 @@ fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled(
             ..become_leader_request(1, 1, &[])
         };
         let (state, led) = state
-            .become_leader(&leadership, &CancellationToken::new())
+            .become_leader(&CancellationToken::new(), &leadership)
             .await;
         let err = led.unwrap_err();
         assert!(matches!(err, ShardError::Log(_)), "{err}");

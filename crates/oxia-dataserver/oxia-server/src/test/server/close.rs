@@ -106,7 +106,7 @@ fn test_server_closes_once_its_context_is_cancelled() {
     run(async |_| {
         let ctx = CancellationToken::new();
         let config = ServerConfig::new(config(2, &dir));
-        let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
+        let server = Server::bootstrap(ctx.clone(), config).await.unwrap();
         let ports = [server.internal_port(), server.metrics_port().unwrap()];
         let public = connect(server.public_port());
         let watch = start(&public, WATCH, &[], &[b""]).await;
@@ -129,7 +129,7 @@ fn test_server_closes_once_it_has_started_in_a_cancelled_context() {
         let ctx = CancellationToken::new();
         ctx.cancel();
         let config = ServerConfig::new(config(1, &dir));
-        let server = Server::bootstrap(config, ctx).await.unwrap();
+        let server = Server::bootstrap(ctx, config).await.unwrap();
         wait_free([server.internal_port(), server.metrics_port().unwrap()]).await;
         server.close().await.unwrap();
     });
@@ -145,7 +145,7 @@ fn test_server_drop_closes() {
         for has_run in [false, true] {
             let ctx = CancellationToken::new();
             let config = ServerConfig::new(config(1, &dir));
-            let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
+            let server = Server::bootstrap(ctx.clone(), config).await.unwrap();
             let ports = [server.public_port(), server.internal_port()];
             if has_run {
                 runtime.spawn(async {}).await;
@@ -167,7 +167,7 @@ fn test_server_stops_when_a_task_panics() {
     let dir = DataDir::new("slots-task-heard");
     run(async |_| {
         let ctx = CancellationToken::new();
-        let server = start_panicking(config(2, &dir), ctx.clone()).await;
+        let server = start_panicking(ctx.clone(), config(2, &dir)).await;
         let ports = [server.public_port(), server.internal_port()];
         assert!(!ctx.is_cancelled());
         call_follower(server.internal_port()).await;
@@ -178,7 +178,7 @@ fn test_server_stops_when_a_task_panics() {
     // Its close says so too if it comes first
     let dir = DataDir::new("slots-task-closed");
     run(async |_| {
-        let server = start_panicking(config(2, &dir), CancellationToken::new()).await;
+        let server = start_panicking(CancellationToken::new(), config(2, &dir)).await;
         call_follower(server.internal_port()).await;
         assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
     });
@@ -273,7 +273,7 @@ fn test_server_stops_when_a_slot_fails() {
     run(async |_| {
         let server_config = || ServerConfig::new(config(1, &dir));
         let ctx = CancellationToken::new();
-        let (server, ctl) = start_with_ctl(server_config(), ctx.clone()).await;
+        let (server, ctl) = start_with_ctl(ctx.clone(), server_config()).await;
         let ports = [server.public_port(), server.internal_port()];
         fail_ctl_slot(&ctl).await;
         ctx.cancelled().await;
@@ -281,7 +281,7 @@ fn test_server_stops_when_a_slot_fails() {
         let error = server.close().await.unwrap_err().to_string();
         assert!(error.contains("slot ctl panicked"), "{error}");
 
-        let (server, ctl) = start_with_ctl(server_config(), CancellationToken::new()).await;
+        let (server, ctl) = start_with_ctl(CancellationToken::new(), server_config()).await;
         fail_ctl_slot(&ctl).await;
         let error = server.close().await.unwrap_err().to_string();
         assert!(error.contains("slot ctl panicked"), "{error}");

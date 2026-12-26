@@ -31,11 +31,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// long as `ctx` lasts. [`INVALID_OFFSET`] when only a snapshot brings the member up to date.
     pub(super) async fn agree(
         &self,
+        ctx: &CancellationToken,
         member: &str,
         shard: i64,
         head: &EntryId,
         commit_offset: Option<i64>,
-        ctx: &CancellationToken,
     ) -> Result<i64, ShardError> {
         let (env, term) = (&self.env, self.term);
         let (log, leader_head) = (&self.reader, &self.leader_head);
@@ -126,15 +126,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         {
             return Ok(needs_snapshot());
         }
-        self.truncate(member, shard, last_common, ctx).await
+        self.truncate(ctx, member, shard, last_common).await
     }
 
     async fn truncate(
         &self,
+        ctx: &CancellationToken,
         member: &str,
         shard: i64,
         head: EntryId,
-        ctx: &CancellationToken,
     ) -> Result<i64, ShardError> {
         let env = &self.env;
         let request = TruncateRequest {

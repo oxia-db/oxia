@@ -711,7 +711,7 @@ async fn lead_again(state: State, term: i64) -> State {
         become_leader_request(term, 1, &[]),
         CancellationToken::new(),
     );
-    let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+    let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
     led.unwrap();
     state.unwrap()
 }

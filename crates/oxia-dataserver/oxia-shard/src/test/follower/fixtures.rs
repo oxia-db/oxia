@@ -107,7 +107,7 @@ impl<F: Fs + 'static> Env<F> {
     pub(super) async fn open_files(&self) -> Files<F, FakeReplicationRpc> {
         let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
         let ctx = CancellationToken::new();
-        let env = ShardEnv::new(NAMESPACE, SHARD, Rc::new(config), ctx, Rc::default());
+        let env = ShardEnv::new(ctx, NAMESPACE, SHARD, Rc::new(config), Rc::default());
         Files::open(Rc::new(env), None).await.unwrap()
     }
 

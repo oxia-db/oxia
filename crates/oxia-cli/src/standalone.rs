@@ -93,7 +93,7 @@ impl Cmd {
         Runtime::block_on_compio(|_| async move {
             let config = ServerConfig::standalone(config, shards);
             let ctx = CancellationToken::new();
-            let started = Server::bootstrap(config, ctx.clone()).await;
+            let started = Server::bootstrap(ctx.clone(), config).await;
             let server = started.map_err(io::Error::other)?;
             tracing::info!(
                 public_port = server.public_port(),
@@ -101,7 +101,7 @@ impl Cmd {
                 data_dir = %self.data_dir.display(),
                 "Started the standalone server"
             );
-            serve(server, &ctx, "standalone server", signals).await
+            serve(&ctx, server, "standalone server", signals).await
         })?
     }
 

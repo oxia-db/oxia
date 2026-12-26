@@ -102,26 +102,26 @@ where
     F: Fs + Clone + Send + Sync + 'static,
     R: ReplicationRpc + 'static,
 {
-    Server::bootstrap(config, CancellationToken::new()).await
+    Server::bootstrap(CancellationToken::new(), config).await
 }
 
 /// A server whose leaders panic as they call a follower.
-pub(super) async fn start_panicking(config: Config, ctx: CancellationToken) -> Server {
+pub(super) async fn start_panicking(ctx: CancellationToken, config: Config) -> Server {
     let config = ServerConfig::with_rpc(config, FileFs, |_| {
         let rpc = FakeReplicationRpc::default();
         *rpc.get_replicate_stream.borrow_mut() =
             Box::new(|follower| panic!("the call of {follower}"));
         Rc::new(rpc)
     });
-    Server::bootstrap(config, ctx).await.unwrap()
+    Server::bootstrap(ctx, config).await.unwrap()
 }
 
 /// A server, started as its bootstrap does, and the mailbox of its ctl slot.
 pub(super) async fn start_with_ctl(
-    config: ServerConfig,
     ctx: CancellationToken,
+    config: ServerConfig,
 ) -> (Server, MailboxRef<ToCtl>) {
-    let actor = Server::start(config, ctx).await.unwrap();
+    let actor = Server::start(ctx, config).await.unwrap();
     let ctl = actor.slots.ctl.as_ref().unwrap().mailbox();
     (Server::new(actor), ctl)
 }

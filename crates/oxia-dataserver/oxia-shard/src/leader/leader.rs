@@ -65,8 +65,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// - Those of [`Quorum::add_follower`].
     pub(crate) async fn add_follower(
         &self,
-        new_follower: &NewFollower,
         ctx: &CancellationToken,
+        new_follower: &NewFollower,
     ) -> Result<(), ShardError> {
         let (quorum, head) = (&self.quorum, &new_follower.head);
         if let Some(supported) = &new_follower.features_supported {
@@ -77,13 +77,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
                 return Err(ShardError::SplitFilterPending);
             }
             return quorum
-                .add_observer(observer, head, &self.replica, ctx)
+                .add_observer(ctx, observer, head, &self.replica)
                 .await;
         }
         if !quorum.has_room_for(&head.name).await? {
             return Err(ShardError::AllFollowersAttached);
         }
-        quorum.add_follower(head, &self.replica, ctx).await
+        quorum.add_follower(ctx, head, &self.replica).await
     }
 
     /// Checks that `follower`, which supports the features `supported`, supports those that
@@ -208,7 +208,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         fence(self.stop().await, term, config).await
     }
 
-    async fn become_leader(self, _: &Leadership, _: &CancellationToken) -> Changed<F, R, ()> {
+    async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Changed<F, R, ()> {
         let role = Role::Leader;
         (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
@@ -234,15 +234,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
 
     async fn install_snapshot(
         self,
+        ctx: &CancellationToken,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
         if let Err(error) = self.check_stream_term(term) {
             return (Some(self.into()), Err(error));
         }
         let fenced = self.step_down().await;
-        fenced.install_snapshot(term, split, stream, ctx).await
+        fenced.install_snapshot(ctx, term, split, stream).await
     }
 }

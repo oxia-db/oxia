@@ -273,7 +273,7 @@ fn crash_as_a_child_installs(config: &TermConfig, n: u64) -> (bool, bool) {
         let ctx = CancellationToken::new();
         let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
         let (stream, range) = (Stream { requests, replies }, split_test_range());
-        let install = ShardState::install_snapshot(state, INVALID_TERM, range, stream, &ctx);
+        let install = ShardState::install_snapshot(state, &ctx, INVALID_TERM, range, stream);
         let installed = env.fs.stop_at(n, install).await;
         env.fs.crash();
         let completed = installed.is_some();

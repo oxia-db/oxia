@@ -100,7 +100,7 @@ pub fn run<W: Write + Send + 'static>(
     thread::spawn(move || lines.into_iter().try_for_each(|line| sender.send(line)));
     Runtime::block_on_compio(|runtime| async move {
         let ctx = CancellationToken::new();
-        let server = start_data_server(&dir, &replication, ctx.clone()).await?;
+        let server = start_data_server(ctx.clone(), &dir, &replication).await?;
         let internal = format!("127.0.0.1:{}", server.internal_port());
         let public = format!("127.0.0.1:{}", server.public_port());
         let grpc_provider = GrpcProvider::new(
@@ -130,9 +130,9 @@ pub fn run<W: Write + Send + 'static>(
 /// `dir`, bound to [`INSTANCE_ID`], whose leaders reach their followers through
 /// `replication`.
 async fn start_data_server<W: Write + Send + 'static>(
+    ctx: CancellationToken,
     dir: &Path,
     replication: &Arc<ReplicationRpcProvider<W>>,
-    ctx: CancellationToken,
 ) -> Result<Server, NodeError> {
     let mut config = Config::default();
     config.server.cores = 1;
@@ -146,7 +146,7 @@ async fn start_data_server<W: Write + Send + 'static>(
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
     let config = ServerConfig::with_rpc(config, FileFs, move |_| replication.for_core());
-    let started = Server::bootstrap(config, ctx).await;
+    let started = Server::bootstrap(ctx, config).await;
     started.map_err(NodeError::Start)
 }
 

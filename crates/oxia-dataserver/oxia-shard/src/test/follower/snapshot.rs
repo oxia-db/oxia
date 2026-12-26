@@ -654,7 +654,7 @@ fn crash_as_it_installs(last: i64) {
             let ctx = CancellationToken::new();
             let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
             let stream = Stream { requests, replies };
-            let install = ShardState::install_snapshot(state, INVALID_TERM, None, stream, &ctx);
+            let install = ShardState::install_snapshot(state, &ctx, INVALID_TERM, None, stream);
             let installed = env.fs.stop_at(n, install).await;
             acknowledged = installed.is_some();
             env.fs.crash();

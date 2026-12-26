@@ -470,7 +470,7 @@ fn sessions(
     stored: &[(i64, u32)],
 ) -> (Sessions, Actor<FakeQuorum>) {
     let (config, ctx) = (Rc::new(env.config()), CancellationToken::new());
-    let env = ShardEnv::new(namespace, SHARD, config, ctx.clone(), Rc::default());
+    let env = ShardEnv::new(ctx.clone(), namespace, SHARD, config, Rc::default());
     let stored = stored.iter().map(|&(id, timeout_ms)| {
         let client_identity = b"client"[..].into();
         let session = StoredSession {

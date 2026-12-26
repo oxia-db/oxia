@@ -66,7 +66,7 @@ impl<F: Fs + 'static, R: 'static> Upstream<F, R> {
     fn new(files: Files<F, R>, hash_range: Option<HashRange>) -> (Self, Actor<F, R>) {
         let Files { log, replica } = files;
         let env = Rc::clone(replica.env());
-        let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
+        let tasks = Tasks::new(env.ctx.child_token(), env.config.runtime.clone());
         let (streams, to_serve) = mpsc::unbounded_channel();
         let (give_back, given_back) = promise();
         let actor = Actor {

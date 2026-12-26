@@ -100,8 +100,8 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     /// Leads the shard in the term of `leadership`, once its followers agree.
     async fn become_leader(
         self,
-        leadership: &Leadership,
         ctx: &CancellationToken,
+        leadership: &Leadership,
     ) -> Changed<F, R, ()>;
 
     /// Drops the entries of the log after `head_offset`, the last one in common with the
@@ -121,10 +121,10 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     /// `term`, or of one that doesn't say it.
     async fn install_snapshot(
         self,
+        ctx: &CancellationToken,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-        ctx: &CancellationToken,
     ) -> Changed<F, R, ()>;
 }
 

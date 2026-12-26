@@ -148,7 +148,7 @@ fn test_standalone_stops_when_a_slot_fails() {
     run(async |_| {
         let config = ServerConfig::standalone(config(1, &dir), ONE_SHARD);
         let ctx = CancellationToken::new();
-        let (server, ctl) = start_with_ctl(config, ctx.clone()).await;
+        let (server, ctl) = start_with_ctl(ctx.clone(), config).await;
         let ports = [server.public_port(), server.metrics_port().unwrap()];
         let client = connect(server.public_port());
         // Two of them fill the first message, and the last one the window of the client

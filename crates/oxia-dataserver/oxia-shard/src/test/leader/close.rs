@@ -67,7 +67,7 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
             features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..become_leader_request(1, 2, &[("f1", invalid.0, invalid.1)])
         };
-        let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+        let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
         led.unwrap();
         let state = state.unwrap();
         let leader = state.leader().unwrap();
@@ -83,7 +83,7 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
             }),
             ..NewFollower::default()
         };
-        leader.add_follower(&observer, &ctx).await.unwrap();
+        leader.add_follower(&ctx, &observer).await.unwrap();
         env.eventually(async || env.rpc.snapshot_sends.get() == 1)
             .await;
         // The replica, its apply, what the clients see, the records of the checksum, and the two
@@ -112,7 +112,7 @@ fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
         let (state, fenced) = ShardState::new_term(state, 1, None).await;
         fenced.unwrap();
         let leadership = become_leader_request(1, 2, &[]);
-        let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+        let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
         led.unwrap();
         let state = state.unwrap();
         let leader = state.leader().unwrap();
@@ -123,7 +123,7 @@ fn test_leader_controller_changes_nothing_once_its_quorum_ended() {
             ..NewFollower::default()
         };
         for refused in [
-            leader.add_follower(&follower, &ctx).await,
+            leader.add_follower(&ctx, &follower).await,
             leader.freeze(true).await.map(drop),
         ] {
             let err = refused.unwrap_err();
@@ -148,7 +148,7 @@ fn test_leader_controller_become_leader_hears_that_the_shard_closes() {
             let ctx = shard_ctx.child_token();
             // No other member holds its entries
             let leadership = become_leader_request(2, 2, &[]);
-            let mut leading = pin!(state.become_leader(&leadership, &ctx));
+            let mut leading = pin!(state.become_leader(&ctx, &leadership));
             for _ in 0..turns {
                 assert!(poll_now(leading.as_mut()).is_pending());
                 yield_now().await;

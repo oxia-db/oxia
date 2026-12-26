@@ -69,9 +69,9 @@ pub struct Leadership {
 ///   doesn't support.
 /// - Those of the database and of the log, and of an entry that doesn't apply.
 pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    ctx: &CancellationToken,
     files: Files<F, R>,
     leadership: &Leadership,
-    ctx: &CancellationToken,
 ) -> Changed<F, R, ()> {
     let head = match files.log.reader().last_entry_id().await {
         Ok(head) => head,
@@ -79,7 +79,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     };
     let Files { log, mut replica } = files;
     let env = Rc::clone(replica.env());
-    let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
+    let tasks = Tasks::new(env.ctx.child_token(), env.config.runtime.clone());
     let (quorum, answers, log) = Quorum::start(
         tasks.ctx().child_token(),
         &replica,
@@ -88,7 +88,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
         leadership.replication_factor,
     );
     let mut applying = Applying::new(&replica).answering(answers);
-    let caught_up = catch_up(&mut replica, &quorum, &mut applying, leadership, ctx);
+    let caught_up = catch_up(ctx, &mut replica, &quorum, &mut applying, leadership);
     let stored_sessions = match caught_up.await {
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
@@ -126,16 +126,16 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// Commits the log of `replica`, once the followers of `leadership` are attached, and applies it
 /// with `applying`. Returns the sessions that the database then holds.
 async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    ctx: &CancellationToken,
     replica: &mut Replica<F, R>,
     quorum: &Quorum<F, R>,
     applying: &mut Applying<F, R>,
     leadership: &Leadership,
-    ctx: &CancellationToken,
 ) -> Result<StoredSessions, ShardError> {
     for follower in &leadership.followers {
-        quorum.add_follower(follower, replica, ctx).await?;
+        quorum.add_follower(ctx, follower, replica).await?;
     }
-    commit_log(replica, quorum, ctx).await?;
+    commit_log(ctx, replica, quorum).await?;
     let quorum_commit_offset = replica.log().quorum_commit_offset();
     replica.apply_up_to(applying, quorum_commit_offset).await?;
     let sessions = replica.reader().sessions().await;
@@ -155,9 +155,9 @@ async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// Commits every entry of the log of `replica`. The votes for those of an earlier term don't: they
 /// are committed with an entry of this term after them.
 async fn commit_log<F: Fs + 'static, R: 'static>(
+    ctx: &CancellationToken,
     replica: &Replica<F, R>,
     quorum: &Quorum<F, R>,
-    ctx: &CancellationToken,
 ) -> Result<(), ShardError> {
     let (log, head_offset) = (replica.log(), replica.log().durable_offset());
     if head_offset <= log.applied_offset() {

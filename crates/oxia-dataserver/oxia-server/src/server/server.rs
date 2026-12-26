@@ -56,14 +56,14 @@ pub struct Server {
 
 impl DataServer for Server {
     async fn bootstrap<F, R>(
-        config: ServerConfig<F, R>,
         ctx: CancellationToken,
+        config: ServerConfig<F, R>,
     ) -> Result<Self, DataServerError>
     where
         F: Fs + Clone + Send + Sync + 'static,
         R: ReplicationRpc + 'static,
     {
-        let actor = Self::start(config, ctx).await?;
+        let actor = Self::start(ctx, config).await?;
         Ok(Self::new(actor))
     }
 
@@ -89,8 +89,8 @@ impl Server {
     ///
     /// Those of [`bootstrap`](DataServer::bootstrap). What it started has ended.
     pub(super) async fn start<F, R>(
-        config: ServerConfig<F, R>,
         ctx: CancellationToken,
+        config: ServerConfig<F, R>,
     ) -> Result<ServerActor<Director<F, R>>, DataServerError>
     where
         F: Fs + Clone + Send + Sync + 'static,

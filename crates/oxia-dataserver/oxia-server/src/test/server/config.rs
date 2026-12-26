@@ -67,7 +67,7 @@ fn test_server_config_with_changes_sets_the_level_of_the_logs() {
         let (publish, watched) = watch::channel(config.clone());
         let watching = ServerConfig::new(config.clone()).with_changes(watched);
         let ctx = CancellationToken::new();
-        let server = Server::bootstrap(watching, ctx.clone()).await.unwrap();
+        let server = Server::bootstrap(ctx.clone(), watching).await.unwrap();
         drop(publish);
         runtime.spawn(async {}).await;
         assert!(!ctx.is_cancelled());

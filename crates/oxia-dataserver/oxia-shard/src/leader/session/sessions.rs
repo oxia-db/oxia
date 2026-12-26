@@ -75,7 +75,7 @@ impl Sessions {
     {
         let mut live = LiveSessions::new(&labels_for_shard(&env.namespace, env.shard));
         live.initialize(stored, Instant::now());
-        let tasks = Tasks::new(env.config.runtime.clone(), ctx);
+        let tasks = Tasks::new(ctx, env.config.runtime.clone());
         let (calls, to_take) = mpsc::unbounded_channel();
         let sessions = Sessions {
             calls,
@@ -83,7 +83,7 @@ impl Sessions {
             tasks,
         };
         let ctx = sessions.tasks.ctx().clone();
-        let actor = Actor::new(env.shard, quorum, ctx, to_take, live);
+        let actor = Actor::new(ctx, env.shard, quorum, to_take, live);
         (sessions, actor)
     }
 

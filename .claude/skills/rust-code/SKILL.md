@@ -87,6 +87,8 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
   `From`/`TryFrom`/`FromStr` instead of look-alike methods.
 - **Fields**: private fields with accessors by default; public fields only on passive records, such as options,
   configurations and results.
+- **Context**: a `CancellationToken` is named `ctx`, and is the first parameter after `self`, as Go's
+  `context.Context`.
 - **Exceptions**: names that must match Go or the wire format keep their form: the generated protobuf types, the
   methods named after an RPC (`get_status`, `get_notifications`), configuration keys, metric names, and the
   tests named after the Go test that they port.

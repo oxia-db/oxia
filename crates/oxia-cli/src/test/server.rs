@@ -245,9 +245,9 @@ fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
         let new_rpc = |_| ReplicationRpcProvider::new(None, || panic!("a bug"));
         let config = ServerConfig::with_rpc(config, FileFs, new_rpc);
         let ctx = CancellationToken::new();
-        let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
+        let server = Server::bootstrap(ctx.clone(), config).await.unwrap();
         lead_with_a_follower(server.internal_port()).await;
-        serve(server, &ctx, "data server", catch_signals()?).await
+        serve(&ctx, server, "data server", catch_signals()?).await
     })?
 }
 

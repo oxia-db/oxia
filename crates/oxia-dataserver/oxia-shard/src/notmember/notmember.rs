@@ -59,7 +59,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         fence(self.files, term, config).await
     }
 
-    async fn become_leader(self, _: &Leadership, _: &CancellationToken) -> Changed<F, R, ()> {
+    async fn become_leader(self, _: &CancellationToken, _: &Leadership) -> Changed<F, R, ()> {
         let role = Role::NotMember;
         (Some(self.into()), Err(ShardError::InvalidStatus { role }))
     }
@@ -81,11 +81,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
 
     async fn install_snapshot(
         self,
+        ctx: &CancellationToken,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        snapshot::install(self, term, split, stream, ctx).await
+        snapshot::install(ctx, self, term, split, stream).await
     }
 }

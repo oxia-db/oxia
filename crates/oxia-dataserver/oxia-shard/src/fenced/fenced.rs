@@ -117,13 +117,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
 
     async fn become_leader(
         self,
-        leadership: &Leadership,
         ctx: &CancellationToken,
+        leadership: &Leadership,
     ) -> Changed<F, R, ()> {
         if let Err(error) = self.files.replica.check_term(leadership.term) {
             return (Some(self.into()), Err(error));
         }
-        leader::become_leader(self.stop().await, leadership, ctx).await
+        leader::become_leader(ctx, self.stop().await, leadership).await
     }
 
     async fn truncate(mut self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
@@ -158,12 +158,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
 
     async fn install_snapshot(
         self,
+        ctx: &CancellationToken,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        snapshot::install(self, term, split, stream, ctx).await
+        snapshot::install(ctx, self, term, split, stream).await
     }
 }
 

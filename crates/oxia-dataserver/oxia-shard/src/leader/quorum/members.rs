@@ -104,9 +104,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// - Those of the log.
     pub(crate) async fn add_follower(
         &self,
+        ctx: &CancellationToken,
         follower: &FollowerHead,
         replica: &Replica<F, R>,
-        ctx: &CancellationToken,
     ) -> Result<(), ShardError> {
         let env = &self.env;
         let (name, head) = (&follower.name, &follower.head_entry_id);
@@ -114,7 +114,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         if self.has_member(member.clone()).await? {
             return Ok(());
         }
-        let agreed = self.agree(name, env.shard, head, follower.commit_offset, ctx);
+        let agreed = self.agree(ctx, name, env.shard, head, follower.commit_offset);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::warn!(
                 namespace = env.namespace,
@@ -184,10 +184,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// Those of [`add_follower`](Self::add_follower).
     pub(crate) async fn add_observer(
         &self,
+        ctx: &CancellationToken,
         observer: &Observer,
         member: &FollowerHead,
         replica: &Replica<F, R>,
-        ctx: &CancellationToken,
     ) -> Result<(), ShardError> {
         let env = &self.env;
         let (name, head) = (&member.name, &member.head_entry_id);
@@ -201,7 +201,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         }
         // The commit offset of an observer is of the shard that it observes for, not of
         // the leader's
-        let agreed = self.agree(name, shard, head, None, ctx);
+        let agreed = self.agree(ctx, name, shard, head, None);
         let ack_offset = agreed.await.inspect_err(|error| {
             tracing::error!(
                 namespace = env.namespace,

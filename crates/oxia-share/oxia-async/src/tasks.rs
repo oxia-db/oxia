@@ -43,7 +43,7 @@ impl Tasks {
     /// The tasks of a component, on `runtime`, none yet. `ctx` is a child of the
     /// context of whoever starts the component, which cancels it too.
     #[must_use]
-    pub fn new(runtime: Runtime, ctx: CancellationToken) -> Self {
+    pub fn new(ctx: CancellationToken, runtime: Runtime) -> Self {
         Tasks {
             runtime,
             ctx,

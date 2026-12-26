@@ -689,7 +689,7 @@ fn the_future_of_the_actor_is_small() {
         let (config, metrics) = (Rc::new(env.config()), Rc::new(DirectorMetrics::new()));
         let (_calls, to_take) = mpsc::unbounded_channel();
         let (published, ctx) = (Rc::default(), CancellationToken::new());
-        let actor = Actor::new(1, config, metrics, published, ctx, to_take);
+        let actor = Actor::new(ctx, 1, config, metrics, published, to_take);
         let size = size_of_val(&actor.run());
         assert!(size <= 512, "{size}");
     });

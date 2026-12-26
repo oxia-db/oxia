@@ -238,8 +238,8 @@ impl Change {
     /// about would take most of a stack.
     pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
         self,
-        state: ShardState<F, R>,
         ctx: &CancellationToken,
+        state: ShardState<F, R>,
     ) -> Ended<F, R> {
         match self {
             Change::Open { answer, .. } => {
@@ -260,7 +260,7 @@ impl Change {
                 mut answer,
                 ..
             } => {
-                let mut led = Box::pin(state.become_leader(&leadership, ctx));
+                let mut led = Box::pin(state.become_leader(ctx, &leadership));
                 let changed = tokio::select! {
                     biased;
                     changed = &mut led => changed,
@@ -292,7 +292,7 @@ impl Change {
                 answer,
                 ..
             } => {
-                let installed = Box::pin(state.install_snapshot(term, split, stream, ctx)).await;
+                let installed = Box::pin(state.install_snapshot(ctx, term, split, stream)).await;
                 Ended::new(installed, answer)
             }
             Change::AddFollower {
@@ -300,7 +300,7 @@ impl Change {
                 answer,
             } => {
                 let added = match leader_in(&state, new_follower.term) {
-                    Ok(leader) => leader.add_follower(&new_follower, ctx).await,
+                    Ok(leader) => leader.add_follower(ctx, &new_follower).await,
                     Err(error) => Err(error),
                 };
                 Ended::new((Some(state), added), answer)

@@ -78,7 +78,7 @@ impl Env {
     /// The files of the shard, for a test of a role that no shard runs.
     pub(in crate::leader) async fn open_files(&self) -> Files<SimFs, FakeReplicationRpc> {
         let (config, ctx) = (Rc::new(self.config()), CancellationToken::new());
-        let env = ShardEnv::new(NAMESPACE, SHARD, config, ctx, Rc::default());
+        let env = ShardEnv::new(ctx, NAMESPACE, SHARD, config, Rc::default());
         let opened = Files::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
         opened.unwrap()
     }
@@ -90,7 +90,7 @@ impl Env {
         let (state, fenced) = state.new_term(1, None).await;
         fenced.unwrap();
         let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());
-        let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+        let (state, led) = state.unwrap().become_leader(&ctx, &leadership).await;
         led.unwrap();
         state.unwrap()
     }

@@ -56,7 +56,7 @@ pub(crate) async fn open_on(
         checksum_interval: None,
     };
     let ctx = CancellationToken::new();
-    let env = ShardEnv::new(NAMESPACE, shard, Rc::new(config), ctx, Rc::default());
+    let env = ShardEnv::new(ctx, NAMESPACE, shard, Rc::new(config), Rc::default());
     let opened = Files::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
     let mut files = opened.unwrap();
     files.replica.set_term(1, None).await.unwrap();

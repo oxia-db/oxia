@@ -100,10 +100,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
 
     async fn become_leader(
         self,
-        leadership: &Leadership,
         ctx: &CancellationToken,
+        leadership: &Leadership,
     ) -> Changed<F, R, ()> {
-        in_role!(self, role => role.become_leader(leadership, ctx).await)
+        in_role!(self, role => role.become_leader(ctx, leadership).await)
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {
@@ -121,11 +121,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
 
     async fn install_snapshot(
         self,
+        ctx: &CancellationToken,
         term: i64,
         split: Option<SplitRange>,
         stream: Stream,
-        ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        in_role!(self, role => role.install_snapshot(term, split, stream, ctx).await)
+        in_role!(self, role => role.install_snapshot(ctx, term, split, stream).await)
     }
 }

@@ -379,22 +379,22 @@ async fn run(
     signals: UnboundedReceiver<()>,
 ) -> io::Result<()> {
     let (config, ctx) = (ServerConfig::new(config), CancellationToken::new());
-    let started = Server::bootstrap(config.with_changes(changes), ctx.clone()).await;
+    let started = Server::bootstrap(ctx.clone(), config.with_changes(changes)).await;
     let server = started.map_err(io::Error::other)?;
     tracing::info!(
         public_port = server.public_port(),
         internal_port = server.internal_port(),
         "Started the data server"
     );
-    serve(server, &ctx, "data server", signals).await
+    serve(&ctx, server, "data server", signals).await
 }
 
 /// Runs `server`, whose context is `ctx`, and which its logs call the `name`,
 /// until one of the `signals` of [`catch_signals`], and closes it then. Fails
 /// once the server does, which cancels `ctx`, so that the process ends.
 pub(crate) async fn serve(
-    server: impl DataServer,
     ctx: &CancellationToken,
+    server: impl DataServer,
     name: &str,
     mut signals: UnboundedReceiver<()>,
 ) -> io::Result<()> {

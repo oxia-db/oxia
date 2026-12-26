@@ -190,13 +190,13 @@ fn test_server_start_releases_what_it_started_on_error() {
             let valid = failing.clone();
             set(&mut failing, taken.clone());
             let ctx = CancellationToken::new();
-            let started = Server::bootstrap(ServerConfig::new(failing), ctx.clone()).await;
+            let started = Server::bootstrap(ctx.clone(), ServerConfig::new(failing)).await;
             let error = started.unwrap_err().to_string();
             assert!(error.contains(reason), "{reason}: {error}");
             assert!(are_free(picked), "{reason}");
             assert!(!ctx.is_cancelled(), "{reason}");
 
-            let started = Server::bootstrap(ServerConfig::new(valid), ctx).await;
+            let started = Server::bootstrap(ctx, ServerConfig::new(valid)).await;
             let server = started.unwrap();
             let served = [server.public_port(), server.internal_port()];
             assert_eq!(served, picked);

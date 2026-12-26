@@ -53,10 +53,10 @@ impl<F: Fs, R> ShardEnv<F, R> {
     /// The environment of `shard` of `namespace`, in the context `ctx`, whose clients see
     /// `published`.
     pub(crate) fn new(
+        ctx: CancellationToken,
         namespace: &str,
         shard: i64,
         config: Rc<DirectorConfig<F, R>>,
-        ctx: CancellationToken,
         published: Rc<Published<F, R>>,
     ) -> Self {
         let streams = RefCell::new(Rc::new(ctx.child_token()));

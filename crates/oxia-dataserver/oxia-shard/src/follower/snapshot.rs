@@ -54,11 +54,11 @@ use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the files of the
 ///   snapshot failed.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    ctx: &CancellationToken,
     role: impl ShardRole<F, R>,
     term: i64,
     split: Option<SplitRange>,
     stream: Stream,
-    ctx: &CancellationToken,
 ) -> Changed<F, R, ()> {
     let Stream {
         mut requests,
@@ -75,13 +75,13 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
     if let Err(error) = check_snapshot_term(role.replica(), term) {
         return (Some(role.into()), Err(error));
     }
-    let first = match first_chunk(role.replica(), &mut requests, ctx).await {
+    let first = match first_chunk(ctx, role.replica(), &mut requests).await {
         Ok(Some(first)) => first,
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
     };
     let files = role.stop().await;
-    let loaded = match load(&env, split.as_ref(), &first, &mut requests, ctx).await {
+    let loaded = match load(ctx, &env, split.as_ref(), &first, &mut requests).await {
         Ok(loaded) => loaded,
         Err(error) => return (Some(files.into()), Err(error)),
     };
@@ -109,11 +109,11 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// The first chunk of a snapshot, if the leader sends one: the shard of `replica` stays as
 /// it is until then.
 async fn first_chunk<F: Fs, R>(
+    ctx: &CancellationToken,
     replica: &Replica<F, R>,
     requests: &mut Requests,
-    ctx: &CancellationToken,
 ) -> Result<Option<Bytes>, ShardError> {
-    let first = next_chunk(requests, ctx, "failed to read first snapshot chunk");
+    let first = next_chunk(ctx, requests, "failed to read first snapshot chunk");
     let Some(first) = first.await? else {
         return Ok(None);
     };
@@ -140,17 +140,17 @@ struct Loaded<F: Fs> {
 /// Loads the snapshot whose first chunk is `first`, and whose others `requests` hold, and has it
 /// keep the range of `split`, if any.
 async fn load<F: Fs, R>(
+    ctx: &CancellationToken,
     env: &ShardEnv<F, R>,
     split: Option<&SplitRange>,
     first: &Bytes,
     requests: &mut Requests,
-    ctx: &CancellationToken,
 ) -> Result<Loaded<F>, ShardError> {
     let databases = &env.config.databases;
     let loader = databases.load_snapshot(&env.namespace, env.shard).await;
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let loaded = async {
-        let size = load_chunks(env, &mut loader, first, requests, ctx).await?;
+        let size = load_chunks(ctx, env, &mut loader, first, requests).await?;
         let finished = loader.finish().await;
         finished.map_err(failed("failed to complete snapshot"))?;
         if let Some(split) = split {
@@ -191,14 +191,14 @@ async fn replace<F: Fs + 'static, R: 'static>(
 }
 
 async fn load_chunks<F: Fs, R>(
+    ctx: &CancellationToken,
     env: &ShardEnv<F, R>,
     loader: &mut SnapshotLoader<F>,
     first: &Bytes,
     requests: &mut Requests,
-    ctx: &CancellationToken,
 ) -> Result<usize, ShardError> {
     let mut size = load_chunk(env, loader, first).await?;
-    while let Some(chunk) = next_chunk(requests, ctx, "failed to read snapshot chunk").await? {
+    while let Some(chunk) = next_chunk(ctx, requests, "failed to read snapshot chunk").await? {
         size += load_chunk(env, loader, &chunk).await?;
     }
     Ok(size)
@@ -228,8 +228,8 @@ async fn load_chunk<F: Fs, R>(
 /// The next chunk of a snapshot, or none once the leader has sent them all. It may never come: it
 /// waits as long as `ctx` lasts.
 async fn next_chunk(
-    requests: &mut Requests,
     ctx: &CancellationToken,
+    requests: &mut Requests,
     context: &'static str,
 ) -> Result<Option<Bytes>, ShardError> {
     match ctx.run_until_cancelled(requests.next()).await {

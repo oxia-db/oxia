@@ -75,15 +75,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// The shard `id` of the director of `config` and `metrics`, which no call opened yet.
     /// `ctx` is its context.
     pub(crate) fn new(
+        ctx: CancellationToken,
         id: i64,
         config: Rc<DirectorConfig<F, R>>,
         metrics: Rc<DirectorMetrics>,
-        ctx: CancellationToken,
     ) -> Self {
         let (calls, to_take) = mpsc::unbounded_channel();
         let published = Rc::default();
-        let tasks = Tasks::new(config.runtime.clone(), ctx.clone());
-        let actor = Actor::new(id, config, metrics, Rc::clone(&published), ctx, to_take);
+        let tasks = Tasks::new(ctx.clone(), config.runtime.clone());
+        let actor = Actor::new(ctx, id, config, metrics, Rc::clone(&published), to_take);
         let (resolver, closed) = promise();
         tasks.spawn(async move { resolver.resolve(actor.run().await) });
         ShardHandle {

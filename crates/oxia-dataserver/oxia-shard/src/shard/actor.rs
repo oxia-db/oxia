@@ -107,11 +107,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
     /// The shard `id` of the director of `config` and `metrics`, which no call opened yet. It
     /// takes the `calls` until `ctx` is cancelled, and its clients see `published`.
     pub(super) fn new(
+        ctx: CancellationToken,
         id: i64,
         config: Rc<DirectorConfig<F, R>>,
         metrics: Rc<DirectorMetrics>,
         published: Rc<Published<F, R>>,
-        ctx: CancellationToken,
         calls: mpsc::UnboundedReceiver<Call<F, R>>,
     ) -> Self {
         Actor {
@@ -249,7 +249,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         let term = change.term().max(state.replica().term().number);
         let is_install = matches!(*change, Change::InstallSnapshot { .. });
         self.start(ctx.clone(), term, is_install, async move {
-            Event::Changed(change.run(*state, &ctx).await)
+            Event::Changed(change.run(&ctx, *state).await)
         });
     }
 
@@ -261,7 +261,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
             return change.refuse(ShardError::NotLeader { role });
         };
         let (config, published) = (Rc::clone(&self.config), Rc::clone(&self.published));
-        let env = ShardEnv::new(namespace, self.id, config, self.ctx.clone(), published);
+        let env = ShardEnv::new(self.ctx.clone(), namespace, self.id, config, published);
         let has_opened = self.has_opened;
         self.waiting.push_front(Call::Change(change));
         // No call ends it early: the term of the shard isn't known until then
@@ -280,7 +280,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         is_install: bool,
         work: impl Future<Output = Event<F, R>> + 'static,
     ) {
-        let tasks = Tasks::new(self.config.runtime.clone(), ctx);
+        let tasks = Tasks::new(ctx, self.config.runtime.clone());
         let (resolver, event) = promise();
         tasks.spawn(async move { resolver.resolve(work.await) });
         self.under_way = Some(UnderWay {

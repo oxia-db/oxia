@@ -103,9 +103,9 @@ impl<W: ShardWriter<Request = Proposal, Response = Committed>> Actor<W> {
     /// The actor of the sessions of `shard`, which are `live` as the term begins. It writes to
     /// `quorum`, and takes the `calls` until `ctx` is cancelled.
     pub(super) fn new(
+        ctx: CancellationToken,
         shard: i64,
         quorum: Rc<W>,
-        ctx: CancellationToken,
         calls: mpsc::UnboundedReceiver<Call>,
         live: LiveSessions,
     ) -> Self {

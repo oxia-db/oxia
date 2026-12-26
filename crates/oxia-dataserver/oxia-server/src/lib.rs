@@ -62,8 +62,8 @@ pub trait DataServer: Sized {
     /// metrics too, or if a slot fails as it starts. What the server started has then ended,
     /// and its ports are free. `ctx` isn't cancelled for it.
     async fn bootstrap<F, R>(
-        config: ServerConfig<F, R>,
         ctx: CancellationToken,
+        config: ServerConfig<F, R>,
     ) -> Result<Self, DataServerError>
     where
         F: Fs + Clone + Send + Sync + 'static,
