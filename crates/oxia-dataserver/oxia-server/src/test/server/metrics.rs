@@ -26,7 +26,7 @@ use oxia_proto::replication::{
 
 use super::fixtures::{
     BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, bind_instance, call,
-    connect, coordinate, get_metrics, new_term_request, options, ports, run, seed_shard, start,
+    config, connect, coordinate, get_metrics, new_term_request, ports, run, seed_shard, start,
     value,
 };
 use crate::{DataServer, Server, ServerConfig};
@@ -58,12 +58,12 @@ fn test_server_serves_the_go_metrics() {
     let follower_dir = DataDir::new("go-metrics-follower");
     seed_shard(&leader_dir, NAMESPACE, APPLIED + 1..=HEAD, APPLIED);
     bind_instance(&follower_dir);
-    let mut options = options(1, &leader_dir);
+    let mut config = config(1, &leader_dir);
     // The client of the test calls the authority `a:1`
-    options.feature_flags.authority_validation = Some(false);
+    config.feature_flags.authority_validation = Some(false);
     run(async |_| {
-        let server = Server::bootstrap(ServerConfig::new(options)).await.unwrap();
-        let follower = Server::bootstrap(ServerConfig::new(self::options(1, &follower_dir)))
+        let server = Server::bootstrap(ServerConfig::new(config)).await.unwrap();
+        let follower = Server::bootstrap(ServerConfig::new(self::config(1, &follower_dir)))
             .await
             .unwrap();
         let (public, follower_port) = (server.public_port(), follower.internal_port());

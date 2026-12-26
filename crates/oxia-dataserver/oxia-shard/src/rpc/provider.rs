@@ -102,7 +102,7 @@ impl ReplicationRpcProvider {
     /// A provider whose calls go over the TLS of `tls` if any, each with the
     /// header `instance-id` of `instance_id`, which it asks for each call, as
     /// Go's `NewReplicationRpcProvider` asks the manifest. The server makes
-    /// `tls` once, from the options of the replication, for all its slots.
+    /// `tls` once, from the configuration of the replication, for all its slots.
     pub fn new(
         tls: Option<ClientTlsConfig>,
         instance_id: impl Fn() -> String + 'static,

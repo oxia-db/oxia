@@ -59,12 +59,12 @@ TestHealthCmdTLS = { ported = "oxia_rs::health::tests::test_health_cmd_tls" }
 TestHealthCmdRejectsInvalidTarget = { ported = "oxia_rs::health::tests::test_health_cmd_rejects_invalid_target" }
 
 ["cmd/server"]
-TestServer_ConfigurationLoading = { ported = "oxia_server::option::option::tests::test_options_read" }
-TestServer_ConfigurationWithDefaults = { ported = "oxia_server::option::option::tests::test_options_read_fills_defaults" }
-TestServer_ConfigurationValidation = { ported = "oxia_server::option::option::tests::test_options_validate" }
-TestServer_ConfigFileNotFound = { ported = "oxia_server::option::option::tests::test_options_read_file_not_found" }
-TestServer_InvalidYAML = { ported = "oxia_server::option::option::tests::test_options_read_invalid_yaml" }
-TestServer_EmptyConfigFile = { ported = "oxia_server::option::option::tests::test_options_read_empty_file" }
+TestServer_ConfigurationLoading = { ported = "oxia_server::config::config::tests::test_options_read" }
+TestServer_ConfigurationWithDefaults = { ported = "oxia_server::config::config::tests::test_options_read_fills_defaults" }
+TestServer_ConfigurationValidation = { ported = "oxia_server::config::config::tests::test_options_validate" }
+TestServer_ConfigFileNotFound = { ported = "oxia_server::config::config::tests::test_options_read_file_not_found" }
+TestServer_InvalidYAML = { ported = "oxia_server::config::config::tests::test_options_read_invalid_yaml" }
+TestServer_EmptyConfigFile = { ported = "oxia_server::config::config::tests::test_options_read_empty_file" }
 TestServer_CommandLineFlags = { ported = "oxia_rs::server::tests::test_server_command_line_flags" }
 TestCmdPreRunAppliesRetentionFlags = { ported = "oxia_rs::server::tests::test_cmd_pre_run_applies_retention_flags" }
 TestServerRunsUntilItsContextIsDone = { ported = "oxia-cli tests/oxia_rs.rs::test_server_stops_on_sigterm" }
@@ -101,11 +101,11 @@ TestReadAll = { not_applicable = "Go's ReadAll collects a channel of values or e
 
 ["common/codec"]
 TestReadConf_Success = { ported = "oxia_yaml::codec::tests::test_read_yaml" }
-TestReadConf_WithDefaults = { ported = "oxia_server::option::option::tests::test_options_read_fills_defaults" }
+TestReadConf_WithDefaults = { ported = "oxia_server::config::config::tests::test_options_read_fills_defaults" }
 TestReadConf_FileNotFound = { ported = "oxia_yaml::codec::tests::test_read_yaml_file_not_found" }
 TestReadConf_InvalidYAML = { ported = "oxia_yaml::codec::tests::test_read_yaml_invalid_yaml" }
-TestReadConf_ValidationError = { ported = "oxia_server::option::option::tests::test_options_read_rejects_invalid_options" }
-TestConfigurableOptions_Interface = { not_applicable = "Go reads the options of every server through one interface, ConfigurableOptions, which fills their defaults and checks them. Rust has no such trait: the options of a server read their own file, as Options::read of the data server does, which test_options_read_fills_defaults and test_options_read_rejects_invalid_options check." }
+TestReadConf_ValidationError = { ported = "oxia_server::config::config::tests::test_options_read_rejects_invalid_options" }
+TestConfigurableOptions_Interface = { not_applicable = "Go reads the options of every server through one interface, ConfigurableOptions, which fills their defaults and checks them. Rust has no such trait: the configuration of a server reads its own file, as Config::read of the data server does, which test_options_read_fills_defaults and test_options_read_rejects_invalid_options check." }
 TestReadConf_NilConfig = { not_applicable = "Go's TryReadAndInitConf takes a pointer to the options, which can be nil, and refuses one that is. read_yaml returns the options: there are none that can be missing." }
 
 ["common/commonio"]
@@ -177,7 +177,7 @@ TestFromGrpcErrorIgnoresForeignErrorInfo = { ported = "oxia_error::errors::tests
 TestIsRetryable = { not_applicable = "The clients and Go's coordinator retry by it. No code of the data server calls it." }
 
 ["common/entity"]
-TestOptBoolean_MarshallTrue = { not_applicable = "OptBooleanDefaultTrue, a JSON and YAML boolean that defaults to true, has no caller in Go: no configuration or message of the data server, the coordinator or the commands holds one. The Rust options read their booleans with serde, and their defaults are tested with the options (test_options_read_fills_defaults)." }
+TestOptBoolean_MarshallTrue = { not_applicable = "OptBooleanDefaultTrue, a JSON and YAML boolean that defaults to true, has no caller in Go: no configuration or message of the data server, the coordinator or the commands holds one. A Rust configuration reads its booleans with serde, and their defaults are tested with it (test_options_read_fills_defaults)." }
 TestOptBoolean_MarshallFalse = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
 TestOptBooleanDefaultTrueMarshalYAML = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
 TestOptBoolean_UnmarshallTrue = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
@@ -185,7 +185,7 @@ TestOptBoolean_UnmarshallFalse = { not_applicable = "As TestOptBoolean_MarshallT
 TestOptBoolean_UnmarshallMissing = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
 TestOptBoolean_UnmarshallNull = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
 TestOptBoolean_UnmarshallError = { not_applicable = "As TestOptBoolean_MarshallTrue: OptBooleanDefaultTrue has no caller in Go." }
-TestOptBooleanViperHookConvertsBool = { not_applicable = "OptBooleanViperHook decodes an OptBooleanDefaultTrue from viper, and no Go configuration holds one. The Rust options don't go through viper's hooks." }
+TestOptBooleanViperHookConvertsBool = { not_applicable = "OptBooleanViperHook decodes an OptBooleanDefaultTrue from viper, and no Go configuration holds one. A Rust configuration doesn't go through viper's hooks." }
 TestOptBooleanViperHookRejectsNonBool = { not_applicable = "As TestOptBooleanViperHookConvertsBool: no Go configuration holds an OptBooleanDefaultTrue." }
 TestOptBooleanViperHookPassesOtherTypes = { not_applicable = "As TestOptBooleanViperHookConvertsBool: no Go configuration holds an OptBooleanDefaultTrue." }
 
@@ -547,9 +547,9 @@ TestRemoveFileIfExists = { not_applicable = "The oxia-wal crate was removed: the
 TestOSFSMapRejectsFileNotOpenedByIt = { not_applicable = "The Rust log reads and writes its files through roble's Fs, without mmap: there is no Map, to give a file that another filesystem opened." }
 
 ["oxiad/common/watch"]
-TestWatchLoad = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::try_new_with_options_watch takes the options as they change." }
+TestWatchLoad = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::watch_config takes the configuration as it changes." }
 TestWatchLoadPanicsWithoutValue = { not_applicable = "A tokio watch channel is created with its value, so it always holds one: only a Go Watch not built by New has none." }
-TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::try_new_with_options_watch takes the options as they change." }
+TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::watch_config takes the configuration as it changes." }
 
 ["oxiad/dataserver"]
 TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_server::route::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }
@@ -637,9 +637,9 @@ TestNewServerRejectsSameWalAndDataDir = { ported = "oxia_server::server::tests::
 TestNewWithOptionsWatchRejectsSameWalAndDataDir = { ported = "oxia_server::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
 TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_server::server::tests::start::test_server_start_rejects_same_wal_and_data_dir" }
 TestNewReleasesWhatItStartedOnError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
-TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::start takes its options by value: the compiler checks that they are there." }
+TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::bootstrap takes its configuration by value: the compiler checks that it is there." }
 TestNewWithOptionsWatchManifestError = { ported = "oxia_server::server::tests::start::test_server_start_fails_without_its_manifest" }
-TestServerReconfiguresLogLevel = { ported = "oxia_server::server::tests::options::test_server_watch_options_changes_the_level_of_the_logs" }
+TestServerReconfiguresLogLevel = { ported = "oxia_server::server::tests::config::test_server_watch_options_changes_the_level_of_the_logs" }
 TestNewReleasesWhatItStartedOnStartupError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestNewServer = { ported = "oxia_server::server::tests::start::test_server_start_serves_the_metrics" }
 TestNewStandaloneAuthenticatesPublicRequests = { ported = "oxia_server::server::tests::standalone::test_new_standalone_authenticates_public_requests" }
@@ -1413,10 +1413,10 @@ TestReadInstanceIDCorruptedFile = { ported = "oxia_ctl::manifest::manifest::test
 TestManifestGolden = { ported = "oxia_ctl::manifest::manifest::tests::test_manifest_golden" }
 
 ["oxiad/dataserver/option"]
-TestWALOptionsIsSyncEnabled = { ported = "oxia_server::option::option::tests::test_wal_options_is_sync_enabled" }
-TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_server::option::option::tests::test_feature_flags_options_is_authority_validation_enabled" }
-TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_server::option::option::tests::test_options_validate_rejects_same_wal_and_data_dir" }
-TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_server::option::option::tests::test_options_validate_unresolvable_dir" }
+TestWALOptionsIsSyncEnabled = { ported = "oxia_server::config::config::tests::test_wal_options_is_sync_enabled" }
+TestFeatureFlagsOptionsIsAuthorityValidationEnabled = { ported = "oxia_server::config::config::tests::test_feature_flags_options_is_authority_validation_enabled" }
+TestStorageOptionsRejectsSameWalAndDataDir = { ported = "oxia_server::config::config::tests::test_options_validate_rejects_same_wal_and_data_dir" }
+TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_server::config::config::tests::test_options_validate_unresolvable_dir" }
 
 ["oxiad/dataserver/rpc"]
 TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }

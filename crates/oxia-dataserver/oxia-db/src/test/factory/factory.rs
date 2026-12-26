@@ -34,7 +34,7 @@ use crate::kvstore::tests::{
 use crate::kvstore::{GetBuf, KeyIter};
 use crate::tests::poll_now;
 
-/// The options that are not set take their defaults, which put the stores in
+/// The fields that are not set take their defaults, which put the stores in
 /// `data`. From `TestNewPebbleKVFactoryUsesDefaultOptions`, without the removal
 /// of the snapshots, which are not ported yet.
 #[test]

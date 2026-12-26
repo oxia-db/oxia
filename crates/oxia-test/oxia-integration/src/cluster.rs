@@ -21,8 +21,8 @@ use std::rc::Rc;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
+use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
-use oxia_server::option::Options;
 use oxia_server::{DataServer, Server, ServerConfig};
 use tokio::sync::oneshot;
 
@@ -56,7 +56,7 @@ pub const WAL_DIR: &str = "/oxia/wal";
 /// (`compio_sim::net`) between the [`machine`](Self::machine)s.
 pub struct Cluster {
     cores: NonZeroUsize,
-    configure: fn(&mut Options),
+    configure: fn(&mut Config),
     servers: Vec<Slot>,
 }
 
@@ -82,11 +82,11 @@ impl Cluster {
     /// Outside a simulation of compio-sim's.
     #[must_use]
     pub fn new(servers: usize, cores: NonZeroUsize) -> Cluster {
-        Cluster::with_options(servers, cores, |_| {})
+        Cluster::with_config(servers, cores, |_| {})
     }
 
     /// A cluster as [`new`](Self::new) makes, whose servers start with the
-    /// options that `configure` changes from the defaults, e.g. a shorter
+    /// configuration that `configure` changes from the defaults, e.g. a shorter
     /// retention of the WAL. The cluster sets the cores, the ports and the
     /// directories after it, as they make the server on its machine.
     ///
@@ -94,11 +94,7 @@ impl Cluster {
     ///
     /// Outside a simulation of compio-sim's.
     #[must_use]
-    pub fn with_options(
-        servers: usize,
-        cores: NonZeroUsize,
-        configure: fn(&mut Options),
-    ) -> Cluster {
+    pub fn with_config(servers: usize, cores: NonZeroUsize, configure: fn(&mut Config)) -> Cluster {
         let datacenter = machine::add_datacenter();
         let servers = (0..servers)
             .map(|i| {
@@ -190,7 +186,7 @@ impl Cluster {
         let (started, starting) = oneshot::channel();
         let (close, closing) = oneshot::channel::<oneshot::Sender<()>>();
         let main = Rc::new(Cell::new(Some((started, closing))));
-        let options = self.options();
+        let config = self.config();
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
@@ -198,10 +194,10 @@ impl Cluster {
             .cores(self.cores.get())
             .machine(slot.machine)
             .spawn(move || {
-                let (main, options) = (main.take(), options.clone());
+                let (main, config) = (main.take(), config.clone());
                 async move {
                     let (started, closing) = main.expect("the cluster boots a process once");
-                    match Server::bootstrap(ServerConfig::on(options, SimFileFs)).await {
+                    match Server::bootstrap(ServerConfig::on(config, SimFileFs)).await {
                         Ok(server) => {
                             let _ = started.send(Ok(()));
                             // Closed by [`Cluster::close`], or once the cluster is gone
@@ -268,19 +264,19 @@ impl Cluster {
         }
     }
 
-    fn options(&self) -> Options {
-        let mut options = Options::default();
-        (self.configure)(&mut options);
-        options.server.cores = self.cores.get();
+    fn config(&self) -> Config {
+        let mut config = Config::default();
+        (self.configure)(&mut config);
+        config.server.cores = self.cores.get();
         // Every address of its machine, as a server binds by default: a socket of
         // IPv6's that takes IPv4's clients too, where the system maps them
-        options.server.public.bind_address = format!(":{PUBLIC_PORT}");
-        options.server.internal.bind_address = format!(":{INTERNAL_PORT}");
-        options.storage.database.dir = PathBuf::from(DATABASE_DIR);
-        options.storage.wal.dir = PathBuf::from(WAL_DIR);
+        config.server.public.bind_address = format!(":{PUBLIC_PORT}");
+        config.server.internal.bind_address = format!(":{INTERNAL_PORT}");
+        config.storage.database.dir = PathBuf::from(DATABASE_DIR);
+        config.storage.wal.dir = PathBuf::from(WAL_DIR);
         // They are the process's, which has every server of the simulation
-        options.observability.metric.enabled = Some(false);
-        options
+        config.observability.metric.enabled = Some(false);
+        config
     }
 }
 

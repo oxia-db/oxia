@@ -22,7 +22,7 @@ use oxia_config::{LogOptions, MetricOptions};
 use oxia_yaml::CodecError;
 
 use super::*;
-use crate::option::dirs::current_dir;
+use crate::config::dirs::current_dir;
 
 /// The case of Go's `TestServer_ConfigurationLoading`, in `cmd/server`: every
 /// key that the file sets, and the defaults of the others.
@@ -70,7 +70,7 @@ observability:
 "#,
     );
 
-    let options = Options::read(&path).unwrap();
+    let config = Config::read(&path).unwrap();
 
     let tls = |cert: &str, key: &str| TlsOptions {
         cert_file: cert.to_owned(),
@@ -78,9 +78,9 @@ observability:
         ..TlsOptions::default()
     };
     let params = r#"{"allowedIssueURLs":"https://example.com","allowedAudiences":"my-app"}"#;
-    let expected = Options {
-        server: ServerOptions {
-            public: PortOptions {
+    let expected = Config {
+        server: PortsConfig {
+            public: PortConfig {
                 bind_address: "0.0.0.0:6644".to_owned(),
                 auth: AuthOptions {
                     enabled: None,
@@ -89,37 +89,37 @@ observability:
                 },
                 tls: tls("/path/to/cert.pem", "/path/to/key.pem"),
             },
-            internal: PortOptions {
+            internal: PortConfig {
                 bind_address: "0.0.0.0:6645".to_owned(),
                 auth: AuthOptions::default(),
                 tls: tls("/path/to/internal-cert.pem", "/path/to/internal-key.pem"),
             },
             cores: default_cores().get(),
         },
-        replication: ReplicationOptions {
+        replication: ReplicationConfig {
             tls: tls("/path/to/peer-cert.pem", "/path/to/peer-key.pem"),
         },
-        storage: StorageOptions {
-            wal: WalOptions {
+        storage: StorageConfig {
+            wal: WalConfig {
                 dir: PathBuf::from("/tmp/wal"),
                 sync: Some(true),
                 retention: Duration::from_secs(2 * 60 * 60),
                 cache_size_mb: 64,
             },
-            database: DatabaseOptions {
+            database: DatabaseConfig {
                 dir: PathBuf::from("/tmp/db"),
                 read_cache_size_mb: 512,
             },
-            notification: NotificationOptions {
+            notification: NotificationConfig {
                 retention: Duration::from_secs(30 * 60),
             },
         },
-        scheduler: SchedulerOptions {
-            checksum: ChecksumSchedulerOptions {
+        scheduler: SchedulerConfig {
+            checksum: ChecksumSchedulerConfig {
                 interval: Duration::from_secs(5 * 60),
             },
         },
-        feature_flags: FeatureFlagsOptions {
+        feature_flags: FeatureFlagsConfig {
             authority_validation: Some(true),
         },
         observability: ObservabilityOptions {
@@ -133,7 +133,7 @@ observability:
             },
         },
     };
-    assert_eq!(options, expected);
+    assert_eq!(config, expected);
 }
 
 /// The case of Go's `TestServer_ConfigurationWithDefaults`, in `cmd/server`.
@@ -151,12 +151,12 @@ storage:
 "#,
     );
 
-    let options = Options::read(&path).unwrap();
+    let config = Config::read(&path).unwrap();
 
     let mut expected = defaults();
     expected.server.public.bind_address = "0.0.0.0:7000".to_owned();
     expected.storage.wal.dir = PathBuf::from("/custom/wal");
-    assert_eq!(options, expected);
+    assert_eq!(config, expected);
 }
 
 /// The case of Go's `TestServer_EmptyConfigFile`, in `cmd/server`.
@@ -165,17 +165,17 @@ fn test_options_read_empty_file() {
     let dir = TempDir::new("empty");
     let path = dir.write("");
 
-    let options = Options::read(&path).unwrap();
+    let config = Config::read(&path).unwrap();
 
-    assert_eq!(options, defaults());
+    assert_eq!(config, defaults());
 }
 
 /// The case of Go's `TestServer_ConfigFileNotFound`, in `cmd/server`.
 #[test]
 fn test_options_read_file_not_found() {
-    let error = Options::read(Path::new("/nonexistent/config.yaml")).unwrap_err();
+    let error = Config::read(Path::new("/nonexistent/config.yaml")).unwrap_err();
 
-    let DataServerError::ReadOptions(CodecError::Read { source, .. }) = &error else {
+    let DataServerError::ReadConfig(CodecError::Read { source, .. }) = &error else {
         panic!("{error:?}");
     };
     assert_eq!(source.kind(), ErrorKind::NotFound);
@@ -193,19 +193,16 @@ server:
 ",
     );
 
-    let error = Options::read(&path).unwrap_err();
+    let error = Config::read(&path).unwrap_err();
 
     assert!(
-        matches!(
-            error,
-            DataServerError::ReadOptions(CodecError::Parse { .. })
-        ),
+        matches!(error, DataServerError::ReadConfig(CodecError::Parse { .. })),
         "{error:?}"
     );
     assert!(error.to_string().contains("YAML"), "{error}");
 }
 
-/// The options that the file sets are checked, as Go's
+/// The configuration that the file sets is checked, as Go's
 /// `TestReadConf_ValidationError`, in `common/codec`, checks.
 #[test]
 fn test_options_read_rejects_invalid_options() {
@@ -220,7 +217,7 @@ storage:
 ",
     );
 
-    let error = Options::read(&path).unwrap_err();
+    let error = Config::read(&path).unwrap_err();
 
     assert!(
         matches!(error, DataServerError::SameDir { .. }),
@@ -238,22 +235,19 @@ storage:
 
 /// The cores, which Go's file doesn't have: a number, and 0 for the default.
 #[test]
-fn test_options_read_cores() {
+fn test_config_read_cores() {
     let dir = TempDir::new("cores");
 
-    let options = Options::read(&dir.write("server:\n  cores: 4\n")).unwrap();
+    let config = Config::read(&dir.write("server:\n  cores: 4\n")).unwrap();
 
-    assert_eq!(options.server.cores, 4);
-    let options = Options::read(&dir.write("server:\n  cores: 0\n")).unwrap();
-    assert_eq!(options.server.cores, default_cores().get());
+    assert_eq!(config.server.cores, 4);
+    let config = Config::read(&dir.write("server:\n  cores: 0\n")).unwrap();
+    assert_eq!(config.server.cores, default_cores().get());
     for cores in ["-1", "all"] {
         let path = dir.write(&format!("server:\n  cores: {cores}\n"));
-        let error = Options::read(&path).unwrap_err();
+        let error = Config::read(&path).unwrap_err();
         assert!(
-            matches!(
-                error,
-                DataServerError::ReadOptions(CodecError::Parse { .. })
-            ),
+            matches!(error, DataServerError::ReadConfig(CodecError::Parse { .. })),
             "{cores}: {error:?}"
         );
     }
@@ -262,24 +256,21 @@ fn test_options_read_cores() {
 /// The durations, as Go reads them: a number needs its unit, and 0 is the
 /// default.
 #[test]
-fn test_options_read_durations() {
+fn test_config_read_durations() {
     let dir = TempDir::new("durations");
     let read = |retention: &str| {
         let path = dir.write(&format!("storage:\n  wal:\n    retention: {retention}\n"));
-        Options::read(&path)
+        Config::read(&path)
     };
 
-    let options = read("1.5h").unwrap();
+    let config = read("1.5h").unwrap();
 
-    assert_eq!(options.storage.wal.retention, Duration::from_secs(90 * 60));
-    let options = read("0").unwrap();
-    assert_eq!(options.storage.wal.retention, Duration::from_secs(60 * 60));
+    assert_eq!(config.storage.wal.retention, Duration::from_secs(90 * 60));
+    let config = read("0").unwrap();
+    assert_eq!(config.storage.wal.retention, Duration::from_secs(60 * 60));
     let error = read("90").unwrap_err();
     assert!(
-        matches!(
-            error,
-            DataServerError::ReadOptions(CodecError::Parse { .. })
-        ),
+        matches!(error, DataServerError::ReadConfig(CodecError::Parse { .. })),
         "{error:?}"
     );
     assert!(
@@ -291,45 +282,45 @@ fn test_options_read_durations() {
 }
 
 #[test]
-fn test_options_fill_defaults() {
-    let mut options = Options::default();
+fn test_config_fill_defaults() {
+    let mut config = Config::default();
 
-    options.fill_defaults();
+    config.fill_defaults();
 
-    let expected = Options {
-        server: ServerOptions {
-            public: PortOptions {
+    let expected = Config {
+        server: PortsConfig {
+            public: PortConfig {
                 bind_address: "0.0.0.0:6648".to_owned(),
-                ..PortOptions::default()
+                ..PortConfig::default()
             },
-            internal: PortOptions {
+            internal: PortConfig {
                 bind_address: "0.0.0.0:6649".to_owned(),
-                ..PortOptions::default()
+                ..PortConfig::default()
             },
             cores: default_cores().get(),
         },
-        replication: ReplicationOptions::default(),
-        storage: StorageOptions {
-            wal: WalOptions {
+        replication: ReplicationConfig::default(),
+        storage: StorageConfig {
+            wal: WalConfig {
                 dir: PathBuf::from("./data/wal"),
                 sync: Some(true),
                 retention: Duration::from_secs(60 * 60),
                 cache_size_mb: DEFAULT_WAL_CACHE_SIZE_MB,
             },
-            database: DatabaseOptions {
+            database: DatabaseConfig {
                 dir: PathBuf::from("./data/db"),
                 read_cache_size_mb: 100,
             },
-            notification: NotificationOptions {
+            notification: NotificationConfig {
                 retention: Duration::from_secs(60 * 60),
             },
         },
-        scheduler: SchedulerOptions {
-            checksum: ChecksumSchedulerOptions {
+        scheduler: SchedulerConfig {
+            checksum: ChecksumSchedulerConfig {
                 interval: Duration::from_secs(5 * 60),
             },
         },
-        feature_flags: FeatureFlagsOptions {
+        feature_flags: FeatureFlagsConfig {
             authority_validation: Some(true),
         },
         observability: ObservabilityOptions {
@@ -342,32 +333,32 @@ fn test_options_fill_defaults() {
             },
         },
     };
-    assert_eq!(options, expected);
+    assert_eq!(config, expected);
 }
 
 #[test]
-fn test_options_fill_defaults_keeps_what_is_set() {
-    let mut options = Options::default();
-    options.server.public.bind_address = "localhost:1".to_owned();
-    options.server.internal.bind_address = "localhost:2".to_owned();
-    options.server.cores = 3;
-    options.storage.wal.dir = PathBuf::from("wal");
-    options.storage.wal.sync = Some(false);
-    options.storage.wal.retention = Duration::from_secs(1);
-    options.storage.wal.cache_size_mb = 9;
-    options.storage.database.dir = PathBuf::from("db");
-    options.storage.database.read_cache_size_mb = 7;
-    options.storage.notification.retention = Duration::from_secs(2);
+fn test_config_fill_defaults_keeps_what_is_set() {
+    let mut config = Config::default();
+    config.server.public.bind_address = "localhost:1".to_owned();
+    config.server.internal.bind_address = "localhost:2".to_owned();
+    config.server.cores = 3;
+    config.storage.wal.dir = PathBuf::from("wal");
+    config.storage.wal.sync = Some(false);
+    config.storage.wal.retention = Duration::from_secs(1);
+    config.storage.wal.cache_size_mb = 9;
+    config.storage.database.dir = PathBuf::from("db");
+    config.storage.database.read_cache_size_mb = 7;
+    config.storage.notification.retention = Duration::from_secs(2);
     // A negative interval turns the checksums off
-    options.scheduler.checksum.interval = Duration::from_secs(-1);
-    options.feature_flags.authority_validation = Some(false);
-    options.observability.metric.bind_address = "localhost:3".to_owned();
-    options.observability.log.level = "warn".to_owned();
-    let set = options.clone();
+    config.scheduler.checksum.interval = Duration::from_secs(-1);
+    config.feature_flags.authority_validation = Some(false);
+    config.observability.metric.bind_address = "localhost:3".to_owned();
+    config.observability.log.level = "warn".to_owned();
+    let set = config.clone();
 
-    options.fill_defaults();
+    config.fill_defaults();
 
-    assert_eq!(options, set);
+    assert_eq!(config, set);
 }
 
 /// The case of Go's `TestServer_ConfigurationValidation`, in `cmd/server`:
@@ -379,10 +370,10 @@ fn test_options_validate() {
 
 /// The cache of the WAL can't have a negative size. Not in Go, which has no such key.
 #[test]
-fn test_options_validate_rejects_a_negative_wal_cache_size() {
-    let mut options = defaults();
-    options.storage.wal.cache_size_mb = -1;
-    let err = options.validate().unwrap_err();
+fn test_config_validate_rejects_a_negative_wal_cache_size() {
+    let mut config = defaults();
+    config.storage.wal.cache_size_mb = -1;
+    let err = config.validate().unwrap_err();
     assert!(
         matches!(
             err,
@@ -441,8 +432,8 @@ fn test_options_validate_rejects_same_wal_and_data_dir() {
         ("a parent dir", dir.join("wal/.."), dir.clone(), true),
         (
             "relative dirs before they are created",
-            PathBuf::from("oxia-option-missing/../oxia-option-new"),
-            PathBuf::from("oxia-option-new"),
+            PathBuf::from("oxia-config-missing/../oxia-config-new"),
+            PathBuf::from("oxia-config-new"),
             true,
         ),
         ("the parent of the root", under_root, dir.clone(), true),
@@ -518,7 +509,7 @@ fn test_options_validate_unresolvable_dir() {
 /// itself. It runs in a process of its own, as it changes the current
 /// directory.
 #[test]
-fn test_options_validate_resolves_relative_dirs_from_pwd() {
+fn test_config_validate_resolves_relative_dirs_from_pwd() {
     if let Some(case) = env::var_os(CHILD) {
         let cwd = if case == "pwd" {
             PathBuf::from(env::var_os("PWD").unwrap())
@@ -538,7 +529,7 @@ fn test_options_validate_resolves_relative_dirs_from_pwd() {
     let link = dir.0.join("link");
     fs::create_dir(&real).unwrap();
     symlink(&real, &link).unwrap();
-    let name = "test_options_validate_resolves_relative_dirs_from_pwd";
+    let name = "test_config_validate_resolves_relative_dirs_from_pwd";
 
     // Through the symlink
     assert_passed(&child(name, "pwd", &link, &link));
@@ -548,13 +539,13 @@ fn test_options_validate_resolves_relative_dirs_from_pwd() {
 }
 
 #[test]
-fn test_server_options_cores() {
-    assert_eq!(ServerOptions::default().cores(), default_cores());
-    let options = ServerOptions {
+fn test_ports_config_cores() {
+    assert_eq!(PortsConfig::default().cores(), default_cores());
+    let config = PortsConfig {
         cores: 3,
-        ..ServerOptions::default()
+        ..PortsConfig::default()
     };
-    assert_eq!(options.cores().get(), 3);
+    assert_eq!(config.cores().get(), 3);
 }
 
 #[test]
@@ -565,26 +556,26 @@ fn test_default_cores() {
 /// The case of Go's `TestWALOptionsIsSyncEnabled`.
 #[test]
 fn test_wal_options_is_sync_enabled() {
-    let options = |sync| WalOptions {
+    let config = |sync| WalConfig {
         sync,
-        ..WalOptions::default()
+        ..WalConfig::default()
     };
     // Unset, the WAL syncs its writes
-    assert!(options(None).is_sync_enabled());
-    assert!(!options(Some(false)).is_sync_enabled());
-    assert!(options(Some(true)).is_sync_enabled());
+    assert!(config(None).is_sync_enabled());
+    assert!(!config(Some(false)).is_sync_enabled());
+    assert!(config(Some(true)).is_sync_enabled());
 }
 
 /// The case of Go's `TestFeatureFlagsOptionsIsAuthorityValidationEnabled`.
 #[test]
 fn test_feature_flags_options_is_authority_validation_enabled() {
-    let options = |authority_validation| FeatureFlagsOptions {
+    let config = |authority_validation| FeatureFlagsConfig {
         authority_validation,
     };
     // Unset, the authority is validated
-    assert!(options(None).is_authority_validation_enabled());
-    assert!(!options(Some(false)).is_authority_validation_enabled());
-    assert!(options(Some(true)).is_authority_validation_enabled());
+    assert!(config(None).is_authority_validation_enabled());
+    assert!(!config(Some(false)).is_authority_validation_enabled());
+    assert!(config(Some(true)).is_authority_validation_enabled());
 }
 
 /// The variable that tells a test that it runs in a process of its own, and
@@ -612,22 +603,22 @@ fn assert_passed(output: &Output) {
     assert!(stdout.contains("1 passed"), "{stdout}{stderr}");
 }
 
-/// The options with their defaults.
-fn defaults() -> Options {
-    let mut options = Options::default();
-    options.fill_defaults();
-    options
+/// The configuration with its defaults.
+fn defaults() -> Config {
+    let mut config = Config::default();
+    config.fill_defaults();
+    config
 }
 
-/// The options with the WAL in `wal_dir` and the database in `data_dir`.
-fn storage(wal_dir: &Path, data_dir: &Path) -> Options {
-    let mut options = Options::default();
-    options.storage.wal.dir = wal_dir.to_owned();
-    options.storage.database.dir = data_dir.to_owned();
-    options
+/// The configuration with the WAL in `wal_dir` and the database in `data_dir`.
+fn storage(wal_dir: &Path, data_dir: &Path) -> Config {
+    let mut config = Config::default();
+    config.storage.wal.dir = wal_dir.to_owned();
+    config.storage.database.dir = data_dir.to_owned();
+    config
 }
 
-/// `path`, relative to the current directory, as the options resolve it.
+/// `path`, relative to the current directory, as the configuration resolves it.
 fn relative(path: &Path) -> PathBuf {
     let cwd = current_dir().unwrap();
     // Up to the root, then down to the path
@@ -641,7 +632,7 @@ struct TempDir(PathBuf);
 
 impl TempDir {
     fn new(name: &str) -> Self {
-        let dir = env::temp_dir().join(format!("oxia-option-{name}-{}", std::process::id()));
+        let dir = env::temp_dir().join(format!("oxia-config-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         TempDir(dir)
@@ -661,11 +652,11 @@ impl Drop for TempDir {
     }
 }
 
-/// The options of the log that the Rust server takes and ignores are logged
+/// The keys of the log that the Rust server takes and ignores are logged
 /// when they ask for another behaviour than its own: every write waits for the
 /// disk, and a log trims a segment once it is applied. Not in Go.
 #[test]
-fn test_wal_options_warn_ignored() {
+fn test_wal_config_warn_ignored() {
     let captured = oxia_db::tests::Logs::default();
     let subscriber = tracing_subscriber::fmt()
         .without_time()
@@ -675,7 +666,7 @@ fn test_wal_options_warn_ignored() {
         })
         .finish();
     tracing::subscriber::with_default(subscriber, || {
-        let mut wal = WalOptions::default();
+        let mut wal = WalConfig::default();
         wal.warn_ignored();
         wal.sync = Some(true);
         wal.retention = Duration::from_secs(60 * 60);

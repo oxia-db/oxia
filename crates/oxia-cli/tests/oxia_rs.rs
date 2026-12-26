@@ -179,7 +179,7 @@ fn test_server_returns_its_errors() {
     for (args, expected) in cases {
         let out = oxia_rs(&[&["server"][..], args].concat());
         assert_eq!(out.status.code(), Some(1), "{args:?}");
-        // No banner for options that are refused, as in Go
+        // No banner for a configuration that is refused, as in Go
         assert!(out.stdout.is_empty(), "{args:?}: {}", stdout(&out));
         let stderr = String::from_utf8(out.stderr).unwrap();
         assert!(

@@ -34,8 +34,8 @@ use roble::FileFs;
 use tokio::sync::Barrier;
 
 use super::*;
+use crate::config::Config;
 use crate::error::DataServerError;
-use crate::option::Options;
 use crate::server::StandaloneShards;
 use crate::service::tests::fixtures::leading;
 use crate::slot::tests::fixtures::{
@@ -277,17 +277,17 @@ fn test_data_slot_shuts_down() {
     on_data_slot(Start::Bound, check, stop);
 }
 
-/// The leaders record their checksums as often as the options say, or never.
+/// The leaders record their checksums as often as the configuration says, or never.
 #[test]
 fn test_director_config_takes_the_interval_of_the_checksums() {
     for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
-        let mut options = Options::default();
-        options.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
+        let mut config = Config::default();
+        config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
         let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-        let config = SlotConfig::new(options, FileFs, Box::new(new_rpc), watch().1);
+        let slot_config = SlotConfig::new(config, FileFs, Box::new(new_rpc), watch().1);
         let rpc = ReplicationRpcProvider::new(None, String::new);
-        let config = director_config(&config, &Runtime::compio(), rpc);
-        assert_eq!(config.checksum_interval, expected);
+        let director_config = director_config(&slot_config, &Runtime::compio(), rpc);
+        assert_eq!(director_config.checksum_interval, expected);
     }
 }
 

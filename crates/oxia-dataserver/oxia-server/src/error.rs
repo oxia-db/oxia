@@ -27,14 +27,14 @@ use oxia_yaml::CodecError;
 /// Why the data server doesn't start, or fails once it does. A call fails with a [`Status`].
 #[derive(Debug, thiserror::Error)]
 pub enum DataServerError {
-    /// The configuration file can't be read, or isn't the YAML of the options.
+    /// The configuration file can't be read, or isn't the YAML of a configuration.
     #[error(transparent)]
-    ReadOptions(#[from] CodecError),
-    /// A directory of the options can't be made absolute: the current directory can't be
+    ReadConfig(#[from] CodecError),
+    /// A directory of the configuration can't be made absolute: the current directory can't be
     /// read.
     #[error("failed to resolve the directory {}: {source}", dir.display())]
     ResolveDir {
-        /// The directory, as the options give it.
+        /// The directory, as the configuration gives it.
         dir: PathBuf,
         /// Why the current directory can't be read.
         #[source]
@@ -48,9 +48,9 @@ pub enum DataServerError {
          directory into the same path under it"
     )]
     SameDir {
-        /// The directory of the WAL, as the options give it.
+        /// The directory of the WAL, as the configuration gives it.
         wal_dir: PathBuf,
-        /// The directory of the database, as the options give it.
+        /// The directory of the database, as the configuration gives it.
         data_dir: PathBuf,
     },
     /// The cache of the WAL has a negative size.
@@ -67,7 +67,7 @@ pub enum DataServerError {
     Bind {
         /// The name of the port.
         name: String,
-        /// The address, as the options give it.
+        /// The address, as the configuration gives it.
         bind_address: String,
         /// Why.
         source: io::Error,

@@ -36,7 +36,7 @@ use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 
-use crate::option::Options;
+use crate::config::Config;
 use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
 
 /// The instance that the servers are bound to.
@@ -49,13 +49,13 @@ pub(crate) type TestCtl = CtlSlot<Director<SimFs, ReplicationRpcProvider>>;
 /// A data slot, made on its own thread, which watches the `assignments`. Its logs are in
 /// `wal_dir`, on the disk.
 pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>) -> TestData {
-    let mut options = Options::default();
-    options.storage.wal.dir = wal_dir.to_path_buf();
-    options.storage.database.dir = PathBuf::from("db");
-    options.fill_defaults();
+    let mut config = Config::default();
+    config.storage.wal.dir = wal_dir.to_path_buf();
+    config.storage.database.dir = PathBuf::from("db");
+    config.fill_defaults();
     let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-    let config = SlotConfig::new(options, SimFs::new(), Box::new(new_rpc), assignments);
-    DataSlot::new(Runtime::compio(), &config)
+    let slot_config = SlotConfig::new(config, SimFs::new(), Box::new(new_rpc), assignments);
+    DataSlot::new(Runtime::compio(), &slot_config)
 }
 
 /// What a ctl slot starts with.

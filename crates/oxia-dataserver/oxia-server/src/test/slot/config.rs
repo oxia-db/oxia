@@ -24,9 +24,9 @@ use super::*;
 /// slots share. Not in Go.
 #[test]
 fn test_slot_config_sizes_the_cache_of_the_logs() {
-    let mut options = Options::default();
-    options.storage.wal.cache_size_mb = 3;
+    let mut config = Config::default();
+    config.storage.wal.cache_size_mb = 3;
     let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
-    let config = SlotConfig::new(options, FileFs, Box::new(new_rpc), watch().1);
-    assert_eq!(config.permits.memory_limit(), 3 << 20);
+    let slot_config = SlotConfig::new(config, FileFs, Box::new(new_rpc), watch().1);
+    assert_eq!(slot_config.permits.memory_limit(), 3 << 20);
 }

@@ -26,7 +26,7 @@ use crate::proto::replication::{
     BecomeLeaderRequest, GetStatusRequest, NewTermRequest, ServingStatus,
 };
 use oxia_ctl::manifest::Manifest;
-use oxia_server::option::Options;
+use oxia_server::config::Config;
 use oxia_server::{DataServer, Server, ServerConfig};
 use roble::FileFs;
 
@@ -162,15 +162,15 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
         manifest.set_instance_id("maelstrom").await.unwrap();
     })
     .expect("compio starts");
-    let mut options = Options::default();
-    options.server.cores = 1;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir = db;
-    options.storage.wal.dir = dir.join("wal");
-    options.observability.metric.enabled = Some(false);
+    let mut config = Config::default();
+    config.server.cores = 1;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.storage.database.dir = db;
+    config.storage.wal.dir = dir.join("wal");
+    config.observability.metric.enabled = Some(false);
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
-        let server = Server::bootstrap(ServerConfig::new(options)).await.unwrap();
+        let server = Server::bootstrap(ServerConfig::new(config)).await.unwrap();
         let (internal, public) = (server.internal_port(), server.public_port());
         let buffer = Buffer::default();
         let output = Arc::new(Output::new("n2", buffer.clone()));

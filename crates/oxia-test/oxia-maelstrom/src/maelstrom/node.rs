@@ -28,7 +28,7 @@ use std::thread;
 
 use oxia_ctl::manifest::Manifest;
 use oxia_rt::Runtime;
-use oxia_server::option::Options;
+use oxia_server::config::Config;
 use oxia_server::{DataServer, Server, ServerConfig};
 use roble::FileFs;
 use tokio::sync::mpsc;
@@ -142,18 +142,18 @@ async fn start_data_server<W: Write + Send + 'static>(
     dir: &Path,
     replication: &Arc<ReplicationRpcProvider<W>>,
 ) -> Result<Server<FileFs, CoreReplicationRpc<W>>, NodeError> {
-    let mut options = Options::default();
-    options.server.cores = 1;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir = dir.join("db");
-    options.storage.wal.dir = dir.join("wal");
-    options.feature_flags.authority_validation = Some(false);
-    options.observability.metric.enabled = Some(false);
-    let manifest = Manifest::open(FileFs, &options.storage.database.dir).await?;
+    let mut config = Config::default();
+    config.server.cores = 1;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.storage.database.dir = dir.join("db");
+    config.storage.wal.dir = dir.join("wal");
+    config.feature_flags.authority_validation = Some(false);
+    config.observability.metric.enabled = Some(false);
+    let manifest = Manifest::open(FileFs, &config.storage.database.dir).await?;
     manifest.set_instance_id(INSTANCE_ID).await?;
     let replication = Arc::clone(replication);
-    let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, move |_| {
+    let started = Server::bootstrap(ServerConfig::with_rpc(config, FileFs, move |_| {
         replication.for_core()
     }));
     started.await.map_err(NodeError::Start)

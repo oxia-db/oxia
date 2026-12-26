@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The Oxia data server, as `oxiad/dataserver` is in Go: its life, from its options to its
+//! The Oxia data server, as `oxiad/dataserver` is in Go: its life, from its configuration to its
 //! close, its slots, the routing of the calls and their services, and the gRPC servers of its
 //! ports. Its shards are in `oxia-shard`, and what the coordinator changes in the whole server
 //! in `oxia-ctl`.
@@ -20,8 +20,8 @@
 //! A [`DataServer`] is a [`Server`]: a member of a cluster, whose coordinator gives it its
 //! shards, or a [standalone](ServerConfig::standalone) one, which leads every shard itself.
 
+pub mod config;
 pub mod error;
-pub mod option;
 pub mod port;
 mod route;
 mod server;
@@ -42,7 +42,7 @@ pub trait DataServer: Sized {
     ///
     /// # Errors
     ///
-    /// If the options are refused; if the `MANIFEST` can't be opened, if the TLS or the
+    /// If the configuration is refused; if the `MANIFEST` can't be opened, if the TLS or the
     /// authentication of a port can't be configured, if a port can't be bound, that of the
     /// metrics too, or if a slot fails as it starts. What the server started has then ended,
     /// and its ports are free.

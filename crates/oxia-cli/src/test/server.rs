@@ -102,9 +102,9 @@ fn parse(args: &[&str]) -> Cmd {
 
 #[test]
 fn test_server_defaults() {
-    let mut defaults = Options::default();
+    let mut defaults = Config::default();
     defaults.fill_defaults();
-    assert_eq!(parse(&[]).options().unwrap(), defaults);
+    assert_eq!(parse(&[]).config().unwrap(), defaults);
 }
 
 #[test]
@@ -115,7 +115,7 @@ fn test_cmd_pre_run_applies_retention_flags() {
         "--notifications-retention-time",
         "7m",
     ]);
-    let storage = cmd.options().unwrap().storage;
+    let storage = cmd.config().unwrap().storage;
     assert_eq!(storage.wal.retention, DurationFlag::from_secs(5 * 60));
     assert_eq!(
         storage.notification.retention,
@@ -123,9 +123,9 @@ fn test_cmd_pre_run_applies_retention_flags() {
     );
 }
 
-/// Each flag sets the option of its key of the configuration file. With both,
-/// as Go's server reads the file over the options of the flags, the file wins,
-/// and the flags give what it leaves out.
+/// Each flag sets the value of its key of the configuration file. With both, as
+/// Go's server reads the file over the values of the flags, the file wins, and
+/// the flags give what it leaves out.
 #[test]
 fn test_server_command_line_flags() {
     let dir = TempDir::new("flags");
@@ -134,17 +134,17 @@ fn test_server_command_line_flags() {
         fs::write(&path, content).unwrap();
         path
     };
-    let config = file("config.yaml", CONFIG);
-    let expected = Options::read(&config).unwrap();
+    let path = file("config.yaml", CONFIG);
+    let expected = Config::read(&path).unwrap();
 
-    assert_eq!(parse(FLAGS).options().unwrap(), expected);
+    assert_eq!(parse(FLAGS).config().unwrap(), expected);
 
     let sconfig = format!("--sconfig={}", file("empty.yaml", "").display());
     let cmd = parse(&[FLAGS, &[&sconfig]].concat());
-    assert_eq!(cmd.options().unwrap(), expected);
+    assert_eq!(cmd.config().unwrap(), expected);
 
     // The flags of other values than those of the file
-    let sconfig = format!("--sconfig={}", config.display());
+    let sconfig = format!("--sconfig={}", path.display());
     let others: Vec<String> = FLAGS
         .iter()
         .map(|flag| match flag.split_once('=') {
@@ -159,7 +159,7 @@ fn test_server_command_line_flags() {
     let others: Vec<&str> = others.iter().map(String::as_str).collect();
     let cmd = parse(&[&others[..], &[&sconfig]].concat());
     assert_ne!(cmd.flags(), expected);
-    assert_eq!(cmd.options().unwrap(), expected);
+    assert_eq!(cmd.config().unwrap(), expected);
 }
 
 #[test]
@@ -169,23 +169,23 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
     let path = dir.join("dataserver.yaml");
     let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
     fs::write(&path, level("info")).unwrap();
-    let (publish, mut options) = watch::channel(Options::read(&path).unwrap());
+    let (publish, mut config) = watch::channel(Config::read(&path).unwrap());
     watch_config(path.clone(), publish).unwrap();
 
     replace(&path, "server: [");
     thread::sleep(CONFIG_POLL_INTERVAL * 2);
-    assert!(!options.has_changed().unwrap());
+    assert!(!config.has_changed().unwrap());
     replace(&path, &level("debug"));
     let changed = (0..100).any(|_| {
         thread::sleep(CONFIG_POLL_INTERVAL / 10);
-        options.has_changed().unwrap()
+        config.has_changed().unwrap()
     });
     assert!(changed);
-    let current = options.borrow_and_update().clone();
+    let current = config.borrow_and_update().clone();
     assert_eq!(current.observability.log.level, "debug");
     thread::sleep(CONFIG_POLL_INTERVAL * 2);
-    assert!(!options.has_changed().unwrap());
-    drop(options);
+    assert!(!config.has_changed().unwrap());
+    drop(config);
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -234,16 +234,16 @@ fn test_serve_ends_the_process_when_a_slot_panics() {
 /// Runs a server whose slot panics once the server serves: a leader's task, as it calls its
 /// follower.
 fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
-    let mut options = Options::default();
-    options.server.cores = 1;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir = dir.join("db");
-    options.storage.wal.dir = dir.join("wal");
+    let mut config = Config::default();
+    config.server.cores = 1;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    config.storage.database.dir = dir.join("db");
+    config.storage.wal.dir = dir.join("wal");
     Runtime::block_on_compio(|_| async move {
         let new_rpc = |_| ReplicationRpcProvider::new(None, || panic!("a bug"));
-        let server = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, new_rpc));
+        let server = Server::bootstrap(ServerConfig::with_rpc(config, FileFs, new_rpc));
         let server = server.await.unwrap();
         lead_with_a_follower(server.internal_port()).await;
         serve(server, "data server", catch_signals()?).await

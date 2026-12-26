@@ -30,7 +30,7 @@ use tokio::sync::oneshot;
 
 use super::fixtures::{
     BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free,
-    assert_ready, bind, connect, coordinate, health, new_term_request, options, ports, run, start,
+    assert_ready, bind, config, connect, coordinate, health, new_term_request, ports, run, start,
     start_panicking,
 };
 use crate::error::DataServerError;
@@ -45,7 +45,7 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-close");
     run(async |runtime| {
-        let server = Server::bootstrap(ServerConfig::new(options(2, &dir)))
+        let server = Server::bootstrap(ServerConfig::new(config(2, &dir)))
             .await
             .unwrap();
         let ports = [server.public_port(), server.internal_port()];
@@ -68,7 +68,7 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
         closed.await.unwrap();
         assert!(are_free(ports));
 
-        let server = Server::bootstrap(ServerConfig::new(options(1, &dir)))
+        let server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
             .await
             .unwrap();
         let client = connect(server.internal_port());
@@ -91,7 +91,7 @@ fn test_server_close_as_soon_as_it_starts() {
     let dir = DataDir::new("slots-close-at-once");
     run(async |_| {
         for _ in 0..20 {
-            let server = Server::bootstrap(ServerConfig::new(options(2, &dir)))
+            let server = Server::bootstrap(ServerConfig::new(config(2, &dir)))
                 .await
                 .unwrap();
             let ports = [server.public_port(), server.internal_port()];
@@ -107,7 +107,7 @@ fn test_server_drop_closes() {
     let _ports = ports();
     let dir = DataDir::new("slots-drop");
     run(async |_| {
-        let server = Server::bootstrap(ServerConfig::new(options(1, &dir)))
+        let server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
             .await
             .unwrap();
         let ports = [server.public_port(), server.internal_port()];
@@ -126,7 +126,7 @@ fn test_server_stops_when_a_task_panics() {
     let panicked = "data-0 panicked: the call of follower:6649";
     let dir = DataDir::new("slots-task-heard");
     run(async |_| {
-        let mut server = start_panicking(options(2, &dir)).await;
+        let mut server = start_panicking(config(2, &dir)).await;
         let ports = [server.public_port(), server.internal_port()];
         assert!(poll_now(pin!(server.wait_failed())).is_pending());
         call_follower(server.internal_port()).await;
@@ -138,7 +138,7 @@ fn test_server_stops_when_a_task_panics() {
     // No one waits for it any more once it stops
     let dir = DataDir::new("slots-task-kept");
     run(async |_| {
-        let mut server = start_panicking(options(2, &dir)).await;
+        let mut server = start_panicking(config(2, &dir)).await;
         call_follower(server.internal_port()).await;
         while server.stopped.is_none() {
             assert!(poll_now(pin!(server.wait_failed())).is_pending());
@@ -149,7 +149,7 @@ fn test_server_stops_when_a_task_panics() {
     // Nor before
     let dir = DataDir::new("slots-task-closed");
     run(async |_| {
-        let server = start_panicking(options(2, &dir)).await;
+        let server = start_panicking(config(2, &dir)).await;
         call_follower(server.internal_port()).await;
         assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
     });
@@ -162,7 +162,7 @@ fn test_server_wait_failed_returns_once_the_server_has_stopped() {
     let _ports = ports();
     let dir = DataDir::new("slots-wait-again");
     run(async |_| {
-        let mut server = start_panicking(options(2, &dir)).await;
+        let mut server = start_panicking(config(2, &dir)).await;
         call_follower(server.internal_port()).await;
         assert!(matches!(
             server.wait_failed().await,
@@ -184,8 +184,8 @@ fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     let _ports = ports();
     let dir = DataDir::new("slots-close-panic");
     run(async |_| {
-        let options = options(2, &dir);
-        let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, |_| {
+        let config = config(2, &dir);
+        let started = Server::bootstrap(ServerConfig::with_rpc(config, FileFs, |_| {
             let rpc = FakeReplicationRpc::default();
             *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
             Rc::new(rpc)
@@ -206,7 +206,7 @@ fn test_server_stops_when_a_slot_fails() {
     let _ports = ports();
     let dir = DataDir::new("slots-failed");
     run(async |_| {
-        let mut server = Server::bootstrap(ServerConfig::new(options(1, &dir)))
+        let mut server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
             .await
             .unwrap();
         let ports = [server.public_port(), server.internal_port()];
@@ -215,7 +215,7 @@ fn test_server_stops_when_a_slot_fails() {
         assert!(error.contains("slot ctl panicked"), "{error}");
         assert!(are_free(ports));
 
-        let server = Server::bootstrap(ServerConfig::new(options(1, &dir)))
+        let server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
             .await
             .unwrap();
         fail_ctl_slot(&server).await;

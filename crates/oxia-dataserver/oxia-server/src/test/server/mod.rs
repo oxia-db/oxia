@@ -16,9 +16,9 @@
 //! runtime of compio's on the test's thread.
 
 mod close;
+mod config;
 mod fixtures;
 mod metrics;
-mod options;
 mod replication;
 mod standalone;
 mod start;

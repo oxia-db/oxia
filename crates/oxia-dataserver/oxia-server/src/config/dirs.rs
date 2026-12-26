@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Whether two directories of the options are the same.
+//! Whether two directories of the configuration are the same.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};

@@ -35,8 +35,8 @@ use oxia_rpc::grpc::{
 use oxia_rt::Runtime;
 
 use super::resolve;
+use crate::config::PortConfig;
 use crate::error::DataServerError;
-use crate::option::PortOptions;
 
 /// How long a client has to start HTTP/2 on a new connection, before the
 /// server closes it: grpc-go's `connectionTimeout`.
@@ -60,12 +60,12 @@ pub(crate) struct Port {
 }
 
 impl Port {
-    /// The port `name` of `options`, which no other server has.
-    pub(crate) async fn new(name: &str, options: &PortOptions) -> Result<Self, DataServerError> {
+    /// The port `name` of `config`, which no other server has.
+    pub(crate) async fn new(name: &str, config: &PortConfig) -> Result<Self, DataServerError> {
         Ok(Port {
-            tls: options.tls.try_into_server_tls_conf()?,
-            authentication: options.auth.clone(),
-            address: resolve(name, &options.bind_address).await?,
+            tls: config.tls.try_into_server_tls_conf()?,
+            authentication: config.auth.clone(),
+            address: resolve(name, &config.bind_address).await?,
         })
     }
 

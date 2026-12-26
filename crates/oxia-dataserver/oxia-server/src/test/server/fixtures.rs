@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests of a server on slots share: its options and its directory,
+//! What the tests of a server on slots share: its configuration and its directory,
 //! the shards that it finds there, and a client of its ports, which are on
 //! 127.0.0.1.
 
@@ -44,7 +44,7 @@ use oxia_rt::Runtime;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use roble::FileFs;
 
-use crate::option::Options;
+use crate::config::Config;
 use crate::{DataServer, Server, ServerConfig};
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
@@ -73,8 +73,8 @@ pub(super) fn are_free(ports: [u16; 2]) -> bool {
 }
 
 /// A server whose leaders panic as they call a follower.
-pub(super) async fn start_panicking(options: Options) -> Server<FileFs, FakeReplicationRpc> {
-    let started = Server::bootstrap(ServerConfig::with_rpc(options, FileFs, |_| {
+pub(super) async fn start_panicking(config: Config) -> Server<FileFs, FakeReplicationRpc> {
+    let started = Server::bootstrap(ServerConfig::with_rpc(config, FileFs, |_| {
         let rpc = FakeReplicationRpc::default();
         *rpc.get_replicate_stream.borrow_mut() =
             Box::new(|follower| panic!("the call of {follower}"));
@@ -83,17 +83,17 @@ pub(super) async fn start_panicking(options: Options) -> Server<FileFs, FakeRepl
     started.await.unwrap()
 }
 
-/// The options of a server of `cores` on ports that the system picks, with its
-/// database in `dir`, and its WAL in a directory of it.
-pub(super) fn options(cores: usize, dir: &DataDir) -> Options {
-    let mut options = Options::default();
-    options.server.cores = cores;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir.clone_from(&dir.0);
-    options.storage.wal.dir = dir.0.join("wal");
-    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-    options
+/// The configuration of a server of `cores` on ports that the system picks, with
+/// its database in `dir`, and its WAL in a directory of it.
+pub(super) fn config(cores: usize, dir: &DataDir) -> Config {
+    let mut config = Config::default();
+    config.server.cores = cores;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.storage.database.dir.clone_from(&dir.0);
+    config.storage.wal.dir = dir.0.join("wal");
+    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    config
 }
 
 /// Writes the shard 0 of `namespace` of the server in `dir`, before it starts:
@@ -357,9 +357,9 @@ pub(super) fn run_alone(module: &str, test: &str, dir: &DataDir) -> bool {
     true
 }
 
-/// Has the public port of `options` check the tokens of an issuer, whose key goes
+/// Has the public port of `config` check the tokens of an issuer, whose key goes
 /// in `dir`, and returns the header of a call with a token of it.
-pub(super) fn authenticate(options: &mut Options, dir: &DataDir) -> String {
+pub(super) fn authenticate(config: &mut Config, dir: &DataDir) -> String {
     let issuer = "https://issuer.example.com";
     let signing = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     fs::create_dir_all(&dir.0).unwrap();
@@ -368,7 +368,7 @@ pub(super) fn authenticate(options: &mut Options, dir: &DataDir) -> String {
     let params = serde_json::json!({
         "issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}},
     });
-    options.server.public.auth = AuthOptions {
+    config.server.public.auth = AuthOptions {
         provider: PROVIDER_OIDC.to_owned(),
         provider_params: params.to_string(),
         ..AuthOptions::default()

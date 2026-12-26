@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The options of a data server, from `oxiad/dataserver/option`: the keys of
-//! its configuration file, their defaults and their checks.
+//! The configuration of a data server, from `oxiad/dataserver/option`: the keys
+//! of its file, their defaults and their checks.
 //!
 //! As in Go, a value that isn't set is the zero value of its key, and its
 //! default replaces it: a key that is `0` or empty has its default too.
 
+mod config;
 mod dirs;
-mod option;
 
-pub use self::option::{
-    ChecksumSchedulerOptions, DEFAULT_WAL_CACHE_SIZE_MB, DatabaseOptions, FeatureFlagsOptions,
-    NotificationOptions, Options, PortOptions, ReplicationOptions, SchedulerOptions, ServerOptions,
-    StorageOptions, WalOptions,
+pub use self::config::{
+    ChecksumSchedulerConfig, Config, DEFAULT_WAL_CACHE_SIZE_MB, DatabaseConfig, FeatureFlagsConfig,
+    NotificationConfig, PortConfig, PortsConfig, ReplicationConfig, SchedulerConfig, StorageConfig,
+    WalConfig,
 };

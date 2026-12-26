@@ -23,7 +23,7 @@ use fanwal::Permits;
 use oxia_async::Watch;
 use oxia_ctl::Assignments;
 
-use crate::option::{Options, StorageOptions};
+use crate::config::{Config, StorageConfig};
 
 #[cfg(test)]
 #[path = "../test/slot/config.rs"]
@@ -38,7 +38,7 @@ pub(crate) type NewRpc<R> = Box<dyn Fn(Box<dyn Fn() -> String>) -> Rc<R> + Send 
 /// from it, on its own thread.
 pub(crate) struct SlotConfig<F, R> {
     /// Where the data is kept, and for how long.
-    pub(crate) storage: StorageOptions,
+    pub(crate) storage: StorageConfig,
     /// How many data slots the server has: the cache of the databases is divided among them.
     pub(crate) data_slots: NonZeroUsize,
     /// How often a leader has the members of its shard record the checksums of their databases,
@@ -54,20 +54,20 @@ pub(crate) struct SlotConfig<F, R> {
 }
 
 impl<F, R> SlotConfig<F, R> {
-    /// What the data slots of a server with `options` start from: its logs have the memory of
+    /// What the data slots of a server with `config` start from: its logs have the memory of
     /// `storage.wal.cacheSizeMB`.
     pub(crate) fn new(
-        options: Options,
+        config: Config,
         fs: F,
         new_rpc: NewRpc<R>,
         assignments: Watch<Arc<Assignments>>,
     ) -> Self {
-        let Options {
+        let Config {
             server,
             storage,
             scheduler,
             ..
-        } = options;
+        } = config;
         let checksum_interval = scheduler.checksum.interval.to_duration();
         let cache_size_mb = usize::try_from(storage.wal.cache_size_mb).unwrap_or(0);
         SlotConfig {

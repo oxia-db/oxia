@@ -35,8 +35,8 @@ use tokio::sync::{oneshot, watch};
 
 use super::{ServerConfig, StandaloneShards};
 use crate::DataServer;
+use crate::config::Config;
 use crate::error::DataServerError;
-use crate::option::Options;
 use crate::port::{Port, resolve};
 use crate::route::{internal_router, public_router};
 use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
@@ -56,8 +56,8 @@ pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = Replic
     public_port: u16,
     internal_port: u16,
     metrics: Option<PrometheusMetrics>,
-    /// Applies the changes of the options.
-    options: Option<JoinHandle<()>>,
+    /// Applies the changes of the configuration.
+    config_watch: Option<JoinHandle<()>>,
 }
 
 impl<F, R> DataServer for Server<F, R>
@@ -69,35 +69,35 @@ where
 
     async fn bootstrap(config: ServerConfig<F, R>) -> Result<Self, DataServerError> {
         let ServerConfig {
-            mut options,
+            mut config,
             fs,
             rpc,
             standalone,
         } = config;
         if let Some(shards) = &standalone {
-            tracing::info!(?options, ?shards, "Starting Oxia standalone");
+            tracing::info!(options = ?config, ?shards, "Starting Oxia standalone");
         }
-        let new_rpc = rpc(&options)?;
-        options.storage.wal.warn_ignored();
-        options.fill_defaults();
-        options.validate()?;
+        let new_rpc = rpc(&config)?;
+        config.storage.wal.warn_ignored();
+        config.fill_defaults();
+        config.validate()?;
         // Go configures and binds the internal port first
         let (manifest, internal) = if standalone.is_some() {
             (None, None)
         } else {
-            let manifest = Manifest::open(fs.clone(), &options.storage.database.dir).await?;
-            let internal = Port::new("internal gRPC", &options.server.internal).await?;
+            let manifest = Manifest::open(fs.clone(), &config.storage.database.dir).await?;
+            let internal = Port::new("internal gRPC", &config.server.internal).await?;
             (Some(manifest), Some(internal))
         };
-        let public = Port::new("public gRPC", &options.server.public).await?;
-        let validate_authority = options.feature_flags.is_authority_validation_enabled();
-        let metric_options = options.observability.metric.clone();
-        let data_slots = options.server.cores().get();
+        let public = Port::new("public gRPC", &config.server.public).await?;
+        let validate_authority = config.feature_flags.is_authority_validation_enabled();
+        let metric_options = config.observability.metric.clone();
+        let data_slots = config.server.cores().get();
 
         let (panicked, mut panics) = unbounded_channel();
         let bridge = SlotBridge::<CtlSlot<Director<F, R>>, DataSlot<Director<F, R>>>::new();
         let (assignments, latest) = oxia_async::watch();
-        let slot_config = SlotConfig::new(options, fs, new_rpc, latest);
+        let slot_config = SlotConfig::new(config, fs, new_rpc, latest);
         let mut data = Slots::new("data", data_slots)
             .mailbox(move |slot_ctx: SlotContext| {
                 let (slot, panicked) = (format!("data-{}", slot_ctx.id()), panicked.clone());
@@ -132,7 +132,7 @@ where
             panics,
             stopped: None,
             metrics: None,
-            options: None,
+            config_watch: None,
         };
         let metrics = match started {
             Ok(()) => start_metrics(&metric_options).await,
@@ -172,7 +172,7 @@ where
 
     async fn close(mut self) -> Result<(), DataServerError> {
         // First, as Go
-        drop(self.options.take());
+        drop(self.config_watch.take());
         self.shut_down(None);
         let ended = self.wait_ended().await.map_err(DataServerError::from);
         if let Some(metrics) = self.metrics.take() {
@@ -191,12 +191,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Server<F, R> {
         self.internal_port
     }
 
-    /// Applies the changes of the options that `options` holds, as Go's
+    /// Applies the changes of the configuration that `config` holds, as Go's
     /// `NewWithOptionsWatch`, that the server can while it runs: the level of
     /// the logs. The others apply once it starts again. It must be called on a
     /// runtime of compio's.
-    pub fn watch_options(&mut self, options: watch::Receiver<Options>) {
-        self.options = Some(Runtime::compio().spawn(apply_changes(options)));
+    pub fn watch_config(&mut self, config: watch::Receiver<Config>) {
+        self.config_watch = Some(Runtime::compio().spawn(apply_changes(config)));
     }
 
     fn poll_failed(&mut self, cx: &mut Context<'_>) -> Poll<DataServerError> {
@@ -344,11 +344,11 @@ async fn start_metrics(
     Ok(Some(PrometheusMetrics::start(address, tls).await?))
 }
 
-/// Applies the changes of `options` that a server can while it runs, as Go's
+/// Applies the changes of `config` that a server can while it runs, as Go's
 /// `backgroundHandleConfChange`, until no more can come.
-async fn apply_changes(mut options: watch::Receiver<Options>) {
-    while options.changed().await.is_ok() {
-        let log = options.borrow_and_update().observability.log.clone();
+async fn apply_changes(mut config: watch::Receiver<Config>) {
+    while config.changed().await.is_ok() {
+        let log = config.borrow_and_update().observability.log.clone();
         tracing::info!("configuration options has changed. processing the dynamic updates.");
         if reconfigure_logger(&log) {
             tracing::info!(options = ?log, "reconfigured log options");

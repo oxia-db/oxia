@@ -63,41 +63,41 @@ fn test_standalone_pre_run_e_applies_flags() {
         "9",
     ])
     .unwrap();
-    let (options, shards) = (cmd.options(), cmd.shards());
+    let (config, shards) = (cmd.config(), cmd.shards());
     assert_eq!(shards.key_sorting, KeySortingType::NATURAL);
     assert_eq!(shards.count, 4);
     assert!(!shards.notifications_enabled);
     let minutes = |minutes: i64| Duration::from_secs(minutes * 60);
-    assert_eq!(options.storage.wal.retention, minutes(5));
-    assert_eq!(options.storage.notification.retention, minutes(7));
-    assert_eq!(options.storage.wal.sync, Some(false));
-    assert_eq!(options.server.public.bind_address, "127.0.0.1:7000");
-    assert_eq!(options.observability.metric.bind_address, "127.0.0.1:7001");
-    assert_eq!(options.storage.wal.dir, PathBuf::from("/tmp/wal"));
-    assert_eq!(options.storage.database.dir, PathBuf::from("/tmp/db"));
-    assert_eq!(options.storage.database.read_cache_size_mb, 7);
-    assert_eq!(options.storage.wal.cache_size_mb, 9);
+    assert_eq!(config.storage.wal.retention, minutes(5));
+    assert_eq!(config.storage.notification.retention, minutes(7));
+    assert_eq!(config.storage.wal.sync, Some(false));
+    assert_eq!(config.server.public.bind_address, "127.0.0.1:7000");
+    assert_eq!(config.observability.metric.bind_address, "127.0.0.1:7001");
+    assert_eq!(config.storage.wal.dir, PathBuf::from("/tmp/wal"));
+    assert_eq!(config.storage.database.dir, PathBuf::from("/tmp/db"));
+    assert_eq!(config.storage.database.read_cache_size_mb, 7);
+    assert_eq!(config.storage.wal.cache_size_mb, 9);
 }
 
 #[test]
 fn test_standalone_defaults() {
     let cmd = parse(&[]).unwrap();
-    let (options, shards) = (cmd.options(), cmd.shards());
+    let (config, shards) = (cmd.config(), cmd.shards());
     assert_eq!(shards.key_sorting, KeySortingType::HIERARCHICAL);
     assert_eq!(shards.count, 1);
     assert!(shards.notifications_enabled);
-    assert_eq!(options.storage.wal.retention, Duration::from_secs(3600));
+    assert_eq!(config.storage.wal.retention, Duration::from_secs(3600));
     assert_eq!(
-        options.storage.notification.retention,
+        config.storage.notification.retention,
         Duration::from_secs(3600)
     );
-    assert_eq!(options.storage.wal.sync, Some(true));
-    assert_eq!(options.server.public.bind_address, "0.0.0.0:6648");
-    assert_eq!(options.observability.metric.bind_address, "0.0.0.0:8080");
-    assert_eq!(options.storage.wal.dir, PathBuf::from("./data/wal"));
-    assert_eq!(options.storage.database.dir, PathBuf::from("./data/db"));
-    assert_eq!(options.storage.database.read_cache_size_mb, 100);
-    assert_eq!(options.storage.wal.cache_size_mb, 256);
+    assert_eq!(config.storage.wal.sync, Some(true));
+    assert_eq!(config.server.public.bind_address, "0.0.0.0:6648");
+    assert_eq!(config.observability.metric.bind_address, "0.0.0.0:8080");
+    assert_eq!(config.storage.wal.dir, PathBuf::from("./data/wal"));
+    assert_eq!(config.storage.database.dir, PathBuf::from("./data/db"));
+    assert_eq!(config.storage.database.read_cache_size_mb, 100);
+    assert_eq!(config.storage.wal.cache_size_mb, 256);
     let cmd = parse(&["--notifications-enabled", "--wal-sync-data"]).unwrap();
     assert!(cmd.notifications_enabled && cmd.wal_sync_data);
 }

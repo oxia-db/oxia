@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The options, their defaults and their checks.
+//! The configuration, its defaults and its checks.
 
 use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
@@ -27,31 +27,31 @@ use super::dirs::is_same_dir;
 use crate::error::DataServerError;
 
 #[cfg(test)]
-#[path = "../test/option/option.rs"]
+#[path = "../test/config/config.rs"]
 mod tests;
 
 /// The memory, in MiB, that the logs cache their entries in by default.
 pub const DEFAULT_WAL_CACHE_SIZE_MB: i64 = 256;
 
-/// The options of a data server, as Go's `Options`.
+/// The configuration of a data server, as Go's `Options`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct Options {
+pub struct Config {
     /// The ports, and the cores that serve them.
     #[serde(deserialize_with = "null_as_default")]
-    pub server: ServerOptions,
+    pub server: PortsConfig,
     /// The connections to the followers.
     #[serde(deserialize_with = "null_as_default")]
-    pub replication: ReplicationOptions,
+    pub replication: ReplicationConfig,
     /// Where the data is kept, and for how long.
     #[serde(deserialize_with = "null_as_default")]
-    pub storage: StorageOptions,
+    pub storage: StorageConfig,
     /// The periodic tasks.
     #[serde(deserialize_with = "null_as_default")]
-    pub scheduler: SchedulerOptions,
+    pub scheduler: SchedulerConfig,
     /// The behaviors that are rolled out with a flag.
     #[serde(deserialize_with = "null_as_default")]
-    pub feature_flags: FeatureFlagsOptions,
+    pub feature_flags: FeatureFlagsConfig,
     /// The metrics and the logs.
     #[serde(deserialize_with = "null_as_default")]
     pub observability: ObservabilityOptions,
@@ -60,13 +60,13 @@ pub struct Options {
 /// The ports of a data server, as Go's `ServerOptions`, and its cores.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct ServerOptions {
+pub struct PortsConfig {
     /// The port of the clients.
     #[serde(deserialize_with = "null_as_default")]
-    pub public: PortOptions,
+    pub public: PortConfig,
     /// The port of the coordinator and of the other data servers.
     #[serde(deserialize_with = "null_as_default")]
-    pub internal: PortOptions,
+    pub internal: PortConfig,
     /// The number of cores that serve the ports and run the shards, each with a
     /// data slot, which Go doesn't have (D15). When it isn't set, the CPU limit
     /// of the process's cgroup, rounded up, else the number of CPUs that the
@@ -75,7 +75,7 @@ pub struct ServerOptions {
     pub cores: usize,
 }
 
-impl ServerOptions {
+impl PortsConfig {
     /// The number of cores: as set, else the default.
     pub fn cores(&self) -> NonZeroUsize {
         NonZeroUsize::new(self.cores).unwrap_or_else(default_cores)
@@ -86,7 +86,7 @@ impl ServerOptions {
 /// `InternalServerOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct PortOptions {
+pub struct PortConfig {
     /// The address that the port listens on, as `host:port`.
     #[serde(deserialize_with = "null_as_default")]
     pub bind_address: String,
@@ -102,7 +102,7 @@ pub struct PortOptions {
 /// `ReplicationOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct ReplicationOptions {
+pub struct ReplicationConfig {
     /// Their TLS.
     #[serde(deserialize_with = "null_as_default")]
     pub tls: TlsOptions,
@@ -111,22 +111,22 @@ pub struct ReplicationOptions {
 /// Where a data server keeps its data, as Go's `StorageOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct StorageOptions {
+pub struct StorageConfig {
     /// The logs of the shards.
     #[serde(deserialize_with = "null_as_default")]
-    pub wal: WalOptions,
+    pub wal: WalConfig,
     /// The databases of the shards.
     #[serde(deserialize_with = "null_as_default")]
-    pub database: DatabaseOptions,
+    pub database: DatabaseConfig,
     /// The notifications of the shards.
     #[serde(deserialize_with = "null_as_default")]
-    pub notification: NotificationOptions,
+    pub notification: NotificationConfig,
 }
 
 /// The logs of the shards, as Go's `WALOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct WalOptions {
+pub struct WalConfig {
     /// The directory of the logs.
     #[serde(deserialize_with = "null_as_default")]
     pub dir: PathBuf,
@@ -144,14 +144,14 @@ pub struct WalOptions {
     pub cache_size_mb: i64,
 }
 
-impl WalOptions {
+impl WalConfig {
     /// Whether a write waits for the disk, as Go's `IsSyncEnabled`.
     #[must_use]
     pub fn is_sync_enabled(&self) -> bool {
         self.sync.unwrap_or(true)
     }
 
-    /// Warns of the options that a Rust data server takes, as Go's, and ignores, when they ask
+    /// Warns of the keys that a Rust data server takes, as Go's, and ignores, when they ask
     /// for another behaviour than its own: every write of a log waits for the disk, and a log
     /// removes its oldest segment once the database applied it.
     pub(crate) fn warn_ignored(&self) {
@@ -174,7 +174,7 @@ impl WalOptions {
 /// The databases of the shards, as Go's `DatabaseOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct DatabaseOptions {
+pub struct DatabaseConfig {
     /// The directory of the databases, and of the `MANIFEST`.
     #[serde(deserialize_with = "null_as_default")]
     pub dir: PathBuf,
@@ -186,7 +186,7 @@ pub struct DatabaseOptions {
 /// The notifications of the shards, as Go's `NotificationOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct NotificationOptions {
+pub struct NotificationConfig {
     /// How long a shard keeps its notifications.
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
@@ -195,16 +195,16 @@ pub struct NotificationOptions {
 /// The periodic tasks of a data server, as Go's `SchedulerOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct SchedulerOptions {
+pub struct SchedulerConfig {
     /// The checksums of the databases.
     #[serde(deserialize_with = "null_as_default")]
-    pub checksum: ChecksumSchedulerOptions,
+    pub checksum: ChecksumSchedulerConfig,
 }
 
 /// The checksums of the databases, as Go's `ChecksumSchedulerOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
-pub struct ChecksumSchedulerOptions {
+pub struct ChecksumSchedulerConfig {
     /// How often a shard records the checksum of its database. A negative
     /// interval turns it off; zero is the default, as in Go.
     #[serde(deserialize_with = "null_as_default")]
@@ -215,13 +215,13 @@ pub struct ChecksumSchedulerOptions {
 /// `FeatureFlagsOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub struct FeatureFlagsOptions {
+pub struct FeatureFlagsConfig {
     /// Whether the public port refuses the calls for the shards of another
     /// node. When it isn't set, it does.
     pub authority_validation: Option<bool>,
 }
 
-impl FeatureFlagsOptions {
+impl FeatureFlagsConfig {
     /// Whether the public port refuses the calls for the shards of another
     /// node, as Go's `IsAuthorityValidationEnabled`.
     #[must_use]
@@ -230,25 +230,24 @@ impl FeatureFlagsOptions {
     }
 }
 
-impl Options {
-    /// Reads the options from the configuration file at `path`, then fills
-    /// their defaults and checks them, as Go's `TryReadAndInitConf` does.
+impl Config {
+    /// Reads the configuration from the file at `path`, then fills its defaults
+    /// and checks it, as Go's `TryReadAndInitConf` does.
     ///
     /// # Errors
     ///
-    /// If the file can't be read, isn't YAML of the options, or if the options
-    /// are refused.
-    pub fn read(path: &Path) -> Result<Options, DataServerError> {
-        let mut options: Options = codec::read_yaml(path)?;
-        options.fill_defaults();
-        options.validate()?;
-        Ok(options)
+    /// If the file can't be read, isn't the YAML of a configuration, or if the
+    /// configuration is refused.
+    pub fn read(path: &Path) -> Result<Config, DataServerError> {
+        let mut config: Config = codec::read_yaml(path)?;
+        config.fill_defaults();
+        config.validate()?;
+        Ok(config)
     }
 
-    /// Gives the options that aren't set their default, as Go's
-    /// `WithDefault`.
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
     pub fn fill_defaults(&mut self) {
-        let Options {
+        let Config {
             server,
             storage,
             scheduler,
@@ -263,7 +262,7 @@ impl Options {
             server.internal.bind_address = format!("0.0.0.0:{DEFAULT_INTERNAL_PORT}");
         }
         server.cores = server.cores().get();
-        let StorageOptions {
+        let StorageConfig {
             wal,
             database,
             notification,
@@ -294,8 +293,8 @@ impl Options {
         observability.fill_defaults();
     }
 
-    /// Checks the options, as Go's `Validate`: the WAL and the database can't
-    /// share their directory. Both keep each shard in
+    /// Checks the configuration, as Go's `Validate`: the WAL and the database
+    /// can't share their directory. Both keep each shard in
     /// `<dir>/<namespace>/shard-<id>`, and manage it as their own: they would
     /// delete each other's files.
     ///
@@ -304,7 +303,7 @@ impl Options {
     /// If the WAL cache has a negative size, if the WAL and the database have
     /// the same directory, or if a relative directory can't be resolved.
     pub fn validate(&self) -> Result<(), DataServerError> {
-        let StorageOptions { wal, database, .. } = &self.storage;
+        let StorageConfig { wal, database, .. } = &self.storage;
         if wal.cache_size_mb < 0 {
             return Err(DataServerError::InvalidWalCacheSize {
                 cache_size_mb: wal.cache_size_mb,
