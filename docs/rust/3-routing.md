@@ -54,8 +54,8 @@ shard's core is an optimization on top (§12).
 - **Routing**, on the same core: finds the shard of a call when it opens (§3) and the
   core that runs it (§6). grpc-compio then hands the call over to that core (§4).
 - **Shard**, on its own core: a service that grpc-compio's generator makes from the
-  protobuf definitions gets the call, checks its authority or its instance (§3), and
-  passes its message to a handler, a function that decodes the request, gets the shard
+  protobuf definitions gets the call, whose authority or instance is checked (§3), with
+  its request decoded, and passes it to a handler, a function that gets the shard
   from the director of its slot, calls it, and encodes the response. It knows nothing of
   HTTP/2, which is what lets a caller in the same process use it directly (§11).
 
@@ -90,7 +90,7 @@ The shard is found without decoding the request. Where it is, in `main` today:
   only one. It scans the top-level tags of the message for the field, skipping the
   others by their length, and decodes nothing else. A missing optional field is
   answered as Go answers it (§7).
-- **The handler reads the shard again**, from the request that it decodes, and gets that
+- **The handler reads the shard again**, from the decoded request, and gets that
   shard from the director of its slot, which refuses a call of a client unless the shard
   leads. A shard that the slot doesn't run is refused as in the Go server (§7). Protobuf
   doesn't promise that a writer emits fields in order, and a scan that stopped at the

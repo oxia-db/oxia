@@ -53,6 +53,17 @@ const SERVICES: [(&str, &str); 5] = [
     ("grpc.health.v1.Health", "health"),
 ];
 
+/// The requests that the shard decodes itself: their handlers get the bytes of
+/// the wire.
+const RAW: [&str; 2] = [".replication.Append", ".replication.SnapshotChunk"];
+
+/// The requests that their handlers keep, and so get as owned messages. They
+/// get the others as views.
+const OWNED: [&str; 2] = [
+    ".io.oxia.proto.v1.ShardAssignments",
+    ".io.oxia.proto.v1.WriteRequest",
+];
+
 /// The files of googleapis that the data server uses: the details of a gRPC
 /// status, which grpc-go sends in `grpc-status-details-bin`. Copied from
 /// github.com/googleapis/googleapis at ebd1d23ac613b177828dad42ad8dfb13ba498279,
@@ -125,9 +136,9 @@ fn main() {
         .expect("buffa generates the messages");
 }
 
-/// The server side of [`SERVICES`]: a trait for each, whose messages are the
-/// bytes that came, or that go, on the wire. The handlers decode them as views,
-/// which borrow from them, and encode some of the responses as they read them.
+/// The server side of [`SERVICES`]: a trait for each, whose requests are
+/// decoded, but for those of [`RAW`], and whose responses are the bytes that go
+/// on the wire: the handlers encode some of them as they read them.
 fn generate_services(files: &[FileDescriptorProto]) -> String {
     let mut code = String::from("use ::grpc_compio::service::CallType;");
     let mut methods = String::new();
@@ -181,6 +192,7 @@ impl ServiceOf {
         let methods = service.method.iter().map(|method| MethodOf {
             name: snake_case(method.name()),
             identifier: method.name().to_owned(),
+            input: method.input_type().to_owned(),
             client_streaming: method.client_streaming(),
             server_streaming: method.server_streaming(),
         });
@@ -221,6 +233,8 @@ impl grpc_compio_build::Service for ServiceOf {
 struct MethodOf {
     name: String,
     identifier: String,
+    /// The full name of its request, as `.replication.NewTermRequest`.
+    input: String,
     client_streaming: bool,
     server_streaming: bool,
 }
@@ -237,7 +251,11 @@ impl grpc_compio_build::Method for MethodOf {
     }
 
     fn codec_path(&self) -> &'static str {
-        "crate::services::BytesCodec"
+        if RAW.contains(&&*self.input) {
+            "crate::services::BytesCodec"
+        } else {
+            "crate::services::RequestCodec"
+        }
     }
 
     fn client_streaming(&self) -> bool {
@@ -253,7 +271,18 @@ impl grpc_compio_build::Method for MethodOf {
     }
 
     fn request_response_name(&self, _: &str, _: bool) -> (TokenStream, TokenStream) {
-        (quote!(::bytes::Bytes), quote!(::bytes::Bytes))
+        let bytes = quote!(::bytes::Bytes);
+        if RAW.contains(&&*self.input) {
+            return (bytes.clone(), bytes);
+        }
+        let message = format!("crate{}", self.input.replace('.', "::"));
+        let message: TokenStream = message.parse().expect("the path of a message");
+        let request = if OWNED.contains(&&*self.input) {
+            message
+        } else {
+            quote!(crate::services::RequestView<#message>)
+        };
+        (request, bytes)
     }
 }
 

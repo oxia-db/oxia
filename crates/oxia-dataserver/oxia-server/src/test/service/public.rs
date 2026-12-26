@@ -82,6 +82,29 @@ fn test_client_service_serves_each_method() {
     });
 }
 
+/// A write that doesn't decode ends its stream, after the responses that the client got.
+#[test]
+fn test_client_service_refuses_a_streamed_write_that_does_not_decode() {
+    with_server(Start::Serving, async |server| {
+        lead(server, 1).await;
+        for accepting in [0, 1] {
+            let client = server.client(accepting, Port::Public, AUTHORITY);
+            let fields = [("shard-id", "1"), ("namespace", NAMESPACE)];
+            let writes = open(&client, WRITE_STREAM, &fields).await;
+            let write = write_of(1, vec![put("a", "v")]);
+            writes.send_message(write.into()).await.unwrap();
+            assert_written(&writes.message().await.unwrap().unwrap());
+
+            let undecoded = Bytes::from_static(b"\xff");
+            writes.send_message(undecoded).await.unwrap();
+            let refused = writes.message().await.unwrap_err();
+            assert_eq!(refused.code(), Code::Internal, "{refused}");
+            let message = "error decoding the request message: unexpected end of buffer";
+            assert_eq!(refused.message(), message);
+        }
+    });
+}
+
 /// The clients reach the leader of a shard through either slot, and hear that a
 /// shard has no leader here.
 #[test]

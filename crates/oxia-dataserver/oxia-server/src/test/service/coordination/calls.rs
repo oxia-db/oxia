@@ -14,7 +14,7 @@
 
 use buffa::Message;
 use oxia_db::tests::poll_now;
-use oxia_error::{Code, ProtocolError};
+use oxia_error::ProtocolError;
 use oxia_proto::replication::{
     AddFollowerRequest, DeleteShardRequest, FreezeShardRequest, GetStatusRequest,
     RemoveObserverRequest,
@@ -25,35 +25,6 @@ use super::fixtures::{
     ADD_FOLLOWER, BECOME_LEADER, DELETE_SHARD, FREEZE_SHARD, GET_STATUS, NEW_TERM, REMOVE_OBSERVER,
     become_leader, capture_logs, new_term, simulate,
 };
-
-/// A request that isn't a message of the method ends the call, as grpc-go
-/// answers one that it can't decode, whatever the method.
-#[test]
-fn test_internal_call_with_a_request_that_does_not_decode() {
-    simulate(async |env| {
-        let shard = env.shard(1);
-        let methods = [
-            NEW_TERM,
-            BECOME_LEADER,
-            DELETE_SHARD,
-            ADD_FOLLOWER,
-            REMOVE_OBSERVER,
-            FREEZE_SHARD,
-            GET_STATUS,
-        ];
-        for path in methods {
-            let status = env.answer(path, b"\xff").await.expect_err(path);
-            assert_eq!(status.code(), Code::Internal, "{path}");
-            assert!(
-                status
-                    .message()
-                    .starts_with("error decoding the request message"),
-                "{path}: {status}"
-            );
-        }
-        shard.close().await.unwrap();
-    });
-}
 
 /// A handler goes with its call as the coordinator gives up on it, and the shard changes all the
 /// same.

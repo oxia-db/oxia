@@ -33,15 +33,16 @@ pub(crate) struct Stream {
     pub(crate) replies: Replies,
 }
 
-/// The messages that a client streams to a task.
+/// The messages that a client streams to a task: the bytes of the wire, or the
+/// messages `T` that they were decoded to.
 #[derive(Debug)]
-pub struct Requests(mpsc::Receiver<Option<Bytes>>);
+pub struct Requests<T = Bytes>(mpsc::Receiver<Option<T>>);
 
-impl Requests {
+impl<T> Requests<T> {
     /// The messages that `messages` passes: None once the client has sent them all. Its other
     /// end stays until the client is gone.
     #[must_use]
-    pub fn new(messages: mpsc::Receiver<Option<Bytes>>) -> Self {
+    pub fn new(messages: mpsc::Receiver<Option<T>>) -> Self {
         Requests(messages)
     }
 
@@ -51,7 +52,7 @@ impl Requests {
     /// # Errors
     ///
     /// [`ShardError::Cancelled`] once the client is gone.
-    pub async fn next(&mut self) -> Result<Option<Bytes>, ShardError> {
+    pub async fn next(&mut self) -> Result<Option<T>, ShardError> {
         self.0.recv().await.ok_or(ShardError::Cancelled)
     }
 }
