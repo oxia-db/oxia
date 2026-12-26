@@ -63,6 +63,7 @@ pub(super) type TestCtl = CtlSlot<TestDirector>;
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
+pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
 pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
