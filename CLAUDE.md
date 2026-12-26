@@ -8,16 +8,16 @@ Oxia is a distributed metadata store and coordination system written in Go, desi
 
 ## Skills
 
-The rules for a kind of work are in a skill, `.claude/skills/<name>/SKILL.md` (`.agents/skills` is a symlink to the same
+The rules for a kind of work are in a skill, `.agents/skills/<name>/SKILL.md` (`.claude/skills` is a symlink to the same
 directory). They are as binding as this file: read the skill before you start that work, even if your tool doesn't load
 it by itself.
 
 | Before you | Read |
 |---|---|
-| write or review Rust code or tests (`crates/`) | [rust-code](.claude/skills/rust-code/SKILL.md) |
-| write or review Go code: errors, retries, event loops, shared mutable state | [go-code](.claude/skills/go-code/SKILL.md) |
-| write or review Go tests, or close a coverage gap | [go-tests](.claude/skills/go-tests/SKILL.md) |
-| commit, open or update a pull request, or post a review | [pull-request](.claude/skills/pull-request/SKILL.md) |
+| write or review Rust code or tests (`crates/`) | [rust-code](.agents/skills/rust-code/SKILL.md) |
+| write or review Go code: errors, retries, event loops, shared mutable state | [go-code](.agents/skills/go-code/SKILL.md) |
+| write or review Go tests, or close a coverage gap | [go-tests](.agents/skills/go-tests/SKILL.md) |
+| commit, open or update a pull request, or post a review | [pull-request](.agents/skills/pull-request/SKILL.md) |
 
 ## Build Commands
 
