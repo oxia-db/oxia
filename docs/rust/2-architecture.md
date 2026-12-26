@@ -5,8 +5,8 @@
 
 What a Rust data server is made of, which thread runs what, and how a shard that the Go
 server guards with locks becomes a shard owned by one event loop. Everything here is a
-proposal except what D1, D2, D3, D9, D11, D15, D16 and D51 fix. The Go code is described as
-it is in `main` at `a804a440`.
+proposal except what D1, D2, D3, D9, D11, D15, D16, D51 and D52 fix. The Go code is
+described as it is in `main` at `a804a440`.
 
 ## 1. Components
 
@@ -14,40 +14,63 @@ it is in `main` at `a804a440`.
 |---|---|---|
 | Transport | TLS, HTTP/2, gRPC framing, authentication, the checks made before a shard is known. | grpc-compio, with the settings and the checks of `oxia-server`, `oxia-auth` and `oxia-tls` |
 | Route | Finds the shard of a call and the core that runs it, and checks the call there ([routing](3-routing.md)). | `oxia-server`, `route` |
-| Services | Decode a request, run it on the shard, and encode the answer: a file per service of the protocol. | `oxia-server`, `service` |
-| Slots | The data slots, each with its shards and its copy of the assignments, and the ctl slot, which owns what belongs to the server and not to a shard (§2). | `oxia-server`, `slot` |
-| Ctl | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, the assignments that every slot gets, and which slot has each shard. | `oxia-ctl` |
-| Shard | A leader or a follower of one shard: its log, its database, its sessions and its streams (§3). | `oxia-shard` |
+| Services | Decode a request, get its shard, run the request there, and encode the answer: a file per service of the protocol. | `oxia-server`, `service` |
+| Slots | The data slots, each with its shards and its reference to the latest assignments, and the ctl slot, which owns what belongs to the server and not to a shard (§2). | `oxia-server`, `slot` |
+| Ctl | What the coordinator changes in the whole server: the `MANIFEST` that `Handshake` binds, the assignments that every data slot watches, and which slot has each shard. | `oxia-ctl` |
+| Shards | The shards of a data slot, which a director holds. Each leads or follows, with its log, its database, its sessions and its streams (§3). | `oxia-shard` |
 | Log | The shard's write-ahead log (§4). | fanwal, opened by `oxia-shard` |
 | Database | The shard's records, on roble (§5). | `oxia-db` |
 | Runtime | The tasks of a core, whose panics stop it. The clock, the timers and the random numbers are std's and compio's. | `oxia-rt`, a crate of its own, shared with the Rust client (D36) and in this repository for now (D42) |
 
-The crates are in the [implementation plan](implementation-plan.md) §2 (D51). `oxia-server`
-uses the other two, which know neither each other nor it. It alone knows the ports and how many
-cores and threads there are, and starts the slots.
+The data server is three crates (D51): `oxia-server` uses `oxia-ctl` and `oxia-shard`,
+which know neither each other nor it. It alone knows the ports and how many cores and
+threads there are, and starts the slots. The
+[implementation plan](implementation-plan.md) §2 has all the crates, and what each
+directory of these holds.
 
-- `oxia-shard` knows shards: what each is on this server, and the director that keeps those of
-  a slot. The director is all that the server has of them: a service calls it with the id of
-  the shard, and the gate of each shard (§3.2) stays inside. For a read, it gives the service
-  a `Reader` of the leader's database, which the service reads from as the client takes the
-  results.
-- `oxia-shard` never sees a message of the coordinator: the service of `OxiaCoordination`
-  decodes its calls and moves a shard between terms and roles with plain arguments and the
-  crate's own types (`oxia_shard::term`), whose results it encodes in the responses. The
-  shard keeps the checks of Go's controllers, such as the fencing of the terms, in their
-  order. `just rust-shard-boundary` (in `just rust-lint` and CI) fails on the name of a
+Each of the three, and `oxia-db` below the shards, has one trait at its root, which says
+what it does, one type that implements it, and one error (D52). A method of the trait is
+a whole operation, so that a caller has no step to remember between two calls:
+
+| Crate | Trait | Type | Error |
+|---|---|---|---|
+| `oxia-server` | `DataServer`, the life of a server (§6). | `Server` | `DataServerError`: why the server doesn't start, or stops by itself. |
+| `oxia-ctl` | `ServerCtl`, what changes the whole server. | `Ctl` | `CtlError` |
+| `oxia-shard` | `ShardDirector`, the shards of a data slot. | `Director` | `ShardError` |
+| `oxia-db` | `Database`, the records of a shard (§5). | `Db` | `DbError` |
+
+An error wraps those of the crates below. A call fails with a gRPC status: `CtlError`
+and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
+
+- **The director only holds the shards.** A service gets the `Shard` of its call from
+  the director of its slot, with `get`, or with `get_leader` when only a leader serves
+  the call, and then calls the shard. So the director has no copy of the calls of a
+  shard, and what guards a shard, its lock (§3.2) and its state (§3.3), stays inside it.
+  What the director does itself is about which shards there are: it makes one
+  (`create`), forgets one that was deleted (`remove`), and closes them all, one at a
+  time (`close`).
+- **The clients read through a `Reader`.** The shard gives the service one, over the
+  leader's database, and the service reads from it as the client takes the results. A
+  change of role doesn't wait for a slow client: only the close of the database does.
+- **`oxia-shard` never sees a message of the coordinator.** The service of
+  `OxiaCoordination` decodes its calls and moves a shard between terms and roles with
+  plain arguments and the crate's own types, such as `Leadership`, whose results, such
+  as `FencedHead`, it encodes in the responses. The shard keeps the checks of Go's
+  controllers, such as the fencing of the terms, in their order.
+  `just rust-shard-boundary` (in `just rust-lint` and CI) fails on the name of a
   coordinator's message in the crate, or in those of its storage.
-- `oxia-ctl` knows no shard. The ctl slot gives it the messages of the data slots, and it
-  gives back those for them ([routing](3-routing.md) §5).
-- Each has one error, which wraps those of the crates below it: `DataServerError`, why the
-  server doesn't start or stops by itself, `CtlError` and `ShardError`. A call fails with a
-  gRPC status: the last two give theirs, as Go's `IntoGrpcStatusError` does.
+- **`oxia-ctl` knows no shard**, and of the slots only their numbers. Its operations are
+  what a whole server is asked for: bind it to an instance, store the assignments, find
+  a shard, place it on a slot, forget it. The ctl slot calls them for the messages that
+  it gets, and tells the data slots what they have to hear of ([routing](3-routing.md)
+  §5).
 
 ## 2. Threads
 
-A data server runs one compio runtime per core, a data slot of grpc-compio's `Slots`, and
-one more, the ctl slot. State is `!Send` and owned by one slot, and slots talk only through
-the messages of [routing](3-routing.md) §5.
+A data server runs one compio runtime per core, a data slot of grpc-compio's `Slots`,
+and one more, the ctl slot. State is `!Send` and owned by one slot. The slots share one
+thing, the latest assignments. For the rest, they send each other the messages of
+[routing](3-routing.md) §5.
 
 - **Cores.** Each accepts connections and runs the shards placed on it. A core runs
   many shards: a data server holds hundreds, and each belongs to exactly one core (D2)
@@ -65,7 +88,7 @@ the messages of [routing](3-routing.md) §5.
   | | In the Go server |
   |---|---|
   | The table of shards and their cores | The shards director's maps, behind its lock. |
-  | The order of the assignments that the coordinators push: each core keeps a copy of the latest ([routing](3-routing.md) §9) | The assignment dispatcher. |
+  | The latest assignments, in one watch that the data slots subscribe to | The assignment dispatcher. |
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
 
   The server is a handle: it starts the two sets of slots, waits for them and closes them,
@@ -73,6 +96,15 @@ the messages of [routing](3-routing.md) §5.
   changes of the configuration file. The endpoint of the metrics, grpc-compio's
   `HttpServer`, has a slot of its own, `metrics`, so a scrape holds up no data slot
   ([compatibility](4-compatibility.md) §4).
+- **The assignments are in one watch** (D52): every slot needs all of them, and none
+  changes them. The ctl stores each version once, with what the calls look up in it. A
+  task of each data slot waits for the next version, and keeps the slot's own reference
+  to it ([routing](3-routing.md) §9). The calls read that reference and never the watch:
+  each call of a client checks its authority against the assignments, and all the cores
+  would take the lock of the watch for it (D39). The watch is Oxia's own
+  (`oxia_async::watch`), which wakes the slots in the order in which they came to wait.
+  tokio's picks an order at random, so a seed of the simulation would not give the same
+  run twice ([testing](5-testing.md) §5).
 - **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
   Then each data slot binds a socket of its own for each: a slot that can't fails the
   start, which stops the others. The close goes in the Go server's order on
@@ -99,9 +131,10 @@ What the Go server shares across shards, and what becomes of it:
 | One pool of connections to the other servers. | One per core ([routing](3-routing.md) §10), each connection checking its server's health as Go's does ([compatibility](4-compatibility.md) §1). |
 | One cache of verified tokens, and one copy of each OIDC issuer's keys. | One of each per core: a core verifies the tokens of its own calls, and fetches an issuer's keys on the first token that needs them. |
 | One block cache. | One per core, each with a quota of the configured size, adjusted between the cores as they need it (§5). |
-| One snapshot counter, for the names under `snapshots`. | One per core, in its factory of stores: the path has the shard's id, and the counter outlives a store, so that a store opened again never names a snapshot after one still held. |
-| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs, and a turn of its own for each shard (§3.5). |
-| One checksum scheduler, which walks every leader. | A timer on each core, for the leaders it runs. |
+| One snapshot counter, for the names under `snapshots`. | One per core, in its factory of databases: the path has the shard's id, and the counter outlives a database, so that one opened again never names a snapshot after one still held. |
+| One shards director, whose lock each shard's change of role takes. | One per core, for the shards it runs, and a lock of its own for each shard (§3.2). |
+| One assignment dispatcher, whose lock each call of a client takes. | One per core, over the version that they share ([routing](3-routing.md) §9). |
+| One checksum scheduler, which walks every leader. | None: each leader has a task of its own for it, which ends with its term (§3.3). |
 | One meter provider, set when the process starts. | The same: one for the process (§6). |
 
 ## 3. A shard on one core
@@ -139,7 +172,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | `proposeMu` | Nothing. Taking the next offset and putting the entry in the log is one stretch of code with no wait in it. |
 | The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. One task of the shard takes what is durable, in the order of the offsets. |
 | The tracker's mutex and condition | Plain fields, the last entry that each member holds. They move the commit offset, a watch of fanwal's that who waits subscribes to. |
-| The goroutine that applies and answers | One task, the only one that writes to the database. It keeps the writes in the order of their offsets, and waits for the commit offset to reach them: the callbacks that Go queues in the tracker are its own. |
+| The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock | Nothing. |
 | The three goroutines of a follower | Two tasks: one appends what the leader sends and acknowledges what is durable, the other applies, as on a leader. |
@@ -159,17 +192,23 @@ guarantees, each now by construction or by a single task:
 6. A follower acknowledges an entry only after syncing it, and applies only up to the
    commit offset the leader advertised.
 
-**One gate is kept, for the role.** In Go, a change of term or role holds the
-controller's write lock for as long as it takes, and every request checks the role
-under the read lock, so a request that arrives during the change waits and then sees
-the result. A single thread doesn't give that for free, because the change waits on
-flushes, syncs and RPCs, and requests would run in between. So a shard has one gate
-that requests pass and that a change of role closes: a queue of tasks on one thread,
-not a lock between threads. It is the only thing in a shard that plays the part of a
-lock. The queue is first come, first served, which is also what Go's lock gives, where
-a waiting writer makes new readers wait: a change of role waits for the requests
-already past the gate, and every request that arrives after it waits for it. On one
-thread that order is the order of arrival, with nothing left to chance.
+**One lock is kept, for the role.** In Go, a change of term or role holds the
+controller's write lock for as long as it takes, and every request checks the role under
+the read lock, so a request that arrives during the change waits and then sees the
+result. A single thread doesn't give that for free, because the change waits on flushes,
+syncs and RPCs, and requests would run in between. So each `Shard` has a lock, around
+its state (§3.3). A change takes the lock alone, and holds it until it ends. The
+requests of the clients take it together, and only until they have what they need of the
+leader: its quorum for a write, its database for a read. So a change doesn't wait for a
+long read, nor for a write that no majority holds yet.
+
+The lock is a queue of tasks on one thread, not a lock between threads. It is first
+come, first served, which is also what Go's lock gives, where a waiting writer makes new
+readers wait: a change waits for the requests that have the lock already, and every
+request that arrives after it waits for it. On one thread that order is the order of
+arrival, with nothing left to chance. A shard that closes doesn't wait for a change that
+waits for other servers: it cancels the context of the shard first, which ends the
+change.
 
 **What runs while an entry is applied.** An apply waits when it reads from disk, and a
 long one, such as a range delete over many records, also yields as it goes, so that the
@@ -180,54 +219,109 @@ what already runs beside an apply in Go, and nothing more (D16):
 - **Taking new writes** into the log and replicating them. Go does this while it
   applies: proposing an entry is not applying it.
 - **Not another apply.** Entries are applied one at a time, in offset order, by the one
-  task that applies.
+  task that applies, and the database refuses any other order (§5).
 
 **A wait is where the care goes.** Without threads there are no data races, but a task
 that waits can find the shard changed when it resumes: a trim that waited for a flush
 while the log was cleared, a read that began before a snapshot was installed. The Go
 code guards these with generation counters (the follower's `snapshotGeneration`). Here
-the tasks of a role end before anything replaces what they work on (§3.4), and a
-database closes only once nothing reads it any more; fanwal orders its own trims,
-truncations and resets on its writer. The simulation exists to find the ones nobody has
-guarded ([testing](5-testing.md) §5).
+the tasks of a role end before anything replaces what they work on (§3.4). A database
+takes one write at a time (§5), and closes only once nothing reads it any more; fanwal
+orders its own trims, truncations and resets on its writer. The simulation exists to
+find the ones nobody has guarded ([testing](5-testing.md) §5).
 
-### 3.3 The roles and their parts
+### 3.3 The states and their parts
 
-A shard is in one of four roles, the values of one enum, `Shard`, in `oxia-shard`:
+A shard whose files are open has a state: the role that it has in its term, with all
+that belongs to it. It is one of the four values of the enum `ShardState` of
+`oxia-shard`. Each is a type with a directory of its own, so that what only a leader
+has, for example, is all in one place. They implement the same trait, `ShardRole`: what
+a shard does in that state with each call that can change it.
 
-| Role | When |
-|---|---|
-| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. |
-| `Fenced` | Its term has no leader yet, as far as this member knows. |
-| `Follower` | It takes the entries of the leader of its term. |
-| `Leader` | It leads its term. It alone serves the clients. |
+| State | When | Directory |
+|---|---|---|
+| `NotMember` | It has no term: a leader called this member before the coordinator did, or the member lost its files. | `not_member` |
+| `Fenced` | Its term has no leader yet, as far as this member knows. | `fenced` |
+| `Follower` | It takes the entries of the leader of its term. | `follow` |
+| `Leader` | It leads its term. It alone serves the clients. | `lead` |
 
-Every role has the shard's log and its database, its `Storage`, and parts of its own,
-each with tasks of its own:
+Who owns what, which the directories follow (D52):
+
+```
+Director          the shards of a data slot, by their id
+└─ Shard          its lock, around its state, which is one of:
+   ├─ NotMember   Storage
+   ├─ Fenced      Replica
+   ├─ Follower    Replica, Upstream
+   └─ Leader      Replica, Quorum (a Downstream for each other member), Sessions
+
+Replica           Storage, and the task that applies the log to the database
+Storage           the log, the database, and their offsets
+```
+
+`Replica` is this member's copy of the shard. Its `Storage` has the files, and its task
+applies the committed entries of the log to the database, one at a time and in their
+order. It is the same in every state with a term, so every member applies an entry in
+the same way; on a leader, it also answers those who wait for the entry. `NotMember` has
+the storage alone, as nothing is committed for it without a term.
+
+What a state has beside its replica:
 
 | Part | Of | What it does |
 |---|---|---|
-| `Local` | Every role with a term | Applies the committed entries to the database, and answers the proposals of a leader. It is the only writer of the database, the `StateMachine`. |
 | `Upstream` | A follower | Appends the entries of the leader's stream at the offsets that the leader gave them, acknowledges those that are durable, and moves the commit offset to what the leader committed. It is the only writer of the log. |
 | `Quorum` | A leader | Gives the proposals their offsets, counts the members that hold each entry, and moves the commit offset once a majority does. It is the only writer of the log. |
-| `Downstream` | A leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
+| `Downstream` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
+| `Sessions` | A leader | Keeps the sessions of the clients alive during its term, and tells which are due. The sessions themselves are records of the database (§5), from which the next leader restores them. |
 
-`Local`, `Upstream` and `Downstream` are the ends of the replication on this member, the
-values of the enum `Replica`. A part closes in one way: it cancels its context, a child
-of its role's, then waits for its tasks. A task leaves only where it waits, so nothing
-cuts an apply halfway, and the appends in flight are durable, or dropped by the log, once
-the role has ended.
+A part closes in one way: it cancels its context, which ends those of its own parts too,
+then waits for its tasks. A task leaves only where it waits, so nothing cuts an apply
+halfway, and the appends in flight are durable, or dropped by the log, once the state
+has ended.
+
+**A proposal, then a change.** What a leader wants to change is a `Proposal`: a write of
+a client, a new session, or a request of the leader itself. One kind is empty: the first
+entry of a leader whose log has entries of earlier terms, which it commits. The quorum
+gives a proposal its offset and encodes its entry, so that nothing else decides what the
+log holds. A proposal can still fail: the log can drop its entry, and a term that ends
+leaves it to the next leader. Once a majority holds the entry, it is decided, and each
+member makes it a `Change` of its database (§5): a replica whose database fails to take
+it tries again until it does, or until its state ends. They are two types because they
+are two stages (D52): a proposal may never be applied, and a change always is, by every
+member.
+
+**What a leader does on its own.** Three tasks of a leader propose what no call asks
+for. They go through the quorum as the write of a client does, so every member does the
+same at the same offset:
+
+- **The expiry of the sessions.** One task for all of them: it sleeps until the earliest
+  deadline, then deletes the sessions that are due, with their ephemeral records.
+- **The record of the checksums.** Every `scheduler.checksum.interval`, if the database
+  has the feature, each member publishes the checksum of its database at the same
+  offset, so that one that diverges shows ([compatibility](4-compatibility.md) §3).
+- **The deferred filter of a split child**, which starts with all the records of its
+  parent: it deletes those outside its hash range, step by step
+  ([compatibility](4-compatibility.md) §2.1).
+
+They end with the term. The next leader starts them from what its database holds.
 
 ### 3.4 Changing role
 
 The Go server closes the controller of the old role and builds the other, which closes
 and reopens the log and the database: the store is flushed and the log is recovered.
 Here the shard stays on its core (D11), and its log and its database stay open. The
-change consumes the old role, whose parts end, and builds the next one on what is left:
-the log, which then ends where the member says it does, the database, and the highest
-commit offset that the member heard of. The change has nothing else to pass on, so no
-task of the old role, and no piece of its state, is carried into the new one: the
-certainty that a close and reopen gave before (D16), without its cost.
+change consumes the old state, whose parts end, and builds the next one on its
+`Storage`, the only thing that is passed on: the log, which then ends where the member
+says it does, the database, and the offsets, with the highest commit offset that the
+member heard of. So no task of the old role, and no piece of its state, is carried into
+the new one: the certainty that a close and reopen gave before (D16), without its cost.
+
+**Becoming the leader.** The coordinator elects the leader, and tells it so. The member,
+fenced in the term, attaches the followers that the call names, once their logs end
+where they match its own. It commits the entries that earlier terms left in its log, and
+applies them. It checks that the ensemble supports the features that its database
+enabled, and reads the sessions from it. Only then is it a `Leader`, which serves the
+clients. If a step fails, the shard is fenced again.
 
 Two changes still replace the files, once the role has ended: the install of a snapshot,
 and a new term that sorts the keys in another way, which converts the database. When a
@@ -242,15 +336,19 @@ leader, or closes.
 ### 3.5 What gets better without changing behaviour
 
 In the Go server, opening, closing or deleting any shard holds the director's lock, and
-no request for any other shard of the server finds its controller meanwhile. Here only
-the shard concerned waits.
+no request for any other shard of the server finds its controller meanwhile. Here the
+director only looks a shard up, and only the shard concerned waits, on its own lock.
 
 ## 4. The log
 
-The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2.
-The log is [fanwal](https://crates.io/crates/fanwal) 0.9, in the Go log's format
-(`Format::V1`): `oxia_shard::wal` opens it for each shard, with no layer of Oxia's own
-on top of it.
+The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2. The
+log is [fanwal](https://crates.io/crates/fanwal) 0.9, in the Go log's format
+(`Format::V1`). A shard has no module for it, and no layer of Oxia's on top of it (D52):
+`Storage` opens the log, the quorum of a leader or the upstream of a follower appends to
+it, never both, and the replica reads what is committed. The storage adds what fanwal
+can't know: where the log of the shard is, its offsets as Oxia counts them, with -1 for
+none, and what to do when something happens to the log, such as the flush of the
+database before a trim.
 
 - **Appending.** A proposal or a replicated entry is appended without waiting: fanwal
   writes the entries appended meanwhile together, and each append resolves once its
@@ -268,14 +366,16 @@ on top of it.
   from the entry after the member's last ack, which waits at the durable end of the log:
   a member never gets an entry that the leader can still lose. A cursor below the log's
   first entry gets `Trimmed`, which sends a snapshot. The entry's previous CRC fills
-  `previous_entry_crc`. The applier of every member reads the committed entries with a
+  `previous_entry_crc`. The replica of every member reads the committed entries with a
   cursor too, applies them, then moves the applied offset. fanwal serves the last
   entries from its buffer, so the follower needs no copy of its own (Go's
   `appendedEntries`).
-- **Commit offsets.** Each log has two watches the shard sets: the applied offset,
-  which fanwal trims up to, and the commit offset, below which a truncation or a
-  recovery never drops an entry. A follower's commit offset is the leader's, at most
-  what the follower holds.
+- **The offsets.** The storage has three, which every part of the shard shares. Two are
+  watches that fanwal reads: the applied offset, which it trims up to, and the commit
+  offset, below which a truncation or a recovery never drops an entry. A follower's
+  commit offset is the leader's, at most what the follower holds. The third is the
+  highest commit offset that the member heard of, which can be past what it holds: a
+  fenced member reports it, so that the next leader truncates nothing that is committed.
 - **Trimming.** fanwal removes a sealed segment once the applied offset passes its
   last entry, after the shard flushes its database (`before_trim`): the database
   keeps no log of its own, so the entries leave the log only once their writes are on
@@ -300,9 +400,54 @@ removes files.
 
 ## 5. The database
 
-A shard's database is a roble store (D1), with Pebble's own log off. The `db` module is
-what the Go `database` package is, and `db::kvstore` what its `kvstore` package is, on
-roble where Go has Pebble.
+A shard's database is a roble store (D1), with Pebble's own log off. The crate `oxia-db`
+is what the Go `database` package is, and its module `kvstore`, which no other crate
+sees, what Go's `kvstore` package is, on roble where Go has Pebble.
+
+**The trait `Database`** is all that a shard sees of it (D52), and `Db` implements it. A
+`Factory`, one per core, opens the databases of its shards.
+
+- **One method writes**: `write`, which takes a `Change`.
+- **The clients read** with `read`, `list` and `range_scan`, each through a secondary
+  index if the request names one, with `sequence_updates`, and with `notifications`.
+- **The shard asks** what the database knows: the last entry applied, the term, the
+  features, the statistics, and the sessions that a new leader restores.
+- **Its files** go through `snapshot`, `flush`, `close` and `delete`. A clone is another
+  handle on the same database, and `close` waits until the others are dropped, with
+  those of the reads in progress: nothing reads a database that is closed.
+
+**A `Change`** is decided when it comes to the database (§3.3). It is one of three:
+
+- an entry of the log;
+- the term that the shard is fenced in, with its options, which no entry holds;
+- the range of a split child, once the snapshot of its parent is its database.
+
+All of them take the same lock, and so does the trimmer of the old notifications. An
+entry goes in whole or not at all, and only if it is the one after the last applied: any
+other is refused (`OutOfOrder`) before anything is written, as the log refuses an append
+at another offset. A term never goes back either. Each write builds on the one before:
+on its version ids, on its checksum, and on the records that it left. So two members
+hold the same records only if they applied the same entries in the same order, and the
+database makes sure of it itself, whoever calls it.
+
+**Why one method**, when everything runs on one thread. A write waits in the middle: it
+reads the records that it replaces, some of them from the disk, and other tasks run
+meanwhile. A second write that started there would give the same version ids again, and
+read records that the first is about to change. With one method there is one lock to
+take, and no way around it.
+
+**Why no channel** to a task that writes. The log is the queue already: its entries wait
+there, durable and in their order, until the replica takes the next one. And an entry
+that fails to apply must hold back those after it, which through a channel would be on
+their way already.
+
+**All that an entry does is in the database**, in one batch: the records, the entries of
+their secondary indexes (`sec_indexes`), the keys that tie the ephemeral records to
+their session (`session`), the notifications, the offset and the checksum. So every
+member gives an entry to its database in the same way, and only a leader asks for the
+response too, for the client that waits. A write that every member rejects alike changes
+no record, and its entry is applied. What doesn't come from the log stays in the shard:
+which sessions are alive, and until when (§3.3).
 
 **The Go `kvstore` interface, on roble:**
 
@@ -314,12 +459,12 @@ roble where Go has Pebble.
 | `Get` with a comparison | `get` with `Comparison` |
 | `KeyRangeScan`, `RangeScan`, `KeyRangeScanReverse`, `Seek`, `Scan` | `range`, stepped with `first`, `next`, `last`, `prev`, `seek_ge`, `seek_lt` |
 | `KeyPrefixIterator`, with `Lookup` | A `snapshot`, with `range` and `get` on it |
-| `Snapshot`, `SnapshotLoader` | `checkpoint`; the chunks and the installation are the `db` module's |
+| `Snapshot`, `SnapshotLoader` | `checkpoint`; the chunks and the installation are Oxia's |
 | `Flush`, `Close`, `Delete`, `DiskSpaceUsage` | `flush`, `close`, `destroy`, `disk_usage` |
 | The filesystem given to the factory | roble's `Fs` |
 
 Key encoding, the hiding of internal keys from scans, `RangeOverlaps`, `CompareKeys`
-and the marker of a store's key encoding are above roble, in `db::kvstore`.
+and the marker of a store's key encoding are above roble, in `kvstore`.
 
 **Applying a write** builds the batch that the Go code builds
 ([compatibility](4-compatibility.md) §3). The order inside a put, a delete and a range
@@ -333,16 +478,17 @@ delete, from `db.applyPut`, `applyDelete` and `applyDeleteRange`:
 
 A put that fails its checks writes nothing and takes no version id.
 
-**Reads** take no lock, in Go or here. A scan sees the store as it was when it started,
-which a roble scan does by recording the sequence number it began at. The gets of one
-`Read` each see the store as it is when they run, as in Go.
+**Reads** take no lock, in Go or here: one that runs beside a write sees the store as it
+was before the write. A scan sees the store as it was when it started, which a roble
+scan does by recording the sequence number it began at. The gets of one `Read` each see
+the store as it is when they run, as in Go.
 
 **A split child seeded with its parent's data** reads past the records outside its hash
 range, and its own writes drop them, until the steps of its deferred split filter have
 deleted them through its log, as Go's `split_deferred_filter.go` does
 ([compatibility](4-compatibility.md) §2.1).
 
-**Statistics.** `Db::stats` gives Go's `ShardStats`: the size of the store, the reads
+**Statistics.** `stats` gives Go's `ShardStats`: the size of the store, the reads
 and the writes since the database opened, and whether a deferred split filter is still
 pending. Pebble tracks the size in memory; roble's is a walk of the store's files. The
 statistics can't fail, as in Go: a walk that fails gives a size of 0, with a warning.
