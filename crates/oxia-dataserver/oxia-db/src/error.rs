@@ -128,6 +128,14 @@ pub enum DbError {
         /// The shadow key.
         key: Vec<u8>,
     },
+    /// The key `key` of an entry of a secondary index doesn't hold a
+    /// secondary key and the key of a record, escaped: a read of the index
+    /// can't return the record of the entry.
+    #[error("invalid secondary index key {}", key.escape_ascii())]
+    InvalidIndexEntryKey {
+        /// The key of the entry.
+        key: Vec<u8>,
+    },
     /// An entry isn't the one after the last applied: the log has another at the place of that one.
     #[error("the entry of offset {actual} was appended at offset {expected}")]
     OutOfOrder {

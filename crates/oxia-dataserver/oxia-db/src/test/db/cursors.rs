@@ -17,22 +17,29 @@ use std::pin::pin;
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    KeyComparisonType, ListRequest, RangeScanRequest, ReadRequest, Status, WriteRequest,
+    KeyComparisonType, ListRequest, PutRequest, RangeScanRequest, ReadRequest, Status, WriteRequest,
 };
 use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{
-    NAMESPACE, Stores, assert_read_failures, enable_feature, get_by, get_value, list_range, open,
-    poll_now, put, put_raw, puts, scan_range, simulate, status, text, write,
+    NAMESPACE, Stores, assert_read_failures, enable_feature, get_by, get_value, index, list_range,
+    open, poll_now, put, put_raw, puts, scan_range, simulate, status, text, write,
 };
 use crate::{Database, DatabaseReader};
 
-/// The records "a" to "d", with the values "3" to "0".
+/// The records "a" to "d", with the values and the secondary keys "3" to "0".
 fn records() -> WriteRequest {
     let records = [("a", "3"), ("b", "2"), ("c", "1"), ("d", "0")];
-    puts(records.map(|(key, value)| put(key, value)).into())
+    puts(records.map(|(key, value)| indexed(key, value)).into())
+}
+
+fn indexed(key: &str, value: &str) -> PutRequest {
+    PutRequest {
+        secondary_indexes: vec![index("idx", value)],
+        ..put(key, value)
+    }
 }
 
 /// The gets of a read come in their order, and none after the last one.
@@ -76,21 +83,29 @@ fn a_read_gives_the_record_of_each_get() {
     });
 }
 
-/// A list and a range scan give what is in their range, in the order of the keys, and none after
-/// the last one.
+/// A list and a range scan give what is in their range, in the order of the keys, or of the
+/// secondary keys through an index, and none after the last one.
 #[test]
 fn a_list_and_a_range_scan_go_over_their_range() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &records(), 0).await.unwrap();
-        assert_eq!(
-            listed(&db, &list_range("b", "d")).await.unwrap(),
-            ["b", "c"]
-        );
-        assert_eq!(
-            scanned(&db, &scan_range("b", "d")).await.unwrap(),
-            ["b", "c"]
-        );
+        for (name, start, end, keys) in [
+            (None, "b", "d", ["b", "c"]),
+            (Some("idx"), "1", "3", ["c", "b"]),
+        ] {
+            let name = name.map(|name: &str| name.as_bytes().to_vec());
+            let list = ListRequest {
+                secondary_index_name: name.clone(),
+                ..list_range(start, end)
+            };
+            assert_eq!(listed(&db, &list).await.unwrap(), keys, "{name:?}");
+            let scan = RangeScanRequest {
+                secondary_index_name: name.clone(),
+                ..scan_range(start, end)
+            };
+            assert_eq!(scanned(&db, &scan).await.unwrap(), keys, "{name:?}");
+        }
         db.close().await.unwrap();
     });
 }
@@ -109,10 +124,17 @@ fn a_list_and_a_range_scan_say_whether_they_include_their_end() {
                 enable_feature(&db, Feature::FEATURE_RANGE_END_INCLUSIVE);
             }
             let included = has_feature && end_inclusive;
-            for (start, end, keys) in [("b", "c", &["b", "c"][..]), ("x", "y", &[])] {
+            for (name, start, end, keys) in [
+                (None, "b", "c", &["b", "c"][..]),
+                (Some("idx"), "1", "2", &["c", "b"]),
+                (None, "x", "y", &[]),
+                (Some("idx"), "8", "9", &[]),
+            ] {
                 let keys = &keys[..if included { keys.len() } else { keys.len() / 2 }];
-                let context = format!("{has_feature}, {end_inclusive}: {start}..{end}");
+                let context = format!("{has_feature}, {end_inclusive}, {name:?}: {start}..{end}");
+                let name = name.map(|name: &str| name.as_bytes().to_vec());
                 let list = ListRequest {
+                    secondary_index_name: name.clone(),
                     end_inclusive,
                     ..list_range(start, end)
                 };
@@ -123,6 +145,7 @@ fn a_list_and_a_range_scan_say_whether_they_include_their_end() {
                 assert_eq!(listed(&db, &list).await.unwrap(), keys, "{context}");
 
                 let scan = RangeScanRequest {
+                    secondary_index_name: name,
                     end_inclusive,
                     ..scan_range(start, end)
                 };
@@ -142,40 +165,48 @@ fn a_list_and_a_range_scan_say_whether_they_include_their_end() {
 #[test]
 fn a_cursor_keeps_the_database_open_by_itself() {
     simulate(async |stores| {
-        let mut db = stores.open(Encoder::Natural).await;
-        write(&mut db, &records(), 0).await.unwrap();
-        let read = ReadRequest {
-            gets: vec![get_by("a", KeyComparisonType::LOWER)],
-            ..Default::default()
-        };
-        let list = list_range("0", "z");
-        let scan = scan_range("0", "z");
-        let (read, list) = (read.encode_to_vec(), list.encode_to_vec());
-        let read = ReadRequestView::decode_view(&read).unwrap();
-        let reader = db.reader().clone();
-        let mut gets = reader.read(&read);
-        let mut keys = {
-            let request = ListRequestView::decode_view(&list).unwrap();
-            reader.list(&request).await.unwrap()
-        };
-        let mut records = {
-            let scan = scan.encode_to_vec();
-            let request = RangeScanRequestView::decode_view(&scan).unwrap();
-            reader.range_scan(&request).await.unwrap()
-        };
-        drop(reader);
+        for index in [None, Some(b"idx".to_vec())] {
+            let mut db = stores.open(Encoder::Natural).await;
+            write(&mut db, &records(), 0).await.unwrap();
+            let read = ReadRequest {
+                gets: vec![get_by("a", KeyComparisonType::LOWER)],
+                ..Default::default()
+            };
+            let list = ListRequest {
+                secondary_index_name: index.clone(),
+                ..list_range("0", "z")
+            };
+            let scan = RangeScanRequest {
+                secondary_index_name: index,
+                ..scan_range("0", "z")
+            };
+            let (read, list) = (read.encode_to_vec(), list.encode_to_vec());
+            let read = ReadRequestView::decode_view(&read).unwrap();
+            let reader = db.reader().clone();
+            let mut gets = reader.read(&read);
+            let mut keys = {
+                let request = ListRequestView::decode_view(&list).unwrap();
+                reader.list(&request).await.unwrap()
+            };
+            let mut records = {
+                let scan = scan.encode_to_vec();
+                let request = RangeScanRequestView::decode_view(&scan).unwrap();
+                reader.range_scan(&request).await.unwrap()
+            };
+            drop(reader);
 
-        let mut close = pin!(db.close());
-        assert!(poll_now(close.as_mut()).is_pending());
-        assert!(gets.next().await.unwrap().is_some());
-        drop(gets);
-        assert!(poll_now(close.as_mut()).is_pending());
-        assert!(keys.next().await.unwrap().is_some());
-        drop(keys);
-        assert!(poll_now(close.as_mut()).is_pending());
-        assert!(records.next().await.unwrap().is_some());
-        drop(records);
-        close.await.unwrap();
+            let mut close = pin!(db.close());
+            assert!(poll_now(close.as_mut()).is_pending());
+            assert!(gets.next().await.unwrap().is_some());
+            drop(gets);
+            assert!(poll_now(close.as_mut()).is_pending());
+            assert!(keys.next().await.unwrap().is_some());
+            drop(keys);
+            assert!(poll_now(close.as_mut()).is_pending());
+            assert!(records.next().await.unwrap().is_some());
+            drop(records);
+            close.await.unwrap();
+        }
     });
 }
 
@@ -190,10 +221,19 @@ fn a_read_that_is_dropped_lets_the_database_close() {
             ..Default::default()
         };
         assert_ends_dropped(&stores, async |db| got(&db, &read).await).await;
-        let list = list_range("k", "l");
-        assert_ends_dropped(&stores, async |db| listed(&db, &list).await).await;
-        let scan = scan_range("k", "l");
-        assert_ends_dropped(&stores, async |db| scanned(&db, &scan).await).await;
+        for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
+            let name = name.map(|name: &str| name.as_bytes().to_vec());
+            let list = ListRequest {
+                secondary_index_name: name.clone(),
+                ..list_range(start, end)
+            };
+            assert_ends_dropped(&stores, async |db| listed(&db, &list).await).await;
+            let scan = RangeScanRequest {
+                secondary_index_name: name,
+                ..scan_range(start, end)
+            };
+            assert_ends_dropped(&stores, async |db| scanned(&db, &scan).await).await;
+        }
     });
 }
 
@@ -220,15 +260,24 @@ async fn assert_ends_dropped(
 }
 
 /// A read that fails gives its error, rather than an end: a list and a range scan as they
-/// start or as they move.
+/// start or as they move, by the keys and through an index.
 #[test]
 fn a_read_of_the_disk_that_fails_fails_the_cursor() {
     simulate(async |stores| {
         long_records(&stores).await;
-        let list = list_range("k", "l");
-        assert_read_failures(&stores, async |db| listed(db, &list).await).await;
-        let scan = scan_range("k", "l");
-        assert_read_failures(&stores, async |db| scanned(db, &scan).await).await;
+        for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
+            let name = name.map(|name: &str| name.as_bytes().to_vec());
+            let list = ListRequest {
+                secondary_index_name: name.clone(),
+                ..list_range(start, end)
+            };
+            assert_read_failures(&stores, async |db| listed(db, &list).await).await;
+            let scan = RangeScanRequest {
+                secondary_index_name: name,
+                ..scan_range(start, end)
+            };
+            assert_read_failures(&stores, async |db| scanned(db, &scan).await).await;
+        }
     });
 }
 
@@ -262,11 +311,11 @@ fn a_damaged_record_fails_the_cursor() {
 }
 
 /// Writes the records "k0" to "k2" to a database, and closes it. Each is longer than a block of a
-/// table: it takes a read of its own.
+/// table, as is its secondary key, which starts with its number: it takes a read of its own.
 async fn long_records(stores: &Stores) {
     let mut db = stores.open(Encoder::Natural).await;
     let long = "x".repeat(20 * 1024);
-    let puts = (0..3).map(|i| put(format!("k{i}"), &long));
+    let puts = (0..3).map(|i| indexed(&format!("k{i}"), &format!("{i}{long}")));
     let request = WriteRequest {
         puts: puts.collect(),
         ..Default::default()

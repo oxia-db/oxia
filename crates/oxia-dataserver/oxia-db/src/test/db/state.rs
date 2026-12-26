@@ -327,8 +327,9 @@ fn test_db_delete() {
     });
 }
 
-/// Not in the Go tests: the statistics count the reads as Go's do, and the
-/// operations of the writes applied.
+/// Not in the Go tests: the statistics count the reads as Go's do, a record
+/// that an iterator of a prefix reads as a get, and the operations of the
+/// writes applied.
 #[test]
 fn test_db_stats() {
     simulate(async move |stores| {
@@ -344,10 +345,17 @@ fn test_db_stats() {
         get(&db, &get_value("a")).await.unwrap();
         list(&db, &ListRequest::default()).await;
         range_scan(&db, &RangeScanRequest::default()).await;
+        let mut it = db.reader.key_prefix_iterator(b"p/", b"").unwrap();
+        it.seek_ge(b"p/").await.unwrap();
+        it.record(b"a", b"", false, &mut GetResponse::default())
+            .await
+            .unwrap();
+        drop(it);
+        db.reader.list_prefix(b"p/", b"").unwrap();
 
         let stats = db.reader().stats().await;
         assert!(stats.db_size_bytes > 0);
-        assert_eq!(stats.read_ops_total, 3);
+        assert_eq!(stats.read_ops_total, 5);
         assert_eq!(stats.write_ops_total, 4);
         db.close().await.unwrap();
     });

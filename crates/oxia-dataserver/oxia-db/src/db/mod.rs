@@ -42,6 +42,7 @@ pub use self::cursors::{Gets, Keys, Records};
 pub use self::db::Db;
 pub(super) use self::inner::COMMIT_OFFSET_KEY;
 pub use self::inner::{INVALID_OFFSET, Stats};
+pub(super) use self::iter::PrefixIter;
 pub(super) use self::reader::InProgress;
 pub use self::reader::{DbReader, EndOnClose, WeakDbReader};
 pub(super) use self::records::{decode_entry, push_hex16, put_number, read_number};

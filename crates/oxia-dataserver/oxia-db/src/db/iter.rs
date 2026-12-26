@@ -23,8 +23,8 @@ use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 
 use super::inner::SCANNED_AS_STORED_PREFIX;
-use super::records::{decode_entry, set_found};
-use crate::kvstore::KeyIter;
+use super::records::{add_one, decode_entry, set_found, set_not_found};
+use crate::kvstore::{self, KeyIter};
 use crate::{DbError, DbReader};
 
 /// The records of a list, from [`DbReader::list_records`], as Go's `listIterator`.
@@ -116,7 +116,85 @@ impl<F: Fs> RangeScanIter<F> {
         } else {
             decode_entry(key, value)?
         };
-        set_found(response, Some(key), &entry, self.include_values);
+        set_found(response, Some(key), None, &entry, self.include_values);
+        Ok(())
+    }
+}
+
+/// The keys that start with a prefix, from [`DbReader::key_prefix_iterator`], which
+/// also reads the records as the store held them when the iterator was made:
+/// the reads of an index find the records of its entries at the same point in
+/// time as the entries. A method that moves it returns whether it is on a key.
+#[derive(Debug)]
+pub(crate) struct PrefixIter<F: Fs> {
+    pub(super) db: DbReader<F>,
+    pub(super) it: kvstore::PrefixIter<F>,
+    /// When it was made for a list, if it was, which the latency of the list runs from.
+    pub(super) listed_at: Option<Instant>,
+}
+
+/// Records the latency of the list, if it is one, as [`ListIter`] does.
+impl<F: Fs> Drop for PrefixIter<F> {
+    fn drop(&mut self) {
+        if let Some(listed_at) = self.listed_at {
+            self.db
+                .inner
+                .metrics
+                .list_latency
+                .record(listed_at.elapsed());
+        }
+    }
+}
+
+impl<F: Fs> PrefixIter<F> {
+    /// Whether it is on a key.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.it.is_valid()
+    }
+
+    /// The key it is on.
+    pub(crate) fn key(&self) -> &[u8] {
+        self.it.key()
+    }
+
+    /// Moves to the next key with the prefix.
+    pub(crate) async fn next(&mut self) -> Result<bool, DbError> {
+        self.it.next().await
+    }
+
+    /// Moves to the first key with the prefix at or after `key`.
+    pub(crate) async fn seek_ge(&mut self, key: &[u8]) -> Result<bool, DbError> {
+        self.it.seek_ge(key).await
+    }
+
+    /// Writes to `response` the record at `key`, wherever it sorts, as a get
+    /// with EQUAL finds it at the point in time of the iterator, for the entry
+    /// of an index at `secondary_key` that points to it: its version, and its
+    /// value if `include_value`, or KEY_NOT_FOUND, with `key` and
+    /// `secondary_key` either way, as Go's reads of an index return it. The
+    /// iterator stays where it is. It counts as a get, as in Go.
+    pub(crate) async fn record(
+        &mut self,
+        key: &[u8],
+        secondary_key: &[u8],
+        include_value: bool,
+        response: &mut GetResponse,
+    ) -> Result<(), DbError> {
+        add_one(&self.db.inner.read_ops_total);
+        self.db.inner.metrics.gets.inc();
+        match self.it.lookup(key).await? {
+            Some(value) => {
+                let entry = decode_entry(key, value)?;
+                set_found(
+                    response,
+                    Some(key),
+                    Some(secondary_key),
+                    &entry,
+                    include_value,
+                );
+            }
+            None => set_not_found(response, Some(key), Some(secondary_key)),
+        }
         Ok(())
     }
 }
