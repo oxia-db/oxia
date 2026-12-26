@@ -28,10 +28,10 @@ use oxia_db::tests::{Logs, put, puts};
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
-use oxia_shard::Leadership;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_shard::stream::{LocalClient, Replies, Requests};
 use oxia_shard::tests::{Env, Sd, new_director};
+use oxia_shard::{Director, Leadership};
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
@@ -174,7 +174,7 @@ pub(super) struct CallEnd {
     status: oneshot::Sender<Status>,
 }
 
-type TestHandlers = Handlers<SimFs, ReplicationRpcProvider>;
+type TestHandlers = Handlers<Director<SimFs, ReplicationRpcProvider>>;
 
 /// Serves `end`, as the service of the data server does.
 pub(super) async fn serve(led: &Sd, end: CallEnd) {

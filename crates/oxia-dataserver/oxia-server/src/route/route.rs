@@ -42,8 +42,6 @@ use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use oxia_shard::ShardDirector;
-use oxia_shard::rpc::ReplicationRpc;
-use roble::Fs;
 
 use super::checks::{AuthorityCheck, InstanceCheck};
 use crate::port::Port;
@@ -52,8 +50,8 @@ use crate::slot::DataSlot;
 
 /// The server of the public port on a data slot. In a standalone server, it
 /// waits for the assignments, which come once the shards lead.
-pub(crate) async fn public_router<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    slot_ctx: SlotContext<DataSlot<F, R>>,
+pub(crate) async fn public_router<D: ShardDirector + 'static>(
+    slot_ctx: SlotContext<DataSlot<D>>,
     port: Port,
     validate: bool,
     is_standalone: bool,
@@ -74,8 +72,8 @@ pub(crate) async fn public_router<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// The server of the internal port on a data slot.
-pub(crate) async fn internal_router<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    slot_ctx: SlotContext<DataSlot<F, R>>,
+pub(crate) async fn internal_router<D: ShardDirector + 'static>(
+    slot_ctx: SlotContext<DataSlot<D>>,
     port: Port,
 ) -> Result<Router, BoxError> {
     let server = port.build_server(slot_ctx.local().runtime()).await?;
@@ -87,8 +85,8 @@ pub(crate) async fn internal_router<F: Fs + 'static, R: ReplicationRpc + 'static
 }
 
 /// `OxiaClient`, under both of its names, and the health.
-pub(crate) fn public_routes<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    slot_ctx: &SlotContext<DataSlot<F, R>>,
+pub(crate) fn public_routes<D: ShardDirector + 'static>(
+    slot_ctx: &SlotContext<DataSlot<D>>,
 ) -> Routes {
     let service = v1::OxiaClientServer::new(ClientService::new(slot_ctx))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
@@ -105,8 +103,8 @@ pub(crate) fn public_routes<F: Fs + 'static, R: ReplicationRpc + 'static>(
 }
 
 /// `OxiaCoordination`, `OxiaLogReplication`, and the health.
-pub(crate) fn internal_routes<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    slot_ctx: &SlotContext<DataSlot<F, R>>,
+pub(crate) fn internal_routes<D: ShardDirector + 'static>(
+    slot_ctx: &SlotContext<DataSlot<D>>,
 ) -> Routes {
     let coordination = OxiaCoordinationServer::new(CoordinationService::new(slot_ctx.clone()))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
@@ -155,9 +153,7 @@ fn read_shard_header(request: &RouteRequest<'_>) -> Option<i64> {
 #[derive(Debug, Clone)]
 pub(crate) struct Placed<C>(pub(crate) C);
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Placement
-    for Placed<SlotContext<DataSlot<F, R>>>
-{
+impl<D: ShardDirector + 'static> Placement for Placed<SlotContext<DataSlot<D>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
         let (slot, shard) = (self.0.local(), key.get().cast_signed());
         if slot.director().get(shard).is_ok() {

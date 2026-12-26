@@ -32,6 +32,7 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
+use oxia_shard::Director;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
@@ -453,8 +454,8 @@ fn test_server_start_fails_when_a_slot_panics() {
 /// for: here neither slot is ever ready.
 #[test]
 fn test_server_start_fails_when_a_task_panics() {
-    type TestData = DataSlot<FileFs, FakeReplicationRpc>;
-    type TestCtl = CtlSlot<FileFs, FakeReplicationRpc>;
+    type TestData = DataSlot<Director<FileFs, FakeReplicationRpc>>;
+    type TestCtl = CtlSlot<Director<FileFs, FakeReplicationRpc>>;
     run(async |_| {
         let bridge = SlotBridge::<TestCtl, TestData>::new();
         let data = Slots::new("data", 1)

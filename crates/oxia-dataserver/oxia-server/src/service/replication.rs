@@ -32,10 +32,8 @@ use oxia_rpc::headers::{
 };
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::stream::{Replies, Requests};
-use oxia_shard::{Director, ShardDirector, SplitRange};
-use roble::Fs;
+use oxia_shard::{ShardDirector, SplitRange};
 
 use super::stream::{ReplyStream, change, stream_apart};
 use crate::error::decode_error;
@@ -47,16 +45,16 @@ const ENTRIES_AHEAD: usize = 64;
 
 /// The service of the leaders of other servers on a data slot.
 #[derive(Debug)]
-pub(crate) struct ReplicationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct ReplicationService<D: ShardDirector + 'static> {
     /// Runs the handlers.
     runtime: Runtime,
-    director: Rc<Director<F, R>>,
+    director: Rc<D>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ReplicationService<F, R> {
+impl<D: ShardDirector + 'static> ReplicationService<D> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<D>>) -> Self {
         let slot = slot_ctx.local();
         ReplicationService {
             runtime: slot.runtime().clone(),
@@ -65,7 +63,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ReplicationService<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaLogReplication for ReplicationService<F, R> {
+impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
     async fn truncate(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
         change(&self.runtime, &self.director, request, truncate).await
     }

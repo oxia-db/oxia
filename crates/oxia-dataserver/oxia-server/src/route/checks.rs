@@ -27,8 +27,7 @@ use http::HeaderMap;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_rpc::authority::from_header;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
-use oxia_shard::rpc::ReplicationRpc;
-use roble::Fs;
+use oxia_shard::ShardDirector;
 
 use super::route::{ShardIn, ShardMethod, find_method};
 use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
@@ -135,12 +134,12 @@ fn check_authority(
 /// Checks that a call to the internal port names the instance that the server
 /// is bound to.
 #[derive(Debug)]
-pub(crate) struct InstanceCheck<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct InstanceCheck<D: ShardDirector + 'static> {
     /// The data slot of the port, which knows the instance.
-    pub(crate) slot_ctx: SlotContext<DataSlot<F, R>>,
+    pub(crate) slot_ctx: SlotContext<DataSlot<D>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Layer for InstanceCheck<F, R> {
+impl<D: ShardDirector + 'static> Layer for InstanceCheck<D> {
     async fn call(&self, call: Call, next: Next<'_>) -> Status {
         let bound = DataSlot::fetch_instance_id(&self.slot_ctx).await;
         let (service, method) = split_path(call.path());

@@ -14,7 +14,6 @@
 
 //! The ctl slot of the server.
 
-use std::marker::PhantomData;
 use std::sync::Arc;
 
 use grpc_compio::routing::SlotId;
@@ -22,8 +21,7 @@ use grpc_compio::server::{Bridged, Mailbox, SlotContext};
 use oxia_async::Publisher;
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Ctl, ServerCtl};
-use oxia_shard::rpc::ReplicationRpc;
-use roble::Fs;
+use oxia_shard::ShardDirector;
 
 use super::standalone::lead_standalone;
 use super::{DataSlot, ToCtl, ToData};
@@ -34,31 +32,27 @@ mod tests;
 
 /// The slot that runs the [`Ctl`] of the server, and tells the data slots what they need to hear
 /// of its changes. They expect it to be the slot 0 of its set.
-pub(crate) struct CtlSlot<F: Fs, R> {
-    ctl: Ctl<F>,
+pub(crate) struct CtlSlot<D: ShardDirector> {
+    ctl: Ctl<D::Fs>,
     data_slots: usize,
-    /// The type of the calls of the data slots' leaders, which the bridge
-    /// names.
-    rpc: PhantomData<fn() -> R>,
 }
 
-impl<F: Fs, R> CtlSlot<F, R> {
+impl<D: ShardDirector> CtlSlot<D> {
     /// The ctl slot of a server of `data_slots`, with its `manifest`, if it isn't standalone. It
     /// gives them the `assignments`.
     pub(crate) fn new(
         data_slots: usize,
-        manifest: Option<Manifest<F>>,
+        manifest: Option<Manifest<D::Fs>>,
         assignments: Publisher<Arc<Assignments>>,
     ) -> Self {
         CtlSlot {
             ctl: Ctl::new(data_slots, manifest, assignments),
             data_slots,
-            rpc: PhantomData,
         }
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for CtlSlot<F, R> {
+impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
     type Message = ToCtl;
 
     /// The changes of the server wait here, for the disk or for the mailbox of
@@ -110,6 +104,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for CtlSlot<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Bridged for CtlSlot<F, R> {
-    type Peer = DataSlot<F, R>;
+impl<D: ShardDirector + 'static> Bridged for CtlSlot<D> {
+    type Peer = DataSlot<D>;
 }

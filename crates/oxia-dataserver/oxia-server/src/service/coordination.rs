@@ -45,12 +45,10 @@ use oxia_proto::replication::{
     RemoveObserverRequestView, RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
 };
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
-use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::{
-    Director, FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardDirector,
-    ShardStatus, Stats, TermConfig, feature,
+    FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardDirector, ShardStatus,
+    Stats, TermConfig, feature,
 };
-use roble::Fs;
 
 use super::stream::{change, run_to_end, run_to_end_with};
 use crate::error::decode_error;
@@ -58,14 +56,14 @@ use crate::slot::{DataSlot, ToCtl};
 
 /// The service of the coordinator on a data slot.
 #[derive(Debug)]
-pub(crate) struct CoordinationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    slot_ctx: SlotContext<DataSlot<F, R>>,
+pub(crate) struct CoordinationService<D: ShardDirector + 'static> {
+    slot_ctx: SlotContext<DataSlot<D>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
+impl<D: ShardDirector + 'static> CoordinationService<D> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub(crate) fn new(slot_ctx: SlotContext<DataSlot<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: SlotContext<DataSlot<D>>) -> Self {
         CoordinationService { slot_ctx }
     }
 
@@ -76,14 +74,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
         handler: H,
     ) -> Result<Response<Bytes>, Status>
     where
-        H: AsyncFnOnce(&Director<F, R>, &[u8]) -> Result<Bytes, Status> + 'static,
+        H: AsyncFnOnce(&D, &[u8]) -> Result<Bytes, Status> + 'static,
     {
         let slot = self.slot_ctx.local();
         change(slot.runtime(), slot.director(), request, handler).await
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaCoordination for CoordinationService<F, R> {
+impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     /// Binds the server to the instance that the request names, and answers with the features
     /// of the binary.
     ///

@@ -30,6 +30,7 @@ use oxia_async::{Publisher, Watch, watch};
 use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Found};
 use oxia_rt::Runtime;
+use oxia_shard::Director;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_shard::wal::tests::TempDir;
 use roble::sim::SimFs;
@@ -41,9 +42,9 @@ use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
 /// The instance that the servers are bound to.
 pub(crate) const INSTANCE: &str = "cluster-a";
 
-pub(crate) type TestData = DataSlot<SimFs, ReplicationRpcProvider>;
+pub(crate) type TestData = DataSlot<Director<SimFs, ReplicationRpcProvider>>;
 
-pub(crate) type TestCtl = CtlSlot<SimFs, ReplicationRpcProvider>;
+pub(crate) type TestCtl = CtlSlot<Director<SimFs, ReplicationRpcProvider>>;
 
 /// A data slot, made on its own thread, which watches the `assignments`. Its logs are in
 /// `wal_dir`, on the disk.

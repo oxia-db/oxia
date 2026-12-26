@@ -39,10 +39,8 @@ use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64};
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::stream::{Replies, Requests};
-use oxia_shard::{Director, Role, ShardDirector};
-use roble::Fs;
+use oxia_shard::{Role, ShardDirector};
 use tokio::sync::mpsc;
 
 use super::stream::{
@@ -65,16 +63,16 @@ const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 
 /// The service of the clients on a data slot.
 #[derive(Debug)]
-pub(crate) struct ClientService<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct ClientService<D: ShardDirector + 'static> {
     /// Runs the handlers that change a shard.
     runtime: Runtime,
-    handlers: Rc<Handlers<F, R>>,
+    handlers: Rc<Handlers<D>>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> ClientService<F, R> {
+impl<D: ShardDirector + 'static> ClientService<D> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<D>>) -> Self {
         let slot = slot_ctx.local();
         ClientService {
             runtime: slot.runtime().clone(),
@@ -93,7 +91,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ClientService<F, R> {
         handler: H,
     ) -> Result<Response<ReplyStream>, Status>
     where
-        H: AsyncFnOnce(&Handlers<F, R>, &[u8], &TaskReplies) -> Result<(), Status> + 'static,
+        H: AsyncFnOnce(&Handlers<D>, &[u8], &TaskReplies) -> Result<(), Status> + 'static,
     {
         refuse_authority(&request, request.get_ref())?;
         let (handlers, message) = (Rc::clone(&self.handlers), request.into_inner());
@@ -103,7 +101,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ClientService<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<F, R> {
+impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
     type GetShardAssignmentsStream = ReplyStream;
 
     async fn get_shard_assignments(
@@ -195,13 +193,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> OxiaClient for ClientService<
 
 /// The handlers of the calls, which outlive them.
 #[derive(Debug)]
-struct Handlers<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    director: Rc<Director<F, R>>,
+struct Handlers<D: ShardDirector + 'static> {
+    director: Rc<D>,
     /// They name the leaders of the shards that the slot doesn't lead.
     assignments: Rc<ShardAssignmentsDispatcher>,
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Handlers<F, R> {
+impl<D: ShardDirector + 'static> Handlers<D> {
     async fn write(&self, message: &[u8]) -> Result<Bytes, Status> {
         let request = decode_write(message)?;
         let shard = require_shard(request.shard)?;

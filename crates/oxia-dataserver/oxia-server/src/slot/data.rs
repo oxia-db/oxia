@@ -63,11 +63,11 @@ const CTL_SLOT: SlotId = SlotId::new(0);
 type InstanceId = Rc<OnceCell<String>>;
 
 /// A data slot: the shards that run there, and what their calls need.
-pub(crate) struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct DataSlot<D: ShardDirector> {
     /// Runs the tasks of the slot: those of its shards, and of their handlers.
     runtime: Runtime,
     status: Cell<SlotStatus>,
-    director: Rc<Director<F, R>>,
+    director: Rc<D>,
     /// The latest assignments that the slot has heard of.
     assignments: Rc<ShardAssignmentsDispatcher>,
     /// The instance that the ctl slot named with its answers: a slot can't
@@ -81,7 +81,7 @@ pub(crate) struct DataSlot<F: Fs + 'static, R: ReplicationRpc + 'static> {
     left: Cell<u64>,
 }
 
-impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<F, R> {
+impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<Director<F, R>> {
     /// A data slot that starts from `config`, on the thread of `runtime`: it has no shard, and
     /// follows the assignments from now on.
     pub(crate) fn new(runtime: Runtime, config: &SlotConfig<F, R>) -> Self {
@@ -105,14 +105,14 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> DataSlot<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> DataSlot<F, R> {
+impl<D: ShardDirector + 'static> DataSlot<D> {
     /// What runs the tasks of the slot.
     pub(crate) fn runtime(&self) -> &Runtime {
         &self.runtime
     }
 
     /// The shards that the slot runs.
-    pub(crate) fn director(&self) -> &Rc<Director<F, R>> {
+    pub(crate) fn director(&self) -> &Rc<D> {
         &self.director
     }
 
@@ -264,7 +264,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> DataSlot<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for DataSlot<F, R> {
+impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
     type Message = ToData;
 
     async fn on_message(&self, _: &SlotContext<Self>, message: ToData) {
@@ -301,11 +301,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for DataSlot<F, R> {
     }
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Bridged for DataSlot<F, R> {
-    type Peer = CtlSlot<F, R>;
+impl<D: ShardDirector + 'static> Bridged for DataSlot<D> {
+    type Peer = CtlSlot<D>;
 }
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for DataSlot<F, R> {
+impl<D: ShardDirector + 'static> fmt::Debug for DataSlot<D> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("DataSlot")
             .field("status", &self.status.get())
