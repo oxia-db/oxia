@@ -12,17 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The director of the shards of a data slot, from `shards_director.go`, and what it counts.
+//! The director of the shards of a data slot, from `shards_director.go`.
 
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
 use oxia_async::CancellationToken;
-use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
 use crate::term::Role;
 use crate::{DirectorConfig, Shard, ShardDirector};
@@ -107,39 +107,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
             let _ = shard.close().await;
         }
         self.config.rpc.close().await;
-    }
-}
-
-/// How many shards of a data slot lead, and how many follow, which the slots add up, as Go's
-/// director counts those of the server. The director owns it, and each shard counts itself.
-#[derive(Debug)]
-pub(crate) struct DirectorMetrics {
-    leaders: UpDownCounter,
-    followers: UpDownCounter,
-}
-
-impl DirectorMetrics {
-    fn new() -> Self {
-        let counter = |name, description| new_up_down_counter(name, description, Unit::NONE, &[]);
-        DirectorMetrics {
-            leaders: counter(
-                "oxia_server_leaders_count",
-                "The number of leader controller in a dataserver",
-            ),
-            followers: counter(
-                "oxia_server_followers_count",
-                "The number of follower controller in a dataserver",
-            ),
-        }
-    }
-
-    /// Where a shard in `role` counts, among the leaders or the followers, as Go's controllers:
-    /// one that is open and doesn't lead is a follower.
-    pub(crate) fn count_of(&self, role: Role) -> &UpDownCounter {
-        match role {
-            Role::Leader => &self.leaders,
-            Role::NotMember | Role::Fenced | Role::Follower => &self.followers,
-        }
     }
 }
 

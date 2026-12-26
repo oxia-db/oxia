@@ -34,6 +34,7 @@ pub mod error;
 mod fenced;
 mod follow;
 mod lead;
+mod metrics;
 mod not_member;
 mod replica;
 pub mod rpc;

@@ -24,8 +24,8 @@ use roble::Fs;
 use tokio::sync::RwLock;
 
 use super::{Change, ShardEnv, ShardRole, ShardState};
-use crate::director::DirectorMetrics;
 use crate::error::ShardError;
+use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
 use crate::term::Role;
 use crate::{DirectorConfig, Leader, Storage};
