@@ -12,15 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::fs;
 use std::io::{self, Write};
-use std::path::PathBuf;
-use std::time::Duration;
-use std::{fs, thread};
+use std::path::{Path, PathBuf};
 
 use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
+use oxia_file::watch_file;
 use oxia_server::config::Config;
-use oxia_server::{DataServer, Server, ServerConfig};
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
 use tokio::sync::watch;
@@ -154,6 +154,8 @@ impl Cmd {
         &self,
         banner: Option<impl FnOnce() -> W>,
     ) -> io::Result<()> {
+        // Before the configuration, for the changes that come once it is read
+        let content = self.sconfig.as_ref().and_then(|path| fs::read(path).ok());
         // Checked before the banner, as Go does
         let flags = self.flags();
         let config = match &self.sconfig {
@@ -167,9 +169,6 @@ impl Cmd {
             print_banner(&mut out(), instance_id, &config);
         }
         let (publish, config_watch) = watch::channel(config.clone());
-        if let Some(path) = &self.sconfig {
-            watch_config(path.clone(), flags, publish)?;
-        }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
         let ctx = signalled.child_token();
@@ -181,6 +180,9 @@ impl Cmd {
             internal_port = server.internal_port(),
             "Started the data server"
         );
+        if let Some(path) = &self.sconfig {
+            publish_changes(&ctx, path, &flags, content, publish).await;
+        }
         ctx.cancelled().await;
         // A server that fails cancels it too, and its close says why
         if signalled.is_cancelled() {
@@ -269,39 +271,45 @@ fn print_banner(out: &mut impl Write, instance_id: Field, config: &Config) {
     banner::print(out, Info::current().version, fields);
 }
 
-/// How often the configuration file is read for its changes.
-const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
-
-/// Publishes the configuration of the file at `path`, over the `flags`, each time it changes, as
-/// Go's watch of the file, on a thread of its own, until no one watches it: a
-/// configuration that fails to parse is left out, with a warning. Go is told
-/// of the changes of the file; the thread reads it every
-/// [`CONFIG_POLL_INTERVAL`] instead, for the changes of its content.
-fn watch_config(path: PathBuf, flags: Config, publish: watch::Sender<Config>) -> io::Result<()> {
-    let mut content = fs::read(&path).ok();
-    thread::Builder::new()
-        .name("oxia-sconfig".to_owned())
-        .spawn(move || {
-            while !publish.is_closed() {
-                thread::sleep(CONFIG_POLL_INTERVAL);
-                let read = fs::read(&path).ok();
-                if read == content {
-                    continue;
-                }
-                content = read;
-                let current = match Config::read(&path, flags.clone()) {
-                    Ok(current) => current,
-                    Err(err) => {
-                        tracing::warn!(%err, "parse updated configuration file failed");
-                        continue;
-                    }
-                };
+/// Publishes the configuration of the file at `path`, over the `flags`, each
+/// time that its content changes, first from `content`, until `ctx` is
+/// cancelled, as Go's watch of the file. A configuration that is refused is
+/// left out, with a warning, and so are all of them if the file can't be
+/// watched, as in Go: the server goes on with the one that it has.
+async fn publish_changes(
+    ctx: &CancellationToken,
+    path: &Path,
+    flags: &Config,
+    mut content: Option<Vec<u8>>,
+    publish: watch::Sender<Config>,
+) {
+    let mut changes = match watch_file(ctx.clone(), path) {
+        Ok(changes) => changes,
+        Err(error) => {
+            tracing::warn!(%error, "The changes of the configuration file won't be applied");
+            return;
+        }
+    };
+    while let Some(()) = changes.next().await {
+        let read = fs::read(path).ok();
+        if read == content {
+            continue;
+        }
+        let current = Config::read(path, flags.clone());
+        if fs::read(path).ok() != read {
+            // Written meanwhile, it may have been read by halves: it has changed again
+            continue;
+        }
+        content = read;
+        match current {
+            Ok(current) => {
                 let previous = publish.borrow().clone();
                 tracing::info!(?previous, ?current, "configuration file has changed.");
                 publish.send_replace(current);
             }
-        })?;
-    Ok(())
+            Err(err) => tracing::warn!(%err, "parse updated configuration file failed"),
+        }
+    }
 }
 
 #[cfg(test)]

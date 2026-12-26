@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::path::Path;
+use std::thread;
+use std::time::Duration;
 
 use buffa::Message;
 use bytes::Bytes;
@@ -21,6 +22,7 @@ use http::{HeaderMap, HeaderName};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, HandshakeRequest, NewTermRequest};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
+use oxia_rt::sleep;
 use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tracing::field::{Field as LogField, Visit};
 use tracing::{Event, Subscriber};
@@ -200,36 +202,66 @@ observability:
     assert_eq!(Config::read(&path, cmd.flags()).unwrap(), expected);
 }
 
-#[test]
-fn test_watch_config_publishes_the_changes_of_the_config_file() {
-    let dir = std::env::temp_dir().join(format!("oxia-rs-sconfig-{}", std::process::id()));
-    fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("dataserver.yaml");
+/// The changes that a data server gets, from the flags and the file that it started with.
+#[compio::test]
+async fn test_publish_changes_of_the_config_file() {
+    let dir = TempDir::new("sconfig");
+    let path = dir.0.join("dataserver.yaml");
     let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
     fs::write(&path, level("info")).unwrap();
     let flags = parse(&["--wal-dir=logs"]).flags();
-    let config = Config::read(&path, flags.clone()).unwrap();
-    let (publish, mut config) = watch::channel(config);
-    watch_config(path.clone(), flags, publish).unwrap();
+    let started_with = Config::read(&path, flags.clone()).unwrap();
+    let (publish, mut config) = watch::channel(started_with);
+    let (ctx, content) = (CancellationToken::new(), fs::read(&path).ok());
+    // Before the watch begins
+    fs::write(&path, level("warn")).unwrap();
 
-    replace(&path, "server: [");
-    thread::sleep(CONFIG_POLL_INTERVAL * 2);
-    assert!(!config.has_changed().unwrap());
-    replace(&path, &level("debug"));
-    let changed = (0..100).any(|_| {
-        thread::sleep(CONFIG_POLL_INTERVAL / 10);
-        config.has_changed().unwrap()
-    });
-    assert!(changed);
-    let current = config.borrow_and_update().clone();
-    assert_eq!(current.observability.log.level, "debug");
-    // The flags still fill what the file leaves out
-    assert_eq!(current.storage.wal.dir, Path::new("logs"));
-    thread::sleep(CONFIG_POLL_INTERVAL * 2);
-    assert!(!config.has_changed().unwrap());
-    drop(config);
-    fs::remove_dir_all(&dir).unwrap();
+    let publishing = publish_changes(&ctx, &path, &flags, content, publish);
+    let changes = async {
+        let mut published = async |expected: &str| {
+            config.changed().await.unwrap();
+            let current = config.borrow_and_update().clone();
+            assert_eq!(current.observability.log.level, expected);
+            // The flags still fill what the file leaves out
+            assert_eq!(current.storage.wal.dir, Path::new("logs"));
+        };
+        published("warn").await;
+
+        // Refused, then saved again: the empty file, a configuration too, is not one to publish
+        fs::write(&path, "server: [").unwrap();
+        sleep(SETTLED).await;
+        fs::write(&path, "").unwrap();
+        fs::write(&path, level("debug")).unwrap();
+        published("debug").await;
+
+        // Gone, then back
+        fs::remove_file(&path).unwrap();
+        sleep(SETTLED).await;
+        replace(&path, &level("error"));
+        published("error").await;
+
+        // Saved with the same content
+        replace(&path, &level("error"));
+        sleep(SETTLED).await;
+        assert!(!config.has_changed().unwrap());
+        ctx.cancel();
+    };
+    tokio::join!(publishing, changes);
 }
+
+/// Without a watch, as when the system gives no more, the server serves.
+#[compio::test]
+async fn test_publish_changes_returns_when_the_file_cant_be_watched() {
+    let (publish, _config) = watch::channel(Config::default());
+    let (ctx, path) = (
+        CancellationToken::new(),
+        Path::new("/nonexistent/oxia.yaml"),
+    );
+    publish_changes(&ctx, path, &Config::default(), None, publish).await;
+}
+
+/// Longer than a change of the file takes to be published.
+const SETTLED: Duration = Duration::from_secs(1);
 
 /// The process ends, with an error, once a task of a slot has panicked, though
 /// no signal comes: here a leader's, as it logs that its follower is away.

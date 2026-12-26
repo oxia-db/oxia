@@ -32,6 +32,8 @@ oxia-rpc.workspace = true
 oxia-metrics.workspace = true
 oxia-logging.workspace = true
 oxia-config.workspace = true
+# The changes of the file of --sconfig
+oxia-file.workspace = true
 # The messages and the call of `health`
 buffa.workspace = true
 bytes.workspace = true
@@ -79,6 +81,7 @@ oxia-rt = { workspace = true, features = ["test-util"] }
 tracing-subscriber.workspace = true
 # The certificates of the TLS tests of `health`
 rcgen.workspace = true
+tokio = { workspace = true, features = ["macros", "sync"] }
 
 [lints]
 workspace = true

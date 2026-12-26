@@ -424,12 +424,12 @@ TestNoOpSupplierReturnsNoFeatures = { not_applicable = "Coordinator-side, phase 
 TestEnabledErrorMatchesFeaturesChanged = { not_applicable = "Coordinator-side, phase 5: only the coordinator's election returns EnabledError, when a shard enabled features that its term did not pin; the data server reports the missing features with LeaderError instead." }
 
 ["oxiad/common/file"]
-TestWatchFileSignalsWriteAndClosesOnCancel = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
-TestWatchFileReturnsErrorForMissingDirectory = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
-TestWatchFileReturnsWatcherCreationError = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
-TestWatchFileClosesWhenTheWatchFails = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
-TestWatchFileClosesWhenTheWatcherFails = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
-TestWatchFileClosesWhenTheWatcherFailsToClose = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchFile watches the cluster configuration for the coordinator's file metadata provider; the data server never calls it." }
+TestWatchFileSignalsWriteAndClosesOnCancel = { ported = "oxia_file::watch::tests::test_watch_file_signals_write_and_closes_on_cancel" }
+TestWatchFileReturnsErrorForMissingDirectory = { ported = "oxia_file::watch::tests::test_watch_file_returns_error_for_missing_directory" }
+TestWatchFileReturnsWatcherCreationError = { not_applicable = "A failpoint fails the creation of the watcher, and Rust has none. watch_file returns that error as the one of a directory that can't be watched, which test_watch_file_returns_error_for_missing_directory checks." }
+TestWatchFileClosesWhenTheWatchFails = { ported = "oxia_file::watch::tests::test_watch_file_closes_when_the_watch_fails" }
+TestWatchFileClosesWhenTheWatcherFails = { not_applicable = "fsnotify reports an overflow of inotify's queue as an error, on which Go ends the watch. notify reports it as an event, which counts as a change of the file, and the watch goes on: test_watch_file_signals_the_loss_of_events." }
+TestWatchFileClosesWhenTheWatcherFailsToClose = { not_applicable = "A failpoint fails the close of the watcher. notify's closes as it is dropped, and reports no error." }
 
 ["oxiad/common/k8s"]
 TestWatchConfigMapSignalsChanges = { not_applicable = "Coordinator-side, ported with the coordinator in phase 5: WatchConfigMap watches the cluster configuration for the coordinator's Kubernetes metadata provider; the data server never calls it." }

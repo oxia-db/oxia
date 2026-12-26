@@ -27,6 +27,7 @@ members = [
     "crates/oxia-share/oxia-backoff",
     "crates/oxia-share/oxia-config",
     "crates/oxia-share/oxia-error",
+    "crates/oxia-share/oxia-file",
     "crates/oxia-share/oxia-logging",
     "crates/oxia-share/oxia-metrics",
     "crates/oxia-share/oxia-net",
@@ -123,6 +124,9 @@ nanometer = { version = "0.2", features = ["sdk"] }
 # cgroup, v1 or v2, rounded up, else the CPUs that it may run on. std's
 # `available_parallelism` rounds the limit down.
 num_cpus = "1.17"
+# The events of the file system, for the configuration file that changes: inotify's
+# on Linux, as Go's fsnotify.
+notify = "9.0.1"
 # The meter provider that the stores export their metrics through (D21), at the
 # version that roble and nanometer pin, patched below
 # (docs/rust/implementation-plan.md §2). Its default features add traces and
@@ -146,6 +150,7 @@ oxia-crc = { path = "crates/oxia-dataserver/oxia-crc" }
 oxia-ctl = { path = "crates/oxia-dataserver/oxia-ctl" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
+oxia-file = { path = "crates/oxia-share/oxia-file" }
 oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
