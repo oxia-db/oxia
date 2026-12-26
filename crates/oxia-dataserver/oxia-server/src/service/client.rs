@@ -15,8 +15,8 @@
 //! `OxiaClient`, the service of the clients, on the public port, from `public_rpc_server.go`.
 //!
 //! A handler decodes the request, runs it on the leader of its shard, and encodes the answer:
-//! its error is the status that the call ends with. One that changes the shard runs to its
-//! end, even once the client is gone (see [`stream`](super::stream)).
+//! its error is the status that the call ends with. The shard goes on with what the client asked
+//! for, even once it is gone (see [`stream`](super::stream)).
 
 use std::rc::Rc;
 
@@ -64,7 +64,7 @@ const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 /// The service of the clients on a data slot.
 #[derive(Debug)]
 pub(crate) struct ClientService<D: ShardDirector + 'static> {
-    /// Runs the handlers that change a shard.
+    /// Runs the handlers that write.
     runtime: Runtime,
     handlers: Rc<Handlers<D>>,
 }
@@ -176,8 +176,8 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
     }
 
     async fn create_session(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let create = Handlers::create_session;
-        change(&self.runtime, &self.handlers, request, create).await
+        let created = self.handlers.create_session(request.get_ref()).await;
+        created.map(Response::new)
     }
 
     async fn keep_alive(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
@@ -186,8 +186,8 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
     }
 
     async fn close_session(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let close = Handlers::close_session;
-        change(&self.runtime, &self.handlers, request, close).await
+        let closed = self.handlers.close_session(request.get_ref()).await;
+        closed.map(Response::new)
     }
 }
 

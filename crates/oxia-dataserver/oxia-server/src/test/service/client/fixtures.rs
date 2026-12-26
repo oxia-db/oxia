@@ -208,7 +208,7 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
             let _ = replies.send(answered?).await;
             Ok(())
         };
-        if ["Write", "CreateSession", "CloseSession"].contains(&method.as_str()) {
+        if method == "Write" {
             // To its end
             handled.await
         } else {

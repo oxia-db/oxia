@@ -15,16 +15,17 @@
 use std::collections::HashMap;
 use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::tests::{poll_now, put, puts};
+use oxia_db::tests::{poll_now, put, puts, session_of};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
-    CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
+    CloseSessionRequest, CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::LocalClient;
@@ -32,7 +33,7 @@ use oxia_shard::tests::{simulate, simulate_once};
 use oxia_shard::{Role, ShardDirector};
 
 use super::fixtures::{
-    Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, write_on,
+    Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, within, write_on,
 };
 use crate::service::client::complain;
 use crate::service::tests::fixtures::assignments;
@@ -70,23 +71,50 @@ fn test_leader_hint_without_client() {
     });
 }
 
+/// A call ends once its client is gone. The shard goes on with what it asked for: here the creation
+/// of a session, then its close.
 #[test]
 fn test_public_rpc_server_call_cancelled_after_its_request() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
         let calls = Calls::new(&env);
-        let request = CreateSessionRequest {
-            shard: SHARD,
-            session_timeout_ms: 5_000,
-            ..CreateSessionRequest::default()
-        };
-        let (caller, end) = calls.open(&led, "CreateSession", Some(message(&request)));
-        {
+        let cancel = async |method: &str, request: Bytes| {
+            let (caller, end) = calls.open(&led, method, Some(request));
             let mut served = pin!(serve(&led, end));
             assert!(poll_now(served.as_mut()).is_pending());
             drop(caller);
-            served.await;
-        }
+            assert!(poll_now(served).is_ready());
+        };
+        let create = CreateSessionRequest {
+            shard: SHARD,
+            session_timeout_ms: 5 * 60 * 1000,
+            ..CreateSessionRequest::default()
+        };
+        cancel("CreateSession", message(&create)).await;
+        // The offset of its entry, the first of the shard
+        let session_id = 0;
+        let created = async {
+            while led.keep_alive(session_id).await.is_err() {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        assert!(within(created).await);
+        assert!(led.value_of(&session_of(session_id)).await.is_some());
+
+        let close = CloseSessionRequest {
+            shard: SHARD,
+            session_id,
+            ..CloseSessionRequest::default()
+        };
+        cancel("CloseSession", message(&close)).await;
+        let closed = async {
+            while led.value_of(&session_of(session_id)).await.is_some() {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        assert!(within(closed).await);
+        let err = led.keep_alive(session_id).await.unwrap_err();
+        assert!(matches!(err, ShardError::SessionNotFound), "{err}");
         led.close().await.unwrap();
     });
 }

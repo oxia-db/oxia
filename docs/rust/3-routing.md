@@ -215,11 +215,12 @@ They must be the ones the Go server gives, with the same codes and details
 
 **How a handler runs** (`service::stream`). It runs on the task of its call, and stops
 with it. A change of a shard goes on without it: the change is a task of the shard
-([architecture](2-architecture.md) §3.2). Only `BecomeLeader` stops, as in Go. A handler
-that has something left to do once the shard answers runs on a task of its own, to its
-end, such as that of `DeleteShard`, whose shard then leaves its slot. So do those that
-write, or that create and close sessions. A stream that changes the shard, such as
-`WriteStream`, runs apart too, and two channels join it to its call.
+([architecture](2-architecture.md) §3.2). Only `BecomeLeader` stops, as in Go. The creation
+and the close of a session go on too: they are up to the loop of the sessions (§3.3 there).
+A handler that has something left to do once the shard answers runs on a task of its own,
+to its end, such as that of `DeleteShard`, whose shard then leaves its slot. So do those
+that write. A stream that changes the shard, such as `WriteStream`, runs apart too, and two
+channels join it to its call.
 
 - **Requests.** A message that the handler hasn't taken stays in the transport: HTTP/2's
   window fills, and the client waits. A `WriteStream` has at most Go's
