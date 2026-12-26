@@ -18,15 +18,92 @@ use buffa::Message;
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::{EntryId, TruncateRequest, TruncateResponse};
-use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
+use oxia_rpc::headers::{
+    METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_SPLIT_HASH_RANGE_MAX,
+    METADATA_SPLIT_HASH_RANGE_MIN, METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
+    METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
+};
 use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{Env, NAMESPACE, Sd, simulate};
 use oxia_shard::{Leadership, Shard, ShardDirector};
 
-use super::{replicate, send_snapshot, truncate};
+use super::{Head, replicate, send_snapshot, truncate};
 
 const REPLICATE: &str = "Replicate";
 const SEND_SNAPSHOT: &str = "SendSnapshot";
+
+type Headers = &'static [(&'static str, &'static str)];
+
+/// The headers of a stream tell the shard that it is for, and the range of the split child
+/// that it observes for, if any.
+#[test]
+fn test_set_split_hash_range() {
+    let shard = [
+        (METADATA_SHARD_ID, "1"),
+        (METADATA_NAMESPACE, "default"),
+        (METADATA_TERM, "2"),
+    ];
+    let head = Head::read(&headers(&shard)).unwrap();
+    assert_eq!(
+        (head.shard, head.namespace.as_str(), head.term),
+        (1, "default", 2)
+    );
+    assert_eq!(head.split, None);
+
+    let split = [
+        (METADATA_SPLIT_HASH_RANGE_MIN, "100"),
+        (METADATA_SPLIT_HASH_RANGE_MAX, "200"),
+    ];
+    let head = Head::read(&headers(&[&shard[..], &split].concat())).unwrap();
+    let range = head.split.unwrap();
+    assert_eq!((range.hash_range.min, range.hash_range.max), (100, 200));
+    assert_eq!(range.parent_hash_range, None);
+
+    let parent = [
+        (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "0"),
+        (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "300"),
+    ];
+    let head = Head::read(&headers(&[&shard[..], &split, &parent].concat())).unwrap();
+    let parent = head.split.unwrap().parent_hash_range.unwrap();
+    assert_eq!((parent.min, parent.max), (0, 300));
+}
+
+#[test]
+fn test_internal_replication_invalid_split_metadata() {
+    let cases: [(&str, Headers, &str); 2] = [
+        (
+            "invalid split hash range",
+            &[
+                (METADATA_SPLIT_HASH_RANGE_MIN, "200"),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "100"),
+            ],
+            "invalid split hash range",
+        ),
+        (
+            "invalid split parent hash range",
+            &[
+                (METADATA_SPLIT_HASH_RANGE_MIN, "100"),
+                (METADATA_SPLIT_HASH_RANGE_MAX, "200"),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MIN, "300"),
+                (METADATA_SPLIT_PARENT_HASH_RANGE_MAX, "0"),
+            ],
+            "invalid split parent hash range",
+        ),
+    ];
+    for method in [REPLICATE, SEND_SNAPSHOT] {
+        for (name, fields, message) in cases {
+            simulate(async |env| {
+                let shard = env.shard(1);
+                let status = stream(&env, &shard, method, fields).await;
+                assert!(
+                    status.message().contains(message),
+                    "{method} {name}: {status}"
+                );
+                shard.close().await.unwrap();
+            });
+        }
+    }
+}
 
 #[test]
 fn test_internal_truncate() {

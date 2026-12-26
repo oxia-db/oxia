@@ -28,7 +28,7 @@
 mod checks;
 mod route;
 
-pub(crate) use self::checks::CalledAuthority;
+pub(crate) use self::checks::{CalledAuthority, refuse_authority};
 pub(crate) use self::route::{internal_router, public_router};
 #[cfg(test)]
 pub(crate) use self::{

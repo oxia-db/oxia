@@ -19,6 +19,8 @@
 //! The data slot that accepts a call for the whole server serves it. `Handshake` and
 //! `PushShardAssignments` change the whole server: the slot mails the change to the ctl slot,
 //! which does one at a time, as Go does under the locks of its manifest and of its dispatcher.
+//! What the calls for the whole server log names their client (`peer`), as in Go: at info, the
+//! logger leaves out the spans of the calls, which name it too.
 
 use std::future::poll_fn;
 use std::pin::pin;
@@ -50,6 +52,7 @@ use oxia_shard::{
     FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role, Shard,
     ShardDirector, ShardStatus, Stats, feature,
 };
+use tracing::field::display;
 
 use super::stream::run_to_end;
 use crate::error::decode_error;
@@ -89,9 +92,14 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     /// in the `MANIFEST` with U+FFFD in place of the bad bytes, and so belongs to
     /// another instance once it restarts.
     async fn handshake(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+        let peer = request.remote_addr().map(display);
         let request = HandshakeRequest::decode_from_slice(request.get_ref());
         let instance_id = request.map_err(decode_error)?.instance_id;
-        tracing::info!(instance_id = %instance_id.escape_ascii(), "Received Handshake request");
+        tracing::info!(
+            peer,
+            instance_id = %instance_id.escape_ascii(),
+            "Received Handshake request"
+        );
         let instance_id = String::from_utf8(instance_id)
             .map_err(|_| Status::invalid_argument("instance id must be UTF-8"))?;
         let bind = |reply| ToCtl::Bind { instance_id, reply };
@@ -104,7 +112,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
                 return Err(error.into());
             }
             Err(error) => {
-                tracing::warn!(%error, "Failed to bind instance id");
+                tracing::warn!(peer, %error, "Failed to bind instance id");
                 return Err(error.into());
             }
         };
@@ -119,7 +127,8 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     /// Answers with the features of the binary: `Handshake` has replaced it.
     async fn get_info(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
         GetInfoRequest::decode_from_slice(request.get_ref()).map_err(decode_error)?;
-        tracing::info!("Received GetInfo request");
+        let peer = request.remote_addr().map(display);
+        tracing::info!(peer, "Received GetInfo request");
         let response = GetInfoResponse {
             features_supported: list_features(),
             ..GetInfoResponse::default()
@@ -139,7 +148,8 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
         &self,
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<Bytes>, Status> {
-        tracing::info!("Received shard assignment request from coordinator");
+        let peer = request.remote_addr().map(display);
+        tracing::info!(peer, "Received shard assignment request from coordinator");
         let mut requests = request.into_inner();
         let mut closed = pin!(self.slot_ctx.local().assignments().closed());
         let mut pushed = pin!(async {
@@ -156,7 +166,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
             Poll::Pending => pushed.as_mut().poll(cx),
         });
         ended.await.inspect_err(|error: &Status| {
-            tracing::warn!(%error, "Failed to provide shards assignments updates");
+            tracing::warn!(peer, %error, "Failed to provide shards assignments updates");
         })?;
         let response = CoordinationShardAssignmentsResponse::default();
         Ok(Response::new(response.encode_to_bytes()))

@@ -29,9 +29,10 @@ use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     ListRequest, ListResponse, NotificationsRequest, RangeScanRequest, ReadRequest,
 };
+use oxia_proto::replication::SnapshotChunk;
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::ReplicationRpcProvider;
+use oxia_shard::rpc::{LocalClient, ReplicationRpcProvider};
 use oxia_shard::tests::{new_director, simulate};
 use oxia_shard::{Director, Leadership, NewTermConfig, Role, Shard, ShardDirector, ShardHandle};
 
@@ -46,13 +47,20 @@ type DiskShard = ShardHandle<FaultFs, ReplicationRpcProvider>;
 /// Why a shard closes its database.
 #[derive(Clone, Copy, Debug)]
 enum Close {
+    /// The snapshot of another leader takes its place.
+    Snapshot,
     /// A new term sorts its keys in another way.
     Conversion,
     Deletion,
     Shutdown,
 }
 
-const CLOSES: [Close; 3] = [Close::Conversion, Close::Deletion, Close::Shutdown];
+const CLOSES: [Close; 4] = [
+    Close::Snapshot,
+    Close::Conversion,
+    Close::Deletion,
+    Close::Shutdown,
+];
 
 impl Close {
     /// Has `led`, which leads `term`, close its database. No call holds it up.
@@ -63,6 +71,17 @@ impl Close {
 
     async fn run(self, led: &DiskShard, term: i64) -> Result<(), ShardError> {
         match self {
+            Close::Snapshot => {
+                let chunks = snapshot_of(led, term).await;
+                let (client, requests, replies) = LocalClient::open(chunks.len() + 1);
+                for chunk in chunks {
+                    client.send(chunk).await;
+                }
+                client.finish().await;
+                let installed =
+                    led.install_snapshot(DEFAULT_NAMESPACE, term, None, requests, replies);
+                installed.await
+            }
             Close::Conversion => {
                 let config = NewTermConfig {
                     key_sorting: Some(Encoder::Natural),
@@ -76,6 +95,25 @@ impl Close {
             Close::Shutdown => led.close().await,
         }
     }
+}
+
+/// The chunks of a snapshot of the database of `led`, as a leader of `term` sends them.
+async fn snapshot_of(led: &DiskShard, term: i64) -> Vec<Bytes> {
+    let mut snapshot = led.checkpoint().await.unwrap().snapshot;
+    let mut chunks = Vec::new();
+    while let Some(chunk) = snapshot.next().await.unwrap() {
+        let chunk = SnapshotChunk {
+            term,
+            name: chunk.name().into(),
+            chunk_index: chunk.index(),
+            chunk_count: chunk.total_count(),
+            content: chunk.into_content(),
+            ..SnapshotChunk::default()
+        };
+        chunks.push(message(&chunk));
+    }
+    snapshot.close().await.unwrap();
+    chunks
 }
 
 /// Has the shard of `director` lead `term` alone, with its keys sorted hierarchically.
