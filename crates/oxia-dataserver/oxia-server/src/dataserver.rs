@@ -59,6 +59,13 @@ mod tests;
 #[must_use = "a server runs nothing until its bootstrap, and closes once dropped"]
 pub struct DataServer<F = FileFs, R = ReplicationRpcProvider>
 where
+    // Only the simulated cluster of oxia-integration sets it. roble's FileFs lists and makes
+    // directories, reads the disk usage, and locks through std or libc, around compio, so
+    // compio-sim's disk doesn't see those calls.
+    // TODO: remove F and the setter `fs` once those calls run on the simulated disk by themselves
+    // (https://github.com/mattisonchao/compio-sim/issues/343), or once roble makes them through
+    // compio. Only here: oxia-shard, oxia-db and oxia-ctl keep their parameter for good, for the
+    // tests on disks that fail.
     F: Fs + Clone + 'static,
     R: ReplicationRpc + 'static,
 {

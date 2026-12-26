@@ -36,6 +36,7 @@ mod tests;
 /// lock is compio's lock of an open file, which compio-sim keeps as `flock`
 /// does: a second open of a server's directory fails as on a real disk, and
 /// the lock goes with the process that holds it.
+// TODO: remove it with the F of DataServer: https://github.com/mattisonchao/compio-sim/issues/343
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct SimFileFs;
 
