@@ -233,5 +233,5 @@ impl<F: Fs> Inner<F> {
 }
 
 #[cfg(test)]
-#[path = "../test/db/write/mod.rs"]
+#[path = "../test/db/apply/mod.rs"]
 mod tests;

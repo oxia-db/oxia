@@ -14,7 +14,7 @@
 
 //! The database itself, as Go's `db.go`: the [`Db`], and its [`DbReader`]s.
 //!
-//! - A `Db` makes each [`Change`], one at a time (`write`): an entry's in the batch that the Go
+//! - A `Db` makes each [`Change`], one at a time (`apply`): an entry's in the batch that the Go
 //!   database commits for it (`process`), with what each operation writes (`operations`), and the
 //!   internal keys that follow the records (`internal_keys`).
 //! - A `DbReader` keeps the database open, and a [`WeakDbReader`] doesn't. It reads for the clients,
@@ -22,6 +22,7 @@
 //!   (`cursors`).
 //! - The database keeps records for itself, such as its [features](feature) and its [`Term`].
 
+mod apply;
 mod cursors;
 mod db;
 pub mod feature;
@@ -35,8 +36,8 @@ mod read;
 mod reader;
 mod records;
 pub(crate) mod term;
-mod write;
 
+pub use self::apply::{Change, Rejection, Written};
 pub use self::cursors::{Gets, Keys, Records};
 pub use self::db::Db;
 pub(super) use self::inner::{
@@ -50,7 +51,6 @@ pub(super) use self::records::{
     set_not_found,
 };
 pub use self::term::{INVALID_TERM, NewTermConfig, Term, TermConfig};
-pub use self::write::{Change, Rejection, Written};
 
 #[cfg(any(test, feature = "test-util"))]
 #[allow(

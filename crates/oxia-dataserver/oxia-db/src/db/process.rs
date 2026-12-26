@@ -25,12 +25,12 @@ use oxia_proto::proto::ControlRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use super::apply::{Rejection, Written};
 use super::inner::{
     CHECKSUM_KEY, COMMIT_OFFSET_KEY, Inner, LAST_VERSION_ID_KEY, LOG_TARGET, Scratch,
 };
 use super::operations::Operations;
 use super::records::{feature_flag_key, put_number};
-use super::write::{Rejection, Written};
 use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
 use crate::split::deferred_filter::DeferredSplitFilter;
