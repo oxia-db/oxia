@@ -29,6 +29,7 @@ use tokio::sync::mpsc;
 
 use super::downstream::Downstream;
 use super::members::Member;
+use super::proposal::Value;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
 use crate::log::{Log, LogReader};
@@ -144,12 +145,12 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         log.map_err(|_| ShardError::NotLeader { role })
     }
 
-    /// Appends the entry of the value that `value` gives for its offset.
+    /// Appends the entry of `value`.
     ///
     /// # Errors
     ///
     /// Those of [`write`](ShardWriter::write).
-    fn append(&self, value: impl FnOnce(i64) -> Vec<u8>) -> Result<Promise<Committed>, ShardError> {
+    fn append(&self, value: Value) -> Result<Promise<Committed>, ShardError> {
         let mut log = self.writable()?;
         let env = &self.env;
         let proposed_at = Instant::now();
@@ -157,7 +158,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         let entry = LogEntry {
             term: self.term,
             offset,
-            value: value(offset),
+            value: value.at(env.shard, offset),
             timestamp: env.now_millis(),
             ..LogEntry::default()
         };
@@ -250,8 +251,7 @@ impl<F: Fs + 'static, R: 'static> ShardWriter for Quorum<F, R> {
     /// - [`ShardError::NotLeader`]: the term ended, or the quorum is frozen.
     /// - [`ShardError::EntryTooLarge`]: the entry doesn't fit in a segment of the log.
     async fn write(&self, proposal: Proposal) -> Result<Promise<Committed>, ShardError> {
-        let shard = self.env.shard;
-        self.append(|offset| proposal.into_value(shard, offset))
+        self.append(proposal.into_value())
     }
 }
 

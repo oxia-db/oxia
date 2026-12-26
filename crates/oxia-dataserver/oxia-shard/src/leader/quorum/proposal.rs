@@ -41,41 +41,64 @@ pub(crate) enum Proposal {
 pub(in crate::leader) const NO_OP_VALUE: &[u8] = &[0x0a, 0x02, 0x0a, 0x00];
 
 impl Proposal {
-    /// The value of the entry of the proposal, at `offset` of the log of `shard`.
-    pub(super) fn into_value(self, shard: i64, offset: i64) -> Vec<u8> {
-        let request = match self {
-            Proposal::Write(request) => request,
-            Proposal::CreateSession(metadata) => create_session(shard, offset, &metadata),
+    /// The value of the entry of the proposal, which has no offset yet.
+    pub(super) fn into_value(self) -> Value {
+        Value::Encoded(match self {
+            Proposal::Write(request) => encode_write(request),
+            Proposal::CreateSession(metadata) => return Value::Session(metadata.encode_to_vec()),
             Proposal::Control(request) => {
                 let value = LogEntryValue {
                     value: request.into(),
                     ..LogEntryValue::default()
                 };
-                return value.encode_to_vec();
+                value.encode_to_vec()
             }
-            Proposal::NoOp => return NO_OP_VALUE.to_vec(),
-        };
-        let writes = WriteRequests {
-            writes: vec![request],
-            ..WriteRequests::default()
-        };
-        let value = LogEntryValue {
-            value: writes.into(),
-            ..LogEntryValue::default()
-        };
-        value.encode_to_vec()
+            Proposal::NoOp => NO_OP_VALUE.to_vec(),
+        })
     }
 }
 
-/// The write that creates the session `session_id` on `shard`.
-fn create_session(shard: i64, session_id: i64, metadata: &SessionMetadata) -> WriteRequest {
+/// The value of an entry, before the log gives it its offset.
+#[derive(Debug)]
+pub(super) enum Value {
+    /// The same at any offset.
+    Encoded(Vec<u8>),
+    /// That of a new session, whose id is the offset: the metadata of the session, encoded.
+    Session(Vec<u8>),
+}
+
+impl Value {
+    /// The value of the entry at `offset` of the log of `shard`.
+    pub(super) fn at(self, shard: i64, offset: i64) -> Vec<u8> {
+        match self {
+            Value::Encoded(value) => value,
+            Value::Session(metadata) => encode_write(create_session(shard, offset, metadata)),
+        }
+    }
+}
+
+/// The value of the entry of `request`.
+fn encode_write(request: WriteRequest) -> Vec<u8> {
+    let writes = WriteRequests {
+        writes: vec![request],
+        ..WriteRequests::default()
+    };
+    let value = LogEntryValue {
+        value: writes.into(),
+        ..LogEntryValue::default()
+    };
+    value.encode_to_vec()
+}
+
+/// The write that creates the session `session_id`, of the encoded `metadata`, on `shard`.
+fn create_session(shard: i64, session_id: i64, metadata: Vec<u8>) -> WriteRequest {
     let mut key = Vec::new();
     session_key(session_id, &mut key);
     WriteRequest {
         shard: Some(shard),
         puts: vec![PutRequest {
             key,
-            value: metadata.encode_to_vec(),
+            value: metadata,
             ..PutRequest::default()
         }],
         ..WriteRequest::default()

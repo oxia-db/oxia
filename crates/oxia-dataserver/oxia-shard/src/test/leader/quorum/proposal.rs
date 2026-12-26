@@ -25,7 +25,7 @@ const OFFSET: i64 = 42;
 
 /// The value of the entry of `proposal`, decoded.
 fn value_of(proposal: Proposal) -> LogEntryValue {
-    LogEntryValue::decode_from_slice(&proposal.into_value(SHARD, OFFSET)).unwrap()
+    LogEntryValue::decode_from_slice(&proposal.into_value().at(SHARD, OFFSET)).unwrap()
 }
 
 /// The value of an entry of one write request, as every entry of a leader.
@@ -89,7 +89,7 @@ fn test_create_session_proposal_to_log_entry() {
 
 #[test]
 fn test_no_op_value_is_a_write_without_operations() {
-    assert_eq!(Proposal::NoOp.into_value(SHARD, OFFSET), NO_OP_VALUE);
+    assert_eq!(Proposal::NoOp.into_value().at(SHARD, OFFSET), NO_OP_VALUE);
     let value = value_of(Proposal::NoOp);
     assert_eq!(value, write_value(WriteRequest::default()));
 }

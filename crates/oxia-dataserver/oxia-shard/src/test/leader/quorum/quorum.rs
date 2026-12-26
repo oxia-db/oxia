@@ -30,7 +30,7 @@ pub(crate) fn append_value<F: Fs + 'static, R: 'static>(
     quorum: &Quorum<F, R>,
     value: Vec<u8>,
 ) -> Promise<Committed> {
-    quorum.append(|_| value).unwrap()
+    quorum.append(Value::Encoded(value)).unwrap()
 }
 
 /// Checks that the entry of the proposal of `request` has the next offset of the log, the term
@@ -48,7 +48,7 @@ fn check_new_proposal(request: impl Fn() -> Proposal + Sync) {
             let entry = LogEntryView::decode_view(&read).unwrap();
             assert_eq!((entry.term, entry.offset), (1, offset));
             assert_ne!(entry.timestamp, 0);
-            assert_eq!(entry.value, request().into_value(SHARD, offset));
+            assert_eq!(entry.value, request().into_value().at(SHARD, offset));
         }
         lc.close().await.unwrap();
     });
