@@ -35,7 +35,7 @@ use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::{ShardDirector, SplitRange};
 
-use super::stream::{ReplyStream, change, stream_apart};
+use super::stream::{ReplyStream, stream_apart};
 use crate::error::decode_error;
 use crate::slot::DataSlot;
 
@@ -46,7 +46,7 @@ const ENTRIES_AHEAD: usize = 64;
 /// The service of the leaders of other servers on a data slot.
 #[derive(Debug)]
 pub(crate) struct ReplicationService<D: ShardDirector + 'static> {
-    /// Runs the handlers.
+    /// Runs the handlers of the streams.
     runtime: Runtime,
     director: Rc<D>,
 }
@@ -65,7 +65,9 @@ impl<D: ShardDirector + 'static> ReplicationService<D> {
 
 impl<D: ShardDirector + 'static> OxiaLogReplication for ReplicationService<D> {
     async fn truncate(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        change(&self.runtime, &self.director, request, truncate).await
+        // The shard truncates its log even if the leader gives up on the call
+        let truncated = truncate(&*self.director, request.get_ref()).await;
+        truncated.map(Response::new)
     }
 
     type ReplicateStream = ReplyStream;

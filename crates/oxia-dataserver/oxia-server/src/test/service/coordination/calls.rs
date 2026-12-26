@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use buffa::Message;
+use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{
     AddFollowerRequest, DeleteShardRequest, FreezeShardRequest, GetStatusRequest,
@@ -50,6 +51,29 @@ fn test_internal_call_with_a_request_that_does_not_decode() {
                 "{path}: {status}"
             );
         }
+        shard.close().await.unwrap();
+    });
+}
+
+/// A handler goes with its call as the coordinator gives up on it, and the shard changes all the
+/// same.
+#[test]
+fn test_internal_change_goes_on_without_its_call() {
+    simulate(async |env| {
+        let shard = env.leader(1, 1).await;
+        let freeze = FreezeShardRequest {
+            shard: 1,
+            term: 1,
+            frozen: true,
+            ..FreezeShardRequest::default()
+        };
+        for (path, request) in [
+            (FREEZE_SHARD, freeze.encode_to_vec()),
+            (NEW_TERM, new_term(1, 2).encode_to_vec()),
+        ] {
+            assert!(poll_now(env.answer(path, &request)).is_pending(), "{path}");
+        }
+        assert_eq!(shard.term().await, 2);
         shard.close().await.unwrap();
     });
 }

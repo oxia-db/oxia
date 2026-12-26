@@ -49,7 +49,7 @@ use oxia_shard::{
     ShardDirector, ShardStatus, Stats, feature,
 };
 
-use super::stream::{change, run_to_end};
+use super::stream::run_to_end;
 use crate::error::decode_error;
 use crate::slot::{DataSlot, ToCtl};
 
@@ -66,17 +66,16 @@ impl<D: ShardDirector + 'static> CoordinationService<D> {
         CoordinationService { slot_ctx }
     }
 
-    /// The answer to `request` of `handler`, which changes a shard.
-    async fn change<H>(
+    /// The answer to `request` of `handler`, which goes with the call if the coordinator gives up
+    /// on it. The shard goes on without it, but for an election.
+    async fn answer(
         &self,
         request: Request<Bytes>,
-        handler: H,
-    ) -> Result<Response<Bytes>, Status>
-    where
-        H: AsyncFnOnce(&D, &[u8]) -> Result<Bytes, Status> + 'static,
-    {
-        let slot = self.slot_ctx.local();
-        change(slot.runtime(), slot.director(), request, handler).await
+        handler: impl AsyncFnOnce(&D, &[u8]) -> Result<Bytes, Status>,
+    ) -> Result<Response<Bytes>, Status> {
+        let director = &**self.slot_ctx.local().director();
+        let answer = handler(director, request.get_ref()).await;
+        answer.map(Response::new)
     }
 }
 
@@ -162,26 +161,23 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     }
 
     async fn new_term(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        self.change(request, new_term).await
+        self.answer(request, new_term).await
     }
 
     async fn become_leader(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        // Dropped with the call, as the coordinator gives up on it: the shard then stops
-        let director = &**self.slot_ctx.local().director();
-        let led = become_leader(director, request.get_ref());
-        led.await.map(Response::new)
+        self.answer(request, become_leader).await
     }
 
     async fn add_follower(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        self.change(request, add_follower).await
+        self.answer(request, add_follower).await
     }
 
     async fn remove_observer(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        self.change(request, remove_observer).await
+        self.answer(request, remove_observer).await
     }
 
     async fn freeze_shard(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        self.change(request, freeze_shard).await
+        self.answer(request, freeze_shard).await
     }
 
     async fn delete_shard(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
@@ -196,9 +192,7 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     }
 
     async fn get_status(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let director = &**self.slot_ctx.local().director();
-        let status = get_status(director, request.get_ref());
-        status.await.map(Response::new)
+        self.answer(request, get_status).await
     }
 }
 
