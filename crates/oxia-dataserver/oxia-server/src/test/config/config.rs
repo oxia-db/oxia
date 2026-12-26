@@ -421,6 +421,114 @@ fn test_feature_flags_options_is_authority_validation_enabled() {
     assert!(config(Some(true)).is_authority_validation_enabled());
 }
 
+/// Each key, whatever its section, takes the value of the other configuration
+/// when it isn't set, and keeps its own when it is.
+#[test]
+fn test_config_merge() {
+    let set = every_key("set", true);
+
+    let mut merged = Config::default();
+    merged.merge(set.clone());
+    assert_eq!(merged, set);
+
+    merged.merge(every_key("other", false));
+    assert_eq!(merged, set);
+
+    merged.merge(Config::default());
+    assert_eq!(merged, set);
+}
+
+/// A section that is set in part takes the rest of the other one.
+#[test]
+fn test_config_merge_fills_the_rest_of_a_section() {
+    let set = every_key("set", true);
+    let mut merged = Config::default();
+    merged.server.internal.tls.cert_file = "cert".to_owned();
+    merged.storage.wal.sync = Some(false);
+    merged.storage.database.read_cache_size_mb = 5;
+
+    merged.merge(set.clone());
+
+    let mut expected = set;
+    expected.server.internal.tls.cert_file = "cert".to_owned();
+    expected.storage.wal.sync = Some(false);
+    expected.storage.database.read_cache_size_mb = 5;
+    assert_eq!(merged, expected);
+}
+
+/// A configuration with a value for every key, which no two keys of a type
+/// share but the booleans: those of `name` and `set` differ from those of
+/// another name and `!set`. It names every field, so a new one goes here too.
+fn every_key(name: &str, set: bool) -> Config {
+    let number = |number: i64| if set { number } else { number + 100 };
+    let version = |version: u16| if set { version } else { version + 100 };
+    let duration = |seconds| Duration::from_secs(number(seconds));
+    let tls = |port: &str, first: u16| TlsOptions {
+        enabled: Some(set),
+        cert_file: format!("{name}-{port}-cert"),
+        key_file: format!("{name}-{port}-key"),
+        cipher_suites: vec![version(first)],
+        min_version: version(first + 1),
+        max_version: version(first + 2),
+        trusted_ca_file: format!("{name}-{port}-ca"),
+        insecure_skip_verify: set,
+        server_name: format!("{name}-{port}-server"),
+        client_auth: set,
+    };
+    let port = |port: &str, first| PortConfig {
+        bind_address: format!("{name}-{port}-address"),
+        auth: AuthOptions {
+            enabled: Some(set),
+            provider: format!("{name}-{port}-provider"),
+            provider_params: format!("{name}-{port}-params"),
+        },
+        tls: tls(port, first),
+    };
+    Config {
+        server: PortsConfig {
+            public: port("public", 10),
+            internal: port("internal", 20),
+            cores: if set { 1 } else { 2 },
+        },
+        replication: ReplicationConfig {
+            tls: tls("replication", 30),
+        },
+        storage: StorageConfig {
+            wal: WalConfig {
+                dir: PathBuf::from(format!("{name}-wal")),
+                sync: Some(set),
+                retention: duration(1),
+                cache_size_mb: number(1),
+            },
+            database: DatabaseConfig {
+                dir: PathBuf::from(format!("{name}-db")),
+                read_cache_size_mb: number(2),
+            },
+            notification: NotificationConfig {
+                retention: duration(2),
+            },
+        },
+        scheduler: SchedulerConfig {
+            checksum: ChecksumSchedulerConfig {
+                interval: duration(3),
+            },
+        },
+        feature_flags: FeatureFlagsConfig {
+            authority_validation: Some(set),
+        },
+        observability: ObservabilityOptions {
+            metric: MetricOptions {
+                enabled: Some(set),
+                bind_address: format!("{name}-metric-address"),
+                tls: tls("metric", 40),
+            },
+            log: LogOptions {
+                level: format!("{name}-level"),
+            },
+        },
+    }
+}
+
 /// The configuration with its defaults.
 fn defaults() -> Config {
     let mut config = Config::default();

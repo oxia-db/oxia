@@ -15,7 +15,7 @@
 use serde::Deserialize;
 
 use oxia_tls::TlsOptions;
-use oxia_yaml::null_as_default;
+use oxia_yaml::{fill_unset, null_as_default};
 
 #[cfg(test)]
 #[path = "test/option.rs"]
@@ -40,6 +40,14 @@ pub struct ObservabilityOptions {
 }
 
 impl ObservabilityOptions {
+    /// Gives the options that aren't set the values of `other`, as
+    /// [`fill_unset`] does.
+    pub fn merge(&mut self, other: Self) {
+        let Self { metric, log } = other;
+        self.metric.merge(metric);
+        self.log.merge(log);
+    }
+
     /// Gives the options that aren't set their default, as Go's
     /// `WithDefault`.
     pub fn fill_defaults(&mut self) {
@@ -67,6 +75,17 @@ pub struct MetricOptions {
 }
 
 impl MetricOptions {
+    fn merge(&mut self, other: Self) {
+        let Self {
+            enabled,
+            bind_address,
+            tls,
+        } = other;
+        fill_unset(&mut self.enabled, enabled);
+        fill_unset(&mut self.bind_address, bind_address);
+        self.tls.merge(tls);
+    }
+
     /// Whether the server serves its metrics, as Go's `IsEnabled`: unless
     /// `enabled` is false.
     #[must_use]
@@ -82,4 +101,11 @@ pub struct LogOptions {
     /// The least level of what is logged, such as `info`.
     #[serde(deserialize_with = "null_as_default")]
     pub level: String,
+}
+
+impl LogOptions {
+    fn merge(&mut self, other: Self) {
+        let Self { level } = other;
+        fill_unset(&mut self.level, level);
+    }
 }

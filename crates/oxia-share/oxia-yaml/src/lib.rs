@@ -18,5 +18,5 @@
 mod codec;
 mod error;
 
-pub use self::codec::{null_as_default, read_yaml};
+pub use self::codec::{fill_unset, null_as_default, read_yaml};
 pub use self::error::CodecError;

@@ -68,3 +68,33 @@ fn test_metric_options_is_enabled() {
         assert_eq!(options.is_enabled(), expected, "{enabled:?}");
     }
 }
+
+#[test]
+fn test_observability_options_merge() {
+    let options = |name: &str, enabled| ObservabilityOptions {
+        metric: MetricOptions {
+            enabled: Some(enabled),
+            bind_address: format!("{name}-address"),
+            tls: TlsOptions {
+                cert_file: format!("{name}-cert"),
+                ..TlsOptions::default()
+            },
+        },
+        log: LogOptions {
+            level: format!("{name}-level"),
+        },
+    };
+    let set = options("set", false);
+
+    let mut merged = ObservabilityOptions::default();
+    merged.merge(set.clone());
+    assert_eq!(merged, set);
+
+    let mut other = options("other", true);
+    other.metric.tls.key_file = "other-key".to_owned();
+    merged.merge(other);
+    // The TLS merges field by field
+    let mut expected = set;
+    expected.metric.tls.key_file = "other-key".to_owned();
+    assert_eq!(merged, expected);
+}

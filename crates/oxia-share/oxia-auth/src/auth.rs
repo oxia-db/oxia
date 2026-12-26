@@ -19,7 +19,7 @@ use std::rc::Rc;
 use oxia_rt::Runtime;
 use serde::Deserialize;
 
-use oxia_yaml::null_as_default;
+use oxia_yaml::{fill_unset, null_as_default};
 
 use super::oidc::OidcProvider;
 use super::oidc::http::HttpClient;
@@ -74,6 +74,19 @@ pub struct AuthOptions {
 }
 
 impl AuthOptions {
+    /// Gives the options that aren't set the values of `other`, as
+    /// [`fill_unset`] does.
+    pub fn merge(&mut self, other: Self) {
+        let Self {
+            enabled,
+            provider,
+            provider_params,
+        } = other;
+        fill_unset(&mut self.enabled, enabled);
+        fill_unset(&mut self.provider, provider);
+        fill_unset(&mut self.provider_params, provider_params);
+    }
+
     /// Whether the authentication is on, as Go's `IsEnabled`: with a
     /// provider, else as set, else off.
     #[must_use]

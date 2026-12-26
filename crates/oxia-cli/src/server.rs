@@ -171,12 +171,14 @@ impl Cmd {
     }
 
     /// The configuration of the flags and of the file, which Go reads over that
-    /// of the flags: a flag counts where the file has no value.
+    /// of the flags: a flag counts where the file has no value. The zero values
+    /// count as none, so a flag wins over a `false` of the file too, where Go
+    /// keeps the `false`.
     fn config(&self) -> Result<Config, DataServerError> {
         let mut config = self.flags();
         if let Some(path) = &self.sconfig {
             let flags = std::mem::replace(&mut config, codec::read_yaml(path)?);
-            fill_from_flags(&mut config, flags);
+            config.merge(flags);
         }
         config.fill_defaults();
         config.validate()?;
@@ -242,63 +244,6 @@ impl Cmd {
             ..TlsOptions::default()
         };
         config
-    }
-}
-
-/// Gives `config`, which a file set, the values of `flags` that the file left
-/// out. As for the defaults of a configuration, those are its zero values: a
-/// flag wins over a `false` of the file too, where Go keeps the `false`.
-fn fill_from_flags(config: &mut Config, flags: Config) {
-    let (public, internal) = (&mut config.server.public, &mut config.server.internal);
-    fill(&mut public.bind_address, flags.server.public.bind_address);
-    let auth = flags.server.public.auth;
-    fill(&mut public.auth.provider, auth.provider);
-    fill(&mut public.auth.provider_params, auth.provider_params);
-    fill_tls(&mut public.tls, flags.server.public.tls);
-    fill(
-        &mut internal.bind_address,
-        flags.server.internal.bind_address,
-    );
-    fill_tls(&mut internal.tls, flags.server.internal.tls);
-    fill(&mut config.server.cores, flags.server.cores);
-    fill_tls(&mut config.replication.tls, flags.replication.tls);
-    let (wal, database) = (&mut config.storage.wal, &mut config.storage.database);
-    fill(&mut wal.dir, flags.storage.wal.dir);
-    fill(&mut wal.sync, flags.storage.wal.sync);
-    fill(&mut wal.retention, flags.storage.wal.retention);
-    fill(&mut wal.cache_size_mb, flags.storage.wal.cache_size_mb);
-    fill(&mut database.dir, flags.storage.database.dir);
-    fill(
-        &mut database.read_cache_size_mb,
-        flags.storage.database.read_cache_size_mb,
-    );
-    fill(
-        &mut config.storage.notification.retention,
-        flags.storage.notification.retention,
-    );
-    fill(
-        &mut config.observability.metric.bind_address,
-        flags.observability.metric.bind_address,
-    );
-}
-
-fn fill_tls(options: &mut TlsOptions, flags: TlsOptions) {
-    fill(&mut options.cert_file, flags.cert_file);
-    fill(&mut options.key_file, flags.key_file);
-    fill(&mut options.min_version, flags.min_version);
-    fill(&mut options.max_version, flags.max_version);
-    fill(&mut options.trusted_ca_file, flags.trusted_ca_file);
-    fill(
-        &mut options.insecure_skip_verify,
-        flags.insecure_skip_verify,
-    );
-    fill(&mut options.server_name, flags.server_name);
-    fill(&mut options.client_auth, flags.client_auth);
-}
-
-fn fill<T: Default + PartialEq>(option: &mut T, flag: T) {
-    if *option == T::default() {
-        *option = flag;
     }
 }
 

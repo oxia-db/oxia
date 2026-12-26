@@ -22,7 +22,7 @@ use oxia_config::{
     DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT, Duration, ObservabilityOptions, is_same_dir,
 };
 use oxia_tls::TlsOptions;
-use oxia_yaml::{self as codec, null_as_default};
+use oxia_yaml::{self as codec, fill_unset, null_as_default};
 use serde::Deserialize;
 
 use crate::error::DataServerError;
@@ -77,6 +77,17 @@ pub struct PortsConfig {
 }
 
 impl PortsConfig {
+    fn merge(&mut self, other: Self) {
+        let Self {
+            public,
+            internal,
+            cores,
+        } = other;
+        self.public.merge(public);
+        self.internal.merge(internal);
+        fill_unset(&mut self.cores, cores);
+    }
+
     /// The number of cores: as set, else the default.
     pub fn cores(&self) -> NonZeroUsize {
         NonZeroUsize::new(self.cores).unwrap_or_else(default_cores)
@@ -99,6 +110,19 @@ pub struct PortConfig {
     pub tls: TlsOptions,
 }
 
+impl PortConfig {
+    fn merge(&mut self, other: Self) {
+        let Self {
+            bind_address,
+            auth,
+            tls,
+        } = other;
+        fill_unset(&mut self.bind_address, bind_address);
+        self.auth.merge(auth);
+        self.tls.merge(tls);
+    }
+}
+
 /// The connections of a leader to its followers, as Go's
 /// `ReplicationOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -107,6 +131,13 @@ pub struct ReplicationConfig {
     /// Their TLS.
     #[serde(deserialize_with = "null_as_default")]
     pub tls: TlsOptions,
+}
+
+impl ReplicationConfig {
+    fn merge(&mut self, other: Self) {
+        let Self { tls } = other;
+        self.tls.merge(tls);
+    }
 }
 
 /// Where a data server keeps its data, as Go's `StorageOptions`.
@@ -122,6 +153,19 @@ pub struct StorageConfig {
     /// The notifications of the shards.
     #[serde(deserialize_with = "null_as_default")]
     pub notification: NotificationConfig,
+}
+
+impl StorageConfig {
+    fn merge(&mut self, other: Self) {
+        let Self {
+            wal,
+            database,
+            notification,
+        } = other;
+        self.wal.merge(wal);
+        self.database.merge(database);
+        self.notification.merge(notification);
+    }
 }
 
 /// The logs of the shards, as Go's `WALOptions`.
@@ -146,6 +190,19 @@ pub struct WalConfig {
 }
 
 impl WalConfig {
+    fn merge(&mut self, other: Self) {
+        let Self {
+            dir,
+            sync,
+            retention,
+            cache_size_mb,
+        } = other;
+        fill_unset(&mut self.dir, dir);
+        fill_unset(&mut self.sync, sync);
+        fill_unset(&mut self.retention, retention);
+        fill_unset(&mut self.cache_size_mb, cache_size_mb);
+    }
+
     /// Whether a write waits for the disk, as Go's `IsSyncEnabled`.
     #[must_use]
     pub fn is_sync_enabled(&self) -> bool {
@@ -184,6 +241,17 @@ pub struct DatabaseConfig {
     pub read_cache_size_mb: i64,
 }
 
+impl DatabaseConfig {
+    fn merge(&mut self, other: Self) {
+        let Self {
+            dir,
+            read_cache_size_mb,
+        } = other;
+        fill_unset(&mut self.dir, dir);
+        fill_unset(&mut self.read_cache_size_mb, read_cache_size_mb);
+    }
+}
+
 /// The notifications of the shards, as Go's `NotificationOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -191,6 +259,13 @@ pub struct NotificationConfig {
     /// How long a shard keeps its notifications.
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
+}
+
+impl NotificationConfig {
+    fn merge(&mut self, other: Self) {
+        let Self { retention } = other;
+        fill_unset(&mut self.retention, retention);
+    }
 }
 
 /// The periodic tasks of a data server, as Go's `SchedulerOptions`.
@@ -202,6 +277,13 @@ pub struct SchedulerConfig {
     pub checksum: ChecksumSchedulerConfig,
 }
 
+impl SchedulerConfig {
+    fn merge(&mut self, other: Self) {
+        let Self { checksum } = other;
+        self.checksum.merge(checksum);
+    }
+}
+
 /// The checksums of the databases, as Go's `ChecksumSchedulerOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default)]
@@ -210,6 +292,13 @@ pub struct ChecksumSchedulerConfig {
     /// interval turns it off; zero is the default, as in Go.
     #[serde(deserialize_with = "null_as_default")]
     pub interval: Duration,
+}
+
+impl ChecksumSchedulerConfig {
+    fn merge(&mut self, other: Self) {
+        let Self { interval } = other;
+        fill_unset(&mut self.interval, interval);
+    }
 }
 
 /// The behaviors that are rolled out with a flag, as Go's
@@ -223,6 +312,13 @@ pub struct FeatureFlagsConfig {
 }
 
 impl FeatureFlagsConfig {
+    fn merge(&mut self, other: Self) {
+        let Self {
+            authority_validation,
+        } = other;
+        fill_unset(&mut self.authority_validation, authority_validation);
+    }
+
     /// Whether the public port refuses the calls for the shards of another
     /// node, as Go's `IsAuthorityValidationEnabled`.
     #[must_use]
@@ -244,6 +340,25 @@ impl Config {
         config.fill_defaults();
         config.validate()?;
         Ok(config)
+    }
+
+    /// Gives the keys that aren't set the values of `other`, such as those of the
+    /// flags, as [`fill_unset`] does.
+    pub fn merge(&mut self, other: Self) {
+        let Self {
+            server,
+            replication,
+            storage,
+            scheduler,
+            feature_flags,
+            observability,
+        } = other;
+        self.server.merge(server);
+        self.replication.merge(replication);
+        self.storage.merge(storage);
+        self.scheduler.merge(scheduler);
+        self.feature_flags.merge(feature_flags);
+        self.observability.merge(observability);
     }
 
     /// Gives the keys that aren't set their default, as Go's `WithDefault`.

@@ -295,3 +295,20 @@ pub(crate) fn run<F: Future<Output = ()>>(test: impl FnOnce(Runtime) -> F) {
     })
     .expect("compio starts");
 }
+
+#[test]
+fn test_auth_options_merge() {
+    let options = |name: &str, enabled| AuthOptions {
+        enabled: Some(enabled),
+        provider: format!("{name}-provider"),
+        provider_params: format!("{name}-params"),
+    };
+    let set = options("set", false);
+
+    let mut merged = AuthOptions::default();
+    merged.merge(set.clone());
+    assert_eq!(merged, set);
+
+    merged.merge(options("other", true));
+    assert_eq!(merged, set);
+}

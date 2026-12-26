@@ -254,3 +254,21 @@ impl Drop for TempDir {
         let _ = fs::remove_dir_all(&self.0);
     }
 }
+
+#[test]
+fn test_fill_unset() {
+    fn fill<T: Default + PartialEq>(mut value: T, other: T) -> T {
+        fill_unset(&mut value, other);
+        value
+    }
+    assert_eq!(fill("", "other"), "other");
+    assert_eq!(fill("set", "other"), "set");
+    assert_eq!(fill("set", ""), "set");
+    assert_eq!(fill(0, 2), 2);
+    assert_eq!(fill(1, 2), 1);
+    // A false can't be told from a value that isn't set, but in an option
+    assert!(fill(false, true));
+    assert!(fill(true, false));
+    assert_eq!(fill(None, Some(true)), Some(true));
+    assert_eq!(fill(Some(false), Some(true)), Some(false));
+}

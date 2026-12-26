@@ -27,7 +27,7 @@ use serde::Deserialize;
 use super::key_pair_files::KeyPairFiles;
 use super::skip_server_verification::SkipServerVerification;
 use crate::error::TlsError;
-use oxia_yaml::null_as_default;
+use oxia_yaml::{fill_unset, null_as_default};
 
 #[cfg(test)]
 #[path = "test/tls_options.rs"]
@@ -79,6 +79,35 @@ pub struct TlsOptions {
     /// Whether a server requires the certificate of the clients.
     #[serde(deserialize_with = "null_as_default")]
     pub client_auth: bool,
+}
+
+impl TlsOptions {
+    /// Gives the options that aren't set the values of `other`, as
+    /// [`fill_unset`] does.
+    pub fn merge(&mut self, other: Self) {
+        let Self {
+            enabled,
+            cert_file,
+            key_file,
+            cipher_suites,
+            min_version,
+            max_version,
+            trusted_ca_file,
+            insecure_skip_verify,
+            server_name,
+            client_auth,
+        } = other;
+        fill_unset(&mut self.enabled, enabled);
+        fill_unset(&mut self.cert_file, cert_file);
+        fill_unset(&mut self.key_file, key_file);
+        fill_unset(&mut self.cipher_suites, cipher_suites);
+        fill_unset(&mut self.min_version, min_version);
+        fill_unset(&mut self.max_version, max_version);
+        fill_unset(&mut self.trusted_ca_file, trusted_ca_file);
+        fill_unset(&mut self.insecure_skip_verify, insecure_skip_verify);
+        fill_unset(&mut self.server_name, server_name);
+        fill_unset(&mut self.client_auth, client_auth);
+    }
 }
 
 /// The configuration of TLS of a client, as Go's `tls.Config` of a client:

@@ -162,6 +162,41 @@ fn test_server_command_line_flags() {
     assert_eq!(cmd.config().unwrap(), expected);
 }
 
+/// Unlike in Go, a flag wins over a `false` of the file, but for the sync of
+/// the log. What has no flag stays as the file says.
+#[test]
+fn test_server_flags_with_a_false_and_the_keys_without_a_flag() {
+    let dir = TempDir::new("no-flags");
+    let path = dir.0.join("config.yaml");
+    let yaml = r#"
+server:
+  public:
+    tls: { enabled: false, cipherSuites: [0xc02f], insecureSkipVerify: false, clientAuth: false }
+storage:
+  wal: { sync: false }
+scheduler:
+  checksum: { interval: 11m }
+featureFlags: { authorityValidation: false }
+observability:
+  metric: { enabled: false }
+  log: { level: "warn" }
+"#;
+    fs::write(&path, yaml).unwrap();
+    let mut expected = Config::read(&path).unwrap();
+    expected.server.public.tls.insecure_skip_verify = true;
+    expected.server.public.tls.client_auth = true;
+
+    let sconfig = format!("--sconfig={}", path.display());
+    let cmd = parse(&[
+        "--tls-insecure-skip-verify",
+        "--tls-client-auth",
+        "--wal-sync-data=true",
+        &sconfig,
+    ]);
+
+    assert_eq!(cmd.config().unwrap(), expected);
+}
+
 #[test]
 fn test_watch_config_publishes_the_changes_of_the_config_file() {
     let dir = std::env::temp_dir().join(format!("oxia-rs-sconfig-{}", std::process::id()));
