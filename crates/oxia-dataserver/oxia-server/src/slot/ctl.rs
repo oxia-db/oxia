@@ -23,6 +23,7 @@ use oxia_ctl::manifest::Manifest;
 use oxia_ctl::{Assignments, Ctl, ServerCtl};
 use oxia_shard::{ShardDirector, ShardReader};
 
+use super::standalone::lead_standalone;
 use super::{DataSlot, ToCtl, ToData};
 
 #[cfg(test)]
@@ -91,6 +92,10 @@ impl<D: ShardDirector + 'static> Mailbox for CtlSlot<D> {
             }
             ToCtl::Assign { assignments, reply } => {
                 let _ = reply.send(self.ctl.assign(*assignments));
+            }
+            ToCtl::Lead { shards, reply } => {
+                let led = lead_standalone(&self.ctl, self.data_slots, shards, mail);
+                let _ = reply.send(led.await);
             }
             ToCtl::Bind { instance_id, reply } => {
                 let _ = reply.send(self.ctl.bind(&instance_id).await);

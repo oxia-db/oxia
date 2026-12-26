@@ -24,12 +24,15 @@ use oxia_async::watch;
 use oxia_ctl::error::CtlError;
 use oxia_ctl::{Binding, Found};
 use oxia_db::tests::poll_now;
-use oxia_proto::io::oxia::proto::v1::ShardAssignments;
+use oxia_proto::io::oxia::proto::v1::{KeySorting, ShardAssignments};
+use oxia_proto::replication::KeySortingType;
 use oxia_rt::Runtime;
-use oxia_shard::{Shard, ShardDirector};
+use oxia_shard::{Role, Shard, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::*;
+use crate::error::DataServerError;
+use crate::server::StandaloneShards;
 use crate::service::tests::fixtures::leading;
 use crate::slot::SlotStatus;
 use crate::slot::tests::fixtures::{
@@ -305,6 +308,93 @@ fn test_ctl_slot_without_its_data_slots() {
             };
             assert_eq!(found.await.unwrap(), expected);
             stop(ctl_slot).await;
+        },
+    );
+}
+
+fn shards(count: u32) -> StandaloneShards {
+    StandaloneShards {
+        count,
+        key_sorting: KeySortingType::NATURAL,
+        notifications_enabled: true,
+    }
+}
+
+async fn lead(slot_ctx: &SlotContext<TestData>, count: u32) -> Result<(), DataServerError> {
+    let shards = shards(count);
+    ask(slot_ctx, |reply| ToCtl::Lead { shards, reply }).await
+}
+
+/// The data slots lead the shards, and then have their assignments, which name
+/// as the leader the authority that each client connected to.
+#[test]
+fn test_ctl_slot_lead_standalone() {
+    on_data_slots(
+        Start::Standalone,
+        async |slot_ctx, steps| {
+            let state = slot_ctx.local();
+            let id = slot_ctx.id().index() as i64;
+            if id == 0 {
+                lead(slot_ctx, 3).await.unwrap();
+            }
+            while !state.assignments().initialized() {
+                state.assignments().changed().await;
+            }
+            for shard in 0..3 {
+                let led = state.director().get(shard, Some(Role::Leader));
+                assert_eq!(led.is_ok(), shard % 2 == id);
+                let slot = TestData::find_slot(slot_ctx, shard, false, None).await;
+                assert_eq!(slot, Some(SlotId::new(shard as u32 % 2)));
+            }
+            assert_eq!(state.status(), SlotStatus::Serving);
+            assert_eq!(TestData::fetch_instance_id(slot_ctx).await, None);
+            assert_eq!(TestData::find_slot(slot_ctx, 3, false, None).await, None);
+
+            let updates = state.assignments();
+            let updates = updates.register_for_updates(b"", Some("localhost:6648"));
+            let assignments = updates.unwrap().next().await.unwrap();
+            let namespace = &assignments.namespaces["default"];
+            assert_eq!(namespace.key_sorting, KeySorting::KEY_SORTING_NATURAL);
+            let leaders = namespace.assignments.iter();
+            let leaders: Vec<_> = leaders.map(|s| (s.shard, s.leader.as_slice())).collect();
+            let leader = b"localhost:6648".as_slice();
+            assert_eq!(leaders, [(0, leader), (1, leader), (2, leader)]);
+
+            // A shard at the last term can't lead again
+            steps.wait().await;
+            if id == 1 {
+                let shard = state.director().get(1, None).unwrap();
+                shard.new_term("default", i64::MAX, None).await.unwrap();
+                let error = lead(slot_ctx, 3).await.unwrap_err();
+                assert!(error.to_string().starts_with("failed to lead shard 1: "));
+            }
+        },
+        stop,
+    );
+}
+
+/// No shards are one, as in Go.
+#[test]
+fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
+    on_data_slots(
+        Start::Standalone,
+        async |slot_ctx, _| {
+            if slot_ctx.id() == SlotId::new(0) {
+                lead(slot_ctx, 0).await.unwrap();
+                let director = slot_ctx.local().director();
+                assert!(director.get(0, Some(Role::Leader)).is_ok());
+                assert!(director.get(1, None).is_err());
+            }
+        },
+        async |ctl| {
+            // The data slots have stopped
+            let (reply, led) = oneshot::channel();
+            let shards = shards(2);
+            let message = ToCtl::Lead { shards, reply };
+            ctl.mailbox().mail(message).await.unwrap();
+            let error = led.await.unwrap().unwrap_err();
+            assert!(matches!(error, DataServerError::Stopped), "{error}");
+            stop(ctl).await;
         },
     );
 }

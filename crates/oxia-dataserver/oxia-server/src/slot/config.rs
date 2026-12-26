@@ -17,6 +17,7 @@
 use std::num::NonZeroUsize;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::time::Duration;
 
 use fanwal::Permits;
 use oxia_async::Watch;
@@ -40,6 +41,9 @@ pub(crate) struct SlotConfig<F, R> {
     pub(crate) storage: StorageConfig,
     /// How many data slots the server has: the cache of the databases is divided among them.
     pub(crate) data_slots: NonZeroUsize,
+    /// How often a leader has the members of its shard record the checksums of their databases,
+    /// or none if it doesn't.
+    pub(crate) checksum_interval: Option<Duration>,
     /// Where the databases and the logs are.
     pub(crate) fs: F,
     pub(crate) new_rpc: NewRpc<R>,
@@ -59,12 +63,17 @@ impl<F, R> SlotConfig<F, R> {
         assignments: Watch<Arc<Assignments>>,
     ) -> Self {
         let Config {
-            server, storage, ..
+            server,
+            storage,
+            scheduler,
+            ..
         } = config;
+        let checksum_interval = scheduler.checksum.interval.to_duration();
         let cache_size_mb = usize::try_from(storage.wal.cache_size_mb).unwrap_or(0);
         SlotConfig {
             storage,
             data_slots: server.cores(),
+            checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
             fs,
             new_rpc,
             permits: Permits::new(cache_size_mb.saturating_mul(1024 * 1024)),

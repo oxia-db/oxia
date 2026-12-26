@@ -33,6 +33,7 @@ use oxia_shard::{Director, DirectorConfig, LogConfig, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;
 
+use super::standalone::lead_shards;
 use super::{CtlSlot, ShardAssignmentsDispatcher, SlotConfig, ToCtl, ToData};
 
 #[cfg(test)]
@@ -287,6 +288,15 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
                 self.count_left();
                 self.others.borrow_mut().remove(&shard);
             }
+            ToData::Lead {
+                shards,
+                standalone,
+                reply,
+            } => {
+                let led = lead_shards(&*self.director, shards, standalone).await;
+                // The ctl slot may have stopped
+                let _ = reply.send(led);
+            }
         }
     }
 
@@ -299,7 +309,8 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
         self.director.close().await;
     }
 
-    /// Closes the shards that are left, as those of a server that failed.
+    /// Closes the shards that are left, as those of a standalone server that
+    /// failed to start.
     async fn stop(&self, _: &SlotContext<Self>) {
         self.director.close().await;
     }
@@ -342,7 +353,7 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
         },
         log_buffer: slot_buffer(&config.permits),
         rpc,
-        checksum_interval: None,
+        checksum_interval: config.checksum_interval,
     }
 }
 

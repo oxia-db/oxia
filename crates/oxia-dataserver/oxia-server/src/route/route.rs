@@ -48,13 +48,18 @@ use crate::port::Port;
 use crate::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 use crate::slot::DataSlot;
 
-/// The server of the public port on a data slot.
+/// The server of the public port on a data slot. In a standalone server, it
+/// waits for the assignments, which come once the shards lead.
 pub(crate) async fn public_router<D: ShardDirector + 'static>(
     slot_ctx: SlotContext<DataSlot<D>>,
     port: Port,
     validate: bool,
+    is_standalone: bool,
 ) -> Result<Router, BoxError> {
     let assignments = Rc::clone(slot_ctx.local().assignments());
+    while is_standalone && !assignments.initialized() {
+        assignments.changed().await;
+    }
     let server = port.build_server(slot_ctx.local().runtime()).await?;
     let check = AuthorityCheck {
         assignments,

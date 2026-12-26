@@ -19,19 +19,25 @@
 use std::net::{Ipv4Addr, TcpListener};
 use std::pin::pin;
 use std::task::Poll;
+use std::time::Duration;
 
 use grpc_compio::server::SlotHandle;
 use oxia_async::watch;
 use oxia_ctl::{Assignments, Binding};
 use oxia_db::tests::poll_now;
 use oxia_error::Code;
+use oxia_proto::replication::KeySortingType;
 use oxia_shard::Shard;
 use oxia_shard::error::ShardError;
-use oxia_shard::rpc::ReplicateStreamProvider;
+use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
 use oxia_shard::tests::{NAMESPACE, TempDir};
+use roble::FileFs;
 use tokio::sync::Barrier;
 
 use super::*;
+use crate::config::Config;
+use crate::error::DataServerError;
+use crate::server::StandaloneShards;
 use crate::service::tests::fixtures::leading;
 use crate::slot::tests::fixtures::{
     HeldCtl, INSTANCE, Start, TestCtl, TestData, new_data_slot, on_data_slots, stop,
@@ -257,7 +263,7 @@ fn test_data_slot_takes_the_assignments() {
 fn test_data_slot_shuts_down() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let state = slot_ctx.local();
-        state.director().get_or_create(1).unwrap();
+        lead(slot_ctx, 1).await.unwrap();
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
         let follower = listener.local_addr().unwrap().to_string();
         let rpc = state.director().rpc();
@@ -277,9 +283,28 @@ fn test_data_slot_shuts_down() {
         assert!(state.director().get(2, None).is_err());
         assert_eq!(ask(slot_ctx, 2, false).await, on_slot(0));
         assert_eq!(state.status(), SlotStatus::Closing);
+        let error = lead(slot_ctx, 1).await.unwrap_err();
+        let DataServerError::Lead { source, .. } = &error else {
+            panic!("{error}")
+        };
+        assert_eq!(source.code(), Code::Unavailable);
         state.stop(slot_ctx).await;
     };
     on_data_slot(Start::Bound, check, stop);
+}
+
+/// The leaders record their checksums as often as the configuration says, or never.
+#[test]
+fn test_director_config_takes_the_interval_of_the_checksums() {
+    for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
+        let mut config = Config::default();
+        config.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
+        let new_rpc = |_| ReplicationRpcProvider::new(None, String::new);
+        let slot_config = SlotConfig::new(config, FileFs, Box::new(new_rpc), watch().1);
+        let rpc = ReplicationRpcProvider::new(None, String::new);
+        let director_config = director_config(&slot_config, &Runtime::compio(), rpc);
+        assert_eq!(director_config.checksum_interval, expected);
+    }
 }
 
 /// Each data slot keeps a part of the memory of the logs, or none when there
@@ -339,4 +364,21 @@ fn on_slot(slot: u32) -> Found {
         slot: SlotId::new(slot),
         instance_id: Some(INSTANCE.to_owned()),
     }
+}
+
+/// Has the slot lead `shard`, as the ctl slot of a standalone server asks.
+async fn lead(slot_ctx: &SlotContext<TestData>, shard: i64) -> Result<(), DataServerError> {
+    let (reply, led) = oneshot::channel();
+    let standalone = StandaloneShards {
+        count: 1,
+        key_sorting: KeySortingType::HIERARCHICAL,
+        notifications_enabled: true,
+    };
+    let message = ToData::Lead {
+        shards: vec![shard],
+        standalone,
+        reply,
+    };
+    slot_ctx.local().on_message(slot_ctx, message).await;
+    led.await.unwrap()
 }

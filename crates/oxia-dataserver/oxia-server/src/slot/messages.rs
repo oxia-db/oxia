@@ -19,6 +19,9 @@ use oxia_ctl::{Binding, Found};
 use oxia_proto::io::oxia::proto::v1::ShardAssignments;
 use tokio::sync::oneshot;
 
+use crate::error::DataServerError;
+use crate::server::StandaloneShards;
+
 /// What the ctl slot is told, by a data slot or for a call that the slot serves. The mailbox of
 /// the ctl slot gives the changes of the server one order: two coordinators may call at once, as
 /// one takes over from the other.
@@ -50,6 +53,14 @@ pub(crate) enum ToCtl {
         /// Told once they are the latest, for every data slot.
         reply: oneshot::Sender<Result<(), CtlError>>,
     },
+    /// Have the data slots lead `shards`. Only in a standalone server, until
+    /// its coordinator is embedded in it.
+    Lead {
+        /// All the shards of the server.
+        shards: StandaloneShards,
+        /// Told once they lead, and the data slots have their assignments.
+        reply: oneshot::Sender<Result<(), DataServerError>>,
+    },
     /// Bind the server to `instance_id`, from `Handshake`. Never in a
     /// standalone server, which has no `MANIFEST`.
     Bind {
@@ -68,5 +79,15 @@ pub(crate) enum ToData {
     Left {
         /// The shard.
         shard: i64,
+    },
+    /// Lead `shards`. Only in a standalone server, until its coordinator is
+    /// embedded in it.
+    Lead {
+        /// The shards that the ctl slot placed on the slot.
+        shards: Vec<i64>,
+        /// All the shards of the server, with what these start with.
+        standalone: StandaloneShards,
+        /// Gets the first failure, or that all of them lead.
+        reply: oneshot::Sender<Result<(), DataServerError>>,
     },
 }

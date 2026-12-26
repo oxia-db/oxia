@@ -18,18 +18,13 @@
 //! in `oxia-ctl`.
 //!
 //! A [`DataServer`] is a [`Server`]: a member of a cluster, whose coordinator gives it its
-//! shards.
+//! shards, or a [standalone](ServerConfig::standalone) one, which leads every shard itself.
 
 pub mod config;
 pub mod error;
 pub mod port;
 mod route;
 mod server;
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "what uses it comes in the next patches"
-)]
 mod service;
 mod slot;
 
@@ -37,7 +32,7 @@ use oxia_shard::rpc::ReplicationRpc;
 use roble::Fs;
 
 use self::error::DataServerError;
-pub use self::server::{Server, ServerConfig};
+pub use self::server::{Server, ServerConfig, StandaloneShards};
 /// The context of a server, as Go's `context.Context`.
 pub use oxia_async::CancellationToken;
 
@@ -48,9 +43,9 @@ pub use oxia_async::CancellationToken;
     reason = "a server runs on the thread that started it: its futures are not sent"
 )]
 pub trait DataServer: Sized {
-    /// Starts a data server from `config`, and returns once every slot serves. Its files are on
-    /// `F`, and its leaders call their followers through `R`. It must be called on a runtime of
-    /// compio's, which the server needs until it has ended.
+    /// Starts a data server from `config`, and returns once every slot serves, and the metrics if
+    /// they are enabled. Its files are on `F`, and its leaders call their followers through `R`. It
+    /// must be called on a runtime of compio's, which the server needs until it has ended.
     ///
     /// The server runs until `ctx` is cancelled, and then closes, as [`close`](Self::close) says.
     /// If that comes before it has started, it closes once it has. Each server takes a context of
@@ -63,9 +58,9 @@ pub trait DataServer: Sized {
     /// # Errors
     ///
     /// If the configuration is refused; if the `MANIFEST` can't be opened, if the TLS or the
-    /// authentication of a port can't be configured, if a port can't be bound, or if a slot fails
-    /// as it starts. What the server started has then ended, and its ports are free. `ctx` isn't
-    /// cancelled for it.
+    /// authentication of a port can't be configured, if a port can't be bound, that of the
+    /// metrics too, or if a slot fails as it starts. What the server started has then ended,
+    /// and its ports are free. `ctx` isn't cancelled for it.
     async fn bootstrap<F, R>(
         config: ServerConfig<F, R>,
         ctx: CancellationToken,
@@ -78,10 +73,14 @@ pub trait DataServer: Sized {
     #[must_use]
     fn public_port(&self) -> u16;
 
+    /// The port that the metrics are served on, if they are.
+    #[must_use]
+    fn metrics_port(&self) -> Option<u16>;
+
     /// Closes the server, as Go's `Close`, by cancelling its context, and waits until it has
     /// ended. Each data slot closes its assignments and its shards, then each port gives the calls
     /// left 5 s to end, and cuts those that still wait for their client. The ctl slot refuses every
-    /// change meanwhile.
+    /// change meanwhile. The metrics stop last, as they tell of the close too.
     ///
     /// # Errors
     ///
