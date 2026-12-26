@@ -41,7 +41,7 @@ use oxia_shard::tests::{Env, NAMESPACE};
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
-use crate::grpc::build_server;
+use crate::port::build_server;
 use crate::route::{
     AuthorityCheck, CalledAuthority, InstanceCheck, Placed, find_method, internal_routes,
     public_routes, route_call,

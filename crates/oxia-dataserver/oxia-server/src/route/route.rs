@@ -48,7 +48,7 @@ use oxia_shard::rpc::ReplicationRpc;
 use roble::Fs;
 
 use super::checks::{AuthorityCheck, InstanceCheck};
-use crate::grpc::Port;
+use crate::port::Port;
 use crate::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 
 /// The server of the public port on a data slot. In a standalone server, it

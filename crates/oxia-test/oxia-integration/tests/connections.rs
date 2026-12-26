@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The connections of Oxia's gRPC (`oxia_rpc`, `oxia_server::grpc`) where they need virtual time
+//! The connections of Oxia's gRPC (`oxia_rpc`, `oxia_server::port`) where they need virtual time
 //! and machines of their own (docs/rust/5-testing.md §5, E-KEEPALIVE,
 //! E-READDRESS and E-DIAL): a server that runs as a process on a simulated
 //! machine, the test's code outside it, and a network between them that fails
@@ -35,7 +35,7 @@ use oxia_error::{Code, Status};
 use oxia_rpc::client::{Client, ClientPool};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rt::Runtime;
-use oxia_server::grpc::build_server;
+use oxia_server::port::build_server;
 
 /// The port that the servers of the machines listen on.
 const PORT: u16 = 6649;

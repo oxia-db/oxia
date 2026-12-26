@@ -35,7 +35,7 @@ use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rt::{JoinHandle, Runtime};
-use oxia_server::grpc::build_server;
+use oxia_server::port::build_server;
 use oxia_tls::rustls::ServerConfig;
 use oxia_tls::tests::TempDir;
 use oxia_tls::{ClientTlsConfig, TlsOptions};

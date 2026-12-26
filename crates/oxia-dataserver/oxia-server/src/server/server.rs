@@ -35,8 +35,8 @@ use tokio::sync::{oneshot, watch};
 use super::{ServerConfig, StandaloneShards};
 use crate::DataServer;
 use crate::error::DataServerError;
-use crate::grpc::{Port, resolve};
 use crate::option::Options;
+use crate::port::{Port, resolve};
 use crate::route::{internal_router, public_router};
 use crate::slot::{CtlSlot, Data, SlotFactory, ToCtl};
 
