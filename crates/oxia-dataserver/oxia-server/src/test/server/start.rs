@@ -25,6 +25,7 @@ use bytes::Bytes;
 use grpc_compio::BoxError;
 use grpc_compio::server::{Slot, SlotBridge, SlotContext, Slots};
 use http::HeaderMap;
+use oxia_async::watch;
 use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
 use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
@@ -49,6 +50,9 @@ use crate::option::Options;
 use crate::server::server::wait_started;
 use crate::slot::{CtlSlot, DataSlot};
 use crate::{DataServer, Server, ServerConfig, StandaloneShards};
+
+type TestData = DataSlot<Director<FileFs, FakeReplicationRpc>>;
+type TestCtl = CtlSlot<Director<FileFs, FakeReplicationRpc>>;
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
@@ -454,8 +458,6 @@ fn test_server_start_fails_when_a_slot_panics() {
 /// for: here neither slot is ever ready.
 #[test]
 fn test_server_start_fails_when_a_task_panics() {
-    type TestData = DataSlot<Director<FileFs, FakeReplicationRpc>>;
-    type TestCtl = CtlSlot<Director<FileFs, FakeReplicationRpc>>;
     run(async |_| {
         let bridge = SlotBridge::<TestCtl, TestData>::new();
         let data = Slots::new("data", 1)
@@ -481,6 +483,37 @@ fn test_server_start_fails_when_a_task_panics() {
         data.shutdown_with_grace(Duration::ZERO);
         data.await.unwrap();
         ctl.shutdown_with_grace(Duration::ZERO);
+        ctl.await.unwrap();
+    });
+}
+
+/// A slot that fails as it starts leads no shard of a standalone server: the start says why the
+/// slot failed, and not that it has stopped.
+#[test]
+fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
+    run(async |_| {
+        let bridge = SlotBridge::<TestCtl, TestData>::new();
+        let data = Slots::new("data", 1)
+            .mailbox(|_: SlotContext| Err::<TestData, BoxError>("no data slot".into()))
+            .bridge(&bridge)
+            .serve();
+        let ctl = Slot::new("ctl")
+            .mailbox(|_: SlotContext| TestCtl::new(1, None, watch().0))
+            .bridge(&bridge)
+            .serve();
+        let shards = StandaloneShards {
+            count: 1,
+            key_sorting: KeySortingType::HIERARCHICAL,
+            notifications_enabled: true,
+        };
+        let (_panicked, mut panics) = unbounded_channel();
+        let started = wait_started(&data, &ctl, &mut panics, Some(shards)).await;
+        let error = started.unwrap_err();
+        assert!(matches!(error, DataServerError::Slot(_)), "{error}");
+        assert!(error.to_string().contains("no data slot"), "{error}");
+        let ended = data.await.unwrap_err();
+        assert_eq!(ended.to_string(), error.to_string());
+        ctl.shutdown();
         ctl.await.unwrap();
     });
 }
