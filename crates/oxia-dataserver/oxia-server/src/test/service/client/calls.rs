@@ -33,10 +33,20 @@ use oxia_shard::tests::{simulate, simulate_once};
 use oxia_shard::{Role, Shard, ShardDirector};
 
 use super::fixtures::{
-    Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, within, write_on,
+    Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, stream_of,
+    within, write_on,
 };
 use crate::service::client::complain;
 use crate::service::tests::fixtures::assignments;
+
+/// The methods that stream their replies to a client that reads.
+const STREAMS: [&str; 5] = [
+    "Read",
+    "List",
+    "RangeScan",
+    "GetNotifications",
+    "GetSequenceUpdates",
+];
 
 #[test]
 fn test_leader_hint_without_client() {
@@ -166,18 +176,22 @@ fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
         let request = b"\x08\x01";
         let calls = async || {
             let (_client, requests, replies) = LocalClient::open(1);
-            [
-                handlers.write(request).await.map(drop),
-                handlers.read(request, &replies).await,
-                handlers.list(request, &replies).await,
-                handlers.range_scan(request, &replies).await,
-                handlers.get_notifications(request, &replies).await,
-                handlers.get_sequence_updates(request, &replies).await,
-                handlers.create_session(request).await.map(drop),
-                handlers.keep_alive(request).await.map(drop),
-                handlers.close_session(request).await.map(drop),
-                handlers.write_stream(SHARD, requests, replies).await,
-            ]
+            let mut answers = vec![
+                handlers.write(request).await,
+                handlers.create_session(request).await,
+                handlers.keep_alive(request).await,
+                handlers.close_session(request).await,
+                handlers
+                    .write_stream(SHARD, requests, replies)
+                    .await
+                    .map(|()| Bytes::new()),
+            ];
+            for method in STREAMS {
+                let request = Bytes::from_static(request);
+                let stream = stream_of(&handlers, method, request).await;
+                answers.push(stream.into_single().await);
+            }
+            answers
         };
         for refused in calls().await {
             let status = refused.unwrap_err();
@@ -198,13 +212,12 @@ fn test_public_rpc_server_calls_for_a_shard_that_is_not_here() {
 fn test_public_rpc_server_call_without_its_shard() {
     simulate(async |env| {
         let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
-        let (_client, _requests, replies) = LocalClient::open(1);
-        for refused in [
-            handlers.write(b"").await.map(drop),
-            handlers.read(b"", &replies).await,
-            handlers.list(b"", &replies).await,
-            handlers.range_scan(b"", &replies).await,
-        ] {
+        let mut answers = vec![handlers.write(b"").await];
+        for method in ["Read", "List", "RangeScan"] {
+            let stream = stream_of(&handlers, method, Bytes::new()).await;
+            answers.push(stream.into_single().await);
+        }
+        for refused in answers {
             let status = refused.unwrap_err();
             assert_eq!(status.code(), Code::InvalidArgument);
             assert_eq!(status.message(), "shard id is required");

@@ -17,7 +17,7 @@
 
 use std::rc::Rc;
 
-use oxia_db::{Gets, Keys, Records, SequenceUpdates};
+use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records, SequenceUpdates};
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
@@ -93,5 +93,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardReader for ShardHandle<F
 
     async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
         self.replica()?.notifications(after).await
+    }
+
+    fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError> {
+        self.replica()?.end_on_close(read)
     }
 }

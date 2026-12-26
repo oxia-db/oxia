@@ -14,24 +14,19 @@
 
 use std::rc::Rc;
 
-use crate::slot::ShardAssignmentsDispatcher;
 use buffa::{Message, MessageView};
 use oxia_db::tests::{get_value, put, puts};
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetResponse, KeyComparisonType, ListRequest as PbListRequest, ListRequestView,
-    ListResponse, NotificationsRequest, RangeScanRequest as PbRangeScanRequest,
-    RangeScanRequestView, RangeScanResponse, ReadRequest as PbReadRequest, ReadRequestView,
-    ReadResponse,
+    ListResponse, RangeScanRequest as PbRangeScanRequest, RangeScanRequestView, RangeScanResponse,
+    ReadRequest as PbReadRequest, ReadRequestView, ReadResponse,
 };
 use oxia_proto::replication::Feature;
 use oxia_shard::Shard;
-use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{simulate, simulate_once};
 
-use super::fixtures::{
-    Calls, SHARD, ToCaller, expected_keys, fence, handlers, lead, lead_cold, many_keys, message,
-};
+use super::fixtures::{Calls, ToCaller, expected_keys, fence, lead, lead_cold, many_keys, message};
 use crate::service::client::{
     MAX_TOTAL_LIST_KEY_SIZE, MAX_TOTAL_READ_VALUE_SIZE, MAX_TOTAL_SCAN_BATCH_COUNT,
 };
@@ -574,61 +569,6 @@ fn test_public_rpc_server_reads_end_when_the_client_goes_away() {
         let (responses, status) = calls.call(&led, "List", &list(&keys[1])).await;
         assert_eq!(status.code(), Code::Ok, "{}", status.message());
         assert_eq!(responses.len(), 1);
-        led.close().await.unwrap();
-    });
-}
-
-/// A read whose client is gone stops at its next message: one that is full, or the last one.
-#[test]
-fn test_public_rpc_server_read_client_gone() {
-    simulate(async |env| {
-        let led = lead(&env, &[]).await;
-        let calls = Calls::new(&env);
-        let keys = many_keys().iter().map(|key| put(key, "")).collect();
-        let large = vec![b'x'; MAX_TOTAL_READ_VALUE_SIZE];
-        for write in [keys, vec![put("b", "v")], vec![put("c", &large)]] {
-            calls.call(&led, "Write", &puts(write)).await;
-        }
-        let (client, _requests, replies) = LocalClient::open(1);
-        drop(client);
-        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
-        for key in ["b", "c"] {
-            let request = message(&PbReadRequest {
-                shard: Some(SHARD),
-                gets: vec![get_value(key)],
-                ..PbReadRequest::default()
-            });
-            let read = handlers.read(&request, &replies).await;
-            assert_eq!(read.unwrap_err().code(), Code::Cancelled, "{key}");
-        }
-        for (start, end) in [("b", "c"), ("a", "b")] {
-            let request = message(&PbListRequest {
-                shard: Some(SHARD),
-                start_inclusive: start.into(),
-                end_exclusive: end.into(),
-                ..PbListRequest::default()
-            });
-            let listed = handlers.list(&request, &replies).await;
-            assert_eq!(listed.unwrap_err().code(), Code::Cancelled, "{start}");
-        }
-        for (start, end) in [("b", "c"), ("c", "d")] {
-            let request = message(&PbRangeScanRequest {
-                shard: Some(SHARD),
-                start_inclusive: start.into(),
-                end_exclusive: end.into(),
-                ..PbRangeScanRequest::default()
-            });
-            let scanned = handlers.range_scan(&request, &replies).await;
-            assert_eq!(scanned.unwrap_err().code(), Code::Cancelled, "{start}");
-        }
-        // From the first entry on
-        let request = message(&NotificationsRequest {
-            shard: SHARD,
-            start_offset_exclusive: Some(-1),
-            ..NotificationsRequest::default()
-        });
-        let sent = handlers.get_notifications(&request, &replies).await;
-        assert_eq!(sent.unwrap_err().code(), Code::Cancelled);
         led.close().await.unwrap();
     });
 }

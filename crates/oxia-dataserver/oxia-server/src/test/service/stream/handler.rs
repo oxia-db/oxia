@@ -15,6 +15,9 @@
 use std::cell::{Cell, RefCell};
 use std::net::{Ipv4Addr, TcpListener};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::task::Wake;
 use std::time::Duration;
 
 use grpc_compio::Request;
@@ -102,6 +105,46 @@ fn test_stream_replies_ends_the_handler_with_the_call() {
         assert_eq!(Rc::strong_count(&held), 2);
         drop(stream);
         assert_eq!(Rc::strong_count(&held), 1);
+    });
+}
+
+/// Notes that the task of a call was woken.
+#[derive(Default)]
+struct Woken(AtomicBool);
+
+impl Wake for Woken {
+    fn wake(self: Arc<Self>) {
+        self.0.store(true, Ordering::Relaxed);
+    }
+}
+
+/// A shard that closes its database ends the handler that reads it, with all
+/// that it has, and wakes the task of the call, which waits for it.
+#[test]
+fn test_stream_replies_ends_the_handler_with_the_database() {
+    run(|_| async {
+        let (held, call) = (Rc::new(()), Rc::new(RefCell::new(None)));
+        let mut stream = stream_replies({
+            let (held, call) = (Rc::clone(&held), Rc::clone(&call));
+            |replies| async move {
+                let _held = held;
+                call.replace(Some(replies.call()));
+                replies.send("a").await?;
+                pending().await
+            }
+        });
+        assert_eq!(next(&mut stream).await, reply("a"));
+        let woken = Arc::new(Woken::default());
+        let waker = Waker::from(Arc::clone(&woken));
+        let next_reply = Pin::new(&mut stream).poll_next(&mut Context::from_waker(&waker));
+        assert!(next_reply.is_pending());
+
+        let call: Rc<dyn ReadInProgress> = call.take().unwrap();
+        call.end();
+        assert_eq!(Rc::strong_count(&held), 1);
+        assert!(woken.0.load(Ordering::Relaxed));
+        assert_eq!(next(&mut stream).await, Some(Err(Code::Unavailable)));
+        assert_eq!(next(&mut stream).await, None);
     });
 }
 

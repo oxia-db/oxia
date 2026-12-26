@@ -266,11 +266,13 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         ended.map_err(|error| complain(failed, error))
     }
 
-    async fn read(&self, message: &[u8], replies: &impl ReplySink) -> Result<(), Status> {
+    async fn read(&self, message: &[u8], replies: &TaskReplies) -> Result<(), Status> {
         let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let read = async {
-            let mut gets = self.leader(shard)?.read(&request).await?;
+            let leader = self.leader(shard)?;
+            let _ends = leader.end_on_close(replies.call())?;
+            let mut gets = leader.read(&request).await?;
             let rest = ReadResponse::default();
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
             while let Some(response) = gets.next().await? {
@@ -283,11 +285,13 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         read.map_err(|error| self.complain("Failed to perform read operation", shard, error))
     }
 
-    async fn list(&self, message: &[u8], replies: &impl ReplySink) -> Result<(), Status> {
+    async fn list(&self, message: &[u8], replies: &TaskReplies) -> Result<(), Status> {
         let request = ListRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let listed = async {
-            let mut keys = self.leader(shard)?.list(&request).await?;
+            let leader = self.leader(shard)?;
+            let _ends = leader.end_on_close(replies.call())?;
+            let mut keys = leader.list(&request).await?;
             // The responses say whether they include the end that the request asks for
             let rest = ListResponse {
                 end_inclusive: keys.is_end_inclusive(),
@@ -303,11 +307,13 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         listed.map_err(|error| self.complain("Failed to perform list operation", shard, error))
     }
 
-    async fn range_scan(&self, message: &[u8], replies: &impl ReplySink) -> Result<(), Status> {
+    async fn range_scan(&self, message: &[u8], replies: &TaskReplies) -> Result<(), Status> {
         let request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let scanned = async {
-            let mut records = self.leader(shard)?.range_scan(&request).await?;
+            let leader = self.leader(shard)?;
+            let _ends = leader.end_on_close(replies.call())?;
+            let mut records = leader.range_scan(&request).await?;
             let rest = RangeScanResponse {
                 end_inclusive: records.is_end_inclusive(),
                 ..RangeScanResponse::default()
@@ -356,16 +362,13 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     }
 
     /// Sends the notifications after the offset of the request, until the leader ends.
-    async fn get_notifications(
-        &self,
-        message: &[u8],
-        replies: &impl ReplySink,
-    ) -> Result<(), Status> {
+    async fn get_notifications(&self, message: &[u8], replies: &TaskReplies) -> Result<(), Status> {
         let request = NotificationsRequestView::decode_view(message).map_err(decode_error)?;
         let shard = request.shard;
         tracing::debug!(shard, "Get notifications");
         let served: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
+            let _ends = leader.end_on_close(replies.call())?;
             let after = request.start_offset_exclusive;
             let mut notifications = leader.notifications(after).await?;
             let notified = async {

@@ -15,7 +15,7 @@
 use std::cell::RefCell;
 use std::future::poll_fn;
 use std::path::Path;
-use std::pin::pin;
+use std::pin::{Pin, pin};
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
@@ -23,18 +23,23 @@ use std::time::Duration;
 use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
+use futures_core::Stream;
+use grpc_compio::Request;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_db::tests::{Logs, put, puts};
 use oxia_error::Status;
 use oxia_proto::io::oxia::proto::v1::{ReadRequest, WriteRequest};
 use oxia_proto::replication::Feature;
+use oxia_proto::services::v1::oxia_client_server::OxiaClient;
 use oxia_shard::rpc::{LocalClient, ReplicationRpcProvider, Replies, Requests};
 use oxia_shard::tests::{Env, Sd, new_director};
 use oxia_shard::{Director, Leadership, Shard};
+use roble::Fs;
 use roble::sim::SimFs;
 use tokio::sync::oneshot;
 
-use crate::service::client::Handlers;
+use crate::service::client::{ClientService, Handlers};
+use crate::service::stream::ReplyStream;
 
 pub(super) const SHARD: i64 = 1;
 
@@ -173,7 +178,47 @@ pub(super) struct CallEnd {
     status: oneshot::Sender<Status>,
 }
 
-type TestHandlers = Handlers<Director<SimFs, ReplicationRpcProvider>>;
+type TestDirector<F> = Director<F, ReplicationRpcProvider>;
+type TestHandlers = Handlers<TestDirector<SimFs>>;
+
+/// The replies of the service of `handlers` to a call of `method` with `request`, as the transport
+/// gets them.
+pub(super) async fn stream_of<F: Fs + 'static>(
+    handlers: &Rc<Handlers<TestDirector<F>>>,
+    method: &str,
+    request: Bytes,
+) -> ReplyStream {
+    let service = ClientService {
+        runtime: handlers.director.runtime().clone(),
+        handlers: Rc::clone(handlers),
+    };
+    let request = Request::new(request);
+    let response = match method {
+        "Read" => service.read(request).await,
+        "List" => service.list(request).await,
+        "RangeScan" => service.range_scan(request).await,
+        "GetNotifications" => service.get_notifications(request).await,
+        "GetSequenceUpdates" => service.get_sequence_updates(request).await,
+        name => unreachable!("{name} doesn't stream its replies"),
+    };
+    response.unwrap().into_inner()
+}
+
+/// The next reply of `stream`, or the status that it ends with, if it isn't `Ok`.
+pub(super) async fn next_reply(stream: &mut ReplyStream) -> Option<Result<Bytes, Status>> {
+    poll_fn(|cx| Pin::new(&mut *stream).poll_next(cx)).await
+}
+
+/// Sends the client the replies of `stream`, as the transport does: it takes none while the one
+/// before it has to wait, and drops the stream once the client is gone.
+async fn send_stream(mut stream: ReplyStream, replies: &Replies) -> Result<(), Status> {
+    while let Some(reply) = next_reply(&mut stream).await {
+        if replies.send(reply?).await.is_err() {
+            break;
+        }
+    }
+    Ok(())
+}
 
 /// Serves `end`, as the service of the data server does.
 pub(super) async fn serve(led: &Sd, end: CallEnd) {
@@ -190,20 +235,15 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
     } else {
         let request = request.unwrap();
         let handled = async {
-            let request = &request[..];
             let answered = match method.as_str() {
-                "Read" => return handlers.read(request, &replies).await,
-                "List" => return handlers.list(request, &replies).await,
-                "RangeScan" => return handlers.range_scan(request, &replies).await,
-                "GetNotifications" => return handlers.get_notifications(request, &replies).await,
-                "GetSequenceUpdates" => {
-                    return handlers.get_sequence_updates(request, &replies).await;
+                "Write" => handlers.write(&request).await,
+                "CreateSession" => handlers.create_session(&request).await,
+                "KeepAlive" => handlers.keep_alive(&request).await,
+                "CloseSession" => handlers.close_session(&request).await,
+                method => {
+                    let stream = stream_of(&handlers, method, request).await;
+                    return send_stream(stream, &replies).await;
                 }
-                "Write" => handlers.write(request).await,
-                "CreateSession" => handlers.create_session(request).await,
-                "KeepAlive" => handlers.keep_alive(request).await,
-                "CloseSession" => handlers.close_session(request).await,
-                name => unreachable!("{name} is not for a shard"),
             };
             let _ = replies.send(answered?).await;
             Ok(())

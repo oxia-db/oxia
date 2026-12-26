@@ -15,11 +15,12 @@
 //! The reads of the clients from the replica of a leader.
 
 use std::mem;
+use std::rc::Rc;
 
 use buffa::Message;
 use oxia_db::{
-    DatabaseReader, DbError, DbReader, Gets, INVALID_OFFSET, Keys, NotificationBatches,
-    NotificationsReader, Records, SequenceUpdates, Stats,
+    DatabaseReader, DbError, DbReader, EndOnClose, Gets, INVALID_OFFSET, Keys, NotificationBatches,
+    NotificationsReader, ReadInProgress, Records, SequenceUpdates, Stats,
 };
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
@@ -120,6 +121,10 @@ impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
             confirmed: false,
             reader: self.db.notifications(offset),
         })
+    }
+
+    fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError> {
+        Ok(self.db.end_on_close(read))
     }
 }
 

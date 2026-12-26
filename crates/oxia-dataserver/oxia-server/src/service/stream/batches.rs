@@ -21,14 +21,13 @@ use buffa::types::put_len_delimited_header;
 use buffa::{Message, SizeCache};
 use oxia_shard::error::ShardError;
 
-use super::ReplySink;
+use super::{ReplySink, TaskReplies};
 
 /// The replies of a read: messages of type `M`, each with the results that come until it is
 /// full. The results are the field 1 of the message, which they are encoded into as they
 /// come: building the message first would take a copy of each of them (D39).
-#[derive(Debug)]
-pub(crate) struct Batches<'a, S, M> {
-    replies: &'a S,
+pub(crate) struct Batches<'a, M> {
+    replies: &'a TaskReplies,
     /// What each message has beside its results.
     rest: M,
     /// How many bytes of results fill a message, or how many results.
@@ -43,10 +42,10 @@ pub(crate) struct Batches<'a, S, M> {
     last_len: Option<usize>,
 }
 
-impl<'a, S: ReplySink, M: Message> Batches<'a, S, M> {
+impl<'a, M: Message> Batches<'a, M> {
     /// The batches sent to `replies`, each with `rest` beside its results, which `max_bytes`
     /// of them fill.
-    pub(crate) fn new(replies: &'a S, rest: M, max_bytes: usize) -> Self {
+    pub(crate) fn new(replies: &'a TaskReplies, rest: M, max_bytes: usize) -> Self {
         Batches {
             replies,
             rest,

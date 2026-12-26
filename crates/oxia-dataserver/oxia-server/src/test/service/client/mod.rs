@@ -23,4 +23,5 @@ mod fixtures;
 mod notifications;
 mod reads;
 mod sessions;
+mod stalled;
 mod writes;

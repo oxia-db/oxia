@@ -66,11 +66,10 @@ pub use self::director::Director;
 pub use self::fenced::FencedHead;
 pub use self::leader::{FollowerHead, Leadership, NewFollower, Notifications, Observer};
 pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
-/// The features that the shards support, which the server announces to
-/// the coordinator.
+/// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
-/// What the reads of a shard give.
-pub use oxia_db::{Gets, Keys, Records, SequenceUpdates};
+/// What the reads of a shard give, and what ends one before its database closes.
+pub use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records, SequenceUpdates};
 /// What the coordinator sets for a new term, beyond its number, the range of a split child, the
 /// statistics of the database of a shard, and the offset of no entry.
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
@@ -104,7 +103,8 @@ pub trait ShardWriter {
 ///
 /// A read is a cursor, which reads on as its results are taken. It borrows nothing of the shard,
 /// and goes on while that changes its role. Dropping it ends the read, wherever it is. Until then
-/// it keeps the database open: the shard waits for it before it closes the database.
+/// it keeps the database open: the shard waits for it before it closes the database, or
+/// [ends](Self::end_on_close) it.
 ///
 /// The shard refuses every read with [`ShardError::NotLeader`] if it doesn't lead, and with
 /// [`ShardError::Closed`] once it is closed.
@@ -163,6 +163,16 @@ pub trait ShardReader {
         &self,
         after: Option<i64>,
     ) -> Result<Notifications<Self::Fs>, ShardError>;
+
+    /// Has the shard [end](ReadInProgress::end) `read` before it closes its database, until what
+    /// this returns is dropped: for a client that may stop taking the results, as nothing runs its
+    /// read then, and the shard would wait for it. The database closes for a snapshot, for another
+    /// sorting of the keys, with the shard or with its server, not for a change of role alone.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses its reads.
+    fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError>;
 }
 
 /// A shard of a data slot on this member, as Go's leader and follower controllers.
@@ -224,8 +234,7 @@ pub trait Shard:
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for all of them.
     /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble doesn't
     ///   support.
-    /// - [`ShardError::Cancelled`]: a later term, or the deletion of the shard, came while the leader
-    ///   waited for its followers.
+    /// - [`ShardError::Cancelled`]: a later term or a deletion came as it waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(
         &self,
@@ -314,7 +323,6 @@ pub trait Shard:
     /// doesn't send its term when it is -1, as Go's `AppendEntries`: the shard appends the entries
     /// that the leader sends, and acks them once durable, until the stream ends. A stream of the
     /// leader of the term replaces the one it opened before. A leader of the term steps down first.
-    ///
     /// A stream of the parent of a split has the range of the child, `split`: the shard keeps what
     /// is in it of the entries that it applies, until its next term.
     ///
@@ -347,8 +355,7 @@ pub trait Shard:
     /// - [`ShardError::Replicating`]: a replication stream is open.
     /// - [`ShardError::InvalidTerm`]: the snapshot's term isn't the shard's.
     /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the snapshot's files
-    ///   failed, or a later term, the deletion of the shard or the next snapshot of the leader came
-    ///   while the shard waited for a chunk.
+    ///   failed, or a later term, a deletion or the next snapshot came as it waited for a chunk.
     async fn install_snapshot(
         &self,
         namespace: &str,
@@ -389,10 +396,7 @@ pub trait Shard:
     /// Runs `stream`, of a client, while the shard leads, and returns what it ends with, or none if
     /// the shard ends it first: as it follows another leader, which the client is to ask, or as it
     /// closes. It goes on across the terms that the shard leads, as Go's calls that monitor the
-    /// context of the leader.
-    ///
-    /// Nothing runs the stream of a client that stops reading it, not even to end it. So it must
-    /// hold no cursor of a read: the shard would wait for it to close its database.
+    /// context of the leader. The shard doesn't wait for it, but for the cursors that it has.
     ///
     /// # Errors
     ///
@@ -464,11 +468,9 @@ pub trait ShardDirector {
     /// # Errors
     ///
     /// - [`ShardError::NotMember`]: the slot doesn't run the shard.
-    /// - [`ShardError::NotLeader`]: `role` is the leader's, and the shard has another, or isn't
-    ///   here.
+    /// - [`ShardError::NotLeader`]: `role` is the leader's: the shard has another, or isn't here.
     /// - [`ShardError::InvalidStatus`]: `role` is another one, which the shard doesn't have.
-    /// - [`ShardError::Closed`]: the server closes, or the shard is closed. Without a role, a
-    ///   closed shard is given all the same, and refuses its calls.
+    /// - [`ShardError::Closed`]: the server closes; or the shard is closed, for a call with a role.
     fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Self::Shard>, ShardError>;
 
     /// The shard `id`, which the slot runs from now on, if it didn't. The calls to it open its log
