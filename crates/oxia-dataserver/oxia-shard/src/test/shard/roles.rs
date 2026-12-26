@@ -169,33 +169,32 @@ fn test_shards_director_get_or_create_follower_for_a_stream() {
 }
 
 /// The streams of the clients go on across the terms that the shard leads, and end as it follows
-/// another leader, as it closes, and as it is deleted. Those of a reader that came before another
-/// member led end at once from then on, even if the shard leads again.
+/// another leader, which refuses those that come, as it closes, and as it is deleted.
 #[test]
 fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes() {
     simulate(async |env| {
         for (id, is_deleted) in [(1, false), (2, true)] {
             let sd = lead(&env, id, 1, None).await;
-            let reader = sd.reader().await.unwrap();
-            assert_eq!(reader.until_ended(async { 7 }).await.unwrap(), 7);
-            let [before, late] = [sd.reader().await.unwrap(), sd.reader().await.unwrap()];
-            let mut stream = Box::pin(before.until_ended(pending::<()>()));
+            assert_eq!(sd.while_leading(async { 7 }).await.unwrap(), Some(7));
+            let mut stream = Box::pin(sd.while_leading(pending::<()>()));
             assert!(poll_now(stream.as_mut()).is_pending());
             sd.new_term(NAMESPACE, 2, None).await.unwrap();
             lead_again(&sd, 2).await.unwrap();
             assert!(poll_now(stream.as_mut()).is_pending());
 
             sd.truncate(NAMESPACE, 2, INVALID_OFFSET).await.unwrap();
-            let ended = poll_now(stream);
-            assert!(matches!(ended, Poll::Ready(Err(ShardError::Closed))));
-            lead_again(&sd, 2).await.unwrap();
-            let late = poll_now(late.until_ended(pending::<()>()));
-            assert!(matches!(late, Poll::Ready(Err(ShardError::Closed))));
+            assert!(matches!(poll_now(stream), Poll::Ready(Ok(None))));
+            let err = sd.while_leading(pending::<()>()).await.unwrap_err();
+            let role = Role::Follower;
+            assert!(
+                matches!(err, ShardError::NotLeader { role: r } if r == role),
+                "{err}"
+            );
 
-            // Those of a reader that comes now go on, until the shard closes. It doesn't wait for
-            // the stream of a client that stops reading, which nothing runs
-            let after = sd.reader().await.unwrap();
-            let mut stream = Box::pin(after.until_ended(pending::<()>()));
+            // One that comes now goes on until the shard closes, which doesn't wait for the
+            // stream of a client that stops reading, as nothing runs it
+            lead_again(&sd, 2).await.unwrap();
+            let mut stream = Box::pin(sd.while_leading(pending::<()>()));
             assert!(poll_now(stream.as_mut()).is_pending());
             let closing = async {
                 if is_deleted {
@@ -206,8 +205,9 @@ fn it_ends_the_streams_of_the_clients_as_another_member_leads_and_as_it_closes()
             };
             let closed = oxia_rt::timeout(Duration::from_secs(10), closing).await;
             closed.expect("the stream holds the shard").unwrap();
-            let ended = poll_now(stream);
-            assert!(matches!(ended, Poll::Ready(Err(ShardError::Closed))));
+            assert!(matches!(poll_now(stream), Poll::Ready(Ok(None))));
+            let err = sd.while_leading(pending::<()>()).await.unwrap_err();
+            assert!(matches!(err, ShardError::Closed), "{err}");
         }
     });
 }
@@ -250,7 +250,7 @@ fn test_shards_director_open_with_the_key_sorting_of_the_term() {
                 ..ListRequestView::default()
             };
             let mut keys = Vec::new();
-            sd.list(&request, async |key: &[u8]| {
+            sd.list_each(&request, async |key: &[u8]| {
                 keys.push(String::from_utf8(key.to_vec()).unwrap());
                 Ok(())
             })

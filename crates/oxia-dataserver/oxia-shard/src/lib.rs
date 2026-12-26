@@ -14,9 +14,10 @@
 
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
 //! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls
-//! it. A client reads from a leader with a [`Reader`]. The arguments and the results of the
-//! coordinator's calls, such as [`Leadership`] and [`FencedHead`], are of the crate: the data
-//! server decodes the calls into them, and encodes the results into the responses.
+//! it. The clients write to it as to a [`ShardWriter`], and read from it as from a
+//! [`ShardReader`]. The arguments and the results of the coordinator's calls, such as
+//! [`Leadership`] and [`FencedHead`], are of the crate: the data server decodes the calls into
+//! them, and encodes the results into the responses.
 //!
 //! A shard is an actor: one task alone has its state, and takes the calls that change it one at a
 //! time. The [`Shard`] is the handle on it, and those calls are its methods. The clients of the
@@ -47,16 +48,19 @@ mod shard;
 
 use std::rc::Rc;
 
+use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use roble::Fs;
 
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
-pub use self::leader::{FollowerHead, Leadership, NewFollower, Observer, Reader, Subscription};
+pub use self::leader::{FollowerHead, Leadership, NewFollower, Notifications, Observer};
 pub use self::shard::{Promise, Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;
+/// What the reads of a shard give.
+pub use oxia_db::{Gets, Keys, Records, SequenceUpdates};
 /// What the coordinator sets for a new term, beyond its number, the range of a split child, the
 /// statistics of the database of a shard, and the offset of no entry.
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
@@ -81,9 +85,90 @@ pub trait ShardWriter {
     ///
     /// # Errors
     ///
-    /// Why it doesn't take it: it doesn't lead, or the write is too large. What fails later comes
-    /// with the promise.
+    /// Why it doesn't take it:
+    ///
+    /// - [`ShardError::NotLeader`]: it doesn't lead, or its writes are frozen, for a split.
+    /// - [`ShardError::Closed`]: the shard is closed.
+    /// - [`ShardError::EntryTooLarge`]: the write doesn't fit in a segment of the log.
+    ///
+    /// Then, with the promise:
+    ///
+    /// - [`ShardError::WriteRejected`]: the write was rejected, and applied with no effect.
+    /// - [`ShardError::NotApplied`]: the term ended before it was applied, as it or an entry
+    ///   before it kept failing to apply: the next leader applies it.
+    /// - [`ShardError::Rewound`]: an append before it failed, and the log dropped it.
+    /// - Those of the log.
     async fn write(&self, request: Self::Request) -> Result<Promise<Self::Response>, ShardError>;
+}
+
+/// What the clients of a shard read it with: the replica of its leader, and the shard itself, which
+/// passes their reads on to it.
+///
+/// A read is a cursor, which reads on as its results are taken. It borrows nothing of the shard,
+/// and goes on while that changes its role. Dropping it ends the read, wherever it is. Until then
+/// it keeps the database open: the shard waits for it before it closes the database.
+///
+/// The shard refuses every read with [`ShardError::NotLeader`] if it doesn't lead, and with
+/// [`ShardError::Closed`] once it is closed.
+#[allow(
+    async_fn_in_trait,
+    reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
+)]
+pub trait ShardReader {
+    /// The file system of the database.
+    type Fs: Fs + 'static;
+
+    /// The records of the gets of `request`, in their order, as Go's `Read`.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it.
+    async fn read<'request>(
+        &self,
+        request: &'request ReadRequestView<'request>,
+    ) -> Result<Gets<'request, Self::Fs>, ShardError>;
+
+    /// The keys in the range of `request`, as Go's `List`, through the index that it names, if any:
+    /// those of the records as they are when it starts. The cursor
+    /// [says](Keys::is_end_inclusive) whether the end that the request asks to include is one.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it, and those of the database.
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<Self::Fs>, ShardError>;
+
+    /// The records in the range of `request`, as Go's `RangeScan`, and as [`list`](Self::list)
+    /// gives their keys.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it, and those of the database.
+    async fn range_scan(
+        &self,
+        request: &RangeScanRequestView<'_>,
+    ) -> Result<Records<Self::Fs>, ShardError>;
+
+    /// The last key of the sequence `key`, as Go's `GetSequenceUpdates`: first the one that the
+    /// database holds, if any, then the key of every write that commits one, of those that came
+    /// meanwhile only the last. It ends as the database closes, which doesn't wait for it.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it, and those of the read of the last key.
+    async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError>;
+
+    /// The notifications of the writes after the offset `after`, as Go's `GetNotifications`, but
+    /// for those that the retention deleted already, or of the writes to come, without an offset.
+    /// They go on across the terms that this member leads, and keep the database open through a
+    /// read only, not while they wait for the next write.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it, and [`ShardError::NotificationsNotEnabled`]: the term has none.
+    async fn notifications(
+        &self,
+        after: Option<i64>,
+    ) -> Result<Notifications<Self::Fs>, ShardError>;
 }
 
 /// A shard, as its director `D` gives it.

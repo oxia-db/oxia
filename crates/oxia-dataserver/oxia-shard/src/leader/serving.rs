@@ -16,11 +16,11 @@
 
 use std::rc::Rc;
 
-use oxia_db::{DbReader, Term};
+use oxia_db::Term;
 use roble::Fs;
 
-use super::Leader;
 use super::session::Sessions;
+use super::{Leader, ReplicaReader};
 use crate::leader::quorum::Quorum;
 use crate::replica::Offsets;
 use crate::{Role, ShardStatus};
@@ -33,8 +33,8 @@ pub(crate) struct Serving<F: Fs, R> {
     /// For the writes.
     pub(crate) quorum: Rc<Quorum<F, R>>,
     pub(crate) sessions: Rc<Sessions>,
-    /// For the reads: what a [`Reader`](super::Reader) is made of.
-    pub(crate) db: DbReader<F>,
+    /// For the reads.
+    pub(crate) replica: Rc<ReplicaReader<F>>,
     pub(super) offsets: Offsets,
     pub(super) term: Term,
 }
@@ -46,7 +46,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
         Serving {
             quorum: Rc::clone(&leader.quorum),
             sessions: Rc::clone(&leader.sessions),
-            db: replica.reader().clone(),
+            replica: Rc::new(ReplicaReader::new(replica)),
             offsets: replica.log().offsets().clone(),
             term: replica.term().clone(),
         }

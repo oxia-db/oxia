@@ -108,12 +108,12 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
 fn test_leader_controller_ends_for_its_clients_first() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let reading = lc.reader().await.unwrap();
+        let reading = lc.reading().await.unwrap();
         let deleting = env.runtime.spawn({
             let lc = Rc::clone(&lc);
             async move { delete_shard(&lc, 1).await }
         });
-        env.eventually(async || lc.reader().await.is_err()).await;
+        env.eventually(async || lc.reading().await.is_err()).await;
         let err = write(&lc, "a").await.unwrap_err();
         let role = Role::Fenced;
         assert!(

@@ -15,7 +15,7 @@
 //! The tests of the changes of term and of role.
 
 use crate::replica::tests::entry_at;
-use crate::{NewTermConfig, Role};
+use crate::{NewTermConfig, Role, ShardWriter};
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{

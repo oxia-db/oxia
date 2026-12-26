@@ -342,7 +342,7 @@ fn test_ctl_slot_lead_standalone() {
             }
             for shard in 0..3 {
                 let leads = match state.director().get(shard) {
-                    Ok(shard) => shard.reader().await.is_ok(),
+                    Ok(shard) => shard.reading().await.is_ok(),
                     Err(_) => false,
                 };
                 assert_eq!(leads, shard % 2 == id);
@@ -386,7 +386,7 @@ fn test_ctl_slot_lead_standalone_leads_one_shard_at_least() {
                 lead(slot_ctx, 0).await.unwrap();
                 let director = slot_ctx.local().director();
                 let led = director.get(0).unwrap();
-                assert!(led.reader().await.is_ok());
+                assert!(led.reading().await.is_ok());
                 assert!(director.get(1).is_err());
             }
         },

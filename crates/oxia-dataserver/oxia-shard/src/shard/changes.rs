@@ -287,8 +287,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     pub async fn get_status(&self) -> Result<ShardStatus, ShardError> {
         self.check_open()?;
         let mut status = self.published.status()?;
-        if let Ok(db) = self.published.ask_leader(|leader| leader.db.clone()) {
-            status.stats = Some(db.stats().await);
+        if let Ok(replica) = self
+            .published
+            .ask_leader(|leader| Rc::clone(&leader.replica))
+        {
+            status.stats = Some(replica.stats().await);
         }
         Ok(status)
     }

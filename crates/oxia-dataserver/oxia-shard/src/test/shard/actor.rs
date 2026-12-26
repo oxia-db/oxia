@@ -30,7 +30,7 @@ use crate::leader::tests::{
     become_leader_with, freeze, new_term, read_all, simulate, write,
 };
 use crate::rpc::LocalClient;
-use crate::{NewTermConfig, ShardStatus};
+use crate::{NewTermConfig, ShardStatus, ShardWriter};
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
 /// commit its entries. Go's waits for the election.
@@ -272,9 +272,9 @@ fn a_change_goes_on_without_its_caller() {
 
         // This one has started, and waits for a client that reads
         become_leader(&lc, 3, 1, &[]).await.unwrap();
-        let reading = lc.reader().await.unwrap();
+        let reading = lc.reading().await.unwrap();
         let mut deleting = Box::pin(lc.delete(NAMESPACE, 3));
-        while lc.reader().await.is_ok() {
+        while lc.reading().await.is_ok() {
             assert!(poll_now(deleting.as_mut()).is_pending());
             yield_now().await;
         }
@@ -310,7 +310,7 @@ fn a_change_that_is_refused_does_not_interrupt_the_clients() {
         let clients = async {
             let mut calls = 0;
             while !is_done.get() {
-                lc.reader().await.unwrap();
+                lc.reading().await.unwrap();
                 lc.keep_alive(session).await.unwrap();
                 drop(lc.write(puts(vec![put("a", "v")])).await.unwrap());
                 calls += 1;
@@ -379,12 +379,12 @@ fn the_status_of_a_leader_that_ends_is_not_a_leaders() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
-        let reading = lc.reader().await.unwrap();
+        let reading = lc.reading().await.unwrap();
         let deleting = env.runtime.spawn({
             let lc = Rc::clone(&lc);
             async move { lc.delete(NAMESPACE, 1).await }
         });
-        env.eventually(async || lc.reader().await.is_err()).await;
+        env.eventually(async || lc.reading().await.is_err()).await;
         let status = lc.get_status().await.unwrap();
         assert_eq!((status.role, status.term), (Role::Fenced, 1));
         assert_eq!((status.head_offset, status.commit_offset), (0, 0));
@@ -403,7 +403,7 @@ fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
-        assert!(matches!(poll_now(lc.reader()), Poll::Ready(Ok(_))));
+        assert!(matches!(poll_now(lc.reading()), Poll::Ready(Ok(_))));
         let written = poll_now(lc.write(puts(vec![put("a", "a")])));
         let Poll::Ready(Ok(answer)) = written else {
             panic!("{written:?}");
@@ -411,7 +411,7 @@ fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
         answer.await.unwrap();
 
         new_term(&lc, 2).await.unwrap();
-        let refused = poll_now(lc.reader());
+        let refused = poll_now(lc.reading());
         let role = Role::Fenced;
         assert!(
             matches!(refused, Poll::Ready(Err(ShardError::NotLeader { role: r })) if r == role)

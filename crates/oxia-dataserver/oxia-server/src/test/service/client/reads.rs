@@ -315,7 +315,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
         let bytes = request.encode_to_vec();
         let mut gets = Vec::new();
         leader
-            .read(
+            .read_each(
                 &ReadRequestView::decode_view(&bytes).unwrap(),
                 async |response: &GetResponse| {
                     gets.push(response.clone());
@@ -356,7 +356,7 @@ fn test_public_rpc_server_read_and_range_scan_messages() {
             let bytes = request.encode_to_vec();
             let mut records = Vec::new();
             leader
-                .range_scan(
+                .scan_each(
                     &RangeScanRequestView::decode_view(&bytes).unwrap(),
                     async |record: &GetResponse| {
                         records.push(record.clone());
@@ -424,7 +424,7 @@ fn test_public_rpc_server_list_messages() {
             let bytes = request.encode_to_vec();
             let mut keys = Vec::new();
             leader
-                .list(
+                .list_each(
                     &ListRequestView::decode_view(&bytes).unwrap(),
                     async |key: &[u8]| {
                         keys.push(key.to_vec());

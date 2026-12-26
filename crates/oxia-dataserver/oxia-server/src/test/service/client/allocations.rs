@@ -59,7 +59,7 @@ fn test_public_rpc_server_read_allocations() {
             });
             let (leader_n, read) = allocated_bytes(|| {
                 let request = ReadRequestView::decode_view(&request).unwrap();
-                poll_now(leader.read(&request, async |_: &GetResponse| Ok(())))
+                poll_now(leader.read_each(&request, async |_: &GetResponse| Ok(())))
             });
             assert!(matches!(read, Poll::Ready(Ok(()))));
             let (n, messages) = serve_now(&calls, &led, "Read", request);
@@ -109,7 +109,7 @@ fn test_public_rpc_server_list_allocations() {
             });
             let (leader_n, list) = allocated_bytes(|| {
                 let request = ListRequestView::decode_view(&request).unwrap();
-                poll_now(leader.list(&request, async |_: &[u8]| Ok(())))
+                poll_now(leader.list_each(&request, async |_: &[u8]| Ok(())))
             });
             assert!(matches!(list, Poll::Ready(Ok(()))));
             let (n, messages) = serve_now(&calls, &led, "List", request);
@@ -153,7 +153,7 @@ fn test_public_rpc_server_range_scan_allocations() {
             });
             let (leader_n, scan) = allocated_bytes(|| {
                 let request = RangeScanRequestView::decode_view(&request).unwrap();
-                poll_now(leader.range_scan(&request, async |_: &GetResponse| Ok(())))
+                poll_now(leader.scan_each(&request, async |_: &GetResponse| Ok(())))
             });
             assert!(matches!(scan, Poll::Ready(Ok(()))));
             let (n, messages) = serve_now(&calls, &led, "RangeScan", request);

@@ -12,71 +12,64 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The reads of the clients from a shard that leads.
+//! The reads of the clients from the replica of a leader.
 
 use std::mem;
-use std::rc::Rc;
 
 use buffa::Message;
-use oxia_async::CancellationToken;
 use oxia_db::{
     DatabaseReader, DbError, DbReader, Gets, INVALID_OFFSET, Keys, NotificationBatches,
-    NotificationsReader, Records, SequenceUpdates,
+    NotificationsReader, Records, SequenceUpdates, Stats,
 };
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, NotificationBatch, RangeScanRequestView, ReadRequestView,
 };
 use roble::Fs;
 
-use super::Serving;
+use crate::ShardReader;
 use crate::error::ShardError;
+use crate::replica::{Offsets, Replica};
 
-/// The database of a shard that leads, for the reads of a client. A change of the shard
-/// doesn't wait for them, but the close of the database does.
+/// The local replica of a leader, for those who read it: the clients, through their shard, and
+/// the status of the shard. It keeps the database open, as each read of it does.
 #[derive(Debug)]
-pub struct Reader<F: Fs> {
+pub(crate) struct ReplicaReader<F: Fs> {
     shard: i64,
     db: DbReader<F>,
-    /// The context of the streams that the clients opened when this one came.
-    streams: Rc<CancellationToken>,
+    offsets: Offsets,
     /// Whether the term has notifications.
     notifications_enabled: bool,
-    /// The commit offset of the shard when the client came.
-    commit_offset: i64,
 }
 
-impl<F: Fs + 'static> Reader<F> {
-    /// Reads the database of the leader that serves with `serving`.
-    pub(crate) fn new<R: 'static>(serving: &Serving<F, R>) -> Self {
-        let env = serving.quorum.env();
-        Reader {
-            shard: env.shard,
-            db: serving.db.clone(),
-            streams: env.streams(),
-            notifications_enabled: serving.term.config.notifications_enabled,
-            commit_offset: serving.offsets.commit_offset(),
+impl<F: Fs> ReplicaReader<F> {
+    /// Reads `replica`, in its term.
+    pub(super) fn new<R>(replica: &Replica<F, R>) -> Self {
+        ReplicaReader {
+            shard: replica.env().shard,
+            db: replica.reader().clone(),
+            offsets: replica.log().offsets().clone(),
+            notifications_enabled: replica.term().config.notifications_enabled,
         }
     }
+
+    /// The statistics of the database.
+    pub(crate) async fn stats(&self) -> Stats {
+        self.db.stats().await
+    }
 }
 
-impl<F: Fs> Reader<F> {
-    /// The records of the gets of `request`, as Go's `Read`.
-    #[must_use]
-    pub fn read<'request>(
+impl<F: Fs + 'static> ShardReader for ReplicaReader<F> {
+    type Fs = F;
+
+    async fn read<'request>(
         &self,
         request: &'request ReadRequestView<'request>,
-    ) -> Gets<'request, F> {
+    ) -> Result<Gets<'request, F>, ShardError> {
         tracing::debug!(shard = self.shard, "Received read request");
-        self.db.read(request)
+        Ok(self.db.read(request))
     }
 
-    /// The keys in the range of `request`, as Go's `List`, through the index that it names,
-    /// if any.
-    ///
-    /// # Errors
-    ///
-    /// Those of the database.
-    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
+    async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<F>, ShardError> {
         tracing::debug!(
             shard = self.shard,
             start_inclusive = %request.start_inclusive.escape_ascii(),
@@ -86,13 +79,7 @@ impl<F: Fs> Reader<F> {
         Ok(self.db.list(request).await?)
     }
 
-    /// The records in the range of `request`, as Go's `RangeScan`, through the index that it
-    /// names, if any.
-    ///
-    /// # Errors
-    ///
-    /// Those of the database.
-    pub async fn range_scan(
+    async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<F>, ShardError> {
@@ -105,14 +92,7 @@ impl<F: Fs> Reader<F> {
         Ok(self.db.range_scan(request).await?)
     }
 
-    /// The last key of the sequence `key`, as Go's `GetSequenceUpdates`: first the one that
-    /// the database holds, if any, then the key of every write that commits one, of those
-    /// that came meanwhile only the last.
-    ///
-    /// # Errors
-    ///
-    /// Those of the read of the last key.
-    pub async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
+    async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
         tracing::debug!(
             shard = self.shard,
             key = %key.escape_ascii(),
@@ -121,14 +101,7 @@ impl<F: Fs> Reader<F> {
         Ok(self.db.sequence_updates(key).await?)
     }
 
-    /// The notifications of the shard after the offset `after`, or after the batches that
-    /// the retention deleted after it, or after the commit offset without one, as Go's
-    /// `GetNotifications`. They go on across the terms that this member leads.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::NotificationsNotEnabled`]: the term has no notifications.
-    pub fn subscribe(&self, after: Option<i64>) -> Result<Subscription<F>, ShardError> {
+    async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
         if !self.notifications_enabled {
             return Err(ShardError::NotificationsNotEnabled);
         }
@@ -137,56 +110,47 @@ impl<F: Fs> Reader<F> {
                 INVALID_OFFSET => offset,
                 trimmed => offset.max(trimmed),
             },
-            None => self.commit_offset,
+            None => self.offsets.commit_offset(),
         };
         let shard = self.shard;
         tracing::debug!(shard, offset, "Sending first dummy notification");
-        let confirmation = NotificationBatch {
+        Ok(Notifications {
             shard,
-            offset,
-            ..NotificationBatch::default()
-        };
-        let mut first = NotificationBatches::default();
-        first.push(offset, confirmation.encode_to_vec(), 0);
-        Ok(Subscription {
-            shard,
-            first,
+            first: confirmation(shard, offset),
             confirmed: false,
             reader: self.db.notifications(offset),
         })
     }
-
-    /// Runs `stream`, of a client, until it ends, or the shard follows another leader, or
-    /// closes, as Go's calls that monitor the context of the leader.
-    ///
-    /// The reader goes first. Nothing runs the stream of a client that stops reading it, not even to
-    /// end it: the shard would wait for it to close its database.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Closed`]: the shard ended the stream.
-    pub async fn until_ended<T>(self, stream: impl Future<Output = T>) -> Result<T, ShardError> {
-        let Reader { db, streams, .. } = self;
-        drop(db);
-        let ended = streams.run_until_cancelled(stream).await;
-        ended.ok_or(ShardError::Closed)
-    }
 }
 
-/// A subscription to the notifications of a shard.
+/// The batch that tells a client that it gets the notifications of `shard` after `offset`: an
+/// empty one.
+fn confirmation(shard: i64, offset: i64) -> NotificationBatches {
+    let batch = NotificationBatch {
+        shard,
+        offset,
+        ..NotificationBatch::default()
+    };
+    let mut batches = NotificationBatches::default();
+    batches.push(offset, batch.encode_to_vec(), 0);
+    batches
+}
+
+/// The notifications of a shard, as a client gets them. They keep the database open through a
+/// read only, not while they wait for the next write.
 #[derive(Debug)]
-pub struct Subscription<F: Fs> {
+pub struct Notifications<F: Fs> {
     shard: i64,
-    /// The first batch, which is empty: it tells the client where the subscription starts.
+    /// The batch that `next` gives first.
     first: NotificationBatches,
-    /// Whether `next` gave it.
+    /// Whether it gave it.
     confirmed: bool,
     reader: NotificationsReader<F>,
 }
 
-impl<F: Fs> Subscription<F> {
+impl<F: Fs> Notifications<F> {
     /// The next batches, encoded, each with its offset, once the writes commit some. The
-    /// first one is empty, at the offset that the subscription starts after.
+    /// first one is empty, at the offset that they start after.
     ///
     /// # Errors
     ///

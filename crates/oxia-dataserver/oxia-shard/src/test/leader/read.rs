@@ -30,9 +30,9 @@ use super::requests::{
     become_leader, become_leader_request, become_leader_with, capture_logs_at, head, list,
     new_term, new_term_with_features, range_scan, read_all, read_one, scanned_keys, write,
 };
-use crate::Role;
 use crate::error::ShardError;
 use crate::leader::session::tests::{close_session, create_session};
+use crate::{Role, ShardWriter};
 use buffa::MessageView;
 use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET};
 use oxia_key::compare::Encoder;
@@ -70,7 +70,7 @@ fn test_leader_controller_read_allocations() {
             let view = ReadRequestView::decode_view(&bytes).unwrap();
             let mut found = 0;
             let (read_n, read) = allocated_bytes(|| {
-                poll_now(lc.read(&view, async |response: &GetResponse| {
+                poll_now(lc.read_each(&view, async |response: &GetResponse| {
                     assert_eq!(response.value.as_deref(), Some(value.as_bytes()));
                     found += 1;
                     Ok(())
@@ -156,7 +156,7 @@ fn test_leader_controller_range_scan_allocations() {
             };
             let mut scanned = 0;
             let (scan_n, scan) = allocated_bytes(|| {
-                poll_now(lc.range_scan(&request, async |record: &GetResponse| {
+                poll_now(lc.scan_each(&request, async |record: &GetResponse| {
                     assert_eq!(record.value.as_deref(), Some(value.as_bytes()));
                     scanned += 1;
                     Ok(())
@@ -261,10 +261,9 @@ fn test_leader_controller_clients_do_not_wait_for_a_change() {
         let on_get = async |_: &GetResponse| Ok(());
         for refused in [
             read_all(&lc, vec![get_value("a")]).await.map(drop),
-            lc.list(&ListRequestView::default(), async |_: &[u8]| Ok(()))
+            lc.list_each(&ListRequestView::default(), async |_: &[u8]| Ok(()))
                 .await,
-            lc.range_scan(&RangeScanRequestView::default(), on_get)
-                .await,
+            lc.scan_each(&RangeScanRequestView::default(), on_get).await,
             write(&lc, "b").await.map(drop),
             create_session(&lc, 60_000).await.map(drop),
             lc.keep_alive(session).await,
@@ -301,12 +300,12 @@ fn test_leader_controller_rejects_reads_when_not_leader() {
         let err = updates.await.unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = lc
-            .list(&ListRequestView::default(), async |_: &[u8]| Ok(()))
+            .list_each(&ListRequestView::default(), async |_: &[u8]| Ok(()))
             .await
             .unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
         let err = lc
-            .range_scan(&RangeScanRequestView::default(), async |_: &GetResponse| {
+            .scan_each(&RangeScanRequestView::default(), async |_: &GetResponse| {
                 Ok(())
             })
             .await
@@ -336,7 +335,7 @@ fn test_leader_controller_read_stops_on_error() {
         let view = ReadRequestView::decode_view(&bytes).unwrap();
         let mut keys = 0;
         let err = lc
-            .read(&view, async |_: &GetResponse| {
+            .read_each(&view, async |_: &GetResponse| {
                 keys += 1;
                 Err(ShardError::Cancelled)
             })
@@ -356,7 +355,7 @@ fn test_leader_controller_list_stops_on_error() {
             end_exclusive: b"k150",
             ..ListRequestView::default()
         };
-        lc.list(&request, async |_: &[u8]| Ok(())).await
+        lc.list_each(&request, async |_: &[u8]| Ok(())).await
     });
     simulate(async |env| {
         let lc = env.leader(1).await;
@@ -369,7 +368,7 @@ fn test_leader_controller_list_stops_on_error() {
         };
         let mut keys = Vec::new();
         let err = lc
-            .list(&request, async |key: &[u8]| {
+            .list_each(&request, async |key: &[u8]| {
                 keys.push(key.to_vec());
                 Err(ShardError::Cancelled)
             })
@@ -389,8 +388,7 @@ fn test_leader_controller_range_scan_stops_on_error() {
             end_exclusive: b"k150",
             ..RangeScanRequestView::default()
         };
-        lc.range_scan(&request, async |_: &GetResponse| Ok(()))
-            .await
+        lc.scan_each(&request, async |_: &GetResponse| Ok(())).await
     });
     simulate(async |env| {
         let lc = env.leader(1).await;
@@ -403,7 +401,7 @@ fn test_leader_controller_range_scan_stops_on_error() {
         };
         let mut keys = Vec::new();
         let err = lc
-            .range_scan(&request, async |record: &GetResponse| {
+            .scan_each(&request, async |record: &GetResponse| {
                 keys.push(record.key.clone().unwrap());
                 Err(ShardError::Cancelled)
             })
@@ -494,7 +492,7 @@ fn blocked_read(env: &Env, lc: &Rc<Lc>) -> BlockedRead {
             let view = ReadRequestView::decode_view(&bytes).unwrap();
             let (mut started, mut released) = (Some(started), Some(released));
             let mut count = 0;
-            lc.read(&view, async |_: &GetResponse| {
+            lc.read_each(&view, async |_: &GetResponse| {
                 count += 1;
                 if let Some(started) = started.take() {
                     started.send(()).unwrap();

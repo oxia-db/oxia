@@ -139,7 +139,7 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
             ..RangeScanRequestView::default()
         };
         let mut keys = Vec::new();
-        lc.range_scan(&request, async |record: &GetResponse| {
+        lc.scan_each(&request, async |record: &GetResponse| {
             if keys.is_empty() {
                 // Once the scan started
                 let write = WriteRequest {

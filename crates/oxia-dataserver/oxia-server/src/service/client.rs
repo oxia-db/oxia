@@ -40,7 +40,7 @@ use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
-use oxia_shard::{Promise, Role, ShardDirector};
+use oxia_shard::{Promise, Role, ShardDirector, ShardReader, ShardWriter};
 use tokio::sync::mpsc;
 
 use super::stream::{
@@ -220,8 +220,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     ) -> Result<(), Status> {
         let failed = "Failed to perform write operation";
         let refused = |error| self.complain(failed, shard, error);
-        let leader = self.director.get_leader(shard).map_err(refused)?;
-        let reader = leader.reader().await.map_err(refused)?;
+        let leader = &self.director.get_leader(shard).map_err(refused)?;
         // The writes that the shard took, in their order
         let (slots, mut written) =
             mpsc::channel::<Promise<WriteResponse>>(MAX_WRITE_STREAM_PENDING_WRITES);
@@ -256,9 +255,9 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         };
         // As Go's, a stream ends once the leader closes, with a status that the client
         // retries on the shard's next leader
-        let ended = reader.until_ended(streaming).await;
+        let ended = leader.while_leading(streaming).await.map_err(refused)?;
         let role = Role::Leader;
-        let ended = ended.unwrap_or_else(|_| Err(ShardError::NotLeader { role }.into()));
+        let ended = ended.unwrap_or_else(|| Err(ShardError::NotLeader { role }.into()));
         ended.map_err(|error| complain(failed, error))
     }
 
@@ -266,10 +265,9 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let read = async {
-            let reader = self.director.get_leader(shard)?.reader().await?;
+            let mut gets = self.director.get_leader(shard)?.read(&request).await?;
             let rest = ReadResponse::default();
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
-            let mut gets = reader.read(&request);
             while let Some(response) = gets.next().await? {
                 let value = response.value.as_deref().unwrap_or_default();
                 batches.push(response, bytes_encoded_len(value)).await?;
@@ -284,8 +282,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let request = ListRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let listed = async {
-            let reader = self.director.get_leader(shard)?.reader().await?;
-            let mut keys = reader.list(&request).await?;
+            let mut keys = self.director.get_leader(shard)?.list(&request).await?;
             // The responses say whether they include the end that the request asks for
             let rest = ListResponse {
                 end_inclusive: keys.is_end_inclusive(),
@@ -305,8 +302,8 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let scanned = async {
-            let reader = self.director.get_leader(shard)?.reader().await?;
-            let mut records = reader.range_scan(&request).await?;
+            let leader = self.director.get_leader(shard)?;
+            let mut records = leader.range_scan(&request).await?;
             let rest = RangeScanResponse {
                 end_inclusive: records.is_end_inclusive(),
                 ..RangeScanResponse::default()
@@ -335,8 +332,8 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let shard = request.shard;
         tracing::debug!(shard, "Get sequence update request");
         let served: Result<(), ShardError> = async {
-            let reader = self.director.get_leader(shard)?.reader().await?;
-            let mut last_keys = reader.sequence_updates(request.key).await?;
+            let leader = self.director.get_leader(shard)?;
+            let mut last_keys = leader.sequence_updates(request.key).await?;
             let updates = async {
                 let mut response = GetSequenceUpdatesResponse::default();
                 while let Some(key) = last_keys.next().await {
@@ -346,7 +343,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
                 }
                 Ok(())
             };
-            reader.until_ended(updates).await.unwrap_or(Ok(()))
+            leader.while_leading(updates).await?.unwrap_or(Ok(()))
         }
         .await;
         served.map_err(|error| {
@@ -364,17 +361,19 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let shard = request.shard;
         tracing::debug!(shard, "Get notifications");
         let served: Result<(), ShardError> = async {
-            let reader = self.director.get_leader(shard)?.reader().await?;
-            let mut subscription = reader.subscribe(request.start_offset_exclusive)?;
+            let leader = self.director.get_leader(shard)?;
+            let after = request.start_offset_exclusive;
+            let mut notifications = leader.notifications(after).await?;
             let notified = async {
                 loop {
                     // The codec sends the encoded batches as they are
-                    for (_, batch) in subscription.next().await?.iter() {
+                    for (_, batch) in notifications.next().await?.iter() {
                         replies.send(batch.to_vec()).await?;
                     }
                 }
             };
-            reader.until_ended(notified).await?
+            let ended = leader.while_leading(notified).await?;
+            ended.unwrap_or(Err(ShardError::Closed))
         }
         .await;
         served

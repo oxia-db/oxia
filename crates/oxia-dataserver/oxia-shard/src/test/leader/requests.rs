@@ -135,7 +135,7 @@ pub(crate) async fn read_all(
     let bytes = request.encode_to_vec();
     let view = ReadRequestView::decode_view(&bytes).unwrap();
     let mut results = Vec::new();
-    lc.read(&view, async |response: &GetResponse| {
+    lc.read_each(&view, async |response: &GetResponse| {
         results.push(response.clone());
         Ok(())
     })
@@ -177,7 +177,7 @@ pub(super) async fn range_scan(
 
 pub(super) async fn list_with(lc: &Lc, request: &ListRequestView<'_>) -> Vec<String> {
     let mut keys = Vec::new();
-    lc.list(request, async |key: &[u8]| {
+    lc.list_each(request, async |key: &[u8]| {
         keys.push(String::from_utf8(key.to_vec()).unwrap());
         Ok(())
     })
@@ -191,7 +191,7 @@ pub(super) async fn range_scan_with(
     request: &RangeScanRequestView<'_>,
 ) -> Vec<GetResponse> {
     let mut records = Vec::new();
-    lc.range_scan(request, async |record: &GetResponse| {
+    lc.scan_each(request, async |record: &GetResponse| {
         records.push(record.clone());
         Ok(())
     })
@@ -340,7 +340,7 @@ pub(super) async fn read_value(lc: &Lc, key: &str) -> Option<Vec<u8>> {
     };
     let bytes = request.encode_to_vec();
     let value = RefCell::new(None);
-    lc.read(
+    lc.read_each(
         &ReadRequestView::decode_view(&bytes).unwrap(),
         async |response| {
             *value.borrow_mut() = response.value.clone();
