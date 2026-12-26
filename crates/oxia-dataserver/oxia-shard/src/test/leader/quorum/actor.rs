@@ -343,6 +343,39 @@ fn the_entries_after_one_that_fails_are_rewound() {
     });
 }
 
+/// A freeze covers the proposals that the quorum took before it, also those that the loop didn't
+/// see yet, and refuses those after it until the quorum thaws.
+#[test]
+fn a_freeze_covers_the_proposals_before_it() {
+    simulate(async |env| {
+        let mut term = Term::new(&env, 1).await;
+        let quorum = Rc::clone(&term.quorum);
+        let _before = [term.propose(), term.propose()];
+        let mut frozen = Box::pin(quorum.freeze(true));
+        assert!(poll_now(frozen.as_mut()).is_pending());
+        term.run();
+        assert_eq!(term.reader.next_offset(), 2);
+        let after = term.propose();
+        term.run();
+        assert_not_leader(now(after));
+        assert!(poll_now(frozen.as_mut()).is_pending());
+        term.write_up_to(1).await;
+        term.run();
+        assert_eq!(now(frozen).unwrap(), 1);
+
+        let refused = term.propose();
+        let mut thawed = Box::pin(quorum.freeze(false));
+        assert!(poll_now(thawed.as_mut()).is_pending());
+        term.run();
+        assert_not_leader(now(refused));
+        assert_eq!(now(thawed).unwrap(), 1);
+        let _taken = term.propose();
+        term.run();
+        assert_eq!(term.reader.next_offset(), 3);
+        term.close().await;
+    });
+}
+
 /// Whoever waits for a proposal to be durable does so though the loop didn't see it yet, and hears
 /// of it though no majority holds it. If the log drops it, it hears why.
 #[test]

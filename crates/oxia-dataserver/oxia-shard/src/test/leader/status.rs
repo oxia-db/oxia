@@ -12,20 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the status of the shard, its features and its logs.
+//! The tests of the status of the shard, its features, its logs and its freeze.
 
-use crate::{NewTermConfig, Role, Shard};
+use std::pin::pin;
+use std::task::Poll;
 
-use oxia_db::tests::{control_entry, feature_enable};
+use crate::{NewTermConfig, Role, Shard, ShardWriter};
+use oxia_proto::io::oxia::proto::v1::Status;
+
+use oxia_db::tests::{control_entry, feature_enable, poll_now, put, puts};
 
 use super::fixtures::{NAMESPACE, simulate};
 use super::requests::{
-    become_leader, capture_logs, delete_shard, new_term, new_term_with_features, write,
+    become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features,
+    read_value, write,
 };
 use crate::error::ShardError;
 use buffa::EnumValue;
 use oxia_db::{DbError, INVALID_OFFSET};
 use oxia_proto::replication::Feature;
+use oxia_rt::yield_now;
 
 #[test]
 fn test_leader_controller_is_feature_enabled() {
@@ -75,6 +81,25 @@ fn test_leader_controller_get_status() {
         let stats = status.stats.unwrap();
         assert!(stats.db_size_bytes > 0);
         assert_eq!(stats.write_ops_total, 2);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The head of a leader is the last entry that its disk holds, as Go's: the log can still drop one
+/// that is on its way there.
+#[test]
+fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (log, quorum) = (lc.log().await, lc.quorum().await);
+        let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
+        while log.next_offset() == 0 {
+            yield_now().await;
+        }
+        let head_offset = || quorum.env().published.status().unwrap().head_offset;
+        assert_eq!(head_offset(), INVALID_OFFSET);
+        written.await.unwrap();
+        assert_eq!(head_offset(), 0);
         lc.close().await.unwrap();
     });
 }
@@ -183,4 +208,99 @@ fn test_leader_controller_logs() {
              term=2",
         ]
     );
+}
+
+#[test]
+fn test_leader_controller_freeze() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+
+        let head_offset = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(head_offset, 0);
+        assert_eq!(lc.role().await, Role::Leader);
+        assert_eq!(lc.term().await, 1);
+
+        // The writes are refused at once while frozen, and the head doesn't advance
+        let refused = poll_now(lc.write(puts(vec![put("b", "b")])));
+        assert!(matches!(
+            refused,
+            Poll::Ready(Err(ShardError::NotLeader { .. }))
+        ));
+        assert_eq!(lc.get_status().await.unwrap().head_offset, 0);
+
+        // The reads go on
+        assert_eq!(read_value(&lc, "a").await, Some(b"a".to_vec()));
+
+        let err = freeze(&lc, 99, false).await.unwrap_err();
+        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+
+        freeze(&lc, 1, false).await.unwrap();
+        let response = write(&lc, "b").await.unwrap();
+        assert_eq!(response.puts[0].status, Status::OK);
+        assert_eq!(lc.get_status().await.unwrap().head_offset, 1);
+
+        // A new term clears the freeze, and the fenced shard can't freeze
+        new_term(&lc, 2).await.unwrap();
+        let err = freeze(&lc, 2, true).await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::NotLeader { role: Role::Fenced }),
+            "{err}"
+        );
+
+        lc.close().await.unwrap();
+    });
+}
+
+/// As Go's `TestLeaderController_FreezeCoversAcceptedWrites`: the write is
+/// appended, and not synced, when the freeze comes, whose head offset covers
+/// it.
+#[test]
+fn test_leader_controller_freeze_covers_accepted_writes() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let log = lc.log().await;
+        let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
+        assert_eq!(log.last_offset(), INVALID_OFFSET);
+
+        let head_offset = freeze(&lc, 1, true).await.unwrap();
+        assert_eq!(head_offset, 0);
+        written.await.unwrap();
+
+        lc.close().await.unwrap();
+    });
+}
+
+/// A leader refuses the writes at once before its quorum does, for a split, and until its quorum takes
+/// them again: it refuses none that it took.
+#[test]
+fn test_leader_controller_refuses_no_write_that_it_took_as_it_freezes_or_thaws() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for frozen in [true, false] {
+            let mut changed = pin!(freeze(&lc, 1, frozen));
+            let mut taken = Vec::new();
+            while poll_now(changed.as_mut()).is_pending() {
+                if let Ok(written) = lc.write(puts(vec![put("a", "a")])).await {
+                    taken.push(written);
+                }
+                yield_now().await;
+            }
+            for written in taken {
+                written.await.unwrap();
+            }
+            assert_eq!(write(&lc, "b").await.is_err(), frozen);
+        }
+        lc.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_leader_controller_freeze_fails_when_closed() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close().await.unwrap();
+        let err = freeze(&lc, 1, true).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+    });
 }

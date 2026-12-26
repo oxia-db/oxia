@@ -73,6 +73,14 @@ impl<F: Fs, R> Published<F, R> {
         }
     }
 
+    /// The leader refuses the writes of its clients from now on if `frozen`, for a split, or takes
+    /// them again.
+    pub(crate) fn freeze(&self, frozen: bool) {
+        if let Seen::Leader(serving) = &mut *self.0.borrow_mut() {
+            serving.is_frozen = frozen;
+        }
+    }
+
     /// The files of the shard are closed.
     pub(crate) fn close(&self) {
         self.0.replace(Seen::Closed);
@@ -100,6 +108,21 @@ impl<F: Fs, R> Published<F, R> {
             return Ok(take(serving));
         }
         Err(ShardError::NotLeader { role: self.role() })
+    }
+
+    /// As [`ask_leader`](Self::ask_leader), for a call that writes. A client whose writes are frozen
+    /// hears so at once: the answer of the quorum would come after those to its writes before it,
+    /// which may wait for a majority until the term ends.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`ask_leader`](Self::ask_leader), also while the writes are frozen.
+    pub(crate) fn ask_writer<T>(
+        &self,
+        take: impl FnOnce(&Serving<F, R>) -> T,
+    ) -> Result<T, ShardError> {
+        self.ask_leader(|serving| (!serving.is_frozen).then(|| take(serving)))?
+            .ok_or(ShardError::NotLeader { role: Role::Leader })
     }
 }
 

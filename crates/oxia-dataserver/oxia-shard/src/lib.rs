@@ -68,12 +68,12 @@ use roble::Fs;
 pub use self::config::{DEFAULT_SEGMENT_SIZE, DirectorConfig, LogConfig};
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
-pub use self::leader::{FollowerHead, Leadership, NewFollower, Observer};
+pub use self::leader::{FollowerHead, Leadership, NewFollower, Notifications, Observer};
 pub use self::shard::{Promise, Role, ShardHandle, ShardStatus};
 /// The features that the shards support, which the server announces to the coordinator.
 pub use oxia_db::feature;
 /// What the reads of a shard give, and what ends one before its database closes.
-pub use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records};
+pub use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records, SequenceUpdates};
 /// What the coordinator sets for a new term, beyond its number, the statistics of the database of a
 /// shard, and the offset of no entry.
 pub use oxia_db::{INVALID_OFFSET, NewTermConfig, Stats};
@@ -96,7 +96,7 @@ pub trait ShardWriter {
     ///
     /// Why it doesn't take it. What fails later comes with the promise.
     ///
-    /// - [`ShardError::NotLeader`]: it doesn't lead.
+    /// - [`ShardError::NotLeader`]: it doesn't lead, or its writes are frozen, for a split.
     /// - [`ShardError::Closed`]: the shard is closed.
     /// - [`ShardError::EntryTooLarge`]: the write doesn't fit in a segment of the log.
     async fn write(&self, request: Self::Request) -> Result<Promise<Self::Response>, ShardError>;
@@ -146,6 +146,28 @@ pub trait ShardReader {
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<Self::Fs>, ShardError>;
 
+    /// The last key of the sequence `key`, as Go's `GetSequenceUpdates`: first the one that the
+    /// database holds, if any, then the key of every write that commits one, of those that came
+    /// meanwhile only the last. It ends as the database closes, which doesn't wait for it.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it, and those of the read of the last key.
+    async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError>;
+
+    /// The notifications of the writes after the offset `after`, as Go's `GetNotifications`, but
+    /// for those that the retention deleted already, or of the writes to come, without an offset.
+    /// They go on across the terms that this member leads, and keep the database open through a
+    /// read only, not while they wait for the next write.
+    ///
+    /// # Errors
+    ///
+    /// If the shard refuses it, and [`ShardError::NotificationsNotEnabled`]: the term has none.
+    async fn notifications(
+        &self,
+        after: Option<i64>,
+    ) -> Result<Notifications<Self::Fs>, ShardError>;
+
     /// Has the shard [end](ReadInProgress::end) `read` if it lasts a few seconds after the shard has
     /// to close its database, until what this returns is dropped: for a client that may stop taking
     /// the results, as nothing runs its read then. The database closes for a snapshot, for another
@@ -161,7 +183,10 @@ pub trait ShardReader {
 ///
 /// The calls of the coordinator and of the leaders of other servers open it, and move it from one
 /// role to the next, one at a time, in the order in which they come. A call goes on to its end even
-/// if its caller goes away, but for [`become_leader`](Self::become_leader).
+/// if its caller goes away, but for [`become_leader`](Self::become_leader). A later
+/// [term](Self::new_term) goes ahead of the calls that wait. The one under way ends early for it,
+/// if it waits for another server, and so it does for the [deletion](Self::delete) of the shard,
+/// and for the next [snapshot](Self::install_snapshot) of the same leader.
 ///
 /// The calls of the clients don't wait for those: they go to the leader, or hear at once that
 /// there is none. Nor does [`get_status`](Self::get_status).
@@ -213,6 +238,7 @@ pub trait Shard:
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for all of them.
     /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble doesn't
     ///   support.
+    /// - [`ShardError::Cancelled`]: a later term or a deletion came as it waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
     async fn become_leader(
         &self,
@@ -245,6 +271,18 @@ pub trait Shard:
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError>;
+
+    /// Freezes the writes of the shard, which leads `term`, or ends the freeze, as Go's `Freeze`. A
+    /// frozen leader refuses them with [`ShardError::NotLeader`], so that the clients route them
+    /// again, while its followers and observers still get its log. A new term ends the freeze.
+    ///
+    /// Returns the head offset. A freeze waits until the writes before it are durable, for this to
+    /// be the last: a split has the children reach it before their parent is fenced.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the term isn't the shard's.
+    async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError>;
 
     /// The status of the shard, as Go's `GetStatus`. While a change is under way, it is the one
     /// from before it, but that a leader that ends doesn't say that it leads.
@@ -316,7 +354,7 @@ pub trait Shard:
     /// - [`ShardError::Replicating`]: a replication stream is open.
     /// - [`ShardError::InvalidTerm`]: the snapshot's term isn't the shard's.
     /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the snapshot's files
-    ///   failed.
+    ///   failed, or a later term, a deletion or the next snapshot came as it waited for a chunk.
     async fn install_snapshot(
         &self,
         namespace: &str,
@@ -324,6 +362,21 @@ pub trait Shard:
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError>;
+
+    // The streams of the clients
+
+    /// Runs `stream`, of a client, while the shard leads, and returns what it ends with, or none if
+    /// the shard ends it first: as it follows another leader, which the client is to ask, or as it
+    /// closes. It goes on across the terms that the shard leads, as Go's calls that monitor the
+    /// context of the leader. The shard doesn't wait for it, but for the cursors that it has.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the shard doesn't lead as the stream comes.
+    async fn while_leading<T>(
+        &self,
+        stream: impl Future<Output = T>,
+    ) -> Result<Option<T>, ShardError>;
 
     // A standalone server, the backups, and the close of the server
 

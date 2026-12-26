@@ -287,6 +287,10 @@ pub(crate) async fn add_observer(
     .await
 }
 
+pub(crate) async fn freeze(lc: &Lc, term: i64, frozen: bool) -> Result<i64, ShardError> {
+    lc.freeze(term, frozen).await
+}
+
 pub(super) async fn remove_observer(
     lc: &Lc,
     term: i64,

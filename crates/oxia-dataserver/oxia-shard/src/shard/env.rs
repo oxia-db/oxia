@@ -14,6 +14,7 @@
 
 //! What the parts of a shard on this server share.
 
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,7 +27,7 @@ use crate::DirectorConfig;
 use crate::error::ShardError;
 
 /// What the parts of a shard on this server share, whatever its role: its name, what it runs
-/// with, its context, what it publishes and its metrics.
+/// with, its contexts, what it publishes and its metrics.
 pub(crate) struct ShardEnv<F: Fs, R> {
     pub(crate) namespace: String,
     pub(crate) shard: i64,
@@ -35,6 +36,11 @@ pub(crate) struct ShardEnv<F: Fs, R> {
     /// The context of the shard: the parent of those of its roles, cancelled as it
     /// closes.
     pub(crate) ctx: CancellationToken,
+    /// The context of the streams of the clients, as the one of Go's leader controller, in that
+    /// of the shard: the streams go on across the terms that this member leads. Once the shard
+    /// follows another leader, [`end_streams`](Self::end_streams) has another take its place, for
+    /// the streams of the next time that it leads.
+    streams: RefCell<Rc<CancellationToken>>,
     /// What the clients see of the shard, which its role owns.
     pub(crate) published: Rc<Published<F, R>>,
     pub(crate) metrics: ShardMetrics,
@@ -50,14 +56,28 @@ impl<F: Fs, R> ShardEnv<F, R> {
         ctx: CancellationToken,
         published: Rc<Published<F, R>>,
     ) -> Self {
+        let streams = RefCell::new(Rc::new(ctx.child_token()));
         ShardEnv {
             namespace: namespace.to_owned(),
             shard,
             config,
             ctx,
+            streams,
             published,
             metrics: ShardMetrics::new(namespace, shard),
         }
+    }
+
+    /// The context of the streams that the clients open from now on. Each read takes it, so it is
+    /// in an `Rc`: a token takes a lock to be cloned.
+    pub(crate) fn streams(&self) -> Rc<CancellationToken> {
+        Rc::clone(&self.streams.borrow())
+    }
+
+    /// Ends the streams that the clients opened: another member leads from now on.
+    pub(crate) fn end_streams(&self) {
+        let next = Rc::new(self.ctx.child_token());
+        self.streams.replace(next).cancel();
     }
 
     /// Why a change whose context is cancelled waits for another server no longer: the shard

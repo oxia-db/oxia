@@ -17,6 +17,7 @@ use buffa::Message;
 use bytes::Bytes;
 
 use std::path::Path;
+use std::pin::pin;
 use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
@@ -182,13 +183,14 @@ fn test_follower_failed_snapshot_install() {
     });
 }
 
-/// An install that ends before the snapshot is whole, as its leader goes away, leaves the member
-/// all that it had: the entries that it acknowledged, even those that its database hasn't applied,
-/// and the commit offset that its leader told it. With less, an election could lose an entry that
-/// it helped to commit. Not in the Go tests: there, the log goes at the first chunk.
+/// An install that ends before the snapshot is whole leaves the member all that it had, whether its
+/// leader goes away or a later term cuts it, which doesn't wait for it: the entries that it
+/// acknowledged, even those that its database hasn't applied, and the commit offset that its leader
+/// told it. With less, an election could lose an entry that it helped to commit. Not in the Go
+/// tests: there, the log goes at the first chunk, and a new term waits for the install.
 #[test]
 fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
-    for told in [0, 5] {
+    for (told, is_cut) in [(0, false), (0, true), (5, false), (5, true)] {
         simulate(async move |env| {
             let fc = env.replicating_follower().await;
             env.append_uncommitted_entries(&fc, 3).await;
@@ -217,7 +219,7 @@ fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
             };
             assert_eq!((status.term, status.role), (1, Role::Follower));
             assert_eq!((status.head_offset, status.commit_offset), (2, applied));
-            drop(leader);
+            let _leader = is_cut.then_some(leader);
 
             let fenced = new_term(&fc, 2).await.unwrap();
             assert_eq!((head(&fenced), fenced.commit_offset), ((1, 2), told));
@@ -263,6 +265,109 @@ fn test_follower_unfinished_snapshot_leaves_what_the_member_acknowledged() {
     });
 }
 
+/// The next snapshot of the same leader takes the place of the one before, whose connection may be
+/// dead: the leader gave up on it. One of a leader that doesn't say its term, which may be an
+/// earlier one, takes the place of none. Not in the Go tests.
+#[test]
+fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 1).await;
+        let chunks = env.snapshot_chunks(1).await;
+        let install_of = |term, requests, replies| {
+            let fc = Rc::clone(&fc);
+            env.runtime.spawn(async move {
+                let installed = fc.install_snapshot(NAMESPACE, term, requests, replies);
+                installed.await
+            })
+        };
+        let (dead, requests, replies) = LocalClient::open(AHEAD);
+        let first = install_of(1, requests, replies);
+        dead.send(chunks[0].encode_to_vec()).await;
+        a_chunk_is_loaded(&env).await;
+
+        let (_unknown, requests, replies) = LocalClient::open(AHEAD);
+        let last = install_of(INVALID_TERM, requests, replies);
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+        assert!(is_loading(&env).await, "it ended the one of another leader");
+
+        let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
+        install_of(1, requests, replies).await.unwrap();
+        for replaced in [first, last] {
+            let err = replaced.await.unwrap_err();
+            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        }
+        assert_eq!(
+            (fc.role().await, fc.applied_offset().await),
+            (Role::Follower, 99)
+        );
+        assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+        fc.close().await.unwrap();
+    });
+}
+
+/// The next stream of the leader ends its install too: a leader whose log still has every entry
+/// tries it after a snapshot that failed. A member without files then hears at once that it needs
+/// one. Not in the Go tests.
+#[test]
+fn test_follower_next_stream_of_its_leader_ends_the_install_under_way() {
+    for has_term in [true, false] {
+        simulate(async move |env| {
+            let fc = env.open().await;
+            if has_term {
+                new_term(&fc, 1).await.unwrap();
+            }
+            let chunks = env.snapshot_chunks(1).await;
+            let (dead, requests, replies) = LocalClient::open(AHEAD);
+            let installing = env.runtime.spawn({
+                let fc = Rc::clone(&fc);
+                async move {
+                    let installed = fc.install_snapshot(NAMESPACE, 1, requests, replies);
+                    installed.await
+                }
+            });
+            dead.send(chunks[0].encode_to_vec()).await;
+            a_chunk_is_loaded(&env).await;
+
+            let stream = env.append_entries(&fc, 1);
+            stream
+                .add_request(add_request(1, 0, &[("a", "0")], INVALID_OFFSET))
+                .await;
+            let err = installing.await.unwrap_err();
+            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+            if has_term {
+                assert_eq!(stream.get_response().await, 0);
+                stream.end().await.unwrap();
+            } else {
+                let err = stream.join().await.unwrap_err();
+                assert!(matches!(err, ShardError::NotMember), "{err}");
+            }
+            fc.close().await.unwrap();
+        });
+    }
+}
+
+/// The deletion of the shard ends an install too: a split that starts over deletes members that may
+/// still be installing. Not in the Go tests.
+#[test]
+fn test_follower_delete_ends_the_install_of_a_snapshot() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let (_leader, requests, replies) = LocalClient::open(AHEAD);
+        let installing = {
+            let fc = Rc::clone(&fc);
+            env.runtime
+                .spawn(async move { install(&fc, requests, replies).await })
+        };
+        oxia_rt::sleep(Duration::from_millis(10)).await;
+
+        delete(&fc, 1).await.unwrap();
+        let err = installing.await.unwrap_err();
+        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+    });
+}
+
 /// An install of an earlier term is refused at once, rather than wait for its first chunk, whose
 /// leader may be gone. Not in the Go tests.
 #[test]
@@ -285,6 +390,40 @@ fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_chunk()
             "{err}"
         );
         assert_eq!(fc.role().await, Role::Fenced);
+        fc.close().await.unwrap();
+    });
+}
+
+/// A term before the shard's ends nothing, even if it comes before the shard knows its own, as it
+/// opens for a leader that doesn't say its term. Not in the Go tests.
+#[test]
+fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
+    simulate(async |env| {
+        env.write_db(5, 0..2).await;
+        let chunks = env.snapshot_chunks(5).await;
+        let fc = env.shard();
+        let (_leader, (requests, replies), _sender) = env.send_snapshot(&chunks);
+        let mut installing = pin!(install(&fc, requests, replies));
+        let mut late = pin!(new_term(&fc, 4));
+        assert!(poll_now(installing.as_mut()).is_pending());
+        assert!(poll_now(late.as_mut()).is_pending());
+
+        installing.await.unwrap();
+        let err = late.await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::InvalidTerm {
+                    term: 4,
+                    current: 5
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(
+            (fc.role().await, fc.applied_offset().await),
+            (Role::Follower, 99)
+        );
         fc.close().await.unwrap();
     });
 }

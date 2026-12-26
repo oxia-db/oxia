@@ -17,7 +17,7 @@
 
 use std::rc::Rc;
 
-use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records};
+use oxia_db::{EndOnClose, Gets, Keys, ReadInProgress, Records, SequenceUpdates};
 use oxia_proto::io::oxia::proto::v1::{
     ListRequestView, RangeScanRequestView, ReadRequestView, WriteRequest, WriteResponse,
 };
@@ -28,13 +28,26 @@ use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
 use crate::leader::{ReplicaReader, Serving};
 use crate::rpc::ReplicationRpc;
-use crate::{ShardReader, ShardWriter};
+use crate::{Notifications, ShardReader, ShardWriter};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     /// What `take` takes of what the leader of the shard serves its clients with.
-    fn ask_leader<T>(&self, take: impl FnOnce(&Serving<F, R>) -> T) -> Result<T, ShardError> {
+    pub(super) fn ask_leader<T>(
+        &self,
+        take: impl FnOnce(&Serving<F, R>) -> T,
+    ) -> Result<T, ShardError> {
         self.check_open()?;
         self.published.ask_leader(take)
+    }
+
+    /// As [`ask_leader`](Self::ask_leader), for a call that writes: a leader whose writes are frozen
+    /// refuses it.
+    pub(super) fn ask_writer<T>(
+        &self,
+        take: impl FnOnce(&Serving<F, R>) -> T,
+    ) -> Result<T, ShardError> {
+        self.check_open()?;
+        self.published.ask_writer(take)
     }
 
     /// The replica of the shard, which leads. A read goes on with it while the shard changes.
@@ -49,7 +62,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardWriter for ShardHandle<F
     type Response = WriteResponse;
 
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
-        let quorum = self.ask_leader(|leader| Rc::clone(&leader.quorum))?;
+        let quorum = self.ask_writer(|leader| Rc::clone(&leader.quorum))?;
         let written = quorum.write(Proposal::Write(request)).await?;
         Ok(written.response())
     }
@@ -75,6 +88,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardReader for ShardHandle<F
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<F>, ShardError> {
         self.replica()?.range_scan(request).await
+    }
+
+    async fn sequence_updates(&self, key: &[u8]) -> Result<SequenceUpdates, ShardError> {
+        self.replica()?.sequence_updates(key).await
+    }
+
+    async fn notifications(&self, after: Option<i64>) -> Result<Notifications<F>, ShardError> {
+        self.replica()?.notifications(after).await
     }
 
     fn end_on_close(&self, read: Rc<dyn ReadInProgress>) -> Result<EndOnClose, ShardError> {
