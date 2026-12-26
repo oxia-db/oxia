@@ -373,6 +373,32 @@ pub async fn scan_keys(
     Ok(keys)
 }
 
+/// Applies the write of the sequential put `put` at `offset`, and returns the
+/// key that the put generated, or why the write was rejected.
+pub async fn sequential_key(
+    db: &mut Db<SimFs>,
+    put: PutRequest,
+    offset: i64,
+) -> Result<String, Rejection> {
+    match write(db, &puts(vec![put]), offset).await {
+        Ok(response) => {
+            assert_eq!(status(response.puts[0].status), Status::OK);
+            Ok(text(response.puts[0].key.as_deref().unwrap()))
+        }
+        Err(WriteFailure::Rejected(rejection)) => Err(rejection),
+        Err(WriteFailure::Failed(err)) => panic!("{err}"),
+    }
+}
+
+/// `key`, or an empty key if its sequential put was rejected for its key.
+pub fn key_or_empty(key: Result<String, Rejection>) -> String {
+    match key {
+        Ok(key) => key,
+        Err(Rejection::InvalidSequentialKey(_)) => String::new(),
+        Err(rejection) => panic!("{rejection}"),
+    }
+}
+
 /// Puts `value` in `key` as it is, past the database, as Go's `putRawKey`.
 pub async fn put_raw<F: Fs>(db: &impl AsRef<DbReader<F>>, key: &[u8], value: &[u8]) {
     let mut batch = db.as_ref().inner.kv.write_batch();

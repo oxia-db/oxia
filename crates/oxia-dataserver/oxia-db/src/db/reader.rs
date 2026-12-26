@@ -27,7 +27,9 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 use super::inner::Inner;
 use super::{Gets, Keys, Records, Stats, Term};
 use crate::feature::Features;
-use crate::{DatabaseReader, DbError, NotificationsReader, ReadInProgress, Snapshot};
+use crate::{
+    DatabaseReader, DbError, NotificationsReader, ReadInProgress, SequenceUpdates, Snapshot,
+};
 
 /// The [`DatabaseReader`] of a [`Db`](super::Db).
 pub struct DbReader<F: Fs = FileFs> {
@@ -154,6 +156,10 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
 
     async fn range_scan(&self, request: &RangeScanRequestView<'_>) -> Result<Records<F>, DbError> {
         Records::new(self, request).await
+    }
+
+    async fn sequence_updates(&self, sequence: &[u8]) -> Result<SequenceUpdates, DbError> {
+        self.inner.sequence_updates(sequence).await
     }
 
     fn notifications(&self, after: i64) -> NotificationsReader<F> {

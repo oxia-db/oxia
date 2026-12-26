@@ -66,6 +66,50 @@ fn test_db_process_write_fails_when_write_fails() {
     .expect("compio starts");
 }
 
+/// A rejected write is recorded as applied, with no effect: when its record
+/// fails to commit, the write fails, rather than being rejected, and is
+/// rejected when it is applied again. Go fails the put of the commit offset
+/// into the batch too, which fails only past 4 GiB in roble. The simulated
+/// filesystem fails each of the operations of the commit in turn, in the log
+/// of a store that keeps one.
+#[test]
+fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
+    Runtime::block_on_compio(|runtime| async move {
+        // A sequential put without a partition key is rejected
+        let no_partition = PutRequest {
+            partition_key: None,
+            ..sequential("a", &[1])
+        };
+        let request = puts(vec![no_partition]);
+        let mut failures = 0;
+        for n in 1.. {
+            let stores = Stores::new(runtime.clone(), true);
+            let mut db = stores.open(Encoder::Natural).await;
+            let ops = stores.fs.ops();
+            stores.fs.fail_at(n);
+            let written = write(&mut db, &request, 0).await;
+            stores.fs.stop_failing();
+            let failed = stores.fs.ops() - ops >= n;
+            let err = written.unwrap_err();
+            let errored = !matches!(err, WriteFailure::Rejected(_));
+            if errored {
+                assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
+                assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
+                let err = write(&mut db, &request, 0).await.unwrap_err();
+                assert!(matches!(err, WriteFailure::Rejected(_)), "{n}: {err}");
+            }
+            assert_eq!(commit_offset(&db).await, 0, "{n}");
+            db.close().await.unwrap();
+            failures += usize::from(errored);
+            if !failed {
+                break;
+            }
+        }
+        assert!(failures > 0);
+    })
+    .expect("compio starts");
+}
+
 /// A range deletion that fails to read its range fails the write, which
 /// deletes nothing. Go fails the scan, the read of a value and the release of
 /// the scan, and the deletion of a key in the batch, which fails only past
@@ -153,7 +197,7 @@ fn test_db_process_write_reuses_response() {
     };
     let requests = [
         WriteRequest {
-            puts: vec![identity],
+            puts: vec![identity, sequential("s", &[1])],
             deletes: vec![delete("x")],
             delete_ranges: vec![delete_range("m", "n")],
             ..Default::default()
@@ -168,6 +212,8 @@ fn test_db_process_write_reuses_response() {
             put("b", "v"),
         ]),
         // Fewer operations
+        puts(vec![sequential("s", &[1])]),
+        // A plain put where a sequential one had its key
         puts(vec![put("c", "v")]),
     ];
     simulate(async move |stores| {
@@ -197,24 +243,140 @@ fn test_db_process_write_reuses_response() {
 fn test_db_process_write_failure_clears_response() {
     Runtime::block_on_compio(|runtime| async move {
         let earlier = puts(vec![put("a", "v"), put("b", "v")]);
-        // The put of a record that doesn't decode fails the request
-        let request = puts(vec![put("c", "v"), put("x", "v")]);
-        let stores = Stores::new(runtime.clone(), false);
-        let mut db = stores.open(Encoder::Natural).await;
-        put_raw(&db, b"x", &[0x08, 0x01]).await;
-        let mut response = WriteResponse::default();
-        for (offset, request) in [(0, &earlier), (1, &request)] {
-            let bytes = request.encode_to_vec();
-            let view = WriteRequestView::decode_view(&bytes).unwrap();
-            let written = process_write(&mut db, view, offset, 0, &mut response).await;
-            assert_eq!(written.is_ok(), offset == 0, "{offset}");
+        let cases = [
+            (
+                // Without FEATURE_SEQUENCE_KEY_VALIDATION, a sequential put
+                // without a partition key rejects the request
+                "rejected",
+                puts(vec![
+                    put("c", "v"),
+                    PutRequest {
+                        partition_key: None,
+                        ..sequential("s", &[1])
+                    },
+                ]),
+                1,
+            ),
+            // The put of a record that doesn't decode fails the request
+            ("failed", puts(vec![put("c", "v"), put("x", "v")]), 0),
+        ];
+        for (name, request, applied) in cases {
+            let stores = Stores::new(runtime.clone(), false);
+            let mut db = stores.open(Encoder::Natural).await;
+            put_raw(&db, b"x", &[0x08, 0x01]).await;
+            let mut response = WriteResponse::default();
+            for (offset, request) in [(0, &earlier), (1, &request)] {
+                let bytes = request.encode_to_vec();
+                let view = WriteRequestView::decode_view(&bytes).unwrap();
+                let written = process_write(&mut db, view, offset, 0, &mut response).await;
+                let done = matches!(written, Ok(Applied::Done));
+                assert_eq!(done, offset == 0, "{name}: {offset}");
+            }
+            assert_eq!(response, WriteResponse::default(), "{name}");
+            assert!(!key_exists(&db, b"c").await, "{name}");
+            assert_eq!(commit_offset(&db).await, applied, "{name}");
+            db.close().await.unwrap();
         }
-        assert_eq!(response, WriteResponse::default());
-        assert!(!key_exists(&db, b"c").await);
-        assert_eq!(commit_offset(&db).await, 0);
-        db.close().await.unwrap();
     })
     .expect("compio starts");
+}
+
+/// Once its buffers and its response have grown, a write allocates nothing of
+/// its own (D39): as many bytes as the same reads and writes of a batch of
+/// the store, in the same order, with the same bytes, which allocate. Not in
+/// the Go tests.
+#[test]
+#[cfg(not(target_env = "msvc"))]
+fn test_db_process_write_allocations() {
+    // A put over a record, a sequential put, a deletion, and a range deletion
+    // of a key
+    let request = |n: u32| WriteRequest {
+        puts: vec![put("a", "v"), sequential("s", &[1])],
+        deletes: vec![delete(&format!("b{n}"))],
+        delete_ranges: vec![delete_range(&format!("c{n}"), &format!("c{n}~"))],
+        ..Default::default()
+    };
+    simulate(async move |stores| {
+        let setup = puts(
+            ["a", "b1", "b2", "c1/x", "c2/x"]
+                .map(|key| put(key, "v"))
+                .to_vec(),
+        );
+        let mut response = WriteResponse::default();
+        let mut dbs = Vec::new();
+        for namespace in ["db", "raw"] {
+            let mut db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
+            enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+                .await
+                .unwrap();
+            write(&mut db, &setup, 1).await.unwrap();
+            let bytes = request(1).encode_to_vec();
+            let view = WriteRequestView::decode_view(&bytes).unwrap();
+            process_write(&mut db, view, 2, 0, &mut response)
+                .await
+                .unwrap();
+            dbs.push(db);
+        }
+        let [mut db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
+        // A waiter of the sequence, which holds its last key, in a buffer that
+        // the write reuses
+        let mut waiter = db.reader().sequence_updates(b"s").await.unwrap();
+
+        let bytes = request(2).encode_to_vec();
+        let view = WriteRequestView::decode_view(&bytes).unwrap();
+        let (n, poll) =
+            allocated_bytes(|| poll_now(process_write(&mut db, view, 3, 0, &mut response)));
+        assert!(matches!(poll, Poll::Ready(Ok(Applied::Done))));
+
+        // What the write put, as it stored it
+        let sequence_key = seq_key("s", &[2]);
+        assert_eq!(receive_now(&mut waiter), received(&sequence_key));
+        let sequence_end = seq_key("s", &[u64::MAX]);
+        let notifications_key = batch_key(3);
+        let keys: [&[u8]; 6] = [
+            b"a",
+            sequence_key.as_bytes(),
+            COMMIT_OFFSET_KEY,
+            LAST_VERSION_ID_KEY,
+            &notifications_key,
+            CHECKSUM_KEY,
+        ];
+        let mut values = Vec::new();
+        for key in keys {
+            values.push(stored_value(&db, key).await.unwrap());
+        }
+        let raw_write = async || -> Result<(), DbError> {
+            let put = |batch: &mut WriteBatch<'_, SimFs>, i: usize| {
+                let value: &[u8] = &values[i];
+                batch.put_with(keys[i], value.len(), |buf| buf.copy_from_slice(value))
+            };
+            let mut batch = raw.reader.inner.kv.write_batch();
+            batch.get(b"a").await?;
+            put(&mut batch, 0)?;
+            batch.find_lower(sequence_end.as_bytes()).await?;
+            put(&mut batch, 1)?;
+            batch.get(b"b2").await?;
+            batch.delete(b"b2")?;
+            let mut it = batch.range_scan(b"c2", b"c2~").await?;
+            while it.is_valid() {
+                it.next().await?;
+            }
+            batch.delete(b"c2/x")?;
+            for i in 2..4 {
+                put(&mut batch, i)?;
+            }
+            // The notification batch is encoded into a buffer of its own
+            batch.put(keys[4], &values[4])?;
+            let _ = batch.checksum(Checksum(0));
+            put(&mut batch, 5)?;
+            batch.commit().await
+        };
+        let (raw_n, poll) = allocated_bytes(|| poll_now(raw_write()));
+        assert!(matches!(poll, Poll::Ready(Ok(()))));
+        assert_eq!(n, raw_n);
+        db.close().await.unwrap();
+        raw.close().await.unwrap();
+    });
 }
 
 /// A write logs each operation that it applies, at the debug level, with Go's

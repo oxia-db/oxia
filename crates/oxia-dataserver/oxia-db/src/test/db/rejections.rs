@@ -23,21 +23,53 @@ use super::*;
 fn test_db_rejected_write() {
     let logs = CapturedLogs::new(tracing::Level::WARN);
     Runtime::block_on_compio(|runtime| async move {
-        let setup = puts(vec![put("a", "a")]);
+        let setup = puts(vec![
+            put("a", "a"),
+            PutRequest {
+                partition_key: Some(b"s".to_vec()),
+                sequence_key_delta: vec![1, 1],
+                ..put("s", "s")
+            },
+            put("t-", "t"),
+        ]);
         let next = puts(vec![put("b", "b")]);
-        let cases = [(
-            // Without an end, the range reaches the notification batches
-            "delete-range-without-end",
-            WriteRequest {
-                delete_ranges: vec![delete_range("a", "")],
-                ..Default::default()
-            },
-            Rejection::InvalidSystemRecord {
-                key: b"__oxia/notifications/0000000000000000".to_vec(),
-            },
-            "write rejected: a write reads the notification record \
+        let sequential_key = |reason| Rejection::InvalidSequentialKey(reason);
+        let cases = [
+            (
+                "missing-sequence-deltas",
+                puts(vec![PutRequest {
+                    partition_key: Some(b"s".to_vec()),
+                    sequence_key_delta: vec![1],
+                    ..put("s", "s")
+                }]),
+                sequential_key("missing sequence deltas"),
+                "write rejected: invalid sequential key: missing sequence deltas",
+            ),
+            (
+                // The last key of the prefix is "t-"
+                "invalid-sequence-key",
+                puts(vec![PutRequest {
+                    partition_key: Some(b"t".to_vec()),
+                    sequence_key_delta: vec![1],
+                    ..put("t", "t")
+                }]),
+                sequential_key("a key is not part of the sequence"),
+                "write rejected: invalid sequential key: a key is not part of the sequence",
+            ),
+            (
+                // Without an end, the range reaches the notification batches
+                "delete-range-without-end",
+                WriteRequest {
+                    delete_ranges: vec![delete_range("a", "")],
+                    ..Default::default()
+                },
+                Rejection::InvalidSystemRecord {
+                    key: b"__oxia/notifications/0000000000000000".to_vec(),
+                },
+                "write rejected: a write reads the notification record \
              __oxia/notifications/0000000000000000 as a record",
-        )];
+            ),
+        ];
         for (name, rejected, cause, message) in cases {
             let stores = Stores::new(runtime.clone(), false);
             let open = async |namespace| {
@@ -74,11 +106,9 @@ fn test_db_rejected_write() {
     })
     .expect("compio starts");
     let logs = logs.lines("Rejected write request, it has no effect");
-    assert_eq!(logs.len(), 1);
+    assert_eq!(logs.len(), 3);
     assert!(
-        logs[0].contains(
-            "shard=1 offset=1 error=write rejected: a write reads the notification record "
-        ),
+        logs[0].contains("shard=1 offset=1 error=write rejected: invalid sequential key: "),
         "{logs:?}"
     );
 }

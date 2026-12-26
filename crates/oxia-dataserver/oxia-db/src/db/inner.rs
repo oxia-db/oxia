@@ -27,6 +27,7 @@ use super::term::Term;
 use crate::feature::Features;
 use crate::kvstore::Kv;
 use crate::notifications::Tracker;
+use crate::sequences::waiters::SequenceWaiters;
 
 /// The statistics of a database.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -93,6 +94,10 @@ pub(crate) struct Inner<F: Fs> {
     /// The tracker of the notification batches: the writes give it the batches
     /// they commit, and it ends the readers when it drops, with the database.
     pub(crate) notifications_tracker: Tracker,
+    /// The waiters of the sequences: the writes give them the keys they commit,
+    /// and they end when it drops, with the database. Each waiter borrows them,
+    /// from the task that waits on it, until it drops.
+    pub(super) sequence_waiters: SequenceWaiters,
     /// The reads in progress that the database ends as it closes, if they last
     /// longer than `close_grace`. Each adds itself, and leaves as it ends.
     pub(super) in_progress: Rc<InProgress>,
@@ -106,7 +111,8 @@ pub(crate) struct Inner<F: Fs> {
 }
 
 impl<F: Fs> Inner<F> {
-    /// Its store. The rest is dropped, which ends the readers of its notifications.
+    /// Its store. The rest is dropped, which ends the readers of its notifications and the waiters
+    /// of its sequences.
     pub(super) fn into_kv(self) -> Kv<F> {
         self.kv
     }

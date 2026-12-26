@@ -43,6 +43,9 @@ pub enum Applied {
 /// the same records rejects it the same way, and retrying it can't succeed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Rejection {
+    /// A sequential put can't generate its key, for the reason given. With
+    /// `FEATURE_SEQUENCE_KEY_VALIDATION`, it fails the put alone instead.
+    InvalidSequentialKey(&'static str),
     /// The write reads the notification batch at `key` as a record, e.g. a
     /// range deletion without an end, with the natural key encoding. Each
     /// replica trims the batches when it wants: the request is only rejected
@@ -58,6 +61,9 @@ impl fmt::Display for Rejection {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "write rejected: ")?;
         match self {
+            Rejection::InvalidSequentialKey(reason) => {
+                write!(f, "invalid sequential key: {reason}")
+            }
             Rejection::InvalidSystemRecord { key } => {
                 write!(
                     f,
