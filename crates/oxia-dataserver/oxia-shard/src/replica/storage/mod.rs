@@ -19,17 +19,18 @@
 //! the files stay byte for byte those of Go, and every shard can go back to the Go server. It
 //! trims up to the applied offset by itself, and never drops an entry up to the committed one.
 
-mod hooks;
 mod log;
 mod offsets;
 mod storage;
 
-pub(crate) use self::hooks::{FlushDatabase, ShardHooks};
 pub use self::log::{DEFAULT_SEGMENT_SIZE, WalOptions};
-pub(crate) use self::log::{max_entry_size, open, remove};
-pub(crate) use self::offsets::Offsets;
-pub(crate) use self::storage::{Storage, delete_log};
+pub(crate) use self::log::{FlushDatabase, delete_log};
+pub(crate) use self::offsets::{Offsets, to_offset};
+pub(crate) use self::storage::Storage;
 
-// The tests of the log look for its files
+// The fixtures of the logs, which the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
-pub(crate) use self::log::shard_dir;
+pub use self::log::tests;
+// The storages that the tests of a shard's parts run on
+#[cfg(test)]
+pub(crate) use self::storage::tests::{entry_id, open_in, open_storage};

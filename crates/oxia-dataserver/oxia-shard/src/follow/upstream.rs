@@ -23,13 +23,12 @@ use crate::stream::{Replies, Requests};
 use buffa::{Message, MessageView};
 use fanwal::Append;
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
-use oxia_db::INVALID_TERM;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 
 use crate::Storage;
 use crate::error::ShardError;
-use crate::wal::ShardLog;
 
 /// A stream of the leader: what it sends, and the replies to it.
 #[derive(Debug)]
@@ -139,7 +138,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
     /// Takes the entries that the same sync made durable as the one at `first`, and
     /// returns their acks: one for all of them, if the leader takes it so.
     fn take_durable(&mut self, first: i64) -> RangeInclusive<i64> {
-        let last = self.storage.log.last_offset();
+        let last = self.storage.last_offset();
         let durable = self.in_flight.partition_point(|entry| entry.offset <= last);
         self.in_flight.drain(..durable);
         self.acks(first, last)
@@ -185,8 +184,8 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
         );
         self.joined.set(true);
 
-        let log = &self.storage.log;
-        let next = log.next_entry_offset();
+        let storage = &self.storage;
+        let next = storage.next_offset();
         if entry.offset < next {
             tracing::debug!(
                 namespace = env.namespace,
@@ -197,7 +196,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             );
             // What it applied, it holds, even if a snapshot brought it and not the log.
             // One in flight gets its ack once it is durable
-            let held = log.last_offset().max(self.storage.offsets.applied_offset());
+            let held = storage.last_offset().max(storage.offsets.applied_offset());
             return Ok((entry.offset <= held).then(|| {
                 let first = entry.offset;
                 self.acks(first, if self.cumulative_acks { held } else { first })
@@ -210,11 +209,13 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
             });
         }
         if let Some(previous_crc) = request.previous_entry_crc
-            && ShardLog::is_empty(log)
+            && storage.last_offset() == INVALID_OFFSET
             && self.in_flight.is_empty()
         {
-            // Only the leader knows the CRC that the first entry is chained after
-            log.start_at(entry.offset, previous_crc).await?;
+            // The log is empty, and has no entry before this one, as after a snapshot: only the
+            // leader knows the CRC that it is chained after
+            let first_offset = u64::try_from(entry.offset).unwrap_or(0);
+            storage.log.reset(first_offset, previous_crc).await?;
         }
         let entry = LogEntry {
             term: entry.term,
@@ -225,7 +226,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
         };
         self.in_flight.push_back(InFlight {
             offset: entry.offset,
-            append: log.append_entry(&entry, &mut self.encoded),
+            append: storage.append(&entry, &mut self.encoded),
         });
         Ok(None)
     }
@@ -233,7 +234,7 @@ impl<F: Fs + 'static, R: 'static> Receiving<F, R> {
     /// An entry is committed here once the leader committed it, and it is durable
     /// here: the log never drops it from then on.
     fn move_commit_offset(&self) {
-        let durable_offset = self.storage.log.last_offset();
+        let durable_offset = self.storage.last_offset();
         let offsets = &self.storage.offsets;
         offsets.set_commit(offsets.heard_offset().min(durable_offset));
     }

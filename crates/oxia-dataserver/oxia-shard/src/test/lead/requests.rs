@@ -14,8 +14,7 @@
 
 //! The shared fixtures of the leader's tests: the calls that the tests make to the leader, and the requests they send.
 
-use crate::wal::ShardLog;
-use crate::wal::tests::entry_at;
+use crate::replica::storage::tests::entry_at;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetRequestView, GetResponse, KeyComparisonType, PutRequest,
@@ -258,11 +257,8 @@ pub(super) fn delete(key: &str) -> WriteRequest {
 pub(in crate::lead) async fn entries(lc: &Lc) -> Vec<LogEntry> {
     let mut entries = Vec::new();
     let wal = lc.wal();
-    if ShardLog::is_empty(&wal) {
-        return entries;
-    }
-    for offset in wal.first_entry_offset()..=wal.last_offset() {
-        let read = entry_at(&wal, offset).await;
+    for offset in wal.first_offset()..wal.head() {
+        let read = entry_at(&wal, offset as i64).await;
         entries.push(LogEntry::decode_from_slice(&read).unwrap());
     }
     entries

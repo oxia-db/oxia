@@ -18,9 +18,9 @@ use std::time::Duration;
 use buffa::Message;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
+use oxia_shard::INVALID_OFFSET;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use oxia_shard::wal::INVALID_OFFSET;
-use oxia_shard::wal::tests::{append_all, open};
+use oxia_shard::tests::{append_all, open};
 use tokio::sync::oneshot;
 
 use super::fixtures::{

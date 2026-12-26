@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::wal::INVALID_OFFSET;
+use oxia_db::INVALID_OFFSET;
 use oxia_error::Code;
 use oxia_error::Status;
 use std::cell::Cell;

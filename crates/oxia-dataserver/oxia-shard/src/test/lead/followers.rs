@@ -31,8 +31,7 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::lead::quorum::NO_OP_VALUE;
-use crate::wal::INVALID_OFFSET;
-use oxia_db::INVALID_TERM;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_error::Code;
 use oxia_error::ProtocolError;
 use oxia_proto::replication::{EntryId, Feature};

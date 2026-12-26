@@ -14,7 +14,6 @@
 
 //! The tests of the close of the shard, its deletion and its checkpoints.
 
-use crate::wal::ShardLog;
 use oxia_proto::io::oxia::proto::v1::Status;
 use roble::Disk;
 use std::path::Path;
@@ -25,8 +24,7 @@ use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{become_leader, delete_shard, get, new_term, write};
 use crate::Role;
 use crate::error::ShardError;
-use crate::wal::INVALID_OFFSET;
-use oxia_db::{DbError, INVALID_TERM};
+use oxia_db::{DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
 use roble::Fs;
@@ -77,7 +75,7 @@ fn test_leader_controller_delete_shard() {
 
         let lc = env.open().await;
         assert_eq!(lc.term(), INVALID_TERM);
-        assert_eq!(lc.wal().last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.storage().unwrap().last_offset(), INVALID_OFFSET);
         assert_eq!(
             get(&lc.db().unwrap(), "a").await.status,
             Status::KEY_NOT_FOUND

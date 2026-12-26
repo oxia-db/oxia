@@ -16,16 +16,17 @@
 
 use std::rc::Rc;
 
-use fanwal::Log;
-use oxia_db::{Db, DbError, INVALID_TERM, TermOptions};
+use buffa::{Message, MessageView};
+use fanwal::{Append, Log};
+use oxia_db::{Db, DbError, INVALID_OFFSET, INVALID_TERM, TermOptions};
 use oxia_key::compare::Encoder;
-use oxia_proto::replication::EntryId;
+use oxia_proto::replication::{EntryId, LogEntry, LogEntryView};
 use roble::Fs;
 
-use super::{Offsets, ShardHooks, log};
+use super::log::{self, ShardHooks, delete_log};
+use super::offsets::{Offsets, to_offset};
 use crate::error::ShardError;
 use crate::sm::StateMachine;
-use crate::wal::{INVALID_OFFSET, ShardLog};
 use crate::{Role, ShardEnv, ShardStatus, TermConfig};
 
 /// The log and the database of a shard on this member, in its term. Each part of the
@@ -162,29 +163,13 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         }
     }
 
-    /// The last entry of the log, durable. A log that holds none ends where the
-    /// database does, as after a snapshot: its head is the last entry applied, of no
-    /// term.
-    pub(crate) async fn head(&self) -> Result<EntryId, ShardError> {
-        let head = self.log.last_entry_id().await?;
-        let applied_offset = self.offsets.applied_offset();
-        if head.offset == INVALID_OFFSET && applied_offset != INVALID_OFFSET {
-            return Ok(EntryId {
-                term: INVALID_TERM,
-                offset: applied_offset,
-                ..EntryId::default()
-            });
-        }
-        Ok(head)
-    }
-
     /// The status of the shard in `role`, which isn't the leader's: only a leader
     /// reports its statistics and its features.
     pub(crate) fn status(&self, role: Role) -> ShardStatus {
         ShardStatus {
             term: self.term,
             role,
-            head_offset: self.log.next_entry_offset() - 1,
+            head_offset: self.next_offset() - 1,
             commit_offset: self.offsets.applied_offset(),
             stats: None,
             term_features: None,
@@ -207,11 +192,81 @@ impl<F: Fs + 'static, R> Storage<F, R> {
     }
 }
 
-/// Removes `log` and its files. A log that failed may not delete itself: its directory
-/// goes all the same.
-pub(crate) async fn delete_log<F: Fs, R>(env: &ShardEnv<F, R>, log: Log) -> Result<(), ShardError> {
-    if log.delete().await.is_ok() {
-        return Ok(());
+/// The log, in the terms of the shard: its entries are [`LogEntry`]s, at offsets that are
+/// `i64`, with [`INVALID_OFFSET`] for none, as in Go; fanwal's are `u64`.
+impl<F: Fs, R> Storage<F, R> {
+    /// The offset of the first entry of the log, or [`INVALID_OFFSET`] when it holds none.
+    pub(crate) fn first_offset(&self) -> i64 {
+        let first = self.log.first_offset();
+        if first < self.log.head() {
+            to_offset(first)
+        } else {
+            INVALID_OFFSET
+        }
     }
-    log::remove(&env.config.wal_options, &env.namespace, env.shard).await
+
+    /// The offset of the last durable entry of the log, or [`INVALID_OFFSET`] when it holds
+    /// none. The entries appended after it are not durable yet.
+    pub(crate) fn last_offset(&self) -> i64 {
+        let head = self.log.head();
+        if self.log.first_offset() < head {
+            to_offset(head) - 1
+        } else {
+            INVALID_OFFSET
+        }
+    }
+
+    /// The offset that the next entry appended to the log gets: past those appended, durable
+    /// or not. It goes back once an append fails, which drops those after it.
+    pub(crate) fn next_offset(&self) -> i64 {
+        to_offset(self.log.next_offset())
+    }
+
+    /// Appends `entry`, encoded in `buf`, to the log, at its own offset: the future resolves
+    /// once it is durable, to its offset and its CRC. It fails at once with
+    /// [`fanwal::Error::OutOfOrder`], and nothing is written, unless the offset is the
+    /// [next one](Self::next_offset): an append before it failed, or an entry is missing.
+    pub(crate) fn append(&self, entry: &LogEntry, buf: &mut Vec<u8>) -> Append {
+        buf.clear();
+        entry.encode(buf);
+        // An entry holds its own offset: the log refuses it at any other
+        let offset = u64::try_from(entry.offset).unwrap_or(u64::MAX);
+        self.log.append(offset, buf)
+    }
+
+    /// The id of the last durable entry of the log, or the invalid one when it holds none, as
+    /// Go's `getLastEntryIdInWal`.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`entry_id`](Self::entry_id).
+    pub(crate) async fn last_entry_id(&self) -> Result<EntryId, ShardError> {
+        self.entry_id(self.last_offset()).await
+    }
+
+    /// The id of the entry at `offset`, which the log holds, or the invalid one at
+    /// [`INVALID_OFFSET`].
+    ///
+    /// # Errors
+    ///
+    /// The failures of the log, and [`ShardError::InvalidEntry`].
+    pub(crate) async fn entry_id(&self, offset: i64) -> Result<EntryId, ShardError> {
+        let entry_id = |term| EntryId {
+            term,
+            offset,
+            ..EntryId::default()
+        };
+        if offset == INVALID_OFFSET {
+            return Ok(entry_id(INVALID_TERM));
+        }
+        let mut cursor = self.log.cursor(u64::try_from(offset).unwrap_or(0))?;
+        let entry = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
+        let entry = LogEntryView::decode_view(&entry);
+        let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
+        Ok(entry_id(entry.term))
+    }
 }
+
+#[cfg(test)]
+#[path = "../../test/replica/storage/storage.rs"]
+pub(crate) mod tests;

@@ -14,9 +14,8 @@
 
 //! The tests of the metrics.
 
+use crate::replica::storage::tests::{append, entry_at};
 use crate::sm::tests::control_entry;
-use crate::wal::ShardLog;
-use crate::wal::tests::entry_at;
 use oxia_db::kvstore::tests::{kv_metric, metric};
 
 use super::fixtures::simulate;
@@ -24,8 +23,7 @@ use super::requests::{
     add_observer, become_leader, become_leader_request, become_leader_with, feature_enable_values,
     new_term, remove_observer, write,
 };
-use crate::wal::INVALID_OFFSET;
-use oxia_db::INVALID_TERM;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::Feature;
 
 #[test]
@@ -39,7 +37,7 @@ fn test_leader_controller_reports_offset_gauges_while_leading() {
                 kv_metric("oxia_server_leader_commit_offset", namespace),
             )
         };
-        let wal_last_offset = || Some(lc.wal().last_offset() as f64);
+        let wal_last_offset = || Some(lc.storage().unwrap().last_offset() as f64);
 
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
@@ -138,12 +136,7 @@ fn test_leader_controller_reports_the_checksums_of_the_entries_it_replays() {
         let checksum = Feature::FEATURE_DB_CHECKSUM;
         let entry = control_entry(0, feature_enable_values(&[checksum.into()]));
         let wal = env.open_wal(namespace).await;
-        let entry_crc = wal
-            .append_entry(&entry, &mut Vec::new())
-            .await
-            .unwrap()
-            .checksum
-            .unwrap();
+        let entry_crc = append(&wal, &entry).await.unwrap().checksum.unwrap();
         wal.close().await.unwrap();
 
         let lc = env.open_in(namespace).await;

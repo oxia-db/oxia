@@ -35,7 +35,7 @@ use oxia_proto::replication::HandshakeRequest;
 use oxia_proto::services::BytesCodec;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordinationServer;
 use oxia_rt::{JoinHandle, Runtime};
-use oxia_shard::wal::tests::TempDir;
+use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::mpsc;
 use tracing::subscriber::{DefaultGuard, NoSubscriber};

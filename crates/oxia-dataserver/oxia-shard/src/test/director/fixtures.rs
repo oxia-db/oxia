@@ -14,12 +14,12 @@
 
 //! The director of a core that the tests run on, and what fills its shards.
 
+use oxia_db::INVALID_OFFSET;
 use std::future::pending;
 use std::path::Path;
 use std::rc::Rc;
 
 use crate::stream::LocalClient;
-use crate::wal::INVALID_OFFSET;
 use buffa::Message;
 use oxia_db::kvstore;
 use oxia_db::kvstore::{FactoryOptions, StoreEnv};
@@ -90,7 +90,7 @@ pub type Sd = Shard<SimFs, ReplicationRpcProvider>;
 pub struct Env {
     pub fs: SimFs,
     /// The directory of the logs, on the disk.
-    pub wal_dir: crate::wal::tests::TempDir,
+    pub wal_dir: crate::replica::storage::tests::TempDir,
     pub director: Rc<Director<SimFs, ReplicationRpcProvider>>,
 }
 
@@ -122,7 +122,7 @@ impl Env {
     /// The director of a core, on a new simulated filesystem.
     pub fn new(runtime: Runtime) -> Self {
         let fs = SimFs::new();
-        let wal_dir = crate::wal::tests::TempDir::new("director");
+        let wal_dir = crate::replica::storage::tests::TempDir::new("director");
         let director = new_director(fs.clone(), runtime, Path::new(""), &wal_dir.0);
         Env {
             fs,
@@ -149,13 +149,13 @@ pub fn new_director<F: Fs + Clone + 'static>(
             sync_data: false,
         },
     ));
-    let wal = crate::wal::tests::wal_options(wal_dir);
+    let wal = crate::replica::storage::tests::wal_options(wal_dir);
     let rpc = ReplicationRpcProvider::new(None, String::new);
     Rc::new(Director::new(DirectorConfig {
         runtime,
         kv_factory: kv,
         wal_options: wal,
-        wal_buffer: crate::wal::tests::wal_buffer(),
+        wal_buffer: crate::replica::storage::tests::wal_buffer(),
         rpc,
         checksum_interval: None,
     }))

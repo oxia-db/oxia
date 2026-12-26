@@ -30,7 +30,7 @@ use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
 use oxia_shard::ShardDirector;
 use oxia_shard::tests::NAMESPACE;
-use oxia_shard::wal::tests::TempDir;
+use oxia_shard::tests::TempDir;
 use tokio::sync::oneshot;
 
 use crate::port::build_server;

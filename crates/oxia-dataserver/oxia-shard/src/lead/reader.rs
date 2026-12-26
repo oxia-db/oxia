@@ -20,7 +20,10 @@ use std::slice;
 
 use buffa::Message;
 use oxia_db::kvstore::GetBuf;
-use oxia_db::{ListIter, NotificationBatches, NotificationsReader, RangeScanIter, SequenceWaiter};
+use oxia_db::{
+    INVALID_OFFSET, ListIter, NotificationBatches, NotificationsReader, RangeScanIter,
+    SequenceWaiter,
+};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequestView, GetResponse, ListRequestView, NotificationBatch, RangeScanRequestView,
     ReadRequestView,
@@ -35,7 +38,6 @@ use super::secondary_indexes::{
 use crate::Storage;
 use crate::error::ShardError;
 use crate::sm::StateMachine;
-use crate::wal::INVALID_OFFSET;
 
 /// The database of a shard that leads, for the reads of a client. A change of the shard
 /// doesn't wait for them, but the close of the database does.

@@ -19,14 +19,13 @@ use std::path::Path;
 
 use crate::stream::LocalClient;
 use oxia_db::tests::{put, puts};
-use oxia_db::{INVALID_TERM, read_checkpoint};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM, read_checkpoint};
 use oxia_error::ProtocolError;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ListRequestView;
 
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, lead, simulate, simulate_once};
 use crate::error::ShardError;
-use crate::wal::INVALID_OFFSET;
 use crate::{Leadership, Role};
 
 /// A shard has its checkpoint and its commit offset in every role.

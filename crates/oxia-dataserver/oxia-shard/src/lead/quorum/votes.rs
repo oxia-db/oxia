@@ -17,12 +17,12 @@
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
+use oxia_db::INVALID_OFFSET;
 use oxia_metrics::{SyncGauge, Unit, labels_for_shard, new_sync_gauge};
 
 use super::majority;
 use crate::error::ShardError;
 use crate::replica::storage::Offsets;
-use crate::wal::INVALID_OFFSET;
 
 /// The votes of the members of a term: the last entry that each one holds. A member that
 /// holds an entry holds those before it, so one offset per member tells which entries a

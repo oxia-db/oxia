@@ -18,7 +18,7 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_async::Promise;
-use oxia_db::{INVALID_TERM, feature};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM, feature};
 use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
@@ -27,7 +27,6 @@ use crate::follow::{Stream, snapshot};
 use crate::lead;
 use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
-use crate::wal::ShardLog;
 use crate::{
     Change, Follower, Leadership, Role, ShardRole, ShardState, ShardStatus, SplitRange, Storage,
     TermConfig,
@@ -66,7 +65,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Fenced<F, R> {
     async fn head(&self) -> Result<FencedHead, ShardError> {
         let storage = self.replica.storage();
         let (env, offsets) = (&storage.env, &storage.offsets);
-        let head_entry_id = storage.head().await?;
+        let mut head_entry_id = storage.last_entry_id().await?;
+        if head_entry_id.offset == INVALID_OFFSET {
+            // A log without an entry, as after a snapshot, ends where the database does, at an
+            // entry of no term
+            head_entry_id.offset = offsets.applied_offset();
+        }
         let commit_offset = offsets.commit_offset().max(offsets.heard_offset());
         tracing::info!(
             namespace = env.namespace,
@@ -261,25 +265,25 @@ pub(crate) async fn truncate_log<F: Fs + 'static, R>(
             commit_offset,
         });
     }
-    let (env, log) = (&storage.env, &storage.log);
-    if ShardLog::is_empty(log) {
-        return Ok(log.last_offset());
+    let last_offset = storage.last_offset();
+    if last_offset == INVALID_OFFSET {
+        return Ok(INVALID_OFFSET);
     }
-    let last_offset = log.last_offset();
-    let truncated = log.truncate_after(head_offset).await;
-    if let Err(ShardError::Log(fanwal::Error::BelowCommit { commit })) = &truncated {
+    let next_offset = u64::try_from(head_offset + 1).unwrap_or(0);
+    let truncated = storage.log.truncate(next_offset).await;
+    if let Err(fanwal::Error::BelowCommit { commit }) = &truncated {
         tracing::error!(
-            namespace = env.namespace,
-            shard = env.shard,
+            namespace = storage.env.namespace,
+            shard = storage.env.shard,
             head_offset,
             commit,
             "Bug: the leader truncates entries that a quorum committed"
         );
     }
     truncated.map_err(|error| {
-        error.unavailable(format!(
+        ShardError::from(error).unavailable(format!(
             "failed to truncate wal. truncate-offset: {head_offset} - wal-last-offset: {last_offset}"
         ))
     })?;
-    Ok(log.last_offset())
+    Ok(storage.last_offset())
 }

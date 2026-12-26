@@ -14,20 +14,19 @@
 
 //! The tests of the recovery of the shard from its log.
 
-use crate::wal::ShardLog;
 use std::future::ready;
 
 use crate::Role;
 use crate::lead::session_manager::tests::create_session;
+use crate::replica::storage::tests::append;
 use oxia_db::tests::{put, puts};
 
 use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{become_leader, become_leader_request, head, new_term, read_value, write};
 use crate::error::ShardError;
 use crate::sm::tests::write_entry;
-use crate::wal::INVALID_OFFSET;
 use buffa::Message;
-use oxia_db::INVALID_TERM;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::replication::LogEntry;
 
@@ -120,10 +119,7 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
             value: b"value".to_vec(),
             ..LogEntry::default()
         };
-        lc.wal()
-            .append_entry(&entry, &mut Vec::new())
-            .await
-            .unwrap();
+        append(&lc.wal(), &entry).await.unwrap();
         lc.close().await.unwrap();
 
         env.corrupt_wal_entry(3).await;

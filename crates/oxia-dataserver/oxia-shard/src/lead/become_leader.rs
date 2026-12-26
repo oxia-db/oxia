@@ -33,7 +33,6 @@ use crate::error::ShardError;
 use crate::lead::quorum::{FollowerHead, Proposal, Quorum};
 use crate::replica::{Applying, Replica};
 use crate::rpc::ReplicationRpc;
-use crate::wal::ShardLog;
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
@@ -70,7 +69,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     leadership: &Leadership,
     cancelled: impl Future<Output = ()>,
 ) -> Result<Leader<F, R>, ShardError> {
-    let head = storage.log.last_entry_id().await?;
+    let head = storage.last_entry_id().await?;
     let env = Rc::clone(&storage.env);
     let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
     let (quorum, answers) = Quorum::new(

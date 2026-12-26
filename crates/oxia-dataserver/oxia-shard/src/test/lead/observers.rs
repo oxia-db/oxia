@@ -26,8 +26,7 @@ use super::requests::{
     remove_observer, write,
 };
 use crate::error::ShardError;
-use crate::wal::INVALID_OFFSET;
-use oxia_db::INVALID_TERM;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 
 #[test]
 fn test_leader_controller_add_observer_follower() {

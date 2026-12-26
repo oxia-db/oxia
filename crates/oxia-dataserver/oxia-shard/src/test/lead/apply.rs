@@ -15,7 +15,6 @@
 //! The tests of the apply of the committed entries, and its retries.
 
 use crate::Leadership;
-use crate::wal::ShardLog;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use std::pin::Pin;
@@ -32,9 +31,8 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::lead::quorum::{Proposal, Proposed, append_value};
-use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
-use oxia_db::INVALID_TERM;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
 
@@ -136,10 +134,10 @@ fn test_leader_controller_failed_apply_until_new_term() {
         become_leader(&lc, 3, 1, &[]).await.unwrap();
         assert_eq!(read_value(&lc, "k100").await, Some(b"b".to_vec()));
         assert_eq!(read_value(&lc, "c").await, Some(b"c".to_vec()));
-        assert_eq!(lc.applied_offset(), lc.wal().last_offset());
+        assert_eq!(lc.applied_offset(), lc.storage().unwrap().last_offset());
         assert_eq!(
             lc.db().unwrap().read_commit_offset().await.unwrap(),
-            lc.wal().last_offset()
+            lc.storage().unwrap().last_offset()
         );
         lc.close().await.unwrap();
     });

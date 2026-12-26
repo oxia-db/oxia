@@ -12,8 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::wal::ShardLog;
-use crate::wal::tests::entry_at;
+use crate::replica::storage::tests::entry_at;
 use std::path::Path;
 use std::time::Duration;
 
@@ -35,11 +34,10 @@ use super::fixtures::*;
 use crate::error::ShardError;
 use crate::sm::tests::{control_entry, write_entry};
 use crate::stream::LocalClient;
-use crate::wal::INVALID_OFFSET;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;
 use oxia_db::tests::{put, puts};
-use oxia_db::{DbError, INVALID_TERM, TermOptions};
+use oxia_db::{DbError, INVALID_OFFSET, INVALID_TERM, TermOptions};
 use tokio::sync::oneshot;
 
 #[test]
@@ -80,7 +78,7 @@ fn test_follower_controller_delete_shard() {
 
         let fc = env.open().await;
         assert_eq!(fc.role(), Role::NotMember);
-        assert_eq!(fc.wal().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.storage().unwrap().last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
     });
 }

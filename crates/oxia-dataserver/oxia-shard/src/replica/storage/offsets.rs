@@ -18,8 +18,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use fanwal::{CommitSubscription, CommitWatch};
-
-use crate::wal::{INVALID_OFFSET, to_offset};
+use oxia_db::INVALID_OFFSET;
 
 /// The commit offset and the applied offset of a shard on this member, in the
 /// watches of its log, and the commit offset that its leader told it. The first two only move
@@ -97,3 +96,12 @@ impl Offsets {
         self.commit.subscribe()
     }
 }
+
+/// An offset of fanwal as an offset of the shard.
+pub(crate) fn to_offset(offset: u64) -> i64 {
+    i64::try_from(offset).unwrap_or(i64::MAX)
+}
+
+#[cfg(test)]
+#[path = "../../test/replica/storage/offsets.rs"]
+mod tests;

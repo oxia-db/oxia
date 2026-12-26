@@ -24,7 +24,7 @@ use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
 use oxia_rt::Runtime;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
-use oxia_shard::wal::tests::{TempDir, wal_buffer, wal_options};
+use oxia_shard::tests::{TempDir, wal_buffer, wal_options};
 use oxia_shard::{Director, DirectorConfig, Leadership, Shard, ShardDirector};
 use roble::sim::SimFs;
 

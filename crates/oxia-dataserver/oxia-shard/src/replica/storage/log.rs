@@ -12,29 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The log of a shard: where it is, and how it opens.
+//! The log of a shard: where it is, how it opens, what the shard does when things happen to
+//! it, and how it goes.
 
+use std::future::Future;
+use std::io;
 use std::path::PathBuf;
+use std::pin::Pin;
+use std::rc::Rc;
+use std::sync::Arc;
 
-use fanwal::{Buffer, Format, Log};
+use fanwal::{Buffer, Format, Hooks, Log, Recovery};
 use oxia_key::validation::validate_namespace;
 use oxia_metrics::{labels_for_shard, meter_provider};
+use roble::Fs;
 
 use super::Offsets;
-use super::hooks::ShardHooks;
+use crate::ShardEnv;
 use crate::error::ShardError;
 
 /// The size of a segment of a log, as Go's default.
 pub const DEFAULT_SEGMENT_SIZE: u64 = 64 * 1024 * 1024;
 
 /// The format of the logs: the Go WAL's, so that every shard can go back to the
-/// Go server. fanwal's own, [`Format::V2`], is an opt-in for later.
+/// Go server. fanwal's own, [`Format::V2`], is an opt-in for later: its entries take more
+/// room in a segment, which the quorum counts in the size of the largest.
 const WAL_FORMAT: Format = Format::V1;
-
-/// What an entry takes in a segment beyond its bytes: a V1 record's header.
-/// fanwal's V2 frames an entry in fragments of 32 KiB blocks, which take more:
-/// turning it on changes this too.
-const ENTRY_OVERHEAD: u64 = 12;
 
 /// Where the logs of the shards are, and the size of their segments.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -61,30 +64,12 @@ impl Default for WalOptions {
 /// # Errors
 ///
 /// [`ShardError::InvalidNamespace`]: `namespace` can't name a directory.
-pub(crate) fn shard_dir(
-    options: &WalOptions,
-    namespace: &str,
-    shard: i64,
-) -> Result<PathBuf, ShardError> {
+fn shard_dir(options: &WalOptions, namespace: &str, shard: i64) -> Result<PathBuf, ShardError> {
     validate_namespace(namespace)?;
     Ok(options
         .base_dir
         .join(namespace)
         .join(format!("shard-{shard}")))
-}
-
-/// Removes the log of `shard` of `namespace`, which no handle holds, if it is
-/// there.
-///
-/// # Errors
-///
-/// [`ShardError::InvalidNamespace`], or the file system failed.
-pub(crate) async fn remove(
-    options: &WalOptions,
-    namespace: &str,
-    shard: i64,
-) -> Result<(), ShardError> {
-    Ok(fanwal::remove(shard_dir(options, namespace, shard)?).await?)
 }
 
 /// Opens the log of the shard of `hooks`, or creates it, and recovers it: a damaged
@@ -130,9 +115,120 @@ pub(crate) async fn open(
     Ok(log)
 }
 
-/// The size of the largest entry, encoded, that a log appends: a segment less
-/// what the entry takes beyond its bytes.
-pub(crate) fn max_entry_size(options: &WalOptions) -> usize {
-    let size = options.segment_size - ENTRY_OVERHEAD;
-    usize::try_from(size).unwrap_or(usize::MAX)
+/// Removes `log`, of the shard of `env`, and its files. One that failed may not delete
+/// itself: its directory goes all the same.
+///
+/// # Errors
+///
+/// The file system failed.
+pub(crate) async fn delete_log<F: Fs, R>(env: &ShardEnv<F, R>, log: Log) -> Result<(), ShardError> {
+    if log.delete().await.is_ok() {
+        return Ok(());
+    }
+    let dir = shard_dir(&env.config.wal_options, &env.namespace, env.shard)?;
+    Ok(fanwal::remove(dir).await?)
 }
+
+/// Makes durable what the database applied, before the log trims the entries:
+/// the database keeps no log of its own (`use_wal: false`), and a crash loses
+/// what its memtables hold, which it applies again from the log.
+pub(crate) type FlushDatabase = Rc<dyn Fn() -> Pin<Box<dyn Future<Output = io::Result<()>>>>>;
+
+/// The hooks of the log of a shard: they flush the database before a trim,
+/// and log what happens to the log.
+#[derive(Clone)]
+pub(crate) struct ShardHooks {
+    namespace: String,
+    shard: i64,
+    flush: FlushDatabase,
+}
+
+impl ShardHooks {
+    /// The hooks of the log of `shard` of `namespace`, which flush the
+    /// database with `flush` before a trim.
+    pub(crate) fn new(namespace: &str, shard: i64, flush: FlushDatabase) -> Self {
+        ShardHooks {
+            namespace: namespace.to_owned(),
+            shard,
+            flush,
+        }
+    }
+
+    pub(crate) fn namespace(&self) -> &str {
+        &self.namespace
+    }
+
+    pub(crate) fn shard(&self) -> i64 {
+        self.shard
+    }
+}
+
+impl Hooks for ShardHooks {
+    /// A trim waits for the flush, and a failed flush skips it: fanwal tries
+    /// again on the next seal or move of the applied offset.
+    async fn before_trim(&self, offset: u64) -> io::Result<()> {
+        (self.flush)().await.inspect_err(|error| {
+            tracing::warn!(
+                namespace = self.namespace,
+                shard = self.shard,
+                offset,
+                %error,
+                "Failed to flush the database before trimming the wal"
+            );
+        })
+    }
+
+    async fn on_recover(&self, recovery: Recovery) {
+        tracing::info!(
+            namespace = self.namespace,
+            shard = self.shard,
+            head = recovery.head,
+            dropped_bytes = recovery.dropped_bytes,
+            created = recovery.created,
+            "Opened the wal"
+        );
+    }
+
+    async fn on_disk_full(&self) {
+        tracing::warn!(
+            namespace = self.namespace,
+            shard = self.shard,
+            "The disk has no room for the next segment of the wal"
+        );
+    }
+
+    async fn on_write_error(&self, error: Arc<io::Error>) {
+        tracing::warn!(
+            namespace = self.namespace,
+            shard = self.shard,
+            %error,
+            "A write of the wal failed: it fails the writes until the disk recovers"
+        );
+    }
+
+    async fn on_failed(&self, error: Arc<io::Error>) {
+        tracing::error!(
+            namespace = self.namespace,
+            shard = self.shard,
+            %error,
+            "The wal stopped for good: the shard fails its writes until the server restarts"
+        );
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "../../test/replica/storage/log.rs"]
+pub mod tests;

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::wal::ShardLog;
 use buffa::Message;
 use std::time::Duration;
 
@@ -25,9 +24,8 @@ use super::fixtures::*;
 use crate::Role;
 use crate::error::ShardError;
 use crate::sm::tests::write_entry;
-use crate::wal::INVALID_OFFSET;
 use oxia_db::tests::{delete_range, list, put, puts};
-use oxia_db::{Db, INVALID_TERM};
+use oxia_db::{Db, INVALID_OFFSET, INVALID_TERM};
 
 #[test]
 fn test_follower() {
@@ -186,7 +184,7 @@ fn test_follower_controller_state_applier_logs_a_log_that_starts_after_the_datab
     simulate(async move |env| {
         let logs = capture_logs();
         let fc = env.open().await;
-        fc.wal().start_at(5, 0).await.unwrap();
+        fc.wal().reset(5, 0).await.unwrap();
         append(&fc, 1, 5..8).await;
         fc.close().await.unwrap();
         let fc = env.open().await;
@@ -315,7 +313,7 @@ fn test_follower_crash_after_wal_trim() {
         let crashed = env.crash(fc);
         let fc = crashed.open().await;
         // The database has every entry that the log no longer has
-        let first = fc.wal().first_entry_offset();
+        let first = fc.storage().unwrap().first_offset();
         let commit = fc.applied_offset();
         assert!(first > 0 && commit >= first - 1, "{first} {commit}");
 

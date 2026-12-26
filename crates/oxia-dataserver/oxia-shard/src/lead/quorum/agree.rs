@@ -15,14 +15,14 @@
 //! Where the log of a member matches the one of the leader, from
 //! `truncateFollowerIfNeeded`.
 
-use oxia_db::INVALID_TERM;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{EntryId, TruncateRequest};
 use roble::Fs;
 
 use super::Quorum;
+use crate::Storage;
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
-use crate::wal::{INVALID_OFFSET, ShardLog};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// The last entry that `member` has in common with the leader: its log, which ended
@@ -35,9 +35,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         head: &EntryId,
         commit_offset: Option<i64>,
     ) -> Result<i64, ShardError> {
-        let env = &self.storage.env;
-        let (term, log) = (self.storage.term, &self.storage.log);
-        let leader_head = &self.leader_head;
+        let (storage, leader_head) = (&self.storage, &self.leader_head);
+        let (env, term) = (&storage.env, storage.term);
         tracing::debug!(
             namespace = env.namespace,
             shard = env.shard,
@@ -66,7 +65,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 INVALID_OFFSET
             });
         }
-        let leader_commit_offset = self.storage.offsets.commit_offset();
+        let leader_commit_offset = storage.offsets.commit_offset();
         if leader_head.term == INVALID_TERM && head.offset <= leader_commit_offset {
             return Ok(INVALID_OFFSET);
         }
@@ -79,7 +78,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
                 current: leader_head.term,
             });
         }
-        let mut last_common = log.highest_entry_of_term(head.term).await?;
+        let mut last_common = highest_entry_of_term(storage, head.term).await?;
         if head.term == last_common.term && head.offset <= last_common.offset {
             tracing::debug!(
                 namespace = env.namespace,
@@ -90,7 +89,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             );
             return Ok(head.offset);
         }
-        let first_offset = log.first_entry_offset();
+        let first_offset = storage.first_offset();
         let needs_snapshot = || {
             tracing::info!(
                 namespace = env.namespace,
@@ -161,10 +160,47 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         if offset == INVALID_OFFSET || offset > commit_offset {
             return false;
         }
-        let first_offset = self.storage.log.first_entry_offset();
+        let first_offset = self.storage.first_offset();
         if first_offset == INVALID_OFFSET {
             return offset == commit_offset;
         }
         offset + 1 >= first_offset
     }
 }
+
+/// The id of the last entry of the log of `storage` that is of `term`, or of an earlier one, or
+/// the invalid one if it has none, as Go's `getHighestEntryOfTerm`. The terms of the entries
+/// never go down, so it finds it by a binary search, which reads the entries forward.
+///
+/// # Errors
+///
+/// Those of [`Storage::entry_id`].
+async fn highest_entry_of_term<F: Fs, R>(
+    storage: &Storage<F, R>,
+    term: i64,
+) -> Result<EntryId, ShardError> {
+    let (first, last) = (storage.first_offset(), storage.last_offset());
+    if last == INVALID_OFFSET {
+        return storage.entry_id(INVALID_OFFSET).await;
+    }
+    // The first entry past `term` is in [low, high]: high when none is
+    let (mut low, mut high) = (first, last + 1);
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if storage.entry_id(middle).await?.term <= term {
+            low = middle + 1;
+        } else {
+            high = middle;
+        }
+    }
+    let highest = if low == first {
+        INVALID_OFFSET
+    } else {
+        low - 1
+    };
+    storage.entry_id(highest).await
+}
+
+#[cfg(test)]
+#[path = "../../test/lead/quorum/agree.rs"]
+mod tests;

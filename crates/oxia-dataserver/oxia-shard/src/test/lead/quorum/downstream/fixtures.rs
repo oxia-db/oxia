@@ -12,12 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use crate::Storage;
 use crate::lead::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::lead::quorum::votes::{Votes, tests::votes};
+use crate::replica::storage::open_storage;
+use crate::replica::storage::tests::{TempDir, append_all, wal_options_with};
 use crate::sm::StateMachine;
-use crate::wal::ShardLog;
-use crate::wal::tests::{TempDir, append_all, wal_buffer, wal_options_with};
-use crate::{DirectorConfig, ShardEnv, Storage};
 use fanwal::Log;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
@@ -32,16 +32,14 @@ use std::time::Duration;
 
 use std::path::Path;
 
-use oxia_key::compare::Encoder;
 use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
 use roble::sim::SimFs;
 
 use crate::rpc::tests::{FakeReplicationRpc, SnapshotEvent};
 use oxia_db::kvstore::tests::metric;
-use oxia_db::kvstore::{self, StoreEnv};
 
-pub(super) const NAMESPACE: &str = "default";
+pub(super) use crate::replica::storage::tests::NAMESPACE;
 
 pub(super) const SHARD: i64 = 2;
 
@@ -181,7 +179,7 @@ impl Env {
     }
 
     pub(super) async fn append_entries(&self, count: i64) {
-        for offset in self.wal.last_offset() + 1..count {
+        for offset in self.storage.last_offset() + 1..count {
             let entry = LogEntry {
                 term: 1,
                 offset,
@@ -195,7 +193,7 @@ impl Env {
     /// Appends `entry` as the first of an empty log, chained after
     /// `previous_crc`, as after a snapshot.
     pub(super) async fn append_first(&self, entry: &LogEntry, previous_crc: u32) {
-        let started = self.wal.start_at(entry.offset, previous_crc).await;
+        let started = self.wal.reset(entry.offset as u64, previous_crc).await;
         started.unwrap();
         append_all(&self.wal, [entry.clone()]).await;
     }
@@ -203,7 +201,7 @@ impl Env {
     /// Starts the log over, empty, after `commit_offset`, as a leader opens it
     /// after the entries that its database applied.
     pub(super) async fn start_after(&self, commit_offset: i64) {
-        self.wal.start_at(commit_offset + 1, 0).await.unwrap();
+        self.wal.reset(commit_offset as u64 + 1, 0).await.unwrap();
     }
 
     pub(super) async fn next_append(&mut self) -> Append {
@@ -248,30 +246,11 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     let fs = SimFs::new();
     let wal_dir = Rc::new(TempDir::new("cursor"));
     let wal_options = wal_options_with(&wal_dir.0, 128 * 1024);
-    let kv_factory = kvstore::Factory::new(
-        StoreEnv::new(fs.clone(), runtime.clone()),
-        kvstore::FactoryOptions {
-            data_dir: "data".into(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    );
     let provider = Rc::new(FakeReplicationRpc::default());
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-    let config = DirectorConfig {
-        runtime: runtime.clone(),
-        kv_factory: Rc::new(kv_factory),
-        wal_options,
-        wal_buffer: wal_buffer(),
-        rpc: Rc::clone(&provider),
-        checksum_interval: None,
-    };
-    let env = ShardEnv::new(NAMESPACE, SHARD, Rc::new(config), CancellationToken::new());
-    let opened = Storage::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
-    let mut storage = opened.unwrap();
-    storage.term = 1;
+    let rpc = Rc::clone(&provider);
+    let storage = open_storage(runtime, fs.clone(), wal_options, rpc, SHARD).await;
     test(Env {
         fs,
         wal: storage.log.clone(),

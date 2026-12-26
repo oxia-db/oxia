@@ -14,6 +14,7 @@
 
 //! The tests of the deletion of a shard.
 
+use oxia_db::INVALID_OFFSET;
 use std::future::{Future, poll_fn};
 use std::pin::pin;
 use std::task::Poll;
@@ -23,7 +24,6 @@ use oxia_db::tests::{put, puts};
 use crate::Role;
 use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, lead, simulate};
 use crate::error::ShardError;
-use crate::wal::INVALID_OFFSET;
 
 #[test]
 fn test_shards_director_delete_shard_leader() {

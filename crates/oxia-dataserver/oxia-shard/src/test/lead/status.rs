@@ -14,7 +14,6 @@
 
 //! The tests of the status of the shard, its features, its logs and its freeze.
 
-use crate::wal::ShardLog;
 use crate::{Role, TermConfig};
 use oxia_proto::io::oxia::proto::v1::Status;
 
@@ -27,9 +26,8 @@ use super::requests::{
     read_value, write,
 };
 use crate::error::ShardError;
-use crate::wal::INVALID_OFFSET;
 use buffa::EnumValue;
-use oxia_db::DbError;
+use oxia_db::{DbError, INVALID_OFFSET};
 use oxia_proto::replication::Feature;
 
 #[test]
@@ -123,7 +121,7 @@ fn test_leader_controller_get_status_reports_term_features() {
 fn test_leader_controller_error_messages() {
     simulate(async |env| {
         let lc = env.open().await;
-        let error = lc.wal().truncate_after(5).await.unwrap_err();
+        let error = ShardError::from(lc.wal().truncate(6).await.unwrap_err());
         assert_eq!(error.to_string(), "the offset is past the head 0");
         let err = ShardError::from(DbError::Closed);
         assert_eq!(err.to_string(), "the database is closed");

@@ -14,8 +14,7 @@
 
 //! The tests of the changes of term and of role.
 
-use crate::wal::ShardLog;
-use crate::wal::tests::entry_at;
+use crate::replica::storage::tests::entry_at;
 use crate::{Role, TermConfig};
 use oxia_proto::io::oxia::proto::v1::Status;
 use std::future::ready;
@@ -34,9 +33,8 @@ use super::requests::{
 };
 use crate::error::ShardError;
 use crate::lead::quorum::NO_OP_VALUE;
-use crate::wal::INVALID_OFFSET;
 use buffa::{EnumValue, MessageView};
-use oxia_db::{DbError, INVALID_TERM};
+use oxia_db::{DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};
 
 #[test]
@@ -85,8 +83,8 @@ fn test_leader_controller_become_leader_rf1() {
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         assert_eq!(lc.role(), Role::Leader);
         assert_eq!(lc.term(), 1);
-        assert_eq!(lc.wal().last_offset(), INVALID_OFFSET);
-        assert_eq!(lc.wal().next_entry_offset(), 0);
+        assert_eq!(lc.storage().unwrap().last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.storage().unwrap().next_offset(), 0);
 
         let response = lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
         assert_eq!(response.puts.len(), 1);
@@ -286,7 +284,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
         assert_eq!(response.commit_offset, INVALID_OFFSET);
 
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        assert_eq!(lc.wal().last_offset(), 3);
+        assert_eq!(lc.storage().unwrap().last_offset(), 3);
         let wal = lc.wal();
         let read = entry_at(&wal, 3).await;
         let entry = LogEntryView::decode_view(&read).unwrap();
@@ -294,7 +292,7 @@ fn test_leader_controller_become_leader_commits_earlier_terms_without_followers(
 
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 3);
         assert_eq!(lc.applied_offset(), 3);
-        assert_eq!(lc.wal().next_entry_offset(), 4);
+        assert_eq!(lc.storage().unwrap().next_offset(), 4);
         for key in ["key-0", "key-1", "key-2"] {
             let results = read_all(&lc, vec![get_value(key)]).await.unwrap();
             assert_eq!(results.len(), 1);
@@ -349,8 +347,8 @@ fn test_leader_controller_become_leader_with_a_committed_wal() {
         let lc = env.open().await;
         new_term(&lc, 3).await.unwrap();
         become_leader(&lc, 3, 1, &[]).await.unwrap();
-        assert_eq!(lc.wal().last_offset(), 3);
-        assert_eq!(lc.wal().next_entry_offset(), 4);
+        assert_eq!(lc.storage().unwrap().last_offset(), 3);
+        assert_eq!(lc.storage().unwrap().next_offset(), 4);
         lc.close().await.unwrap();
     });
 }
@@ -367,8 +365,8 @@ fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
         assert_eq!(response.commit_offset, 9);
 
         become_leader(&lc, 1, 1, &[]).await.unwrap();
-        assert_eq!(lc.wal().last_offset(), INVALID_OFFSET);
-        assert_eq!(lc.wal().next_entry_offset(), 10);
+        assert_eq!(lc.storage().unwrap().last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.storage().unwrap().next_offset(), 10);
         assert_eq!(create_session(&lc, 5_000).await.unwrap(), 10);
         assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 10);
 
@@ -443,7 +441,7 @@ fn test_leader_controller_new_term_waits_for_pending_syncs() {
         write(&lc, "a").await.unwrap();
         let proposed = lc.propose_write(puts(vec![put("b", "b")]));
         let proposed = proposed.await.unwrap();
-        assert_eq!(lc.wal().last_offset(), 0);
+        assert_eq!(lc.storage().unwrap().last_offset(), 0);
 
         let response = new_term(&lc, 2).await.unwrap();
         assert_eq!(head(&response), (1, 1));

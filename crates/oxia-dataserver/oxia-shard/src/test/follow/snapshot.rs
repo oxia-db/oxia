@@ -24,11 +24,10 @@ use oxia_error::Code;
 
 use super::fixtures::*;
 use crate::error::ShardError;
+use crate::replica::storage::tests::{assert_v1, copy_go_wal, shard_dir};
 use crate::stream::LocalClient;
-use crate::wal::tests::{assert_v1, copy_go_wal, shard_dir};
-use crate::wal::{INVALID_OFFSET, ShardLog};
-use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::{DirFs, Op};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 
 #[test]
 fn test_follower_handle_snapshot() {
@@ -58,7 +57,7 @@ fn test_follower_handle_snapshot() {
             let value = read_value(&fc, &format!("key-{i}")).await;
             assert_eq!(value, Some(format!("value-{i}")));
         }
-        assert_eq!(fc.wal().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.storage().unwrap().last_offset(), INVALID_OFFSET);
         fc.close().await.unwrap();
 
         let fc = env.open().await;
@@ -80,13 +79,13 @@ fn test_follower_recreates_its_log_in_the_go_format_after_a_snapshot() {
         let dir = shard_dir(&env.wal_dir.0, SHARD);
         copy_go_wal(SHARD, &dir);
         let fc = env.open().await;
-        assert_eq!(fc.wal().last_offset(), 19);
+        assert_eq!(fc.storage().unwrap().last_offset(), 19);
         new_term(&fc, 1).await.unwrap();
         let chunks = env.snapshot_chunks(1).await;
         env.install_snapshot(&fc, &chunks).await.unwrap();
         // Empty, at the entry after the snapshot
-        assert_eq!(fc.wal().next_entry_offset(), 100);
-        assert_eq!(fc.wal().last_offset(), INVALID_OFFSET);
+        assert_eq!(fc.storage().unwrap().next_offset(), 100);
+        assert_eq!(fc.storage().unwrap().last_offset(), INVALID_OFFSET);
 
         let stream = env.append_entries(&fc, 1);
         stream

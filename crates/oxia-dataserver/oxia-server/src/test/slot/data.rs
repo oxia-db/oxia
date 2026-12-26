@@ -29,8 +29,7 @@ use oxia_error::Code;
 use oxia_proto::replication::KeySortingType;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{ReplicateStreamProvider, ReplicationRpcProvider};
-use oxia_shard::tests::NAMESPACE;
-use oxia_shard::wal::tests::TempDir;
+use oxia_shard::tests::{NAMESPACE, TempDir};
 use roble::FileFs;
 use tokio::sync::Barrier;
 

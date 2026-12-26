@@ -33,8 +33,8 @@ use oxia_proto::replication::{
     NewTermOptions, NewTermRequest, NewTermResponse, RemoveObserverRequest, RemoveObserverResponse,
 };
 use oxia_rpc::client::Client;
+use oxia_shard::INVALID_OFFSET;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use oxia_shard::wal::INVALID_OFFSET;
 use roble::FileFs;
 
 use super::fixtures::{

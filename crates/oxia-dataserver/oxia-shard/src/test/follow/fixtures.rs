@@ -35,26 +35,25 @@ use roble::Fs;
 
 use crate::WalOptions;
 use crate::error::ShardError;
+use crate::replica::storage::tests::{
+    TempDir as WalDir, append_all, open_watched, wal_buffer, wal_options_with,
+};
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::sm::apply_log_entry;
 use crate::sm::tests::write_entry;
 use crate::stream::{LocalClient, Replies, Requests};
-use crate::wal::INVALID_OFFSET;
-use crate::wal::tests::{
-    TempDir as WalDir, append_all, open_watched, wal_buffer, wal_options_with,
-};
 use crate::{
     Director, DirectorConfig, FencedHead, Shard, ShardDirector, ShardState, ShardStatus,
     SplitRange, TermConfig,
 };
 use fanwal::Buffer;
-use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
 use oxia_db::kvstore::{Factory, FactoryOptions, GetBuf, StoreEnv};
 use oxia_db::tests::CapturedLogs;
 pub(super) use oxia_db::tests::logged_test;
 use oxia_db::tests::{put, puts};
 use oxia_db::{Db, INVALID_TERM, TermOptions};
+use oxia_db::{INVALID_OFFSET, NoOpCallback};
 
 pub(super) const NAMESPACE: &str = "default";
 pub(super) const SHARD: i64 = 0;

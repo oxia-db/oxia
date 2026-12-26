@@ -32,7 +32,7 @@ use oxia_ctl::{Assignments, Found};
 use oxia_rt::Runtime;
 use oxia_shard::Director;
 use oxia_shard::rpc::ReplicationRpcProvider;
-use oxia_shard::wal::tests::TempDir;
+use oxia_shard::tests::TempDir;
 use roble::sim::SimFs;
 use tokio::sync::{Barrier, oneshot};
 

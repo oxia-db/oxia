@@ -20,18 +20,15 @@ use std::task::{Context, Poll};
 use std::time::Duration;
 
 use crate::stream::LocalClient;
-use oxia_db::kvstore::{self, StoreEnv};
 use oxia_db::tests::{CapturedLogs, logged_test};
-use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::replica::storage::open_in;
+use crate::replica::storage::tests::{TempDir, append_all, entry_at};
 use crate::rpc::tests::FakeReplicationRpc;
-use crate::wal::INVALID_OFFSET;
-use crate::wal::tests::{TempDir, append_all, entry_at, wal_buffer, wal_options};
-use crate::{DirectorConfig, ShardEnv};
 
 #[test]
 fn test_upstream_duplicate_ack_only_synced() {
@@ -48,7 +45,7 @@ fn test_upstream_duplicate_ack_only_synced() {
         }
         env.add_request(cumulative(4)).await;
         assert_eq!(env.get_response().await, 4);
-        assert_eq!(env.log().last_offset(), 4);
+        assert_eq!(env.storage.last_offset(), 4);
         upstream.close().await;
     });
 }
@@ -96,7 +93,7 @@ fn test_upstream_reject_gap_on_empty_wal() {
             "{err}"
         );
         upstream.close().await;
-        assert_eq!(env.log().next_entry_offset(), 0);
+        assert_eq!(env.storage.next_offset(), 0);
         assert!(env.responses().await.is_empty());
     });
 }
@@ -126,7 +123,7 @@ fn test_upstream_commit_offset_advertisement() {
 #[test]
 fn test_upstream_chains_the_first_entry_after_the_crc_of_the_leader() {
     simulate(async |env| {
-        env.log().start_at(10, 0).await.unwrap();
+        env.log().reset(10, 0).await.unwrap();
         let upstream = env.upstream();
         for offset in 10..50 {
             let request = Append {
@@ -202,13 +199,13 @@ fn test_upstream_close_waits_for_the_entries_in_flight() {
             env.add_request(append(offset)).await;
         }
         let log = env.log();
-        while log.next_entry_offset() == 0 {
+        while log.next_offset() == 0 {
             yield_now().await;
         }
-        assert_eq!(log.head_offset(), 0);
+        assert_eq!(log.head(), 0);
         upstream.close().await;
-        assert!(log.head_offset() > 0);
-        assert_eq!(log.next_entry_offset(), log.head_offset());
+        assert!(log.head() > 0);
+        assert_eq!(log.next_offset(), log.head());
     });
 }
 
@@ -399,27 +396,7 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
         let test = test.clone();
         async move {
             let wal_dir = TempDir::new("upstream");
-            let kv = kvstore::Factory::new(
-                StoreEnv::new(SimFs::new(), runtime.clone()),
-                kvstore::FactoryOptions {
-                    data_dir: "data".into(),
-                    cache_size_mb: 1,
-                    use_wal: false,
-                    sync_data: false,
-                },
-            );
-            let config = DirectorConfig {
-                runtime: runtime.clone(),
-                kv_factory: Rc::new(kv),
-                wal_options: wal_options(&wal_dir.0),
-                wal_buffer: wal_buffer(),
-                rpc: Rc::default(),
-                checksum_interval: None,
-            };
-            let env = ShardEnv::new("test", 0, Rc::new(config), CancellationToken::new());
-            let opened = Storage::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
-            let mut storage = opened.unwrap();
-            storage.term = 1;
+            let storage = open_in(runtime.clone(), &wal_dir.0, 0).await;
             let (caller, requests, replies) = LocalClient::open(AHEAD);
             test(Env {
                 runtime,

@@ -17,8 +17,7 @@ use oxia_error::Code;
 use super::fixtures::*;
 use crate::Role;
 use crate::error::ShardError;
-use crate::wal::INVALID_OFFSET;
-use oxia_db::{INVALID_TERM, TermOptions};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM, TermOptions};
 
 #[test]
 fn test_follower_duplicate_entry_ack_after_reconnect() {

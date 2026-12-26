@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 use buffa::{Message, MessageView};
 use fanwal::Log;
-use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::GetBuf;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetRequestView, GetResponse, GetSequenceUpdatesRequestView, ListRequestView,
     NotificationsRequestView, RangeScanRequestView, ReadRequestView, Status, WriteRequest,
@@ -35,7 +35,6 @@ use crate::lead::session_manager::Sessions;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{Shard, ShardRole, ShardState};
 use crate::sm::StateMachine;
-use crate::wal::INVALID_OFFSET;
 use crate::{Role, Storage};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.

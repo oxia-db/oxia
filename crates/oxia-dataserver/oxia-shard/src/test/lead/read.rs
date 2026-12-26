@@ -32,10 +32,9 @@ use super::requests::{
     range_scan_with, read_all, read_one, scanned_keys, write,
 };
 use crate::error::ShardError;
-use crate::wal::{INVALID_OFFSET, ShardLog};
 use buffa::MessageView;
-use oxia_db::DbError;
 use oxia_db::kvstore::GetBuf;
+use oxia_db::{DbError, INVALID_OFFSET};
 use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
 use oxia_rt::JoinHandle;
 use std::cell::Cell;
@@ -217,7 +216,7 @@ fn test_leader_controller_read_does_not_wait_for_stalled_append() {
         lc.write(puts(vec![put("a", "value-a")])).await.unwrap();
 
         let appended = lc.propose_write(puts(vec![put("b", "value-b")])).await;
-        assert_eq!(lc.wal().last_offset(), 0);
+        assert_eq!(lc.storage().unwrap().last_offset(), 0);
         let response = read_one(&lc, get_value("a")).await;
         assert_eq!(response.value, Some(b"value-a".to_vec()));
 

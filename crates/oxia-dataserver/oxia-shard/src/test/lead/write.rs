@@ -16,7 +16,6 @@
 
 use crate::Role;
 use crate::lead::session_manager::MIN_SESSION_TIMEOUT;
-use crate::replica::storage::max_entry_size;
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
@@ -127,6 +126,8 @@ fn test_leader_controller_rejected_write() {
 fn test_leader_controller_write_larger_than_wal_segment() {
     simulate(async |env| {
         let env = env.with_segment_size(128 * 1024);
+        // The record of an entry has a header of 12 bytes
+        let largest = 128 * 1024 - 12;
         let lc = env.open().await;
         new_term(&lc, 1).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
@@ -135,7 +136,7 @@ fn test_leader_controller_write_larger_than_wal_segment() {
         for key in ["a", "b"] {
             let err = lc.write(large()).await.unwrap_err();
             assert!(
-                matches!(err, ShardError::EntryTooLarge { max, .. } if max == max_entry_size(&env.wal)),
+                matches!(err, ShardError::EntryTooLarge { max, .. } if max == largest),
                 "{err}"
             );
             assert!(

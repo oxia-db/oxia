@@ -21,9 +21,9 @@
 //! A [`Shard`] is in the role that it has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
 //! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`), which has the
-//! `Quorum`. Every role has the same log ([`wal`]) and database, the state machine that the
-//! log is applied to (`sm`), which stay open from one role to the next, and its own ends of
-//! the replication (`replica`), with the calls to the followers ([`rpc`]).
+//! `Quorum`, and sends the entries to the other members with the calls of [`rpc`]. Every role
+//! has this member's copy of the shard (`replica`): its log, and the database that the log is
+//! applied to (`sm`), which stay open from one role to the next.
 //!
 //! The crate knows nothing of the slots, of the coordinator and of gRPC's servers: the data
 //! server (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders
@@ -42,7 +42,6 @@ pub mod rpc;
 mod shard;
 mod sm;
 pub mod stream;
-pub mod wal;
 
 use std::rc::Rc;
 
@@ -60,9 +59,9 @@ pub use self::shard::{Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;
-/// What the coordinator sets for a new term, beyond its number, and the statistics of the
-/// database of a shard.
-pub use oxia_db::{Stats, TermConfig};
+/// What the coordinator sets for a new term, beyond its number, the statistics of the database
+/// of a shard, and the offset of no entry.
+pub use oxia_db::{INVALID_OFFSET, Stats, TermConfig};
 
 use self::error::ShardError;
 use self::fenced::Fenced;

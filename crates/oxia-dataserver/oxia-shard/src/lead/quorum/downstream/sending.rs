@@ -24,6 +24,7 @@ use buffa::Message;
 use fanwal::{Cursor, Entry};
 use oxia_async::CancellationToken;
 use oxia_backoff::backoff::new_back_off;
+use oxia_db::INVALID_OFFSET;
 use oxia_db::kvstore::Snapshot;
 use oxia_error::Code;
 use oxia_metrics::SyncGauge;
@@ -34,8 +35,8 @@ use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::Storage;
 use crate::error::ShardError;
+use crate::replica::storage::to_offset;
 use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
-use crate::wal::{INVALID_OFFSET, ShardLog, to_offset};
 
 /// The state of a [`Downstream`](super::Downstream).
 pub(super) struct Sending<F: Fs, R> {
@@ -148,7 +149,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     /// The member acknowledged the entries up to `offset`. An ack past the log is ignored: no
     /// leader sent it that entry.
     fn ack(&self, offset: i64) {
-        if offset >= self.storage.log.head_offset() {
+        if offset >= to_offset(self.storage.log.head()) {
             tracing::warn!(
                 namespace = self.storage.env.namespace,
                 shard = self.shard,

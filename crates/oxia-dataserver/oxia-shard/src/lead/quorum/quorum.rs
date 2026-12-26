@@ -34,10 +34,12 @@ use super::downstream::Downstream;
 use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
-use crate::replica::storage::max_entry_size;
 use crate::replica::{Answer, Answers};
-use crate::wal::ShardLog;
-use crate::{Role, ShardEnv, Storage};
+use crate::{Role, ShardEnv, Storage, WalOptions};
+
+/// What an entry takes in a segment of the log beyond its bytes: the header of its record, in
+/// the format of the Go WAL.
+const ENTRY_OVERHEAD: u64 = 12;
 
 /// The quorum of the term that this member leads. It is the only writer of the log
 /// while the term lasts: it gives the entries their offsets, sends them to the
@@ -111,7 +113,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             &env.namespace,
             env.shard,
             replication_factor,
-            storage.log.next_entry_offset() - 1,
+            storage.next_offset() - 1,
             storage.offsets.clone(),
         );
         let (appended, to_settle) = mpsc::unbounded_channel();
@@ -167,7 +169,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     fn append(&self, value: impl FnOnce(i64) -> Vec<u8>) -> Result<Proposed, ShardError> {
         let env = &self.storage.env;
         let proposed_at = Instant::now();
-        let offset = self.storage.log.next_entry_offset();
+        let offset = self.storage.next_offset();
         let entry = LogEntry {
             term: self.storage.term,
             offset,
@@ -188,7 +190,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             return Err(ShardError::EntryTooLarge { size, max });
         }
         let mut encoded = self.encoded.borrow_mut();
-        let append = self.storage.log.append_entry(&entry, &mut encoded);
+        let append = self.storage.append(&entry, &mut encoded);
         let (resolver, applied) = promise();
         let answer = Answer {
             offset,
@@ -253,6 +255,13 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         }
         self.tasks.close().await;
     }
+}
+
+/// The size of the largest entry, encoded, that a log of `options` takes: a segment, less what
+/// the entry takes there beyond its bytes.
+fn max_entry_size(options: &WalOptions) -> usize {
+    let size = options.segment_size - ENTRY_OVERHEAD;
+    usize::try_from(size).unwrap_or(usize::MAX)
 }
 
 /// Settles what the quorum appended, in order: an entry that is durable is a vote of

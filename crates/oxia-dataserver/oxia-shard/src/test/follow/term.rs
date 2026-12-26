@@ -23,9 +23,8 @@ use oxia_proto::replication::Feature;
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::lead::tests::become_leader;
-use crate::wal::{INVALID_OFFSET, ShardLog};
-use oxia_db::INVALID_TERM;
 use oxia_db::kvstore::tests::Op;
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use roble::Fs;
 
 #[test]
@@ -376,7 +375,7 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
             ),
             "{err}"
         );
-        assert_eq!(fc.wal().last_offset(), 2);
+        assert_eq!(fc.storage().unwrap().last_offset(), 2);
         fc.close().await.unwrap();
         let logs = logs.lines("oxia_shard");
         let bug = "Bug: the leader truncates entries that a quorum committed";
@@ -410,9 +409,9 @@ fn test_follower_controller_truncate_refuses_below_the_commit_offset() {
              resource conflict"
         );
         assert_eq!(fc.role(), Role::Fenced);
-        assert_eq!(fc.wal().last_offset(), 2);
+        assert_eq!(fc.storage().unwrap().last_offset(), 2);
         assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);
-        assert_eq!(fc.wal().last_offset(), 1);
+        assert_eq!(fc.storage().unwrap().last_offset(), 1);
         fc.close().await.unwrap();
     });
 }
@@ -609,7 +608,7 @@ fn test_follower_truncate_after_a_stream_without_entries() {
 
         assert_eq!(truncate(&fc, 2, 1).await.unwrap(), 1);
         assert_eq!(fc.role(), Role::Follower);
-        assert_eq!(fc.wal().last_offset(), 1);
+        assert_eq!(fc.storage().unwrap().last_offset(), 1);
         fc.close().await.unwrap();
     });
 }

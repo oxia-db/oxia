@@ -21,17 +21,18 @@ use std::time::Duration;
 
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::sm::tests::write_entry;
-use oxia_db::NoOpCallback;
 use oxia_db::kvstore::{Factory, FactoryOptions, StoreEnv};
 use oxia_db::tests::{put, puts};
+use oxia_db::{INVALID_OFFSET, NoOpCallback};
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::WalOptions;
 use crate::error::ShardError;
 use crate::lead::WrapperUpdateCallback;
+use crate::replica::storage::tests::{
+    TempDir, append, open_watched, wal_buffer, wal_options, wal_options_with,
+};
 use crate::sm::apply_log_entry;
-use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
-use crate::wal::{INVALID_OFFSET, ShardLog};
 use crate::{Director, DirectorConfig, Shard, ShardDirector};
 use buffa::MessageView;
 use fanwal::{Buffer, Log};
@@ -115,7 +116,7 @@ impl Env {
     }
 
     pub(super) async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<SimFs> {
-        let last = lc.wal().last_offset();
+        let last = lc.storage().unwrap().last_offset();
         self.eventually(|| self.rpc.sent(follower).contains(&last))
             .await;
         let db = Db::open(&self.kv, follower, SHARD, Some(Encoder::Hierarchical))
@@ -228,10 +229,10 @@ impl Env {
     /// starts over at it.
     pub(super) async fn append(&self, entry: &LogEntry) {
         let wal = self.open_wal(NAMESPACE).await;
-        if wal.next_entry_offset() < entry.offset {
-            wal.start_at(entry.offset, 0).await.unwrap();
+        if wal.next_offset() < entry.offset as u64 {
+            wal.reset(entry.offset as u64, 0).await.unwrap();
         }
-        wal.append_entry(entry, &mut Vec::new()).await.unwrap();
+        append(&wal, entry).await.unwrap();
         wal.close().await.unwrap();
     }
 }

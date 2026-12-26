@@ -23,11 +23,10 @@ use super::fixtures::*;
 use crate::error::ShardError;
 use crate::lead::tests::become_leader;
 use crate::sm::tests::write_entry;
-use crate::wal::INVALID_OFFSET;
 use crate::{Role, SplitRange};
 use oxia_db::kvstore::{Comparison, GetBuf, IteratorOpts};
 use oxia_db::tests::{batch_key, put, puts};
-use oxia_db::{Db, DeferredSplitFilter, TermOptions};
+use oxia_db::{Db, DeferredSplitFilter, INVALID_OFFSET, TermOptions};
 
 #[test]
 fn test_follower_split_hash_range_filtering() {
