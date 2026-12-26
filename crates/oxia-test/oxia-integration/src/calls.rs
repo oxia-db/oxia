@@ -27,8 +27,8 @@ use oxia_proto::io::oxia::proto::v1::{
     NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
 };
 use oxia_proto::replication::{
-    Feature, GetStatusRequest, GetStatusResponse, HandshakeRequest, HandshakeResponse,
-    NewTermOptions, NewTermRequest, NewTermResponse,
+    DeleteShardRequest, Feature, GetStatusRequest, GetStatusResponse, HandshakeRequest,
+    HandshakeResponse, NewTermOptions, NewTermRequest, NewTermResponse,
 };
 use oxia_rpc::client::ClientPool;
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
@@ -61,6 +61,10 @@ impl<'c> Calls<'c> {
         }
     }
 
+    pub(super) fn shard(&self) -> i64 {
+        self.shard
+    }
+
     /// Fences server `i` in `term`, with `options`, once it is bound to this
     /// coordinator, and returns where its log ends.
     pub(super) async fn new_term(
@@ -78,6 +82,17 @@ impl<'c> Calls<'c> {
             ..NewTermRequest::default()
         };
         decode(&self.call(i, "NewTerm", &request).await?)
+    }
+
+    /// Deletes the shard on server `i`, which must not have a later term.
+    pub(super) async fn delete_shard(&self, i: usize, term: i64) -> Result<(), Status> {
+        let request = DeleteShardRequest {
+            namespace: DEFAULT_NAMESPACE.into(),
+            shard: self.shard,
+            term,
+            ..DeleteShardRequest::default()
+        };
+        self.call(i, "DeleteShard", &request).await.map(drop)
     }
 
     pub(super) async fn status(&self, i: usize) -> Result<GetStatusResponse, Status> {

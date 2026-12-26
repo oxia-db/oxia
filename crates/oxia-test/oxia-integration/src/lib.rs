@@ -43,11 +43,11 @@ mod metrics;
 mod runner;
 
 #[cfg(compio_sim)]
-pub use checks::{check_history, wait_caught_up};
+pub use checks::{add_followers, check_history, check_members, wait_caught_up, wait_until};
 #[cfg(compio_sim)]
-pub use client::Client;
+pub use client::{Client, StalledScan};
 #[cfg(compio_sim)]
-pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR};
+pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR, install_dir};
 #[cfg(compio_sim)]
 pub use coordinator::{Coordinator, SHARD};
 #[cfg(compio_sim)]

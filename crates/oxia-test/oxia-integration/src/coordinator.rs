@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::future::poll_fn;
 use std::task::Poll;
 use std::time::Duration;
@@ -61,14 +62,40 @@ impl<'c> Coordinator<'c> {
     /// The coordinator of `cluster`, outside its machines.
     #[must_use]
     pub fn new(cluster: &'c Cluster) -> Self {
+        Coordinator::of_shard(cluster, SHARD)
+    }
+
+    /// The coordinator of `shard`, which has no term yet.
+    fn of_shard(cluster: &'c Cluster, shard: i64) -> Self {
         Coordinator {
             cluster,
-            calls: Calls::new(cluster, SHARD),
+            calls: Calls::new(cluster, shard),
             term: Cell::new(0),
             leader: Cell::new(None),
             elected: RefCell::default(),
             term_features: RefCell::default(),
         }
+    }
+
+    /// Another coordinator, which takes over from this one: it goes on from the
+    /// same term and leader, as Go's from those that the last one stored, on
+    /// connections of its own.
+    #[must_use]
+    pub fn successor(&self) -> Self {
+        let successor = Coordinator::of_shard(self.cluster, self.shard());
+        successor.record(self.term(), self.leader());
+        successor
+    }
+
+    /// Goes on from `leader`, if any, in `term`.
+    fn record(&self, term: i64, leader: Option<usize>) {
+        self.term.set(term);
+        self.leader.set(leader);
+    }
+
+    /// The shard that it drives.
+    pub fn shard(&self) -> i64 {
+        self.calls.shard()
     }
 
     /// The term of the last election.
@@ -98,6 +125,20 @@ impl<'c> Coordinator<'c> {
     /// `Unavailable` when less than a majority is fenced, or the status that
     /// `BecomeLeader` failed with.
     pub async fn elect(&self) -> Result<usize, Status> {
+        self.elect_preferring(None).await
+    }
+
+    /// Elects as [`elect`](Self::elect) does, and makes server `to` the leader
+    /// unless another one has a higher head entry, as Go's transfer of a leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`elect`](Self::elect).
+    pub async fn transfer(&self, to: usize) -> Result<usize, Status> {
+        self.elect_preferring(Some(to)).await
+    }
+
+    async fn elect_preferring(&self, preferred: Option<usize>) -> Result<usize, Status> {
         self.leader.set(None);
         let term = self.term.get() + 1;
         self.term.set(term);
@@ -122,13 +163,13 @@ impl<'c> Coordinator<'c> {
         };
         let (leader, _) = heads
             .iter()
-            .max_by_key(|(i, response)| (head(response), std::cmp::Reverse(*i)))
+            .max_by_key(|(i, response)| (head(response), Some(*i) == preferred, Reverse(*i)))
             .expect("checked: a majority");
         let leader = *leader;
         let followers = heads.iter().filter(|(i, _)| *i != leader);
         let request = BecomeLeaderRequest {
             namespace: DEFAULT_NAMESPACE.into(),
-            shard: SHARD,
+            shard: self.shard(),
             term,
             replication_factor: u32::try_from(self.cluster.len()).unwrap_or(u32::MAX),
             follower_maps: followers
@@ -175,7 +216,7 @@ impl<'c> Coordinator<'c> {
         let response = self.fence(i, term).await?;
         let request = AddFollowerRequest {
             namespace: DEFAULT_NAMESPACE.into(),
-            shard: SHARD,
+            shard: self.shard(),
             term,
             follower_name: self.cluster.internal_address(i).into(),
             follower_head_entry_id: MessageField::some(entry(&response)),
@@ -209,9 +250,10 @@ impl<'c> Coordinator<'c> {
     ///
     /// # Errors
     ///
-    /// `FailedPrecondition` when no leader is elected, and `Aborted` once the
-    /// term of the leader isn't the current one, as Go stops on
-    /// `ErrInvalidTerm`.
+    /// `FailedPrecondition` when no leader is elected, or when the leader refuses
+    /// the server, e.g. as its last entry is of a later term than the last one
+    /// that the leader had, and `Aborted` once the term of the leader isn't the
+    /// current one: Go stops on `ErrInvalidTerm`, in both cases.
     pub async fn add_follower_with_retries(&self, i: usize) -> Result<(), Status> {
         let term = self.term.get();
         let mut back_off = new_back_off_with_initial_interval(ELECTION_RETRY);
@@ -248,6 +290,15 @@ impl<'c> Coordinator<'c> {
                 .expect("no other election runs");
         }
         leader
+    }
+
+    /// Deletes the shard on server `i`, in the current term.
+    ///
+    /// # Errors
+    ///
+    /// The status that the call failed with.
+    pub async fn delete(&self, i: usize) -> Result<(), Status> {
+        self.calls.delete_shard(i, self.term.get()).await
     }
 
     /// Whether the leader still leads in the current term.

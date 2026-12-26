@@ -226,9 +226,10 @@ the real compio. It appears in no test of theirs.
   once, and its disk loses power: what it didn't sync is lost, kept or torn, as the seed
   decides.
 - **The coordinator** is a driver that makes the coordinator's calls: elections with
-  Go's retries, fencing a quorum, ensemble changes, shard assignments, and later splits.
-  When the Rust coordinator exists ([the coordinator and the rest](6-coordinator.md)),
-  it replaces the driver as a process of its own, and the scenarios don't change.
+  Go's retries, fencing a quorum, ensemble changes, shard assignments, deletions, and
+  later splits. When the Rust coordinator exists
+  ([the coordinator and the rest](6-coordinator.md)), it replaces the driver as a process
+  of its own, and the scenarios don't change.
 - **The client** is the crate's own, on the public gRPC API: shard assignments, writes,
   reads, lists and range scans, sessions, notifications, sequential keys and secondary
   indexes. The Rust client of `oxia-client-rust` joins it once it builds under the
@@ -267,7 +268,9 @@ the real compio. It appears in no test of theirs.
   checks found wrong, and a seed with any failure fails with them. Until the checkers
   above are built, the scenarios check each key with the `History` of their puts
   (acknowledged, refused or unknown) once the followers have caught up
-  (`wait_caught_up`, `check_history`). A nightly run also draws the shape of the cluster from the seed.
+  (`wait_caught_up`, `check_history`), and compare the records of the members, each of
+  which leads in turn (`check_members`). A nightly run also draws the shape of the cluster
+  from the seed.
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
   coordinator and of a leader with its followers, the expiry of sessions at their exact

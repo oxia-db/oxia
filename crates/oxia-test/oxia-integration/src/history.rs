@@ -16,13 +16,14 @@
 
 use std::collections::BTreeMap;
 
-use oxia_error::Status;
+use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{GetResponse, PutResponse, Status as KvStatus};
 
 /// The puts that a test made, each with what it learned of it, by key: a put
-/// that the cluster acknowledged, one that it refused, and one whose call
-/// failed, which the cluster may or may not have applied, as when its response
-/// is lost after the leader committed it.
+/// that the cluster acknowledged, one that it refused, for its version or
+/// because the server doesn't lead the shard, and one whose call failed, which
+/// the cluster may or may not have applied, as when its response is lost after
+/// the leader committed it.
 ///
 /// A test makes the puts of a key one after the other, each of a value of its
 /// own, so that a read tells which put it sees. [`check`](Self::check) holds
@@ -45,7 +46,7 @@ struct Put {
 enum Outcome {
     /// Acknowledged, with the version id that it made.
     Acked(i64),
-    /// Refused: not applied.
+    /// Refused: not applied, and never will be.
     Refused,
     /// Its call failed: unknown, maybe applied.
     Unknown,
@@ -69,6 +70,7 @@ impl History {
                 Outcome::Acked(put.version.as_option().map_or(-1, |v| v.version_id))
             }
             Ok(_) => Outcome::Refused,
+            Err(status) if is_not_leader(status) => Outcome::Refused,
             Err(_) => Outcome::Unknown,
         };
         let puts = self.keys.entry(key.to_owned()).or_default();
@@ -85,6 +87,14 @@ impl History {
     /// The keys that the test put, in their order.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
         self.keys.keys().map(String::as_str)
+    }
+
+    /// The puts that were refused: the key and the value of each.
+    pub fn refused(&self) -> impl Iterator<Item = (&str, &[u8])> {
+        self.keys.iter().flat_map(|(key, puts)| {
+            let refused = puts.iter().filter(|put| put.outcome == Outcome::Refused);
+            refused.map(move |put| (key.as_str(), put.value.as_slice()))
+        })
     }
 
     /// How many puts were acknowledged, and how many may have been applied.
@@ -162,6 +172,12 @@ impl History {
         }
         Ok(())
     }
+}
+
+/// Whether the call failed with `NodeIsNotLeader`, which promises that no leader
+/// took the write: the client makes it again on the leader.
+fn is_not_leader(status: &Status) -> bool {
+    ProtocolError::from_status(status) == Some(ProtocolError::NodeIsNotLeader)
 }
 
 #[cfg(test)]

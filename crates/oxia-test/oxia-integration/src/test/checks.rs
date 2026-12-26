@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::num::NonZeroUsize;
 
 use compio_sim::net::{self, Group};
@@ -206,6 +207,96 @@ fn test_check_history_reports_that_no_put_was_acknowledged() {
 
             let expected = format!("no put was acknowledged: {history:?}");
             assert_eq!(check_history(&client, &history, leader).await, [expected]);
+        },
+    );
+}
+
+#[test]
+fn test_wait_until_ends_once_it_is_done_or_its_limit_passes() {
+    crate::test(
+        "test_wait_until_ends_once_it_is_done_or_its_limit_passes",
+        |_| async {
+            let asked = Cell::new(0);
+            let done = async || {
+                asked.set(asked.get() + 1);
+                asked.get() == 5
+            };
+            assert_eq!(wait_until(CATCH_UP, "the fifth", done).await, Ok(()));
+            let failure = wait_until(CATCH_UP, "nothing", async || false).await;
+            assert_eq!(failure, Err("nothing: not within 5s".to_owned()));
+        },
+    );
+}
+
+#[test]
+fn test_add_followers_reports_each_server_that_does_not_follow() {
+    crate::test(
+        "test_add_followers_reports_each_server_that_does_not_follow",
+        |_| async {
+            let cluster = started_cluster().await;
+            let coordinator = Coordinator::new(&cluster);
+            let failures = add_followers(&cluster, &coordinator, CATCH_UP).await;
+            let failures = failures.unwrap_err();
+            assert_eq!(failures.len(), 3, "{failures:?}");
+            for (i, failure) in failures.iter().enumerate() {
+                let expected = format!("server {i} doesn't follow: status FailedPrecondition ");
+                assert!(failure.starts_with(&expected), "{failure}");
+                assert!(failure.ends_with(": no leader"), "{failure}");
+            }
+            coordinator.elect().await.unwrap();
+            let added = add_followers(&cluster, &coordinator, CATCH_UP).await;
+            assert_eq!(added, Ok(()));
+        },
+    );
+}
+
+#[test]
+fn test_check_members_reports_the_member_whose_records_differ() {
+    crate::test(
+        "test_check_members_reports_the_member_whose_records_differ",
+        |_| async {
+            // As many entries, of the same terms, but not the same ones
+            let clusters = [started_cluster().await, started_cluster().await];
+            let coordinators = clusters.each_ref().map(Coordinator::new);
+            for ((cluster, coordinator), key) in clusters.iter().zip(&coordinators).zip(["a", "b"])
+            {
+                let leader = coordinator.elect_and_add_followers().await;
+                let client = Client::new(cluster);
+                client.write(leader, key, b"v").await.unwrap();
+                let failures = check_members(cluster, coordinator, &client, CATCH_UP).await;
+                assert!(failures.is_empty(), "{failures:?}");
+            }
+
+            let [cluster, other] = &clusters;
+            cluster.close(2).await;
+            other.close(2).await;
+            cluster.disk(2).boot(&other.disk(2).image());
+            cluster.start(2).await.unwrap();
+            coordinators[0].elect_and_add_followers().await;
+            let client = Client::new(cluster);
+            let failures = check_members(cluster, &coordinators[0], &client, CATCH_UP).await;
+            assert_one_starts_with(&failures, "server 2 holds 1 records, b@");
+        },
+    );
+}
+
+#[test]
+fn test_check_members_reports_the_member_that_does_not_run() {
+    crate::test(
+        "test_check_members_reports_the_member_that_does_not_run",
+        |_| async {
+            let cluster = started_cluster().await;
+            let coordinator = Coordinator::new(&cluster);
+            coordinator.elect_and_add_followers().await;
+            cluster.crash(2);
+            let client = Client::new(&cluster);
+            let failures = check_members(&cluster, &coordinator, &client, CATCH_UP).await;
+            let expected = [
+                "server 2 doesn't follow after 5s",
+                "server 2 doesn't follow after 5s",
+                "server 2 doesn't get to lead: Ok(0)",
+            ];
+            assert_eq!(failures, expected);
         },
     );
 }

@@ -14,6 +14,8 @@
 
 use std::time::Duration;
 
+use oxia_proto::io::oxia::proto::v1::GetResponse;
+
 use crate::{Client, Cluster, Coordinator, History};
 
 #[cfg(test)]
@@ -22,6 +24,29 @@ mod tests;
 
 /// How often [`wait_caught_up`] asks a follower how far it is.
 const CATCH_UP_POLL: Duration = Duration::from_millis(100);
+
+/// How often [`wait_until`] looks again.
+const WAIT_POLL: Duration = Duration::from_millis(10);
+
+/// Waits, up to `limit`, until `done`: a step of a scenario that follows from
+/// what the cluster does.
+///
+/// # Errors
+///
+/// `what` it waited for, which didn't come.
+pub async fn wait_until(
+    limit: Duration,
+    what: &str,
+    done: impl AsyncFn() -> bool,
+) -> Result<(), String> {
+    let waited = async {
+        while !done().await {
+            oxia_rt::sleep(WAIT_POLL).await;
+        }
+    };
+    let waited = oxia_rt::timeout(limit, waited).await;
+    waited.map_err(|_| format!("{what}: not within {limit:?}"))
+}
 
 /// Waits, up to `catch_up`, for every follower that runs to reach the head
 /// entry of the coordinator's leader, through calls that the gRPC faults
@@ -77,6 +102,33 @@ pub async fn wait_caught_up(
     }
 }
 
+/// Has every other server follow the leader of `coordinator`, each within
+/// `limit`.
+///
+/// # Errors
+///
+/// Each server that doesn't, and why, if its leader refuses it.
+pub async fn add_followers(
+    cluster: &Cluster,
+    coordinator: &Coordinator<'_>,
+    limit: Duration,
+) -> Result<(), Vec<String>> {
+    let mut failures = Vec::new();
+    for i in (0..cluster.len()).filter(|i| Some(*i) != coordinator.leader()) {
+        let added = coordinator.add_follower_with_retries(i);
+        match oxia_rt::timeout(limit, added).await {
+            Ok(Ok(())) => {}
+            Ok(Err(status)) => failures.push(format!("server {i} doesn't follow: {status}")),
+            Err(_) => failures.push(format!("server {i} doesn't follow after {limit:?}")),
+        }
+    }
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures)
+    }
+}
+
 /// Reads every key that the puts of `history` wrote, on server `leader`,
 /// through calls that the gRPC faults leave alone, and checks each read
 /// against what the puts allow ([`History::check`]): the final reads of a
@@ -102,4 +154,66 @@ pub async fn check_history(client: &Client<'_>, history: &History, leader: usize
         failures.push(format!("no put was acknowledged: {history:?}"));
     }
     failures
+}
+
+/// Makes each server the leader in turn, and compares what `client` scans on
+/// it: the members of a shard hold the same records, whichever leads. Each has
+/// up to `catch_up` to follow, and again to get the entries that it lacks, while
+/// nothing writes any more. The log of each must have an entry: a member that a
+/// snapshot leaves without one doesn't get to lead before the others.
+///
+/// Returns each failure: a member that didn't follow or catch up, that couldn't
+/// lead or be read, and one whose records aren't those of the first.
+pub async fn check_members(
+    cluster: &Cluster,
+    coordinator: &Coordinator<'_>,
+    client: &Client<'_>,
+    catch_up: Duration,
+) -> Vec<String> {
+    let mut failures = Vec::new();
+    let mut first: Option<(usize, Vec<GetResponse>)> = None;
+    for i in 0..cluster.len() {
+        if let Err(behind) = wait_caught_up(cluster, coordinator, catch_up).await {
+            failures.extend(behind);
+        }
+        match coordinator.transfer(i).await {
+            Ok(leader) if leader == i => {}
+            elected => {
+                failures.push(format!("server {i} doesn't get to lead: {elected:?}"));
+                continue;
+            }
+        }
+        if let Err(others) = add_followers(cluster, coordinator, catch_up).await {
+            failures.extend(others);
+        }
+        let records = match client.scan(i).await {
+            Ok(records) => records,
+            Err(status) => {
+                failures.push(format!("the scan of server {i} fails with {status}"));
+                continue;
+            }
+        };
+        match &first {
+            None => first = Some((i, records)),
+            Some((_, expected)) if *expected == records => {}
+            Some((other, expected)) => failures.push(format!(
+                "server {i} holds {}, and server {other} {}",
+                describe(&records),
+                describe(expected),
+            )),
+        }
+    }
+    failures
+}
+
+/// The records of a scan: how many, and the key and the version of each.
+fn describe(records: &[GetResponse]) -> String {
+    let records: Vec<_> = records
+        .iter()
+        .map(|record| {
+            let key = record.key.as_deref().unwrap_or_default().escape_ascii();
+            format!("{key}@{}", record.version.version_id)
+        })
+        .collect();
+    format!("{} records, {}", records.len(), records.join(" "))
 }

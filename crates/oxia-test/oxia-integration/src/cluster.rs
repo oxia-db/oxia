@@ -42,6 +42,13 @@ pub const DATABASE_DIR: &str = "/oxia/db";
 /// The directory of the WAL of a server, on the disk of its machine.
 pub const WAL_DIR: &str = "/oxia/wal";
 
+/// Where a server puts the files of a snapshot that it installs for `shard`, on
+/// the disk of its machine, until it has them all.
+#[must_use]
+pub fn install_dir(shard: i64) -> PathBuf {
+    format!("{DATABASE_DIR}/snapshots/shard-{shard}/install").into()
+}
+
 /// A cluster of data servers in a simulation of compio-sim's, whose every
 /// choice follows from its seed: the order of the tasks, the latencies of the
 /// network, and what the servers draw. It is made, and used, in the body of a
@@ -219,6 +226,18 @@ impl Cluster {
         Ok(())
     }
 
+    /// Starts every server, as [`start`](Self::start) does.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start), for the first server that fails to start.
+    pub async fn start_all(&self) -> Result<(), DataServerError> {
+        for i in 0..self.len() {
+            self.start(i).await?;
+        }
+        Ok(())
+    }
+
     /// Closes server `i` as its process would on a signal, if it runs.
     pub async fn close(&self, i: usize) {
         let running = self.servers[i].running.borrow_mut().take();
@@ -242,10 +261,7 @@ impl Cluster {
         for i in 0..self.len() {
             self.close(i).await;
         }
-        for i in 0..self.len() {
-            self.start(i).await?;
-        }
-        Ok(())
+        self.start_all().await
     }
 
     /// Crashes the machine of server `i`: its tasks end where they are, its

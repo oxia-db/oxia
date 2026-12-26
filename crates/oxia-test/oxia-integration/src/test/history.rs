@@ -134,6 +134,23 @@ fn test_history_check_finds_a_refused_put_applied() {
 }
 
 #[test]
+fn test_history_check_finds_a_put_applied_that_a_server_refused_as_it_does_not_lead() {
+    let mut history = History::new();
+    let not_leader = ProtocolError::NodeIsNotLeader.status("a follower", None);
+    history.record("a", b"1", &Err(not_leader));
+    history.record("a", b"2", &failed());
+    history.record("b", b"3", &refused());
+    assert_eq!(history.counts(), (0, 1));
+    let refused: Vec<_> = history.refused().collect();
+    assert_eq!(refused, [("a", b"1".as_slice()), ("b", b"3".as_slice())]);
+    assert_eq!(
+        history.check("a", Some(&read(b"1", 0, 0))),
+        Err("\"a\": the refused put 0 is applied".to_owned())
+    );
+    assert_eq!(history.check("a", Some(&read(b"2", 0, 0))), Ok(()));
+}
+
+#[test]
 #[should_panic(expected = "a put of \"a\" already had the value [49]")]
 fn test_history_record_refuses_a_value_twice() {
     let mut history = History::new();

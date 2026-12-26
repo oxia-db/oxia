@@ -127,7 +127,9 @@ where
     Fut: Future<Output = Vec<String>>,
 {
     run(name, config, |runtime| {
-        let checked = body(runtime);
+        // On the heap: a debug build copies it from frame to frame on its way to the
+        // simulation, and a long scenario then takes the whole stack of its thread
+        let checked = Box::pin(body(runtime));
         async move {
             let failures = checked.await;
             assert!(failures.is_empty(), "{}", report(&failures));

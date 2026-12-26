@@ -222,6 +222,63 @@ fn test_coordinator_elect_pushes_the_assignments_until_each_server_takes_them() 
     );
 }
 
+#[test]
+fn test_coordinator_transfer_elects_the_server_unless_another_has_more() {
+    crate::test(
+        "test_coordinator_transfer_elects_the_server_unless_another_has_more",
+        |_| async {
+            let cluster = Cluster::new(3, NonZeroUsize::MIN);
+            cluster.start_all().await.unwrap();
+            let coordinator = Coordinator::new(&cluster);
+            for to in [2, 1] {
+                assert_eq!(coordinator.transfer(to).await.unwrap(), to);
+            }
+            // It misses an entry that the two others hold
+            net::partition(cluster.machine(0), cluster.machine(1));
+            let client = Client::new(&cluster);
+            assert_eq!(client.put(1, "a", b"1").await.unwrap(), KvStatus::OK);
+            assert_eq!(coordinator.transfer(0).await.unwrap(), 1);
+        },
+    );
+}
+
+#[test]
+fn test_coordinator_successor_goes_on_from_the_same_term_and_leader() {
+    crate::test(
+        "test_coordinator_successor_goes_on_from_the_same_term_and_leader",
+        |_| async {
+            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            cluster.start(0).await.unwrap();
+            let coordinator = Coordinator::new(&cluster);
+            coordinator.elect().await.unwrap();
+            let successor = coordinator.successor();
+            assert_eq!((successor.term(), successor.leader()), (1, Some(0)));
+            assert!(successor.leader_serves().await);
+            successor.elect().await.unwrap();
+            assert_eq!((successor.term(), coordinator.term()), (2, 1));
+            assert!(!coordinator.leader_serves().await);
+        },
+    );
+}
+
+#[test]
+fn test_coordinator_delete_removes_the_shard_in_the_current_term() {
+    crate::test(
+        "test_coordinator_delete_removes_the_shard_in_the_current_term",
+        |_| async {
+            let cluster = Cluster::new(1, NonZeroUsize::MIN);
+            cluster.start(0).await.unwrap();
+            let coordinator = Coordinator::new(&cluster);
+            coordinator.elect().await.unwrap();
+            let before = Coordinator::new(&cluster);
+            assert!(before.delete(0).await.is_err());
+            assert!(coordinator.leader_serves().await);
+            coordinator.delete(0).await.unwrap();
+            assert!(coordinator.status(0).await.is_err());
+        },
+    );
+}
+
 /// Runs `a` and `b` together, and returns both of their outputs.
 async fn both<A: Future, B: Future>(a: A, b: B) -> (A::Output, B::Output) {
     let (mut a, mut b) = (pin!(a), pin!(b));
