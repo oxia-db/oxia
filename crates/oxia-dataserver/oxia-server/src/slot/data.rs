@@ -169,14 +169,14 @@ impl<D: ShardDirector + 'static> DataSlot<D> {
                 return Some(owner);
             }
             // Look here again. From here on, nothing waits
-            if director.get(shard).is_ok() {
+            if director.get(shard, None).is_ok() {
                 return Some(owner);
             }
             if is_old {
                 continue;
             }
             if may_open {
-                director.create(shard).ok()?;
+                director.get_or_create(shard).ok()?;
             }
             return Some(owner);
         }

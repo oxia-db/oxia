@@ -26,10 +26,10 @@ use tokio::sync::mpsc;
 use super::actor::Actor;
 use super::call::{Answer, Call, Change};
 use super::{Published, ShardState};
-use crate::DirectorConfig;
 use crate::error::ShardError;
 use crate::metrics::DirectorMetrics;
 use crate::rpc::ReplicationRpc;
+use crate::{DirectorConfig, Role};
 
 /// A shard of a data slot on this member, as Go's leader and follower controllers: a handle on
 /// its actor, the task that alone changes it.
@@ -174,6 +174,26 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             return Err(ShardError::Closed);
         }
         Ok(())
+    }
+
+    /// Checks that the shard has the role `role`, as the calls that don't wait for its changes
+    /// see it.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::Closed`]: the shard is closed, or closes.
+    /// - [`ShardError::NotLeader`]: `role` is the leader's, and the shard has another.
+    /// - [`ShardError::InvalidStatus`]: `role` is another one, which the shard doesn't have.
+    pub(crate) fn check_role(&self, role: Role) -> Result<(), ShardError> {
+        let current = self.published.role();
+        if role == current {
+            return Ok(());
+        }
+        self.check_open()?;
+        Err(match role {
+            Role::Leader => ShardError::NotLeader { role: current },
+            _ => ShardError::InvalidStatus { role: current },
+        })
     }
 
     /// Closes the shard, as the server shuts down. Closing it again does nothing.

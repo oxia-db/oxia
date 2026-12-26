@@ -50,32 +50,30 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
             metrics: Rc::new(DirectorMetrics::new()),
         }
     }
-
-    /// The shard `id`. Without it, the error is `missing`, or [`ShardError::Closed`] once the
-    /// server closes.
-    fn find(&self, id: i64, missing: ShardError) -> Result<Rc<Shard<F, R>>, ShardError> {
-        match self.shards.borrow().get(&id) {
-            Some(shard) => Ok(Rc::clone(shard)),
-            None if self.ctx.is_cancelled() => Err(ShardError::Closed),
-            None => Err(missing),
-        }
-    }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F, R> {
     type Fs = F;
     type Rpc = R;
 
-    fn get(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
-        self.find(id, ShardError::NotMember)
+    fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<Shard<F, R>>, ShardError> {
+        let shard = self.shards.borrow().get(&id).cloned();
+        let Some(shard) = shard else {
+            return Err(match role {
+                _ if self.ctx.is_cancelled() => ShardError::Closed,
+                Some(Role::Leader) => ShardError::NotLeader {
+                    role: Role::NotMember,
+                },
+                _ => ShardError::NotMember,
+            });
+        };
+        if let Some(role) = role {
+            shard.check_role(role)?;
+        }
+        Ok(shard)
     }
 
-    fn get_leader(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
-        let role = Role::NotMember;
-        self.find(id, ShardError::NotLeader { role })
-    }
-
-    fn create(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
+    fn get_or_create(&self, id: i64) -> Result<Rc<Shard<F, R>>, ShardError> {
         if self.ctx.is_cancelled() {
             return Err(ShardError::Closed);
         }

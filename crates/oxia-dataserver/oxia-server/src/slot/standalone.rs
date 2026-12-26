@@ -120,7 +120,7 @@ async fn lead_shard(
     shard: i64,
     config: &NewTermConfig,
 ) -> Result<(), ShardError> {
-    let shard = director.create(shard)?;
+    let shard = director.get_or_create(shard)?;
     let namespace = DEFAULT_NAMESPACE;
     let term = shard.open(namespace, config.key_sorting).await?;
     let term = term.wrapping_add(1);

@@ -197,7 +197,7 @@ fn test_internal_replication_calls_for_a_shard_that_is_not_here() {
                 "{status}"
             );
         }
-        env.director.get(1).unwrap_err();
+        env.director.get(1, None).unwrap_err();
     });
 }
 

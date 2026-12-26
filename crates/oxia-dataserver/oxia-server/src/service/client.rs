@@ -40,7 +40,7 @@ use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read
 use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
-use oxia_shard::{Promise, Role, ShardDirector, ShardReader, ShardWriter};
+use oxia_shard::{Promise, Role, ShardDirector, ShardOf, ShardReader, ShardWriter};
 use tokio::sync::mpsc;
 
 use super::stream::{
@@ -200,11 +200,16 @@ struct Handlers<D: ShardDirector + 'static> {
 }
 
 impl<D: ShardDirector + 'static> Handlers<D> {
+    /// The shard `id`, which leads.
+    fn leader(&self, id: i64) -> Result<ShardOf<D>, ShardError> {
+        self.director.get(id, Some(Role::Leader))
+    }
+
     async fn write(&self, message: &[u8]) -> Result<Bytes, Status> {
         let request = decode_write(message)?;
         let shard = require_shard(request.shard)?;
         let failed = |error| self.complain("Failed to perform write operation", shard, error);
-        let leader = self.director.get_leader(shard).map_err(failed)?;
+        let leader = self.leader(shard).map_err(failed)?;
         let written = leader.write(request).await.map_err(failed)?;
         Ok(written.await.map_err(failed)?.encode_to_bytes())
     }
@@ -220,7 +225,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     ) -> Result<(), Status> {
         let failed = "Failed to perform write operation";
         let refused = |error| self.complain(failed, shard, error);
-        let leader = &self.director.get_leader(shard).map_err(refused)?;
+        let leader = &self.leader(shard).map_err(refused)?;
         // The writes that the shard took, in their order
         let (slots, mut written) =
             mpsc::channel::<Promise<WriteResponse>>(MAX_WRITE_STREAM_PENDING_WRITES);
@@ -265,7 +270,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let read = async {
-            let mut gets = self.director.get_leader(shard)?.read(&request).await?;
+            let mut gets = self.leader(shard)?.read(&request).await?;
             let rest = ReadResponse::default();
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
             while let Some(response) = gets.next().await? {
@@ -282,7 +287,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let request = ListRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let listed = async {
-            let mut keys = self.director.get_leader(shard)?.list(&request).await?;
+            let mut keys = self.leader(shard)?.list(&request).await?;
             // The responses say whether they include the end that the request asks for
             let rest = ListResponse {
                 end_inclusive: keys.is_end_inclusive(),
@@ -302,8 +307,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
         let scanned = async {
-            let leader = self.director.get_leader(shard)?;
-            let mut records = leader.range_scan(&request).await?;
+            let mut records = self.leader(shard)?.range_scan(&request).await?;
             let rest = RangeScanResponse {
                 end_inclusive: records.is_end_inclusive(),
                 ..RangeScanResponse::default()
@@ -332,7 +336,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let shard = request.shard;
         tracing::debug!(shard, "Get sequence update request");
         let served: Result<(), ShardError> = async {
-            let leader = self.director.get_leader(shard)?;
+            let leader = self.leader(shard)?;
             let mut last_keys = leader.sequence_updates(request.key).await?;
             let updates = async {
                 let mut response = GetSequenceUpdatesResponse::default();
@@ -361,7 +365,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let shard = request.shard;
         tracing::debug!(shard, "Get notifications");
         let served: Result<(), ShardError> = async {
-            let leader = self.director.get_leader(shard)?;
+            let leader = self.leader(shard)?;
             let after = request.start_offset_exclusive;
             let mut notifications = leader.notifications(after).await?;
             let notified = async {
@@ -384,7 +388,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let request = CreateSessionRequestView::decode_view(message).map_err(decode_error)?;
         let (shard, timeout_ms) = (request.shard, request.session_timeout_ms);
         let failed = |error| self.complain("Failed to create session", shard, error);
-        let leader = self.director.get_leader(shard).map_err(failed)?;
+        let leader = self.leader(shard).map_err(failed)?;
         let created = leader.create_session(timeout_ms, request.client_identity);
         let response = CreateSessionResponse {
             session_id: created.await.map_err(failed)?,
@@ -397,8 +401,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
         let request = SessionHeartbeatView::decode_view(message).map_err(decode_error)?;
         let (shard, session) = (request.shard, request.session_id);
         tracing::debug!(shard, session, "Session keep alive");
-        let leader = self.director.get_leader(shard);
-        let kept = async { leader?.keep_alive(session).await }.await;
+        let kept = async { self.leader(shard)?.keep_alive(session).await }.await;
         kept.map_err(|error| self.complain("Failed to listen to heartbeats", shard, error))?;
         Ok(KeepAliveResponse::default().encode_to_bytes())
     }
@@ -406,8 +409,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     async fn close_session(&self, message: &[u8]) -> Result<Bytes, Status> {
         let request = CloseSessionRequestView::decode_view(message).map_err(decode_error)?;
         let (shard, session) = (request.shard, request.session_id);
-        let leader = self.director.get_leader(shard);
-        let closed = async { leader?.close_session(session).await }.await;
+        let closed = async { self.leader(shard)?.close_session(session).await }.await;
         closed.map_err(|error| match error {
             ShardError::SessionNotFound => Status::from(error),
             error => self.complain("Failed to close session", shard, error),

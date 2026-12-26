@@ -35,7 +35,7 @@ fn test_shards_director_removes_its_old_snapshots_once() {
     on_disk("old-snapshots", async |director, _, dir| {
         let own = old_snapshot(dir, 1);
         let other = old_snapshot(dir, 2);
-        let sd = director.create(1).unwrap();
+        let sd = director.get_or_create(1).unwrap();
         assert_eq!(files(&own), ["a"]);
         sd.open(NAMESPACE, None).await.unwrap();
         assert!(files(&own).is_empty());
@@ -60,7 +60,7 @@ fn test_shards_director_removes_its_old_snapshots_once() {
 fn test_shards_director_open_fails_when_its_old_snapshots_cannot_be_removed() {
     on_disk("snapshots-kept", async |director, fs, dir| {
         let own = old_snapshot(dir, 1);
-        let sd = director.create(1).unwrap();
+        let sd = director.get_or_create(1).unwrap();
         fs.fail_when(|op, _| op == Op::Remove);
         let err = sd.open(NAMESPACE, None).await.unwrap_err();
         fs.heal();

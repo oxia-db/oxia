@@ -72,7 +72,7 @@ impl Env {
 
     /// The shard, of a new director, which no call opened yet.
     pub(crate) fn shard(&self) -> Rc<Lc> {
-        Director::new(self.config()).create(SHARD).unwrap()
+        Director::new(self.config()).get_or_create(SHARD).unwrap()
     }
 
     /// The copy of the shard that this member has, for a test of a role that no shard runs.

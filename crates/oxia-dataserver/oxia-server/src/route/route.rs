@@ -156,7 +156,7 @@ pub(crate) struct Placed<C>(pub(crate) C);
 impl<D: ShardDirector + 'static> Placement for Placed<SlotContext<DataSlot<D>>> {
     fn lookup(&self, key: RouteKey) -> Lookup {
         let (slot, shard) = (self.0.local(), key.get().cast_signed());
-        if slot.director().get(shard).is_ok() {
+        if slot.director().get(shard, None).is_ok() {
             return Lookup::Slot(self.0.id());
         }
         slot.recall_slot(shard).map_or(Lookup::Miss, Lookup::Slot)

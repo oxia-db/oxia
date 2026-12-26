@@ -16,14 +16,14 @@ use std::rc::Rc;
 
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, EntryId, RemoveObserverRequest,
+    AddFollowerRequest, BecomeLeaderRequest, EntryId, FreezeShardRequest, RemoveObserverRequest,
 };
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_shard::{FollowerHead, NewFollower, Observer};
 
 use super::fixtures::{
-    ADD_FOLLOWER, BECOME_LEADER, NAMESPACE, NEW_TERM, REMOVE_OBSERVER, become_leader, new_term,
-    simulate, simulate_with,
+    ADD_FOLLOWER, BECOME_LEADER, FREEZE_SHARD, NAMESPACE, NEW_TERM, REMOVE_OBSERVER, become_leader,
+    new_term, simulate, simulate_with,
 };
 
 #[test]
@@ -149,6 +149,44 @@ fn test_internal_add_follower_to_the_leader() {
         let (response, status) = env.call(ADD_FOLLOWER, &request).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
         assert!(response.is_some());
+        shard.close().await.unwrap();
+    });
+}
+
+/// A shard that doesn't lead tells a call to its leader that its term is over, if it is: the
+/// call isn't to be tried again. Not in the Go tests.
+#[test]
+fn test_internal_calls_to_the_leader_of_an_earlier_term() {
+    simulate(async |env| {
+        let shard = env.leader(1, 1).await;
+        env.call(NEW_TERM, &new_term(1, 2)).await;
+        for (term, expected) in [
+            (1, ProtocolError::InvalidTerm),
+            (2, ProtocolError::NodeIsNotLeader),
+        ] {
+            let add_follower = AddFollowerRequest {
+                shard: 1,
+                term,
+                ..AddFollowerRequest::default()
+            };
+            let remove_observer = RemoveObserverRequest {
+                shard: 1,
+                term,
+                ..RemoveObserverRequest::default()
+            };
+            let freeze = FreezeShardRequest {
+                shard: 1,
+                term,
+                ..FreezeShardRequest::default()
+            };
+            for (_, status) in [
+                env.call(ADD_FOLLOWER, &add_follower).await,
+                env.call(REMOVE_OBSERVER, &remove_observer).await,
+                env.call(FREEZE_SHARD, &freeze).await,
+            ] {
+                assert_eq!(ProtocolError::from_status(&status), Some(expected));
+            }
+        }
         shard.close().await.unwrap();
     });
 }

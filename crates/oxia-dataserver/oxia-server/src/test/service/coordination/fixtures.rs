@@ -89,7 +89,7 @@ pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
 impl<R: ReplicationRpc + 'static> Env<R> {
     /// The shard `id`, which the slot runs.
     pub(super) fn shard(&self, id: i64) -> Rc<Sd<R>> {
-        self.director.create(id).unwrap()
+        self.director.get_or_create(id).unwrap()
     }
 
     /// The shard `id`, which leads `term` alone.

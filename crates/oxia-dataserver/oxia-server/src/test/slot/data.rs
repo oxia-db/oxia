@@ -77,10 +77,10 @@ fn test_data_slot_find_slot_races() {
         assert!(poll_now(second.as_mut()).is_pending());
         drop(held);
         assert_eq!(first.await, here);
-        let made = director.get(1).unwrap();
+        let made = director.get(1, None).unwrap();
         made.new_term(NAMESPACE, 1, None).await.unwrap();
         assert_eq!(second.await, here);
-        assert!(Rc::ptr_eq(&director.get(1).unwrap(), &made));
+        assert!(Rc::ptr_eq(&director.get(1, None).unwrap(), &made));
         assert_eq!(made.get_status().await.unwrap().term, 1);
 
         // The shard was deleted since the answer, and is on the other slot: the call asks again
@@ -93,7 +93,7 @@ fn test_data_slot_find_slot_races() {
         assert_eq!(open(slot_ctx, 2).await, here);
         assert_eq!(open(slot_ctx, 1).await, there);
         assert_eq!(late.await, there);
-        assert!(director.get(1).is_err());
+        assert!(director.get(1, None).is_err());
 
         // It was, and the ctl slot, which has answered the call, doesn't know it yet: the call
         // doesn't make the shard from that answer
@@ -102,31 +102,31 @@ fn test_data_slot_find_slot_races() {
         assert!(poll_now(late.as_mut()).is_pending());
         drop(held);
         let held = hold_ctl(slot_ctx).await;
-        let deleted = director.get(2).unwrap();
+        let deleted = director.get(2, None).unwrap();
         deleted.delete(NAMESPACE, -1).await.unwrap();
         TestData::release_shard(slot_ctx, 2).await;
         assert!(poll_now(late.as_mut()).is_pending());
-        assert!(director.get(2).is_err());
+        assert!(director.get(2, None).is_err());
         drop(held);
         assert_eq!(late.await, here);
-        assert!(!Rc::ptr_eq(&director.get(2).unwrap(), &deleted));
+        assert!(!Rc::ptr_eq(&director.get(2, None).unwrap(), &deleted));
 
         // Another shard was, and the call opens its own all the same
         let held = hold_ctl(slot_ctx).await;
         let mut late = pin!(open(slot_ctx, 3));
         assert!(poll_now(late.as_mut()).is_pending());
         drop(held);
-        let deleted = director.get(2).unwrap();
+        let deleted = director.get(2, None).unwrap();
         deleted.delete(NAMESPACE, -1).await.unwrap();
         TestData::release_shard(slot_ctx, 2).await;
         assert_eq!(late.await, here);
-        assert!(director.get(3).is_ok());
+        assert!(director.get(3, None).is_ok());
 
         // The shard is placed here, and a call that opens nothing doesn't make it
         assert_eq!(ask(slot_ctx, 4, true).await, on_slot(0));
         let found = TestData::find_slot(slot_ctx, 4, false, None);
         assert_eq!(found.await, here);
-        assert!(director.get(4).is_err());
+        assert!(director.get(4, None).is_err());
     };
     on_data_slot(Start::Bound, check, stop);
 }
@@ -143,7 +143,7 @@ fn test_data_slot_find_slot_remembers_the_other_slots() {
         assert_eq!(state.recall_slot(2), None);
         assert_eq!(open(slot_ctx, 2).await, there);
         assert_eq!(state.recall_slot(2), there);
-        assert!(state.director().get(2).is_err());
+        assert!(state.director().get(2, None).is_err());
         leave().await;
         assert_eq!(state.recall_slot(2), None);
 
@@ -208,18 +208,18 @@ fn test_data_slot_release_shard() {
     let check = async |slot_ctx: &SlotContext<TestData>| {
         let director = slot_ctx.local().director();
         open(slot_ctx, 1).await;
-        let deleted = director.get(1).unwrap();
+        let deleted = director.get(1, None).unwrap();
         deleted.delete(NAMESPACE, -1).await.unwrap();
 
         let held = hold_ctl(slot_ctx).await;
         held.fill();
         let mut release = pin!(TestData::release_shard(slot_ctx, 1));
         assert!(poll_now(release.as_mut()).is_pending());
-        assert!(director.get(1).is_ok());
+        assert!(director.get(1, None).is_ok());
 
         drop(held);
         release.await;
-        assert!(director.get(1).is_err());
+        assert!(director.get(1, None).is_err());
         let instance_id = Some(INSTANCE.to_owned());
         assert_eq!(ask(slot_ctx, 1, false).await, Found::None { instance_id });
     };
@@ -274,12 +274,12 @@ fn test_data_slot_shuts_down() {
         assert_eq!(state.status(), SlotStatus::Closing);
         assert!(state.assignments().is_closed());
         assert_eq!(replicate.await.err().unwrap().code(), Code::Cancelled);
-        let closed = state.director().get(1).unwrap();
+        let closed = state.director().get(1, None).unwrap();
         let error = closed.get_status().await.unwrap_err();
         assert!(matches!(error, ShardError::Closed), "{error}");
         // The ctl slot placed it here, and its answer doesn't have the slot serve again
         assert_eq!(open(slot_ctx, 2).await, None);
-        assert!(state.director().get(2).is_err());
+        assert!(state.director().get(2, None).is_err());
         assert_eq!(ask(slot_ctx, 2, false).await, on_slot(0));
         assert_eq!(state.status(), SlotStatus::Closing);
         let error = lead(slot_ctx, 1).await.unwrap_err();

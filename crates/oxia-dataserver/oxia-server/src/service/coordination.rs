@@ -44,9 +44,10 @@ use oxia_proto::replication::{
     RemoveObserverRequestView, RemoveObserverResponse, ServingStatus, ShardStats, TermFeatures,
 };
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
+use oxia_shard::error::ShardError;
 use oxia_shard::{
     FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role,
-    ShardDirector, ShardStatus, Stats, feature,
+    ShardDirector, ShardOf, ShardStatus, Stats, feature,
 };
 
 use super::stream::run_to_end;
@@ -210,7 +211,7 @@ async fn new_term(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes
     tracing::info!(%namespace, shard, term, "Received NewTerm request");
     let config = request.options.as_option().map(new_term_config);
     let fenced = async {
-        let shard = director.get(shard)?;
+        let shard = director.get(shard, None)?;
         shard.new_term(&namespace, term, config).await
     };
     let head = fenced
@@ -228,12 +229,24 @@ async fn become_leader(director: &impl ShardDirector, message: &[u8]) -> Result<
     tracing::info!(shard, term, "Received BecomeLeader request");
     let leadership = leadership(&request);
     let led = async {
-        let shard = director.get(shard)?;
+        let shard = director.get(shard, None)?;
         shard.become_leader(&namespace, leadership).await
     };
     led.await
         .inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;
     Ok(BecomeLeaderResponse::default().encode_to_bytes())
+}
+
+/// The shard `id`, for a call that only its leader takes, as Go's `GetLeader`: `NotLeader` if it
+/// isn't here. In another role, the shard refuses the call itself, as it comes to it, once it has
+/// checked its term: a call of an earlier one isn't to be tried again.
+fn get_leader<D: ShardDirector>(director: &D, id: i64) -> Result<ShardOf<D>, ShardError> {
+    director.get(id, None).map_err(|error| match error {
+        ShardError::NotMember => ShardError::NotLeader {
+            role: Role::NotMember,
+        },
+        error => error,
+    })
 }
 
 /// The leader of the shard replicates to one more follower.
@@ -243,7 +256,7 @@ async fn add_follower(director: &impl ShardDirector, message: &[u8]) -> Result<B
     let (shard, term) = (request.shard, request.term);
     tracing::info!(shard, term, %follower, "Received AddFollower request");
     let added = async {
-        let leader = director.get_leader(shard)?;
+        let leader = get_leader(director, shard)?;
         leader.add_follower(new_follower(&request)).await
     };
     added.await.inspect_err(|error| {
@@ -259,7 +272,7 @@ async fn remove_observer(director: &impl ShardDirector, message: &[u8]) -> Resul
     let (shard, term, target_shard) = (request.shard, request.term, request.target_shard);
     tracing::info!(shard, term, %follower, target_shard, "Received RemoveObserver request");
     let removed = async {
-        let leader = director.get_leader(shard)?;
+        let leader = get_leader(director, shard)?;
         leader.remove_observer(term, &follower, target_shard).await
     };
     removed.await.inspect_err(|error| {
@@ -274,7 +287,7 @@ async fn freeze_shard(director: &impl ShardDirector, message: &[u8]) -> Result<B
     let (shard, term, frozen) = (request.shard, request.term, request.frozen);
     tracing::info!(shard, term, frozen, "Received FreezeShard request");
     let head_offset = async {
-        let leader = director.get_leader(shard)?;
+        let leader = get_leader(director, shard)?;
         leader.freeze(term, frozen).await
     };
     let head_offset = head_offset
@@ -298,7 +311,7 @@ async fn delete_shard(
     let request = DeleteShardRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
-    let deleted = director.get(shard)?;
+    let deleted = director.get(shard, None)?;
     deleted.delete(&namespace, term).await?;
     leave(shard).await;
     Ok(DeleteShardResponse::default().encode_to_bytes())
@@ -307,7 +320,7 @@ async fn delete_shard(
 /// The status of the shard, whatever its role.
 async fn get_status(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = GetStatusRequestView::decode_view(message).map_err(decode_error)?;
-    let shard = director.get(request.shard)?;
+    let shard = director.get(request.shard, None)?;
     let status = shard.get_status().await?;
     Ok(get_status_response(status).encode_to_bytes())
 }

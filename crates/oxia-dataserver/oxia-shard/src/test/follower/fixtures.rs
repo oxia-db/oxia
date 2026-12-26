@@ -96,7 +96,7 @@ impl<F: Fs + 'static> Env<F> {
     /// The shard, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc<F>> {
         let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
-        Director::new(config).create(SHARD).unwrap()
+        Director::new(config).get_or_create(SHARD).unwrap()
     }
 
     /// The copy of the shard that this member has, for a test of a role that no shard runs.
@@ -550,7 +550,7 @@ impl Crashed {
     /// The shard on what is on disk, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc> {
         let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
-        Director::new(config).create(SHARD).unwrap()
+        Director::new(config).get_or_create(SHARD).unwrap()
     }
 }
 

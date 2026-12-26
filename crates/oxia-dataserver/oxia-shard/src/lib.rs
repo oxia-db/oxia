@@ -182,30 +182,29 @@ pub trait ShardDirector {
     /// The calls of the leaders to their followers.
     type Rpc: ReplicationRpc + 'static;
 
-    /// The shard `id`.
+    /// The shard `id`, which must have the role `role`, if one is given.
+    ///
+    /// A call of a client gives the leader's, and hears at once that the client has to go
+    /// elsewhere. The calls that change the shard give none: it takes them in their order, and
+    /// checks its role as each of them starts.
     ///
     /// # Errors
     ///
-    /// - [`ShardError::NotMember`]: the slot doesn't run it.
-    /// - [`ShardError::Closed`]: the server closes.
-    fn get(&self, id: i64) -> Result<ShardOf<Self>, ShardError>;
+    /// - [`ShardError::NotMember`]: the slot doesn't run the shard.
+    /// - [`ShardError::NotLeader`]: `role` is the leader's, and the shard has another, or isn't
+    ///   here.
+    /// - [`ShardError::InvalidStatus`]: `role` is another one, which the shard doesn't have.
+    /// - [`ShardError::Closed`]: the server closes, or the shard is closed. Without a role, a
+    ///   closed shard is given all the same, and refuses its calls.
+    fn get(&self, id: i64, role: Option<Role>) -> Result<ShardOf<Self>, ShardError>;
 
-    /// The shard `id`, for a call that only its leader serves, as Go's `GetLeader`: in another
-    /// role, the shard refuses the call itself.
-    ///
-    /// # Errors
-    ///
-    /// - [`ShardError::NotLeader`]: the slot doesn't run it.
-    /// - [`ShardError::Closed`]: the server closes.
-    fn get_leader(&self, id: i64) -> Result<ShardOf<Self>, ShardError>;
-
-    /// The shard `id`, which the slot runs from now on. The calls to it open its log and its
-    /// database.
+    /// The shard `id`, which the slot runs from now on, if it didn't. The calls to it open its log
+    /// and its database.
     ///
     /// # Errors
     ///
     /// [`ShardError::Closed`] once the server closes.
-    fn create(&self, id: i64) -> Result<ShardOf<Self>, ShardError>;
+    fn get_or_create(&self, id: i64) -> Result<ShardOf<Self>, ShardError>;
 
     /// Forgets the shard `id`, once it is [deleted](Shard::delete).
     fn remove(&self, id: i64);
