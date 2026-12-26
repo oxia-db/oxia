@@ -13,29 +13,20 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
-use std::collections::HashMap;
 use std::future::poll_fn;
-use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
-use buffa::{EnumValue, Message, MessageField};
-use bytes::Bytes;
-use http::HeaderMap;
-use oxia_backoff::backoff::{new_back_off, new_back_off_with_initial_interval};
+use buffa::{EnumValue, MessageField};
+use oxia_backoff::backoff::new_back_off_with_initial_interval;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_error::{Code, Status};
-use oxia_proto::io::oxia::proto::v1::{
-    NamespaceShardsAssignment, ShardAssignment, ShardAssignments,
-};
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusRequest,
-    GetStatusResponse, HandshakeRequest, HandshakeResponse, NewTermOptions, NewTermRequest,
-    NewTermResponse, ServingStatus,
+    AddFollowerRequest, BecomeLeaderRequest, EntryId, Feature, FollowerFeatures, GetStatusResponse,
+    NewTermOptions, NewTermResponse, ServingStatus,
 };
-use oxia_rpc::client::ClientPool;
-use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
+use super::calls::Calls;
 use super::cluster::Cluster;
 
 #[cfg(test)]
@@ -44,10 +35,6 @@ mod tests;
 
 /// The shard of the default namespace that the coordinator drives.
 pub const SHARD: i64 = 0;
-
-const INSTANCE: &str = "simulation";
-
-const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
 const QUORUM_FENCING_GRACE_PERIOD: Duration = Duration::from_millis(100);
 
@@ -63,11 +50,10 @@ const ELECTION_RETRY: Duration = Duration::from_secs(1);
 /// Its state, the term and the leader, stays in memory: it doesn't crash.
 pub struct Coordinator<'c> {
     cluster: &'c Cluster,
-    pool: ClientPool,
+    calls: Calls<'c>,
     term: Cell<i64>,
     leader: Cell<Option<usize>>,
     elected: RefCell<Vec<(i64, usize)>>,
-    features: RefCell<HashMap<usize, Vec<EnumValue<Feature>>>>,
     term_features: RefCell<Vec<EnumValue<Feature>>>,
 }
 
@@ -75,15 +61,12 @@ impl<'c> Coordinator<'c> {
     /// The coordinator of `cluster`, outside its machines.
     #[must_use]
     pub fn new(cluster: &'c Cluster) -> Self {
-        let instance = Rc::new(|| vec![(METADATA_INSTANCE_ID, INSTANCE.to_owned())]);
-        let pool = ClientPool::new(None, Some(instance));
         Coordinator {
             cluster,
-            pool,
+            calls: Calls::new(cluster, SHARD),
             term: Cell::new(0),
             leader: Cell::new(None),
             elected: RefCell::default(),
-            features: RefCell::default(),
             term_features: RefCell::default(),
         }
     }
@@ -118,7 +101,7 @@ impl<'c> Coordinator<'c> {
         self.leader.set(None);
         let term = self.term.get() + 1;
         self.term.set(term);
-        let features = self.negotiate_features().await;
+        let features = self.calls.negotiate_features().await;
         *self.term_features.borrow_mut() = features.clone();
         let heads = self.fence_quorum(term).await;
         if heads.len() < self.cluster.len() / 2 + 1 {
@@ -160,11 +143,11 @@ impl<'c> Coordinator<'c> {
             features_supported: features,
             ..BecomeLeaderRequest::default()
         };
-        self.call(leader, "BecomeLeader", &request).await?;
+        self.calls.call(leader, "BecomeLeader", &request).await?;
         self.leader.set(Some(leader));
         self.elected.borrow_mut().push((term, leader));
         for i in (0..self.cluster.len()).filter(|i| self.cluster.is_running(*i)) {
-            self.push_assignments_with_retries(i, leader).await;
+            self.calls.push_assignments_with_retries(i, leader).await;
         }
         Ok(leader)
     }
@@ -198,12 +181,12 @@ impl<'c> Coordinator<'c> {
             follower_head_entry_id: MessageField::some(entry(&response)),
             follower_commit_offset: response.commit_offset,
             follower_features: MessageField::some(FollowerFeatures {
-                supported: self.features.borrow().get(&i).cloned().unwrap_or_default(),
+                supported: self.calls.supported_features(i),
                 ..FollowerFeatures::default()
             }),
             ..AddFollowerRequest::default()
         };
-        self.call(leader, "AddFollower", &request).await?;
+        self.calls.call(leader, "AddFollower", &request).await?;
         Ok(())
     }
 
@@ -287,12 +270,7 @@ impl<'c> Coordinator<'c> {
     ///
     /// The status that the call failed with.
     pub async fn status(&self, i: usize) -> Result<GetStatusResponse, Status> {
-        let request = GetStatusRequest {
-            shard: SHARD,
-            ..GetStatusRequest::default()
-        };
-        let response = self.call(i, "GetStatus", &request).await?;
-        decode(&response)
+        self.calls.status(i).await
     }
 
     /// The status of server `i` for the shard, for the checks of a test, once
@@ -337,112 +315,11 @@ impl<'c> Coordinator<'c> {
     }
 
     async fn fence(&self, i: usize, term: i64) -> Result<NewTermResponse, Status> {
-        self.handshake(i).await?;
-        let request = NewTermRequest {
-            namespace: DEFAULT_NAMESPACE.into(),
-            shard: SHARD,
-            term,
-            options: MessageField::some(NewTermOptions {
-                features: self.term_features.borrow().clone(),
-                ..NewTermOptions::default()
-            }),
-            ..NewTermRequest::default()
+        let options = NewTermOptions {
+            features: self.term_features.borrow().clone(),
+            ..NewTermOptions::default()
         };
-        decode(&self.call(i, "NewTerm", &request).await?)
-    }
-
-    /// Binds server `i` to this coordinator, which its internal port needs
-    /// before any other call of the coordinator's.
-    async fn handshake(&self, i: usize) -> Result<(), Status> {
-        let handshake = HandshakeRequest {
-            instance_id: INSTANCE.into(),
-            ..HandshakeRequest::default()
-        };
-        let response: HandshakeResponse = decode(&self.call(i, "Handshake", &handshake).await?)?;
-        self.features
-            .borrow_mut()
-            .insert(i, response.features_supported);
-        Ok(())
-    }
-
-    async fn negotiate_features(&self) -> Vec<EnumValue<Feature>> {
-        for i in 0..self.cluster.len() {
-            if !self.features.borrow().contains_key(&i) {
-                let _ = self.handshake(i).await;
-            }
-        }
-        let features = self.features.borrow();
-        let Some(all) = (0..self.cluster.len())
-            .map(|i| features.get(&i))
-            .collect::<Option<Vec<_>>>()
-        else {
-            return Vec::new();
-        };
-        let mut negotiated: Vec<_> = all
-            .first()
-            .into_iter()
-            .flat_map(|supported| supported.iter())
-            .filter(|feature| all.iter().all(|supported| supported.contains(feature)))
-            .copied()
-            .collect();
-        negotiated.sort_by_key(EnumValue::to_i32);
-        negotiated.dedup();
-        negotiated
-    }
-
-    /// Pushes the assignments of `leader` to server `i` until one push goes
-    /// through, as Go's `sendAssignmentsDispatchWithRetries` does, with the
-    /// backoff of `NewBackOff`: a server refuses every client until it has its
-    /// assignments. Each attempt binds the server first, as Go pushes only to
-    /// a server that its health checks, which bind it, find available
-    /// (`openAssignmentsStream`).
-    async fn push_assignments_with_retries(&self, i: usize, leader: usize) {
-        let mut back_off = new_back_off();
-        while self.handshake(i).await.is_err() || self.push_assignments(i, leader).await.is_err() {
-            let wait = back_off.next().expect("the backoff never ends");
-            oxia_rt::sleep(wait).await;
-        }
-    }
-
-    async fn push_assignments(&self, i: usize, leader: usize) -> Result<(), Status> {
-        let assignment = ShardAssignment {
-            shard: SHARD,
-            leader: self.cluster.public_address(leader).into_bytes(),
-            ..ShardAssignment::default()
-        };
-        let namespace = NamespaceShardsAssignment {
-            assignments: vec![assignment],
-            ..NamespaceShardsAssignment::default()
-        };
-        let assignments = ShardAssignments {
-            namespaces: [(DEFAULT_NAMESPACE.to_owned(), namespace)]
-                .into_iter()
-                .collect(),
-            allowed_authorities: (0..self.cluster.len())
-                .map(|i| self.cluster.public_address(i).into_bytes())
-                .collect(),
-            ..ShardAssignments::default()
-        };
-        let client = self.pool.connect(&self.cluster.internal_address(i))?;
-        let method = "/replication.OxiaCoordination/PushShardAssignments";
-        let timeout = Some(RPC_TIMEOUT);
-        let stream = client.open(method, HeaderMap::new(), timeout);
-        let stream = stream.await?;
-        stream
-            .send_last_message(assignments.encode_to_bytes())
-            .await?;
-        while stream.message().await?.is_some() {}
-        Ok(())
-    }
-
-    async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {
-        let client = self.pool.connect(&self.cluster.internal_address(i))?;
-        let method = format!("/replication.OxiaCoordination/{method}");
-        let request = request.encode_to_bytes();
-        let timeout = Some(RPC_TIMEOUT);
-        client
-            .invoke(&method, request, HeaderMap::new(), timeout)
-            .await
+        self.calls.new_term(i, term, options).await
     }
 }
 
@@ -461,8 +338,4 @@ fn entry(response: &NewTermResponse) -> EntryId {
         .as_option()
         .cloned()
         .unwrap_or_default()
-}
-
-fn decode<M: Message + Default>(bytes: &[u8]) -> Result<M, Status> {
-    M::decode_from_slice(bytes).map_err(|error| Status::new(Code::Internal, error.to_string()))
 }
