@@ -54,9 +54,10 @@ impl<F: Fs> Db<F> {
     /// that batch, from which on a read that would skip a deleted batch fails,
     /// and drops the batches from the cache.
     ///
-    /// It commits a batch of its own: each replica deletes its batches at its
-    /// own pace, by its own clock. It has the database, as every change does,
-    /// so that none comes between its reads and its commit.
+    /// It commits a batch of its own, which the checksum doesn't chain: each
+    /// replica deletes its batches at its own pace, by its own clock. It has the
+    /// database, as every change does, so that none comes between its reads and
+    /// its commit.
     ///
     /// Fails if the store fails, or on a batch that doesn't decode, or whose
     /// key holds no offset: it deletes nothing then.

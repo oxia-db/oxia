@@ -26,6 +26,7 @@ use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use super::inner::Inner;
 use super::{Gets, Keys, Records, Stats, Term};
+use crate::feature::Features;
 use crate::{DatabaseReader, DbError, NotificationsReader, ReadInProgress, Snapshot};
 
 /// The [`DatabaseReader`] of a [`Db`](super::Db).
@@ -129,6 +130,10 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
 
     fn term(&self) -> Term {
         self.inner.term.borrow().clone()
+    }
+
+    fn features(&self) -> Features {
+        self.inner.features.get()
     }
 
     fn key_sorting(&self) -> Encoder {

@@ -22,9 +22,10 @@ use std::task::{Context, Poll, Waker};
 use buffa::{Message, MessageField, MessageView};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    Notification, NotificationBatch, NotificationEntry, NotificationType, WriteRequestView,
-    WriteResponse,
+    Notification, NotificationBatch, NotificationEntry, NotificationType, Status, WriteRequest,
+    WriteRequestView, WriteResponse,
 };
+use oxia_proto::replication::Feature;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
@@ -32,9 +33,10 @@ use roble::sim::SimFs;
 use super::super::cache;
 use super::*;
 use crate::tests::{
-    Logs, NAMESPACE, WakeCounter, batch_key, enable_notifications, notification_keys, offsets,
-    open, poll_now, process_write, put, put_raw, puts, read_notifications, simulate, stored_value,
-    write, write_notification,
+    Logs, NAMESPACE, WakeCounter, batch_key, delete, delete_range, delete_range_statuses,
+    enable_notifications, first_notification, notification_keys, offsets, open, poll_now,
+    process_write, put, put_raw, puts, read_notifications, simulate, stored_value, write, write_at,
+    write_notification,
 };
 use crate::{Applied, Database, DatabaseReader, Db};
 
@@ -273,6 +275,41 @@ fn test_db_notifications_read_from_cache() {
     });
 }
 
+/// A leader caches the batches once it has readers, while its followers never
+/// do: the records, which feed the checksum of the database, are the same
+/// either way.
+#[test]
+fn test_db_notifications_cache_checksum() {
+    simulate(async |stores| {
+        let mut replicas = Vec::new();
+        for namespace in ["leader", "follower"] {
+            let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
+            db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            replicas.push(db);
+        }
+        cache_notifications(&replicas[0]);
+
+        for offset in 0..5 {
+            let request = WriteRequest {
+                puts: vec![put(format!("k{offset}"), "v")],
+                deletes: vec![delete(&format!("k{}", offset - 1))],
+                ..Default::default()
+            };
+            for db in &mut replicas {
+                write_at(db, &request, offset, offset as u64).await.unwrap();
+            }
+            assert!(!replicas[0].checksum().is_zero());
+            let checksums = [replicas[0].checksum(), replicas[1].checksum()];
+            assert_eq!(checksums[0], checksums[1], "offset {offset}");
+        }
+        assert!(caching(&replicas[0]));
+        assert!(!caching(&replicas[1]));
+        for db in replicas {
+            db.close().await.unwrap();
+        }
+    });
+}
+
 /// A reader further behind than the cache reads from the store.
 #[test]
 fn test_db_notifications_behind_the_cache() {
@@ -296,6 +333,69 @@ fn test_db_notifications_behind_the_cache() {
                 assert_eq!(notification_keys(batch), [format!("k{offset}")]);
             }
         }
+        db.close().await.unwrap();
+    });
+}
+
+/// A range deletion over the internal keys drops the cached batches, whose
+/// records it might delete.
+#[test]
+fn test_db_delete_range_notification_records_cached() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        db.reader
+            .inner
+            .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+        cache_notifications(&db);
+
+        for offset in 0..3 {
+            write_notification(&mut db, offset).await;
+        }
+        let request = WriteRequest {
+            delete_ranges: vec![delete_range(
+                "__oxia/notifications/",
+                "__oxia/notifications/~",
+            )],
+            ..Default::default()
+        };
+        let response = write(&mut db, &request, 3).await.unwrap();
+        assert_eq!(delete_range_statuses(&response), [Status::OK]);
+
+        // Only the batch of the range deletion itself is left
+        assert_eq!(first_notification(&db).await, 3);
+        db.close().await.unwrap();
+    });
+}
+
+/// A range deletion of some of the batches drops the cached ones, and the
+/// cache starts after the batch of the last write before it: a read of a
+/// batch that the deletion left reads it from the store. Not in the Go tests.
+#[test]
+fn test_notifications_tracker_records_deleted_reads_the_batches_left() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        db.reader
+            .inner
+            .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+        cache_notifications(&db);
+
+        for offset in 0..3 {
+            write_notification(&mut db, offset).await;
+        }
+        // Up to the batch of the last write, excluded
+        let request = WriteRequest {
+            delete_ranges: vec![delete_range(
+                "__oxia/notifications/",
+                "__oxia/notifications/0000000000000002",
+            )],
+            ..Default::default()
+        };
+        let response = write(&mut db, &request, 3).await.unwrap();
+        assert_eq!(delete_range_statuses(&response), [Status::OK]);
+
+        let mut reader = db.reader().notifications(1);
+        let batches = read_notifications(&mut reader).await.unwrap();
+        assert_eq!(batches.as_deref().map(offsets), Some(vec![2, 3]));
         db.close().await.unwrap();
     });
 }
@@ -416,13 +516,13 @@ fn test_notifications_tracker_read_next_notifications_logs_wait_at_debug_level()
 }
 
 /// A read fails when the store fails to read the batches, rather than return
-/// those that it read, and the reader reads them again. Go fails the making of
-/// the iterator, and the read of the value of the first batch: the simulated
-/// filesystem fails each of the operations of the read in turn, from a cache
-/// that is empty. The close leaves two tables in L0, which the next open
-/// compacts into one, as Pebble does: the open reads the ends of that table,
-/// and the read of the batches between them takes five reads of its blocks,
-/// each of which fails.
+/// those that it read, and the reader reads them again. Go fails the making
+/// of the iterator, and the read of the value of the first batch: the
+/// simulated filesystem fails each of the operations of the read in turn,
+/// from a cache that is empty. The close leaves two tables in L0, which the
+/// next open compacts into one, as Pebble does: the open reads the ends of
+/// that table, and the read of the batches between them takes four reads of
+/// its blocks, each of which fails.
 #[test]
 fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
     simulate(async |stores| {
@@ -478,7 +578,7 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
                 break;
             }
         }
-        assert_eq!(failures, 5);
+        assert_eq!(failures, 4);
     });
 }
 

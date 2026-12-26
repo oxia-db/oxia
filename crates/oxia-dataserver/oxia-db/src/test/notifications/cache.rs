@@ -91,6 +91,21 @@ fn test_notifications_cache_drop_up_to() {
     assert_eq!(offsets(&cache, 3), Some(vec![4, 6]));
 }
 
+#[test]
+fn test_notifications_cache_restart() {
+    let mut cache = Cache::new(0);
+    add(&mut cache, 0, 1, 1);
+    add(&mut cache, 1, 1, 1);
+
+    cache.restart(5);
+    assert_eq!(read(&cache, 1), None);
+    assert!(cache.batches.is_empty());
+    assert!(cache.bytes.is_empty());
+
+    add(&mut cache, 5, 1, 1);
+    assert_eq!(offsets(&cache, 5), Some(vec![5]));
+}
+
 /// A read returns the bytes of each batch, whichever of the batches the cache
 /// dropped to make room, and wherever its ring of bytes wraps around. Not in
 /// the Go tests.

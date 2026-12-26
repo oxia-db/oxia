@@ -18,13 +18,15 @@
 use std::cell::Cell;
 use std::io::Write as _;
 
-use buffa::{MessageField, MessageView, SizeCache, ViewEncode};
+use buffa::{EnumValue, MessageField, MessageView, SizeCache, ViewEncode};
 use oxia_proto::io::oxia::proto::v1::{GetResponse, Status};
 use oxia_proto::proto::StorageEntryView;
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::inner::INVALID_OFFSET;
+use super::inner::{FEATURE_FLAG_PREFIX, INVALID_OFFSET};
 use crate::DbError;
+use crate::feature::{self, Features};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, SnapshotReader, WriteBatch};
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
@@ -162,6 +164,43 @@ pub(crate) async fn read_number(
     number.map(Some).ok_or(DbError::InvalidNumber { key })
 }
 
+/// The features that the database records as enabled.
+///
+/// Fails on a feature that this binary doesn't support, whether it is a binary
+/// rolled back over a database that enabled a newer feature, or the database
+/// came from a snapshot: applying the entries with the feature off would
+/// silently diverge from the replicas that have it.
+pub(super) async fn read_features<F: Fs>(kv: &Kv<F>) -> Result<Features, DbError> {
+    let mut features = Features::NONE;
+    // A prefix break rather than an upper bound: the bound that is safe
+    // differs between the key encodings
+    let mut it = kv
+        .range_scan(FEATURE_FLAG_PREFIX, b"", IteratorConfig::SHOW_INTERNAL_KEYS)
+        .await?;
+    while it.is_valid() {
+        let Some(digits) = it.key().strip_prefix(FEATURE_FLAG_PREFIX) else {
+            break;
+        };
+        let feature = feature_of_flag(digits).ok_or_else(|| DbError::InvalidFeatureFlagKey {
+            key: it.key().to_vec(),
+        })?;
+        let Some(supported) = feature::supported(feature) else {
+            return Err(DbError::UnsupportedFeatures(vec![feature]));
+        };
+        features.insert(supported);
+        it.next().await?;
+    }
+    Ok(features)
+}
+
+/// Writes into `key` the key of the flag of the feature `number`, which isn't
+/// negative.
+pub(super) fn feature_flag_key(number: i32, key: &mut Vec<u8>) {
+    key.clear();
+    key.extend_from_slice(FEATURE_FLAG_PREFIX);
+    write!(key, "{number:010}").expect("a Vec takes every write");
+}
+
 pub(super) fn add_one(counter: &Cell<u64>) {
     counter.set(counter.get() + 1);
 }
@@ -176,6 +215,19 @@ pub(crate) fn push_hex16(value: i64, out: &mut Vec<u8>) {
         write!(out, "{value:016x}")
     };
     written.expect("a Vec takes every write");
+}
+
+/// The feature whose flag key ends with `digits`, its number in 10 digits as
+/// [`feature_flag_key`] writes it, or `None` if it ends otherwise.
+fn feature_of_flag(digits: &[u8]) -> Option<EnumValue<Feature>> {
+    if digits.len() != 10 || !digits.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    // Ten digits fit in an i64, and not always in an i32
+    let number = digits
+        .iter()
+        .fold(0_i64, |number, digit| number * 10 + i64::from(digit - b'0'));
+    i32::try_from(number).ok().map(EnumValue::from)
 }
 
 /// The entry of the record at `key`, which `value` holds.

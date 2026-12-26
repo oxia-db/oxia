@@ -179,6 +179,14 @@ impl Tracker {
         }
     }
 
+    /// Drops the cached batches, as a range deletion of internal keys
+    /// deletes notification batches, which can't stay cached.
+    pub(crate) fn records_deleted(&self) {
+        if let Some(cache) = self.cache.borrow_mut().as_mut() {
+            cache.restart(self.shared.last_offset.get() + 1);
+        }
+    }
+
     /// Reads into `batches` the next batches of `cursor`, from `kv` when the
     /// cache doesn't hold them (see `read_next_notifications` of the database).
     pub(crate) async fn read_next<F: Fs>(

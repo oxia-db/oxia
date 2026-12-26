@@ -14,6 +14,7 @@
 
 //! The requests and the entries of the tests, and what the tests read of their answers.
 
+use oxia_proto::proto::__buffa::oneof::log_entry_value;
 use oxia_proto::proto::WriteRequests;
 use oxia_proto::replication::LogEntryView;
 
@@ -36,14 +37,37 @@ pub fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
         writes: vec![request],
         ..Default::default()
     };
+    log_entry(offset, requests.into())
+}
+
+/// The log entry at `offset` of the control request `request`, as the leader of the term 1
+/// writes it.
+pub fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
+    log_entry(offset, request.into())
+}
+
+fn log_entry(offset: i64, value: Option<log_entry_value::Value>) -> LogEntry {
     let value = LogEntryValue {
-        value: requests.into(),
+        value,
         ..Default::default()
     };
     LogEntry {
         term: 1,
         offset,
         value: value.encode_to_vec(),
+        ..Default::default()
+    }
+}
+
+/// The control request that enables `features`.
+pub fn feature_enable(features: &[Feature]) -> ControlRequest {
+    let features = features.iter().map(|&feature| feature.into()).collect();
+    ControlRequest {
+        value: FeatureEnableRequest {
+            features,
+            ..Default::default()
+        }
+        .into(),
         ..Default::default()
     }
 }
@@ -217,6 +241,15 @@ pub fn notification_keys(batch: &NotificationBatch) -> Vec<String> {
         .iter()
         .map(|entry| text(entry.key.as_deref().unwrap_or_default()))
         .collect()
+}
+
+/// The notification of `key` in `batch`.
+pub fn find_notification<'a>(batch: &'a NotificationBatch, key: &str) -> Option<&'a Notification> {
+    let entry = batch
+        .notifications
+        .iter()
+        .find(|entry| entry.key.as_deref() == Some(key.as_bytes()))?;
+    Some(&entry.value)
 }
 
 /// A key, or a value, as text: its ASCII, and its other bytes escaped.

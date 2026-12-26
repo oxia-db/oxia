@@ -20,15 +20,16 @@ use std::rc::Rc;
 use std::time::{Duration, Instant, SystemTime};
 
 use buffa::SizeCache;
+use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_metrics::labels_for_shard;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
-use oxia_proto::replication::LogEntryView;
+use oxia_proto::replication::{Feature, LogEntryView};
 use roble::{FileFs, Fs};
 
-use super::inner::{COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY};
+use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY};
 use super::metrics::Metrics;
-use super::records::read_number;
+use super::records::{read_features, read_number};
 use super::term::{Term, read_term};
 use super::{Applied, DbReader};
 use crate::kvstore::{GetBuf, Kv};
@@ -45,6 +46,9 @@ pub struct Db<F: Fs = FileFs> {
     pub(crate) reader: DbReader<F>,
     /// The version id of the last put committed: the next put has the one after it.
     pub(super) version_id: i64,
+    /// The checksum of the batches committed, or zero before the first that
+    /// `FEATURE_DB_CHECKSUM` chains.
+    pub(crate) checksum: Checksum,
     /// How long it keeps its notifications.
     pub(crate) notifications_retention: Duration,
     /// When the next pass over the notifications is due.
@@ -60,6 +64,8 @@ pub(crate) struct Scratch {
     /// The response of an entry that nobody waits for.
     pub(super) response: WriteResponse,
     pub(super) notifications: Notifications,
+    /// The key of the flag of a feature.
+    pub(super) key: Vec<u8>,
     /// The keys that a range deletion deletes one by one, one after the
     /// other, and where each ends.
     pub(super) range_keys: Vec<u8>,
@@ -88,6 +94,13 @@ impl<F: Fs> Db<F> {
         let version_id = read_number(&kv, LAST_VERSION_ID_KEY, &mut buf)
             .await?
             .unwrap_or(INVALID_OFFSET);
+        let checksum = read_number(&kv, CHECKSUM_KEY, &mut buf)
+            .await?
+            .map_or(Checksum(0), |checksum| Checksum(checksum as u32));
+        let mut features = read_features(&kv).await?;
+        if !checksum.is_zero() {
+            features.insert(Feature::FEATURE_DB_CHECKSUM);
+        }
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
@@ -105,6 +118,7 @@ impl<F: Fs> Db<F> {
             namespace: namespace.to_owned(),
             shard,
             applied_offset: Cell::new(applied_offset),
+            features: Cell::new(features),
             term: RefCell::new(term),
             notifications_tracker,
             in_progress: Rc::default(),
@@ -117,6 +131,7 @@ impl<F: Fs> Db<F> {
         Ok(Db {
             reader: DbReader::new(inner),
             version_id,
+            checksum,
             notifications_retention: retention,
             next_trim: Instant::now() + trimming_interval(retention),
             scratch: Box::default(),

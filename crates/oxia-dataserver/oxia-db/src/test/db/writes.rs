@@ -332,6 +332,7 @@ fn test_db_get_while_write_waits() {
     simulate_with_wal(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let checksum = db.checksum();
         let reader = db.reader().clone();
         stores.fs.pause_at(1);
         let request = puts(vec![put("a", "1")]);
@@ -341,6 +342,7 @@ fn test_db_get_while_write_waits() {
 
             assert_eq!(value_of(&get(&reader, &get_value("a")).await.unwrap()), "0");
             assert_eq!(commit_offset(&reader).await, 0);
+            assert_eq!(stored_checksum(&reader).await, checksum);
 
             waiting.await.unwrap()
         };
@@ -423,4 +425,88 @@ fn test_db_override_version_id() {
         assert_eq!(put_results(&response), [(Status::OK, Some((200, 0)))]);
         db.close().await.unwrap();
     });
+}
+
+/// With `FEATURE_ORDERED_WRITES`, the operations of a write apply in the
+/// order of their indexes, which the client issued them in: put(k, v1),
+/// delete(k), put(k, v2) expecting k not to exist, put(r/1), delete-range(r/),
+/// put(r/2). Without the feature, or without the indexes, the puts apply
+/// first, then the deletions, then the range deletions. The responses stay
+/// grouped by kind, in the order of the requests.
+#[test]
+fn test_db_ordered_writes() {
+    let request = |with_op_index: bool| {
+        let op_index = |i| if with_op_index { i } else { 0 };
+        WriteRequest {
+            puts: vec![
+                PutRequest {
+                    op_index: op_index(0),
+                    ..put("k", "v1")
+                },
+                PutRequest {
+                    expected_version_id: Some(-1),
+                    op_index: op_index(2),
+                    ..put("k", "v2")
+                },
+                PutRequest {
+                    op_index: op_index(3),
+                    ..put("r/1", "r1")
+                },
+                PutRequest {
+                    op_index: op_index(5),
+                    ..put("r/2", "r2")
+                },
+            ],
+            deletes: vec![DeleteRequest {
+                op_index: op_index(1),
+                ..delete("k")
+            }],
+            delete_ranges: vec![DeleteRangeRequest {
+                op_index: op_index(4),
+                ..delete_range("r/", "r/~")
+            }],
+            ..Default::default()
+        }
+    };
+    let ok = Status::OK;
+    let legacy = [ok, Status::UNEXPECTED_VERSION_ID, ok, ok];
+    let cases = [
+        ("feature disabled", false, true, legacy, vec![]),
+        ("no op index", true, false, legacy, vec![]),
+        (
+            "ordered",
+            true,
+            true,
+            [ok; 4],
+            vec![("k", "v2"), ("r/2", "r2")],
+        ),
+    ];
+    for (name, enabled, with_op_index, expected_statuses, values) in cases {
+        simulate(async move |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            if enabled {
+                db.reader
+                    .inner
+                    .enable_feature(Feature::FEATURE_ORDERED_WRITES);
+            }
+            let response = write(&mut db, &request(with_op_index), 0).await.unwrap();
+            assert_eq!(put_statuses(&response), expected_statuses, "{name}");
+            assert_eq!(delete_statuses(&response), [ok], "{name}");
+            assert_eq!(delete_range_statuses(&response), [ok], "{name}");
+
+            for key in ["k", "r/1", "r/2"] {
+                let found = get(&db, &get_value(key)).await.unwrap();
+                match values.iter().find(|(k, _)| *k == key) {
+                    Some((_, value)) => {
+                        assert_eq!(status(found.status), ok, "{name}: {key}");
+                        assert_eq!(found.value.as_deref(), Some(value.as_bytes()), "{name}");
+                    }
+                    None => {
+                        assert_eq!(status(found.status), Status::KEY_NOT_FOUND, "{name}: {key}");
+                    }
+                }
+            }
+            db.close().await.unwrap();
+        });
+    }
 }

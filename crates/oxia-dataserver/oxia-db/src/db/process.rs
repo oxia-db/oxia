@@ -16,17 +16,21 @@
 
 use std::rc::Rc;
 
-use buffa::Message;
+use buffa::{Message, RepeatedView};
+use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::{WriteRequestView, WriteResponse};
+use oxia_proto::proto::__buffa::view::oneof::control_request;
+use oxia_proto::proto::ControlRequestView;
+use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::Db;
 use super::apply::{Applied, Rejection};
-use super::inner::{COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY, LOG_TARGET};
+use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, LAST_VERSION_ID_KEY, LOG_TARGET};
 use super::operations::Operations;
-use super::records::put_number;
-use crate::DbError;
+use super::records::{feature_flag_key, put_number};
 use crate::notifications::NOTIFICATIONS_PREFIX;
+use crate::{DbError, feature};
 
 impl<F: Fs> Db<F> {
     /// Applies the write request of the log entry at `offset`, in a batch of its own, and writes
@@ -79,11 +83,17 @@ impl<F: Fs> Db<F> {
         let mut operations = Operations {
             batch: &mut batch,
             scratch,
+            features: inner.features.get(),
             version_id: self.version_id,
             timestamp,
+            records_deleted: false,
         };
         let ops = request.puts.len() + request.deletes.len() + request.delete_ranges.len();
         let applied = operations.apply(request, response).await;
+        if operations.records_deleted {
+            // Whether the write commits or not
+            inner.notifications_tracker.records_deleted();
+        }
         let version_id = operations.version_id;
         let rejection = match applied {
             // A notification batch is not an entry: the write that reads one as a record is
@@ -124,8 +134,17 @@ impl<F: Fs> Db<F> {
             timestamp,
         )?;
         scratch.notifications.write(&mut batch)?;
+        let mut checksum = self.checksum;
+        if !checksum.is_zero() || inner.features.get().contains(Feature::FEATURE_DB_CHECKSUM) {
+            checksum = batch.checksum(checksum);
+            // The CRC as it is, not the masked value of a stored CRC, as Go
+            // records it
+            let crc = i64::from(checksum.0);
+            put_number(&mut batch, &mut scratch.sizes, CHECKSUM_KEY, crc, timestamp)?;
+        }
         batch.commit().await?;
         self.version_id = version_id;
+        self.checksum = checksum;
         inner
             .notifications_tracker
             .committed(&scratch.notifications);
@@ -137,8 +156,9 @@ impl<F: Fs> Db<F> {
     /// instead would leave the followers retrying it forever, and no other member could become
     /// leader.
     ///
-    /// Only the commit offset is written: the records and the notifications are those of a member
-    /// that dropped the request without recording it, like the leaders of the versions before.
+    /// Only the commit offset is written, and the checksum is left as it is: the records, the
+    /// notifications and the checksum are those of a member that dropped the request without
+    /// recording it, like the leaders of the versions before.
     pub(super) async fn record_applied(
         &mut self,
         offset: i64,
@@ -148,5 +168,52 @@ impl<F: Fs> Db<F> {
         let sizes = &mut self.scratch.sizes;
         put_number(&mut batch, sizes, COMMIT_OFFSET_KEY, offset, timestamp)?;
         batch.commit().await
+    }
+
+    /// Applies the control request of the log entry at `offset`, in a
+    /// batch of its own, and returns the checksum of the database as it was
+    /// before, which the request records.
+    ///
+    /// Fails on a request to enable a feature that this binary doesn't
+    /// support: applying the entries after it with the feature off would
+    /// silently diverge from the replicas that support it.
+    pub(super) async fn process_control_request(
+        &mut self,
+        request: ControlRequestView<'_>,
+        offset: i64,
+        timestamp: u64,
+    ) -> Result<Checksum, DbError> {
+        let features = match request.value {
+            Some(control_request::Value::FeatureEnable(enable)) => enable.features,
+            // The checksum that it records is the one returned
+            Some(control_request::Value::RecordChecksum(_)) => RepeatedView::default(),
+            Some(control_request::Value::SplitFilter(_)) | None => {
+                return Err(DbError::UnsupportedControlRequest);
+            }
+        };
+        let unsupported = feature::unsupported(features.iter().copied());
+        if !unsupported.is_empty() {
+            return Err(DbError::UnsupportedFeatures(unsupported));
+        }
+
+        let (inner, scratch) = (&*self.reader.inner, &mut self.scratch);
+        let mut batch = inner.kv.write_batch();
+        let sizes = &mut scratch.sizes;
+        put_number(&mut batch, sizes, COMMIT_OFFSET_KEY, offset, timestamp)?;
+        // In the order of the request, as Go writes them
+        for feature in features.iter() {
+            let number = feature.to_i32();
+            feature_flag_key(number, &mut scratch.key);
+            let value = i64::from(number);
+            put_number(&mut batch, sizes, &scratch.key, value, timestamp)?;
+        }
+        batch.commit().await?;
+        for feature in features
+            .iter()
+            .filter_map(|feature| feature::supported(*feature))
+        {
+            inner.enable_feature(feature);
+        }
+        Ok(self.checksum)
     }
 }

@@ -17,6 +17,7 @@
 use std::{fmt, mem};
 
 use buffa::{Message, MessageView};
+use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::WriteResponse;
 use oxia_proto::proto::__buffa::view::oneof::log_entry_value;
 use oxia_proto::proto::LogEntryValueView;
@@ -33,6 +34,8 @@ pub enum Applied {
     Done,
     /// Its write was rejected, with no effect.
     Rejected(Rejection),
+    /// It holds a request of the leader: the checksum of the database before it.
+    Control(Checksum),
 }
 
 /// Why a write request was rejected: for its content, or for the records it
@@ -110,8 +113,12 @@ impl<F: Fs> Db<F> {
         let value = value.map_err(|source| DbError::InvalidEntry { offset, source })?;
         let requests = match value.value {
             Some(log_entry_value::Value::Requests(requests)) => requests,
-            Some(log_entry_value::Value::ControlRequest(_)) => {
-                return Err(DbError::UnsupportedControlRequest);
+            Some(log_entry_value::Value::ControlRequest(request)) => {
+                response.clear();
+                let checksum = self
+                    .process_control_request(*request, offset, timestamp)
+                    .await?;
+                return Ok(Applied::Control(checksum));
             }
             None => return Err(DbError::UnknownEntryType),
         };

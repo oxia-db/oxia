@@ -12,21 +12,26 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use buffa::Message;
+use std::time::{Duration, SystemTime};
+
+use buffa::{EnumValue, Message};
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, PutRequest, Status, WriteRequest, WriteResponse,
 };
-use oxia_proto::proto::{ControlRequest, LogEntryValue, WriteRequests};
-use oxia_proto::replication::LogEntry;
+use oxia_proto::proto::{
+    ControlRequest, FeatureEnableRequest, LogEntryValue, RecordChecksumRequest, WriteRequests,
+};
+use oxia_proto::replication::{Feature, LogEntry};
 use roble::sim::SimFs;
 
 use super::*;
 use crate::tests::{
-    NAMESPACE, apply, apply_answered, commit_offset, delete, get, get_value, key_exists, open, put,
-    put_raw, put_statuses, puts, simulate, status_of, write_entry,
+    NAMESPACE, apply, apply_answered, commit_offset, control_entry, delete, feature_enable, get,
+    get_value, key_exists, open, put, put_raw, put_statuses, puts, read_notifications, simulate,
+    status_of, write_entry,
 };
-use crate::{Database, Db, DbError, INVALID_OFFSET};
+use crate::{Database, DatabaseReader, Db, DbError, INVALID_OFFSET};
 
 /// A write applies as the follower receives it from the leader.
 #[test]
@@ -39,6 +44,22 @@ fn test_apply_log_entry_write_request() {
         let response = get(&db, &get_value("follower-key")).await.unwrap();
         assert_eq!(response.status.as_known(), Some(Status::OK));
         assert_eq!(response.value.as_deref(), Some(&b"follower-val"[..]));
+        db.close().await.unwrap();
+    });
+}
+
+/// A control request applies, and returns the checksum of the database.
+#[test]
+fn test_apply_log_entry_control_request() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let feature = Feature::FEATURE_DB_CHECKSUM;
+        assert!(!db.reader().features().contains(feature));
+
+        let entry = control_entry(0, feature_enable(&[feature]));
+        let applied = apply(&mut db, &entry).await.unwrap();
+        assert_eq!(applied, Applied::Control(db.checksum()));
+        assert!(db.reader().features().contains(feature));
         db.close().await.unwrap();
     });
 }
@@ -65,22 +86,63 @@ fn test_apply_log_entry_invalid_bytes() {
     });
 }
 
-/// A control request fails, and leaves the commit offset where it was.
+/// The entries apply one after the other: a control request, then writes.
+#[test]
+fn test_apply_log_entry_multiple_entries() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let feature = Feature::FEATURE_DB_CHECKSUM;
+        let entry = control_entry(0, feature_enable(&[feature]));
+        apply(&mut db, &entry).await.unwrap();
+        assert!(db.reader().features().contains(feature));
+        for (offset, (key, value)) in [("x", "1"), ("y", "2")].into_iter().enumerate() {
+            let entry = write_entry(offset as i64 + 1, puts(vec![put(key, value)]));
+            apply(&mut db, &entry).await.unwrap();
+        }
+
+        for (key, value) in [("x", "1"), ("y", "2")] {
+            let response = get(&db, &get_value(key)).await.unwrap();
+            assert_eq!(response.status.as_known(), Some(Status::OK), "{key}");
+            assert_eq!(response.value.as_deref(), Some(value.as_bytes()), "{key}");
+        }
+        db.close().await.unwrap();
+    });
+}
+
+/// A control request records its offset as the commit offset, which the
+/// database reads back when it opens again: the replay of the log starts
+/// after it.
+#[test]
+fn test_apply_log_entry_control_request_persists_commit_offset_for_wal_replay() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        for entry in [
+            write_entry(0, puts(vec![put("a", "0")])),
+            control_entry(1, record_checksum()),
+        ] {
+            apply(&mut db, &entry).await.unwrap();
+        }
+        db.close().await.unwrap();
+
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(commit_offset(&db).await, 1);
+        db.close().await.unwrap();
+    });
+}
+
+/// A control request that the database fails leaves the commit offset where
+/// it was.
 #[test]
 fn test_apply_log_entry_control_request_error() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
-        let value = LogEntryValue {
-            value: ControlRequest::default().into(),
-            ..Default::default()
-        };
-        let entry = LogEntry {
-            value: value.encode_to_vec(),
-            ..write_entry(0, WriteRequest::default())
-        };
+        let entry = control_entry(0, unsupported_feature());
         let err = apply(&mut db, &entry).await.unwrap_err();
-        assert!(matches!(err, DbError::UnsupportedControlRequest), "{err}");
-        assert_eq!(err.to_string(), "unsupported control request");
+        let unsupported = EnumValue::from(i32::MAX);
+        assert!(
+            matches!(&err, DbError::UnsupportedFeatures(features) if *features == [unsupported]),
+            "{err}"
+        );
         assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
         db.close().await.unwrap();
     });
@@ -128,11 +190,13 @@ fn test_apply_log_entry_unknown_type() {
 fn test_apply_log_entry_without_writes() {
     simulate(async move |stores| {
         let mut db = stores.open(Encoder::Natural).await;
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         let mut response = WriteResponse::default();
         let entry = write_entry(0, puts(vec![put("a", "v")]));
         apply_answered(&mut db, &entry, &mut response)
             .await
             .unwrap();
+        let checksum = db.checksum();
 
         let entry = entry_of_writes(1, vec![]);
         let applied = apply_answered(&mut db, &entry, &mut response)
@@ -141,6 +205,40 @@ fn test_apply_log_entry_without_writes() {
         assert_eq!(applied, Applied::Done);
         assert_eq!(response, WriteResponse::default());
         assert_eq!(commit_offset(&db).await, 1);
+        assert_eq!(db.checksum(), checksum);
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_notifications_trimmer_gap_from_control_requests() {
+    simulate(async move |stores| {
+        let mut db = stores.open_keeping(Duration::from_millis(10)).await;
+        for offset in 0..25 {
+            let mut entry = if [5, 12, 18].contains(&offset) {
+                control_entry(offset, record_checksum())
+            } else {
+                write_entry(offset, puts(vec![put(format!("key-{offset}"), "v")]))
+            };
+            entry.term = 1;
+            entry.timestamp = offset as u64;
+            apply(&mut db, &entry).await.unwrap();
+        }
+        let at = |millis| SystemTime::UNIX_EPOCH + Duration::from_millis(millis);
+
+        db.trim_notifications(at(30)).await.unwrap();
+        let mut reader = db
+            .reader()
+            .notifications(db.reader().trimmed_notifications_offset());
+        let batches = read_notifications(&mut reader).await.unwrap().unwrap();
+        let offsets: Vec<_> = batches.iter().map(|batch| batch.offset).collect();
+        assert_eq!(offsets, [21, 22, 23, 24]);
+
+        db.trim_notifications(at(100)).await.unwrap();
+        let mut reader = db
+            .reader()
+            .notifications(db.reader().trimmed_notifications_offset());
+        assert_eq!(read_notifications(&mut reader).await.unwrap(), None);
         db.close().await.unwrap();
     });
 }
@@ -157,6 +255,21 @@ fn test_apply_proposal_write() {
         let read = get(&db, &get_value("key1")).await.unwrap();
         assert_eq!(read.status.as_known(), Some(Status::OK));
         assert_eq!(read.value.as_deref(), Some(&b"value1"[..]));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_apply_proposal_control_feature_enable() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let feature = Feature::FEATURE_DB_CHECKSUM;
+        assert!(!db.reader().features().contains(feature));
+
+        let entry = control_entry(0, feature_enable(&[feature]));
+        let (_, response) = answered(&mut db, &entry).await;
+        assert_eq!(response, WriteResponse::default());
+        assert!(db.reader().features().contains(feature));
         db.close().await.unwrap();
     });
 }
@@ -215,9 +328,28 @@ fn test_apply_proposal_then_apply_log_entry() {
     });
 }
 
-/// The entry of a proposal applies at its offset and at its time, and answers its write. An entry
-/// of several writes, which no leader appends, applies each, and answers the last, where Go refuses
-/// the proposal.
+/// The entry of a request of the leader that the database fails says nothing in
+/// the response, not what an entry before it said.
+#[test]
+fn test_control_proposal_apply_returns_db_error() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        let (_, mut response) = answered(&mut db, &write_entry(0, puts(vec![put("a", "v")]))).await;
+        let entry = control_entry(1, unsupported_feature());
+        let err = apply_answered(&mut db, &entry, &mut response).await;
+        let unsupported = EnumValue::from(i32::MAX);
+        let failed = matches!(&err, Err(DbError::UnsupportedFeatures(features))
+            if *features == [unsupported]);
+        assert!(failed, "{err:?}");
+        assert_eq!(response, WriteResponse::default());
+        db.close().await.unwrap();
+    });
+}
+
+/// The entry of a proposal applies at its offset and at its time, and answers its
+/// write, or the checksum of the database. An entry of several writes, which no
+/// leader appends, applies each, and answers the last, where Go refuses the
+/// proposal.
 #[test]
 fn test_new_proposal_from_log_entry() {
     simulate(async move |stores| {
@@ -233,18 +365,24 @@ fn test_new_proposal_from_log_entry() {
         assert_eq!(a.version.created_timestamp, 7);
         assert_eq!(commit_offset(&db).await, 3);
 
+        let control = control_entry(4, record_checksum());
+        let (applied, response) = answered(&mut db, &control).await;
+        assert_eq!(applied, Applied::Control(db.checksum()));
+        assert_eq!(response, WriteResponse::default());
+        assert_eq!(commit_offset(&db).await, 4);
+
         let writes = vec![
             puts(vec![put("b", "1"), put("c", "1")]),
             puts(vec![put("d", "2")]),
         ];
-        let (applied, response) = answered(&mut db, &entry_of_writes(4, writes)).await;
+        let (applied, response) = answered(&mut db, &entry_of_writes(5, writes)).await;
         assert_eq!(applied, Applied::Done);
         assert_eq!(put_statuses(&response), [Status::OK]);
         assert_eq!(response.puts[0].version.version_id, 3);
         for key in ["b", "c", "d"] {
             assert_eq!(status_of(&db, key).await, Status::OK, "{key}");
         }
-        assert_eq!(commit_offset(&db).await, 4);
+        assert_eq!(commit_offset(&db).await, 5);
         db.close().await.unwrap();
     });
 }
@@ -270,5 +408,25 @@ fn entry_of_writes(offset: i64, writes: Vec<WriteRequest>) -> LogEntry {
     LogEntry {
         value: value.encode_to_vec(),
         ..write_entry(offset, WriteRequest::default())
+    }
+}
+
+/// The control request that records the checksum.
+fn record_checksum() -> ControlRequest {
+    ControlRequest {
+        value: RecordChecksumRequest::default().into(),
+        ..Default::default()
+    }
+}
+
+/// The control request that enables a feature that this binary doesn't support.
+fn unsupported_feature() -> ControlRequest {
+    ControlRequest {
+        value: FeatureEnableRequest {
+            features: vec![EnumValue::from(i32::MAX)],
+            ..Default::default()
+        }
+        .into(),
+        ..Default::default()
     }
 }

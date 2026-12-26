@@ -89,12 +89,86 @@ fn test_db_delete_range_inverted_range() {
     }
 }
 
+/// A range deletion without an end covers the keys after its start, up to the
+/// internal keys, which it doesn't delete. Without
+/// `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, it reaches the internal keys
+/// with the natural encoding, and its write is rejected at the first
+/// notification batch; with the hierarchical one, its end is the smallest
+/// key, and it deletes nothing. Up to [`DELETE_RANGE_THRESHOLD`] keys, the
+/// range is deleted key by key, and with a range deletion past it.
+#[test]
+fn test_db_delete_range_without_end() {
+    for encoder in [Encoder::Natural, Encoder::Hierarchical] {
+        for count in [2, DELETE_RANGE_THRESHOLD + 1] {
+            for enabled in [false, true] {
+                simulate(async move |stores| {
+                    let name = format!("{encoder:?}, keys: {count}, enabled: {enabled}");
+                    let mut db = stores.open(encoder).await;
+                    let config = TermConfig {
+                        notifications_enabled: true,
+                        ..TermConfig::default()
+                    };
+                    record_term(&mut db, 1, &config, 0).await.unwrap();
+                    if enabled {
+                        db.reader
+                            .inner
+                            .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+                    }
+                    // A key before the range, and the keys in it, up to a key
+                    // with a "/", which the hierarchical encoding places after
+                    // them
+                    let mut keys = vec!["a".to_string()];
+                    keys.extend((0..count).map(|i| format!("b{i:04}")));
+                    keys.push("c/d".into());
+                    let request = puts(keys.iter().map(|key| put(key, "v")).collect());
+                    write(&mut db, &request, 0).await.unwrap();
+
+                    let request = WriteRequest {
+                        delete_ranges: vec![delete_range("b", "")],
+                        ..Default::default()
+                    };
+                    let written = write(&mut db, &request, 1).await;
+                    match (enabled, encoder) {
+                        (false, Encoder::Natural) => {
+                            let err = written.unwrap_err();
+                            let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
+                            let rejected = matches!(&err, WriteFailure::Rejected(found)
+                                if *found == rejection);
+                            assert!(rejected, "{name}: {err}");
+                        }
+                        _ => {
+                            let statuses = delete_range_statuses(&written.unwrap());
+                            assert_eq!(statuses, [Status::OK], "{name}");
+                        }
+                    }
+                    for key in &keys {
+                        let kept = !enabled || key == "a";
+                        let expected = if kept {
+                            Status::OK
+                        } else {
+                            Status::KEY_NOT_FOUND
+                        };
+                        assert_eq!(status_of(&db, key).await, expected, "{name}: {key}");
+                    }
+                    // The internal keys are left: the term, the notification
+                    // batches, and the commit offset, at the range deletion
+                    assert_eq!(stored_term(&db).await.unwrap().number, 1, "{name}");
+                    assert_eq!(first_notification(&db).await, 0, "{name}");
+                    assert_eq!(commit_offset(&db).await, 1, "{name}");
+                    db.close().await.unwrap();
+                });
+            }
+        }
+    }
+}
+
 /// A range deletion without an end over more than [`DELETE_RANGE_THRESHOLD`]
-/// keys, with the natural encoding, and without notifications: its scan reads
-/// the internal keys, which decode, and Go records the range deletion from its
-/// start up to the empty key, which deletes nothing. roble refuses a range
-/// deletion whose end sorts before its start (`docs/rust/2-architecture.md`
-/// §5): the write fails, where Go applies it.
+/// keys, with the natural encoding, without
+/// `FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS`, and without notifications: its
+/// scan reads the internal keys, which decode, and Go records the range
+/// deletion from its start up to the empty key, which deletes nothing. roble
+/// refuses a range deletion whose end sorts before its start
+/// (`docs/rust/2-architecture.md` §5): the write fails, where Go applies it.
 #[test]
 fn test_db_delete_range_without_end_past_threshold() {
     simulate(async move |stores| {

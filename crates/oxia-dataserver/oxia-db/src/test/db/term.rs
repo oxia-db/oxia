@@ -246,8 +246,6 @@ fn a_term_enables_the_notifications_or_not() {
         };
         let mut db = open().await;
         assert!(!notified(&mut db).await);
-        db.close().await.unwrap();
-        db = open().await;
 
         for (term, enabled) in [(1, true), (2, false), (3, true)] {
             let config = config(enabled, 0, &[]);
