@@ -24,7 +24,7 @@ just rust-fmt         # Format the Rust workspace (rust-fmt-check checks it)
 just rust-lint        # Run clippy on the Rust workspace with -D warnings, rust-module-files, rust-source-files and rust-dsdp-boundary
 just rust-module-files # Check that lib.rs and mod.rs hold declarations only, and that the tests are in src/test/
 just rust-source-files # Check the size of the Rust files, and where their tests and test data are
-just rust-dsdp-boundary # Check that the data plane (crates/oxia-dataserver/oxia-dsdp/) names no message of the coordinator
+just rust-dsdp-boundary # Check that the data plane (oxia-dsdp/, oxia-key, oxia-checksum) names no message of the coordinator
 just rust-sim-ignores  # Check that no new test is ignored under compio-sim (sim-ignore-allowlist.txt; --update shrinks it)
 just rust-ledger      # Check that the tests' ledger has an entry for each Go test of the baseline
 just rust-doc         # Build the Rust docs with -D warnings, so a broken doc link fails
@@ -114,8 +114,8 @@ each using only the ones above it ([docs/rust/implementation-plan.md](docs/rust/
 
 The crates are grouped by component, and a grouping directory holds only crates or other groups:
 `crates/oxia-cli`; `crates/oxia-dataserver/`, with the assembly (`oxia-dataserver`), the control plane (`oxia-dscp`),
-what they share with the data plane (`oxia-dsapi`), and the data plane's crates in `oxia-dsdp/` (`oxia-dsdp`,
-`oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`);
+what they share with the data plane (`oxia-dsapi`), the keys and the checksums of the data plane (`oxia-key`,
+`oxia-checksum`), and its other crates in `oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`);
 `crates/oxia-share/` for the libraries that the others share; and `crates/oxia-test/` for `oxia-integration`,
 `oxia-maelstrom` and `oxia-compat`.
 

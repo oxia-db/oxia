@@ -48,8 +48,9 @@ the [README](README.md) §2.
 One Cargo workspace at the root of the repository, beside `go.work` (D7, D35), with its
 crates in `crates`, where no Go directory is, laid out by role: `crates/oxia-cli`;
 `crates/oxia-dataserver/`, with the data server (`oxia-dataserver`), its control plane (`oxia-dscp`),
-what they share with the data plane (`oxia-dsapi`), and the crates of its data plane in
-`crates/oxia-dataserver/oxia-dsdp/` (`oxia-dsdp`, `oxia-wal`, `oxia-db`, `oxia-key`, `oxia-checksum`); `crates/oxia-share/` for the libraries that the others share;
+what they share with the data plane (`oxia-dsapi`), the keys and the checksums of its data plane
+(`oxia-key`, `oxia-checksum`), and its other crates in `crates/oxia-dataserver/oxia-dsdp/`
+(`oxia-dsdp`, `oxia-wal`, `oxia-db`); `crates/oxia-share/` for the libraries that the others share;
 and `crates/oxia-test/` for `oxia-integration`, `oxia-maelstrom` and `oxia-compat`. It is
 where the workspace ends up once the Go code is gone:
 
@@ -57,7 +58,7 @@ where the workspace ends up once the Go code is gone:
 |---|---|---|
 | `oxia-proto` | The messages of `common/proto` and the server traits of the gRPC services, generated at build time, the table of gRPC methods, and for each method where its shard is ([routing](3-routing.md) §3). | Yes |
 | `oxia-rt` | Each core's clock, random numbers and tasks (§3), on compio in production and simulated on one thread in tests. Its `test-util` feature, which only the tests turn on, counts the bytes that a thread allocates, for the tests of the data path (D39). Shared with the Rust client (D36), and in this repository for now (D42). | Yes |
-| `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the log's records and the database's batches; the backoff of the retries; the reading of the configuration files. `oxia-key` and `oxia-checksum`, which only the data plane uses, are in `crates/oxia-dataserver/oxia-dsdp/`. | Yes |
+| `oxia-error`, `oxia-key`, `oxia-checksum`, `oxia-backoff`, `oxia-yaml` | What everything uses, as `common` is in Go, in a crate per function: the statuses of the calls and the errors of the protocol; the keys (their encodings and order, hash, escaping and checks); the checksum of the log's records and the database's batches; the backoff of the retries; the reading of the configuration files. `oxia-key` and `oxia-checksum`, which only the data plane uses, are in `crates/oxia-dataserver/`. | Yes |
 | `oxia-tls`, `oxia-config`, `oxia-logging`, `oxia-metrics`, `oxia-auth`, `oxia-rpc` | TLS; the options of the servers; their logger; the metrics and `/metrics`; the authentication of the calls; the gRPC clients, with their pool and keep-alive. The admin client, which lives in this repository (D33), is proposed as a crate of its own ([the coordinator and the rest](6-coordinator.md) §6.2). | Yes |
 | `oxia-wal` | A shard's log ([architecture](2-architecture.md) §4). | Yes |
 | `oxia-db` | A shard's database on roble ([architecture](2-architecture.md) §5), with the features that the shards negotiate. | Yes |
