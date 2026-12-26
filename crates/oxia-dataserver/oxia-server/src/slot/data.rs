@@ -325,15 +325,14 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     runtime: &Runtime,
     rpc: Rc<R>,
 ) -> DirectorConfig<F, R> {
-    let storage = &config.options.storage;
+    let storage = &config.storage;
     let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
     let databases = FactoryConfig {
         data_dir: storage.database.dir.clone(),
-        cache_size_mb: (cache_size_mb / config.options.server.cores()).max(1),
+        cache_size_mb: (cache_size_mb / config.data_slots).max(1),
         notifications_retention: storage.notification.retention.to_duration(),
         meter_provider: Some(Arc::new(metric::meter_provider().clone())),
     };
-    let checksum_interval = config.options.scheduler.checksum.interval.to_duration();
     DirectorConfig {
         runtime: runtime.clone(),
         databases: Rc::new(Factory::new(config.fs.clone(), runtime.clone(), databases)),
@@ -343,7 +342,7 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
         },
         log_buffer: slot_buffer(&config.permits),
         rpc,
-        checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
+        checksum_interval: config.checksum_interval,
     }
 }
 
