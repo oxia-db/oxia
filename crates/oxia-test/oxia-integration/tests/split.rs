@@ -27,12 +27,13 @@ use std::ops::RangeInclusive;
 use std::pin::Pin;
 use std::time::Duration;
 
-use compio_sim::fs::{DiskOp, OpFilter};
-use compio_sim::net;
+use compio_sim::fs::{DiskFaults, DiskOp, OpFilter};
+use compio_sim::net::{self, Group};
 use compio_sim::rand::{below, chance};
+use oxia_error::Code;
 use oxia_integration::{
-    Client, Cluster, Coordinator, History, Split, add_followers, check_members, install_dir, join,
-    join_all, scenario, wait_caught_up, wait_until,
+    Client, Cluster, Coordinator, History, Split, add_followers, check_history, check_members,
+    install_dir, join, join_all, scenario, wait_caught_up, wait_until,
 };
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::GetResponse;
@@ -150,6 +151,157 @@ fn test_split_child_holds_the_records_of_its_range() {
             failures
         },
     );
+}
+
+/// The coordinator can't reach the leader of a split child while both of its
+/// followers install its snapshots: they elect one of them, which has every
+/// acknowledged write.
+#[test]
+fn test_election_while_both_followers_install_a_snapshot_keeps_the_writes() {
+    scenario(
+        "test_election_while_both_followers_install_a_snapshot_keeps_the_writes",
+        |_| async move {
+            elect_while_both_followers_install(|cluster, leader| {
+                net::partition(Group::outside(), cluster.machine(leader));
+            })
+            .await
+        },
+    );
+}
+
+/// The leader of a split child has a slow disk, and so records the new term late,
+/// while both of its followers install its snapshots: the member that they elect,
+/// or it, has every acknowledged write.
+#[test]
+fn test_election_while_a_slow_leader_sends_both_snapshots_keeps_the_writes() {
+    scenario(
+        "test_election_while_a_slow_leader_sends_both_snapshots_keeps_the_writes",
+        |_| async move {
+            elect_while_both_followers_install(|cluster, leader| {
+                let slow = DiskFaults::new().slow(1.0, 5 * HELD_INSTALL);
+                cluster.disk(leader).set_faults(slow);
+            })
+            .await
+        },
+    );
+}
+
+/// The writes of an install that a disk holds, more than a small one makes.
+const HELD_INSTALLS: u64 = 10;
+
+/// How long the leader is kept from the election: more than both installs take.
+const HINDERED: Duration = Duration::from_secs(120);
+
+/// Makes a split child whose leader has all its entries from a snapshot, and none
+/// in its log: it sends a snapshot to each of its followers. One misses the last
+/// entries. The other holds them in its log, but no more in its database, as its
+/// process was killed. Those are acknowledged: the leader and it, a majority, hold
+/// them. While both followers install, `hinder` keeps the leader from the election
+/// of a new one.
+async fn elect_while_both_followers_install(hinder: impl Fn(&Cluster, usize)) -> Vec<String> {
+    let cluster = Cluster::new(3, CORES);
+    let parent = Coordinator::new(&cluster);
+    let mut history = History::new();
+    cluster.start_all().await.expect("the servers start");
+    let leader = parent.elect_and_add_followers().await;
+    let split = Split::new(&parent, once(0..=u32::MAX));
+    let child = split.child(0);
+    let followers = match seed_child(&cluster, &parent, &split, leader, &mut history).await {
+        Ok(followers) => followers,
+        Err(failure) => return vec![failure],
+    };
+
+    let installs = installs_of(child.shard());
+    let before = followers.map(|i| cluster.disk(i).ops(&installs));
+    for i in followers {
+        for n in 1..=HELD_INSTALLS {
+            let disk = cluster.disk(i);
+            disk.pause_at(n, HELD_INSTALL, installs.clone());
+        }
+    }
+    net::heal_all();
+    let installing = async || {
+        let mut started = followers.iter().zip(before);
+        started.all(|(i, before)| cluster.disk(*i).ops(&installs) > before)
+    };
+    if let Err(failure) = wait_until(CATCH_UP, "both installs", installing).await {
+        return vec![failure];
+    }
+    hinder(&cluster, leader);
+    let heal = async {
+        oxia_rt::sleep(HINDERED).await;
+        net::heal_all();
+        cluster.disk(leader).set_faults(DiskFaults::new());
+    };
+    let (elected, ()) = join(child.elect_with_retries(), heal).await;
+
+    let client = Client::of_shard(&cluster, child.shard());
+    let mut failures = check_history(&client, &history, elected).await;
+    if let Err(others) = add_followers(&cluster, child, CATCH_UP).await {
+        failures.extend(others);
+    }
+    failures.extend(settle(&cluster, child, elected).await);
+    put(&client, elected, keys("after"), &mut history).await;
+    failures.extend(check_members(&cluster, child, &client, CATCH_UP).await);
+    let elected = child.leader().unwrap_or(elected);
+    failures.extend(check_history(&client, &history, elected).await);
+    failures
+}
+
+/// Writes to the parent, which `leader` leads, and splits it as
+/// [`elect_while_both_followers_install`] says, for `leader` to lead the child.
+/// Returns its followers, which the network cuts off from it.
+async fn seed_child(
+    cluster: &Cluster,
+    parent: &Coordinator<'_>,
+    split: &Split<'_>,
+    leader: usize,
+    history: &mut History,
+) -> Result<[usize; 2], String> {
+    let (client, child) = (Client::new(cluster), split.child(0));
+    let failed = |step: &'static str| move |status| format!("{step} fails with {status}");
+    let followers = [1, 2].map(|n| (leader + n) % cluster.len());
+    let [lagging, restarted] = followers;
+    put(&client, leader, keys("first"), history).await;
+    split.reset(0).await.map_err(failed("the reset"))?;
+    if child.leader() != Some(leader) {
+        return Err(format!(
+            "{:?} leads the child, not {leader}",
+            child.leader()
+        ));
+    }
+    let committed = parent.check_status(leader).await;
+    let committed = committed.map_err(failed("the status"))?.commit_offset;
+    for i in followers {
+        split.observe(0, i).await.map_err(failed("the observer"))?;
+        let seeded = async || {
+            let status = child.check_status(i).await;
+            status.is_ok_and(|status| status.commit_offset >= committed)
+        };
+        wait_until(CATCH_UP, "the first entries", seeded).await?;
+    }
+
+    net::partition(cluster.machine(leader), cluster.machine(lagging));
+    put(&client, leader, keys("last"), history).await;
+    // Its snapshot holds every entry of the parent
+    let observed = split.observe(0, leader).await;
+    observed.map_err(failed("the last observer"))?;
+    split.cut_over().await.map_err(failed("the cutover"))?;
+    net::partition(cluster.machine(leader), cluster.machine(restarted));
+    cluster.kill(restarted);
+    let started = cluster.start(restarted).await;
+    started.expect("the killed server starts");
+    // The coordinator connects to it again after a while
+    let answers = async || {
+        let status = child.check_status(restarted).await;
+        !status.is_err_and(|status| status.code() == Code::Unavailable)
+    };
+    wait_until(CATCH_UP, "the killed server", answers).await?;
+    split.finalize().await.map_err(failed("the last phase"))?;
+    match child.check_status(restarted).await {
+        Ok(status) if status.commit_offset < status.head_offset => Ok(followers),
+        status => Err(format!("server {restarted} lost nothing: {status:?}")),
+    }
 }
 
 /// A few keys that start with `prefix`.
