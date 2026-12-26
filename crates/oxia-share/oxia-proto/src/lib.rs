@@ -32,5 +32,8 @@ mod generated {
 
 pub use generated::*;
 
+mod client_ext;
 mod metadata_ext;
 pub mod services;
+
+pub use self::client_ext::InvalidKey;
