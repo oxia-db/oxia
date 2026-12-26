@@ -19,6 +19,7 @@ use std::process::{Command, Output};
 use std::{env, fs, iter};
 
 use oxia_config::{LogOptions, MetricOptions};
+use oxia_db::tests::CapturedLogs;
 use oxia_yaml::CodecError;
 
 use super::*;
@@ -650,4 +651,24 @@ impl Drop for TempDir {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
     }
+}
+
+/// The keys of the log that the Rust server takes and ignores are logged
+/// when they ask for another behaviour than its own: every write waits for the
+/// disk, and a log trims a segment once it is applied. Not in Go.
+#[test]
+fn test_wal_config_warn_ignored() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    let mut wal = WalConfig::default();
+    wal.warn_ignored();
+    wal.sync = Some(true);
+    wal.retention = Duration::from_secs(60 * 60);
+    wal.warn_ignored();
+    assert!(logs.lines("is ignored").is_empty());
+    wal.sync = Some(false);
+    wal.retention = Duration::from_secs(60);
+    wal.warn_ignored();
+    assert_eq!(logs.lines("storage.wal.sync is ignored").len(), 1);
+    assert_eq!(logs.lines("storage.wal.retention is ignored").len(), 1);
+    assert_eq!(logs.lines("is ignored").len(), 2);
 }

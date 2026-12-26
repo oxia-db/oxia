@@ -12,54 +12,54 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests of a server on slots share: its options and its directory,
-//! the shards that it finds there, and a client of its ports, which are on
-//! 127.0.0.1.
+//! What the tests of a server on slots share: its configuration and its directory,
+//! and a client of its ports, which are on 127.0.0.1.
 
 use std::fs;
-use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::ops::RangeInclusive;
+use std::future::pending;
+use std::net::{Ipv4Addr, TcpListener};
 use std::path::PathBuf;
 use std::process::Command;
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use std::{error, io};
 
-use buffa::{Message, MessageView};
+use buffa::Message;
 use bytes::Bytes;
+use grpc_compio::BoxError;
+use grpc_compio::server::{
+    MailboxRef, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::kvstore::{self, StoreEnv};
-use oxia_db::tests::{OnDisk, output, put, puts};
-use oxia_db::{Db, NoOpCallback};
-use oxia_dscp::manifest::Manifest;
-use oxia_dsdp::controller::statemachine::apply_log_entry;
-use oxia_dsdp::controller::statemachine::tests::write_entry;
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
+use oxia_ctl::manifest::Manifest;
+use oxia_db::tests::{OnDisk, output};
 use oxia_error::Status;
-use oxia_key::compare::Encoder;
 use oxia_proto::grpc::health::v1::HealthCheckResponse;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
-use oxia_proto::replication::{LogEntryView, NewTermRequest};
+use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::Runtime;
-use oxia_wal::{self as wal, CommitOffsetProvider, INVALID_OFFSET, Wal};
-use roble::FileFs;
+use oxia_shard::Director;
+use oxia_shard::rpc::ReplicationRpc;
+use oxia_shard::rpc::tests::FakeReplicationRpc;
+use roble::{FileFs, Fs};
 
-use crate::option::Options;
-use crate::server::Server;
+use crate::config::Config;
+use crate::error::DataServerError;
+use crate::slot::{CtlSlot, DataSlot, ToCtl};
+use crate::{CancellationToken, DataServer, Server, ServerConfig};
+
+pub(super) type TestDirector = Director<FileFs, FakeReplicationRpc>;
+pub(super) type TestData = DataSlot<TestDirector>;
+pub(super) type TestCtl = CtlSlot<TestDirector>;
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
 pub(super) const BECOME_LEADER: &str = "/replication.OxiaCoordination/BecomeLeader";
-pub(super) const GET_STATUS: &str = "/replication.OxiaCoordination/GetStatus";
 pub(super) const PUSH_SHARD_ASSIGNMENTS: &str =
     "/replication.OxiaCoordination/PushShardAssignments";
-pub(super) const READ: &str = "/io.oxia.proto.v1.OxiaClient/Read";
-pub(super) const WRITE: &str = "/io.oxia.proto.v1.OxiaClient/Write";
 pub(super) const HEALTH_CHECK: &str = "/grpc.health.v1.Health/Check";
 pub(super) const WATCH: &str = "/grpc.health.v1.Health/Watch";
 
@@ -77,108 +77,78 @@ pub(super) fn are_free(ports: [u16; 2]) -> bool {
     ports.all(|&port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
+/// Waits until no server listens on `ports`.
+pub(super) async fn wait_free(ports: [u16; 2]) {
+    for _ in 0..60_000 {
+        if are_free(ports) {
+            return;
+        }
+        oxia_rt::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("a server still listens on one of {ports:?}");
+}
+
+/// Starts a server with `config`, in a context that only its handle cancels.
+pub(super) async fn bootstrap<F, R>(config: ServerConfig<F, R>) -> Result<Server, DataServerError>
+where
+    F: Fs + Clone + Send + Sync + 'static,
+    R: ReplicationRpc + 'static,
+{
+    Server::bootstrap(config, CancellationToken::new()).await
+}
+
 /// A server whose leaders panic as they call a follower.
-pub(super) async fn start_panicking(options: Options) -> Server<FileFs, FakeReplicationRpc> {
-    let started = Server::start_with_rpc(options, FileFs, |_, _| {
+pub(super) async fn start_panicking(config: Config, ctx: CancellationToken) -> Server {
+    let config = ServerConfig::with_rpc(config, FileFs, |_| {
         let rpc = FakeReplicationRpc::default();
         *rpc.get_replicate_stream.borrow_mut() =
             Box::new(|follower| panic!("the call of {follower}"));
         Rc::new(rpc)
     });
-    started.await.unwrap()
+    Server::bootstrap(config, ctx).await.unwrap()
 }
 
-/// The options of a server of `cores` on ports that the system picks, with its
-/// database in `dir`, and its WAL in a directory of it.
-pub(super) fn options(cores: usize, dir: &DataDir) -> Options {
-    let mut options = Options::default();
-    options.server.cores = cores;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir.clone_from(&dir.0);
-    options.storage.wal.dir = dir.0.join("wal");
-    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-    options
+/// A server, started as its bootstrap does, and the mailbox of its ctl slot.
+pub(super) async fn start_with_ctl(
+    config: ServerConfig,
+    ctx: CancellationToken,
+) -> (Server, MailboxRef<ToCtl>) {
+    let actor = Server::start(config, ctx).await.unwrap();
+    let ctl = actor.slots.ctl.as_ref().unwrap().mailbox();
+    (Server::new(actor), ctl)
 }
 
-/// Writes the shard 0 of `namespace` of the server in `dir`, before it starts:
-/// its log holds the writes of `entries`, of term 1, and its database applied
-/// those up to `applied`, as a trimming of the log leaves them. Each write
-/// puts `key-<offset>`. The server is bound to [`INSTANCE`].
-pub(super) fn seed_shard(
-    dir: &DataDir,
-    namespace: &str,
-    entries: RangeInclusive<i64>,
-    applied: i64,
-) {
-    Runtime::block_on_compio(|runtime| async move {
-        let manifest = Manifest::open(FileFs, &dir.0).await.unwrap();
-        manifest.set_instance_id("cluster-a").await.unwrap();
-        let (db, wal) = open_shard(&runtime, dir, namespace, Encoder::Hierarchical).await;
-        let mut previous_crc = Some(1);
-        for offset in 0..=entries.end().max(&applied).to_owned() {
-            let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
-            if entries.contains(&offset) {
-                previous_crc = Some(wal.append_async(&entry, previous_crc).await.unwrap());
-            }
-            if offset <= applied {
-                let bytes = entry.encode_to_vec();
-                let view = LogEntryView::decode_view(&bytes).unwrap();
-                apply_log_entry(&db, &view, &mut NoOpCallback, &mut WriteResponse::default())
-                    .await
-                    .unwrap();
-            }
-        }
-        wal.sync().await.unwrap();
-        wal.close().await.unwrap();
-        db.close().await.unwrap();
-    })
-    .unwrap();
+/// The slots of a server that never serve: the data slots, and the ctl slot, which drops `held` as
+/// it stops.
+pub(super) fn pending_slots(
+    held: impl Send + 'static,
+) -> (SlotsHandle<TestData>, SlotHandle<TestCtl>) {
+    let bridge = SlotBridge::<TestCtl, TestData>::new();
+    let data = Slots::new("data", 1)
+        .mailbox(|_: SlotContext| pending::<Result<TestData, BoxError>>())
+        .bridge(&bridge)
+        .serve();
+    let ctl = Slot::new("ctl")
+        .mailbox(move |_: SlotContext| async move {
+            let _held = held;
+            pending::<Result<TestCtl, BoxError>>().await
+        })
+        .bridge(&bridge)
+        .serve();
+    (data, ctl)
 }
 
-/// Opens the database and the log of the shard 0 of `namespace` of the server
-/// in `dir`, as the server does.
-pub(super) async fn open_shard(
-    runtime: &Runtime,
-    dir: &DataDir,
-    namespace: &str,
-    encoder: Encoder,
-) -> (Db<FileFs>, Rc<Wal<FileFs>>) {
-    let kv_factory = kvstore::Factory::new(
-        StoreEnv::new(FileFs, runtime.clone()),
-        kvstore::FactoryOptions {
-            data_dir: dir.0.clone(),
-            cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
-        },
-    );
-    let db = Db::open(&kv_factory, namespace, 0, Some(encoder))
-        .await
-        .unwrap();
-    let wal_factory = wal::Factory::new(
-        FileFs,
-        runtime.clone(),
-        wal::FactoryOptions {
-            base_dir: dir.0.join("wal"),
-            ..wal::FactoryOptions::default()
-        },
-    );
-    let wal = wal_factory.new_wal(namespace, 0, NoTrimming).await.unwrap();
-    (db, wal)
-}
-
-/// The commit offset of a log that the test writes, which nothing trims.
-pub(super) struct NoTrimming;
-
-impl CommitOffsetProvider for NoTrimming {
-    fn commit_offset(&self) -> i64 {
-        INVALID_OFFSET
-    }
-
-    async fn flush_database(&self) -> Result<(), Box<dyn error::Error>> {
-        Ok(())
-    }
+/// The configuration of a server of `cores` on ports that the system picks, with
+/// its database in `dir`, and its WAL in a directory of it.
+pub(super) fn config(cores: usize, dir: &DataDir) -> Config {
+    let mut config = Config::default();
+    config.server.cores = cores;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.storage.database.dir.clone_from(&dir.0);
+    config.storage.wal.dir = dir.0.join("wal");
+    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    config
 }
 
 /// Binds the server of `dir` to the instance of [`INSTANCE`], before it
@@ -298,16 +268,6 @@ pub(super) fn health(status: ServingStatus) -> Bytes {
     Bytes::from(response.encode_to_vec())
 }
 
-/// The response to a GET of `/metrics` on `port` of 127.0.0.1.
-pub(super) fn get_metrics(port: u16) -> String {
-    let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
-    let request = "GET /metrics HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
-    io::Write::write_all(&mut stream, request.as_bytes()).unwrap();
-    let mut response = String::new();
-    io::Read::read_to_string(&mut stream, &mut response).unwrap();
-    response
-}
-
 /// Held by each test that binds ports, while it runs, as Go runs the tests of
 /// a package one at a time: a port that a test frees stays free until it
 /// binds it again.
@@ -341,21 +301,6 @@ impl Drop for DataDir {
     }
 }
 
-/// The value of the series of the metric `name` in `text`, as the endpoint
-/// of the metrics gives it, whose labels have each of `labels`, written
-/// `key="value"`.
-pub(super) fn value(text: &str, name: &str, labels: &[&str]) -> Option<f64> {
-    text.lines().find_map(|line| {
-        let series = line.strip_prefix(name)?;
-        if !series.starts_with(['{', ' ']) {
-            return None;
-        }
-        let (series, value) = series.rsplit_once(' ')?;
-        let matches = labels.iter().all(|label| series.contains(label));
-        matches.then(|| value.parse().unwrap())
-    })
-}
-
 /// Runs the test `test` of the module `module` (its `module_path!()`) again, in
 /// a process of its own, whose current directory is `dir`, and returns whether
 /// it did: false in that process, which then runs the test.
@@ -377,9 +322,9 @@ pub(super) fn run_alone(module: &str, test: &str, dir: &DataDir) -> bool {
     true
 }
 
-/// Has the public port of `options` check the tokens of an issuer, whose key goes
+/// Has the public port of `config` check the tokens of an issuer, whose key goes
 /// in `dir`, and returns the header of a call with a token of it.
-pub(super) fn authenticate(options: &mut Options, dir: &DataDir) -> String {
+pub(super) fn authenticate(config: &mut Config, dir: &DataDir) -> String {
     let issuer = "https://issuer.example.com";
     let signing = rcgen::KeyPair::generate_for(&rcgen::PKCS_ED25519).unwrap();
     fs::create_dir_all(&dir.0).unwrap();
@@ -388,7 +333,7 @@ pub(super) fn authenticate(options: &mut Options, dir: &DataDir) -> String {
     let params = serde_json::json!({
         "issuers": {issuer: {"allowedAudiences": "oxia", "staticKeyFile": key_file}},
     });
-    options.server.public.auth = AuthOptions {
+    config.server.public.auth = AuthOptions {
         provider: PROVIDER_OIDC.to_owned(),
         provider_params: params.to_string(),
         ..AuthOptions::default()

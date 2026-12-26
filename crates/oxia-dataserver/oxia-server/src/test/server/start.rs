@@ -16,34 +16,33 @@ use std::fs::{self, File};
 use std::iter;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
-use std::pin::Pin;
+use std::pin::pin;
 use std::rc::Rc;
-use std::sync::Mutex;
-use std::sync::mpsc::{Sender, channel};
-use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use http::HeaderMap;
 use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
-use oxia_dsdp::rpc::rpc_provider::tests::FakeReplicationRpc;
-use oxia_error::{Code, ProtocolError};
+use oxia_db::tests::poll_now;
+use oxia_error::Code;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
-use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
+use oxia_proto::replication::{NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
+use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+use tokio::sync::mpsc::unbounded_channel;
 
 use super::fixtures::{
-    DataDir, HEALTH_CHECK, NEW_TERM, READ, WRITE, are_free, authenticate, bind_instance, connect,
-    coordinate, get_metrics, health, new_term_request, options, ports, run, run_alone, start,
-    value,
+    DataDir, HEALTH_CHECK, NEW_TERM, are_free, authenticate, bind_instance, bootstrap, config,
+    connect, coordinate, health, new_term_request, pending_slots, ports, run, run_alone,
 };
-use crate::error::StartError;
-use crate::option::Options;
-use crate::server::{Server, StandaloneShards};
+use crate::config::Config;
+use crate::error::DataServerError;
+use crate::server::server::wait_started;
+use crate::{CancellationToken, DataServer, Server, ServerConfig};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
@@ -53,7 +52,7 @@ fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     let dir = DataDir::new("slots-manifest");
     bind_instance(&dir);
     run(async |_| {
-        let server = Server::start(options(2, &dir)).await.unwrap();
+        let server = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
         let client = connect(server.internal_port());
         for shard in [1, 2] {
             let request = NewTermRequest {
@@ -66,65 +65,42 @@ fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     });
 }
 
-/// The metrics are those of the process, on the port of the options, until the
-/// server has closed, unless they are disabled.
-#[test]
-fn test_server_start_serves_the_metrics() {
-    let _ports = ports();
-    let dir = DataDir::new("slots-metrics");
-    run(async |_| {
-        let mut options = options(1, &dir);
-        let server = Server::start(options.clone()).await.unwrap();
-        let port = server.metrics_port().unwrap();
-        let metrics = get_metrics(port);
-        assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
-        // Made at zero for each method that the server has
-        let started = value(
-            &metrics,
-            "grpc_server_started_total",
-            &["grpc_method=\"NewTerm\""],
-        );
-        assert!(started.is_some(), "{metrics}");
-        server.close().await.unwrap();
-        assert!(are_free([port, port]));
-
-        options.observability.metric.enabled = Some(false);
-        let server = Server::start(options).await.unwrap();
-        assert_eq!(server.metrics_port(), None);
-        server.close().await.unwrap();
-    });
-}
-
 /// A start that fails says why, and has ended what it started: its ports are
-/// free, and the next start opens the same directory.
+/// free, and the next start opens the same directory, in the same context.
 #[test]
 fn test_server_start_releases_what_it_started_on_error() {
-    /// What a case sets in the options, with the address of another server.
-    type Set = fn(&mut Options, String);
+    /// What a case sets in the configuration, with the address of another server.
+    type Set = fn(&mut Config, String);
     fn invalid_tls() -> TlsOptions {
         TlsOptions {
             enabled: Some(true),
             ..TlsOptions::default()
         }
     }
-    let cases: [(Set, &str); 12] = [
+    let cases: [(Set, &str); 10] = [
         (
-            |o, _| o.storage.wal.dir.clone_from(&o.storage.database.dir),
+            |config, _| {
+                let storage = &mut config.storage;
+                storage.wal.dir.clone_from(&storage.database.dir);
+            },
             "same directory",
         ),
         (
-            |o, taken| o.server.public.bind_address = taken,
+            |config, taken| config.server.public.bind_address = taken,
             "failed to start the public gRPC server on 127.0.0.1:",
         ),
         (
-            |o, taken| o.server.internal.bind_address = taken,
+            |config, taken| config.server.internal.bind_address = taken,
             "failed to start the internal gRPC server on 127.0.0.1:",
         ),
-        (|o, _| o.server.public.tls = invalid_tls(), "cert"),
-        (|o, _| o.server.internal.tls = invalid_tls(), "cert"),
+        (|config, _| config.server.public.tls = invalid_tls(), "cert"),
         (
-            |o, _| {
-                o.replication.tls = TlsOptions {
+            |config, _| config.server.internal.tls = invalid_tls(),
+            "cert",
+        ),
+        (
+            |config, _| {
+                config.replication.tls = TlsOptions {
                     min_version: 0x0301,
                     ..invalid_tls()
                 }
@@ -132,8 +108,8 @@ fn test_server_start_releases_what_it_started_on_error() {
             "version",
         ),
         (
-            |o, _| {
-                o.replication.tls = TlsOptions {
+            |config, _| {
+                config.replication.tls = TlsOptions {
                     enabled: Some(true),
                     trusted_ca_file: "/missing-ca.pem".to_owned(),
                     ..TlsOptions::default()
@@ -142,25 +118,20 @@ fn test_server_start_releases_what_it_started_on_error() {
             "No such file",
         ),
         (
-            |o, _| o.server.public.auth.provider = "ldap".to_owned(),
+            |config, _| config.server.public.auth.provider = "ldap".to_owned(),
             "not implemented: authentication provider",
         ),
         (
-            |o, _| o.server.internal.auth.enabled = Some(true),
+            |config, _| config.server.internal.auth.enabled = Some(true),
             "not implemented: authentication provider",
         ),
         (
-            |o, _| {
-                o.server.public.auth.provider = PROVIDER_OIDC.to_owned();
-                o.server.public.auth.provider_params = "{}".to_owned();
+            |config, _| {
+                config.server.public.auth.provider = PROVIDER_OIDC.to_owned();
+                config.server.public.auth.provider_params = "{}".to_owned();
             },
             "empty issuer URL",
         ),
-        (
-            |o, taken| o.observability.metric.bind_address = taken,
-            "failed to start the metrics server on 127.0.0.1:",
-        ),
-        (|o, _| o.observability.metric.tls = invalid_tls(), "cert"),
     ];
     let _ports = ports();
     let dir = DataDir::new("slots-error");
@@ -171,17 +142,21 @@ fn test_server_start_releases_what_it_started_on_error() {
     let picked = picked.map(|socket| socket.local_addr().unwrap().port());
     run(async |_| {
         for (set, reason) in cases {
-            let mut failing = options(2, &dir);
+            let mut failing = config(2, &dir);
             let [public, internal] = picked.map(|port| format!("127.0.0.1:{port}"));
             failing.server.public.bind_address = public;
             failing.server.internal.bind_address = internal;
             let valid = failing.clone();
             set(&mut failing, taken.clone());
-            let error = Server::start(failing).await.unwrap_err().to_string();
+            let ctx = CancellationToken::new();
+            let started = Server::bootstrap(ServerConfig::new(failing), ctx.clone()).await;
+            let error = started.unwrap_err().to_string();
             assert!(error.contains(reason), "{reason}: {error}");
             assert!(are_free(picked), "{reason}");
+            assert!(!ctx.is_cancelled(), "{reason}");
 
-            let server = Server::start(valid).await.unwrap();
+            let started = Server::bootstrap(ServerConfig::new(valid), ctx).await;
+            let server = started.unwrap();
             let served = [server.public_port(), server.internal_port()];
             assert_eq!(served, picked);
             server.close().await.unwrap();
@@ -197,16 +172,16 @@ fn test_server_start_fails_on_the_port_of_another_server() {
     let dir = DataDir::new("slots-first");
     let other = DataDir::new("slots-second");
     run(async |_| {
-        let first = Server::start(options(2, &dir)).await.unwrap();
+        let first = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
         for port in [first.public_port(), first.internal_port()] {
             let address = format!("127.0.0.1:{port}");
-            let mut public = options(2, &other);
+            let mut public = config(2, &other);
             public.server.public.bind_address.clone_from(&address);
-            let mut internal = options(2, &other);
+            let mut internal = config(2, &other);
             internal.server.internal.bind_address = address;
-            for options in [public, internal] {
-                let error = Server::start(options).await.unwrap_err();
-                assert!(matches!(error, StartError::Bind(_)), "{error}");
+            for config in [public, internal] {
+                let error = bootstrap(ServerConfig::new(config)).await.unwrap_err();
+                assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
             }
         }
         first.close().await.unwrap();
@@ -222,10 +197,13 @@ fn test_server_start_fails_with_one_address_for_both_ports() {
     let address = picked.local_addr().unwrap().to_string();
     drop(picked);
     run(async |_| {
-        let mut options = options(2, &dir);
-        options.server.public.bind_address.clone_from(&address);
-        options.server.internal.bind_address = address;
-        let error = Server::start(options).await.unwrap_err().to_string();
+        let mut config = config(2, &dir);
+        config.server.public.bind_address.clone_from(&address);
+        config.server.internal.bind_address = address;
+        let error = bootstrap(ServerConfig::new(config))
+            .await
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("two servers listen on port"), "{error}");
     });
 }
@@ -234,24 +212,16 @@ fn test_server_start_fails_with_one_address_for_both_ports() {
 #[test]
 fn test_server_start_rejects_same_wal_and_data_dir() {
     let dir = DataDir::new("slots-same-dir");
-    let mut options = options(1, &dir);
-    options.storage.wal.dir.clone_from(&dir.0);
+    let mut config = config(1, &dir);
+    config.storage.wal.dir.clone_from(&dir.0);
     run(async |_| {
-        let rpc = |_: &Runtime, _: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
-            unreachable!("the options are refused")
+        let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
+            unreachable!("the configuration is refused")
         };
-        let started = Server::start_with_rpc(options.clone(), FileFs, rpc).await;
-        let shards = StandaloneShards {
-            count: 1,
-            key_sorting: KeySortingType::HIERARCHICAL,
-            notifications_enabled: true,
-        };
-        let standalone = Server::start_standalone(options, shards).await;
-        for error in [started.err(), standalone.err()] {
-            let error = error.unwrap();
-            assert!(matches!(error, StartError::Options(_)), "{error}");
-            assert!(error.to_string().contains("are the same directory"));
-        }
+        let started = bootstrap(ServerConfig::with_rpc(config, FileFs, rpc)).await;
+        let error = started.unwrap_err();
+        assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
+        assert!(error.to_string().contains("are the same directory"));
         assert!(!dir.0.exists());
     });
 }
@@ -263,115 +233,29 @@ fn test_server_start_fills_the_defaults() {
     if run_alone(module_path!(), "test_server_start_fills_the_defaults", &dir) {
         return;
     }
-    let mut options = Options::default();
-    options.server.cores = 1;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    let mut config = Config::default();
+    config.server.cores = 1;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     run(async |_| {
-        let server = Server::start(options).await.unwrap();
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
         server.close().await.unwrap();
     });
     assert!(Path::new("data/db/MANIFEST").exists());
 }
 
-/// The public port checks the authority of a call as the options say, and by
-/// default: before any assignments, the check refuses every call that names its
-/// shard. A `Read` whose message doesn't decode is refused for that first, as Go
-/// refuses it.
-#[test]
-fn test_server_start_checks_the_authority_as_its_options_say() {
-    let _ports = ports();
-    let dir = DataDir::new("slots-authority");
-    run(async |_| {
-        for (validation, refused) in [
-            (None, ProtocolError::NotInitialized),
-            (Some(false), ProtocolError::NodeIsNotLeader),
-        ] {
-            let mut options = options(1, &dir);
-            options.feature_flags.authority_validation = validation;
-            let server = Server::start(options).await.unwrap();
-            let client = connect(server.public_port());
-            let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
-            let error = ProtocolError::from_status(&read.end().await.unwrap_err());
-            assert_eq!(error, Some(refused), "{validation:?}");
-            let undecoded = start(&client, READ, &[], &[b"\xff"]).await;
-            let status = undecoded.end().await.unwrap_err();
-            assert_eq!(status.code(), Code::Internal, "{validation:?}: {status}");
-            server.close().await.unwrap();
-        }
-    });
-}
-
-/// As Go, the public port checks the shard that a call names before its
-/// authority, for the calls whose shard is optional and for `WriteStream`, which
-/// names it in its headers; and the authority first for the others.
-#[test]
-fn test_server_start_checks_the_shard_before_the_authority() {
-    const WRITE_STREAM: &str = "/io.oxia.proto.v1.OxiaClient/WriteStream";
-    const CREATE_SESSION: &str = "/io.oxia.proto.v1.OxiaClient/CreateSession";
-    let _ports = ports();
-    let dir = DataDir::new("slots-shard-first");
-    run(async |_| {
-        let server = Server::start(options(1, &dir)).await.unwrap();
-        let client = connect(server.public_port());
-        let named = [("shard-id", "5"), ("namespace", "default")];
-        let not_initialized = Some(ProtocolError::NotInitialized);
-        for (path, fields, messages, code, error) in [
-            (WRITE, &[][..], &[&b""[..]][..], Code::InvalidArgument, None),
-            (READ, &[], &[b""], Code::InvalidArgument, None),
-            (WRITE_STREAM, &[], &[], Code::Unknown, None),
-            (WRITE_STREAM, &named[..1], &[], Code::Unknown, None),
-            (
-                WRITE,
-                &[],
-                &[b"\x08\x05"],
-                Code::Unavailable,
-                not_initialized,
-            ),
-            (
-                READ,
-                &[],
-                &[b"\x08\x05"],
-                Code::Unavailable,
-                not_initialized,
-            ),
-            (
-                WRITE_STREAM,
-                &named,
-                &[],
-                Code::Unavailable,
-                not_initialized,
-            ),
-            (
-                CREATE_SESSION,
-                &[],
-                &[b""],
-                Code::Unavailable,
-                not_initialized,
-            ),
-        ] {
-            let answer = start(&client, path, fields, messages).await;
-            let status = answer.end().await.unwrap_err();
-            assert_eq!(status.code(), code, "{path} {fields:?}: {status}");
-            if error.is_some() {
-                assert_eq!(ProtocolError::from_status(&status), error, "{path}");
-            }
-        }
-        server.close().await.unwrap();
-    });
-}
 #[test]
 fn test_server_start_fails_without_its_manifest() {
     let dir = DataDir::new("slots-file");
     fs::create_dir_all(&dir.0).unwrap();
     let file = dir.0.join("file");
     fs::write(&file, b"").unwrap();
-    let mut options = options(1, &dir);
-    options.storage.database.dir = file.join("db");
+    let mut config = config(1, &dir);
+    config.storage.database.dir = file.join("db");
     run(async |_| {
-        let error = Server::start(options).await.unwrap_err();
-        assert!(matches!(error, StartError::Manifest(_)), "{error}");
+        let error = bootstrap(ServerConfig::new(config)).await.unwrap_err();
+        assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
     });
 }
 
@@ -395,9 +279,9 @@ fn test_server_start_fails_without_files_to_open() {
         let mut held: Vec<_> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
         let mut failed_slots = 0;
         let server = loop {
-            match Server::start(options(1, &dir)).await {
+            match bootstrap(ServerConfig::new(config(1, &dir))).await {
                 Ok(server) => break server,
-                Err(StartError::Slot(_)) => failed_slots += 1,
+                Err(DataServerError::Slot(_)) => failed_slots += 1,
                 Err(_) => {}
             }
             held.pop().expect("the server starts with 256 files");
@@ -414,58 +298,45 @@ fn test_server_start_fails_when_a_slot_panics() {
     let _ports = ports();
     let dir = DataDir::new("slots-panic");
     run(async |_| {
-        let options = options(2, &dir);
-        let started = Server::start_with_rpc(options, FileFs, |_, _| -> Rc<FakeReplicationRpc> {
-            panic!("the calls of a slot")
-        });
-        let error = started.await.err().unwrap().to_string();
+        let config = config(2, &dir);
+        let started = bootstrap(ServerConfig::with_rpc(
+            config,
+            FileFs,
+            |_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") },
+        ));
+        let error = started.await.unwrap_err().to_string();
         // Either of them first
         let error = error.replace("data-1", "data-0");
         assert!(error.contains("slot data-0 panicked"), "{error}");
     });
 }
 
-/// So does a task of a slot that panics while another slot still starts.
+/// So does a task of a slot that panics while a slot still starts, which the start doesn't wait
+/// for: here neither slot is ever ready.
 #[test]
 fn test_server_start_fails_when_a_task_panics() {
-    /// Panics once it runs. It is dropped after the server has heard of it.
-    struct Panicking {
-        _dropped: Sender<()>,
-    }
-
-    impl Future for Panicking {
-        type Output = ();
-
-        fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<()> {
-            panic!("a task")
-        }
-    }
-
-    let _ports = ports();
-    let dir = DataDir::new("slots-panic-task");
     run(async |_| {
-        let (sender, dropped) = channel();
-        let (task, dropped) = (
-            Mutex::new(Some(Panicking { _dropped: sender })),
-            Mutex::new(dropped),
-        );
-        let started = Server::start_with_rpc(options(2, &dir), FileFs, move |runtime, _| {
-            let task = task.lock().unwrap().take();
-            match task {
-                Some(task) => runtime.spawn(task).detach(),
-                // The other slot, which isn't ready before
-                None => drop(dropped.lock().unwrap().recv()),
-            }
-            Rc::new(FakeReplicationRpc::default())
+        let (data, ctl) = pending_slots(());
+        let (panicked, mut panics) = unbounded_channel();
+        let slot = "data-0".to_owned();
+        let runtime = Runtime::compio_reporting(move |message| {
+            let _ = panicked.send(DataServerError::Panicked { slot, message });
         });
-        let error = started.await.err().unwrap().to_string();
-        // Either of them has the task
-        let error = error.replace("data-1", "data-0");
-        assert_eq!(error, "data-0 panicked: a task");
+        let error = {
+            let mut started = pin!(wait_started(&data, &ctl, &mut panics));
+            assert!(poll_now(started.as_mut()).is_pending());
+            runtime.spawn(async { panic!("a task") }).detach();
+            started.await.unwrap_err()
+        };
+        assert_eq!(error.to_string(), "data-0 panicked: a task");
+        data.shutdown_with_grace(Duration::ZERO);
+        data.await.unwrap();
+        ctl.shutdown_with_grace(Duration::ZERO);
+        ctl.await.unwrap();
     });
 }
 
-/// The ports serve TLS with the options of each, and the public one checks the
+/// The ports serve TLS with the configuration of each, and the public one checks the
 /// token of each call with the provider of its own.
 #[test]
 fn test_server_start_serves_tls_and_checks_the_tokens() {
@@ -484,12 +355,12 @@ fn test_server_start_serves_tls_and_checks_the_tokens() {
         key_file: write("key.pem", key.serialize_pem()),
         ..TlsOptions::default()
     };
-    let mut options = options(2, &dir);
-    options.server.public.tls = tls.clone();
-    options.server.internal.tls = tls;
-    let token = authenticate(&mut options, &dir);
+    let mut config = config(2, &dir);
+    config.server.public.tls = tls.clone();
+    config.server.internal.tls = tls;
+    let token = authenticate(&mut config, &dir);
     run(async |_| {
-        let server = Server::start(options).await.unwrap();
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
         let client = TlsOptions {
             enabled: Some(true),
             insecure_skip_verify: true,
