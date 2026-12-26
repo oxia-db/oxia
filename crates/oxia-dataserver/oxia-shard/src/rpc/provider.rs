@@ -35,9 +35,9 @@ use super::{ReplicateClient, ReplicateStreamProvider, ReplicationRpc, SendSnapsh
 /// The deadline of `Truncate`: Go's `rpcTimeout`.
 const RPC_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(super) const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
-pub(super) const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
-pub(super) const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
+const REPLICATE: &str = "/replication.OxiaLogReplication/Replicate";
+const SEND_SNAPSHOT: &str = "/replication.OxiaLogReplication/SendSnapshot";
+const TRUNCATE: &str = "/replication.OxiaLogReplication/Truncate";
 
 /// The stream of a call whose requests are `Req`, and its responses `Res`.
 #[derive(Debug)]
@@ -204,3 +204,7 @@ impl ReplicateStreamProvider for ReplicationRpcProvider {
         self.open(SEND_SNAPSHOT, follower, headers, metadata).await
     }
 }
+
+#[cfg(test)]
+#[path = "../test/rpc/provider.rs"]
+mod tests;

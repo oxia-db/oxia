@@ -1420,11 +1420,11 @@ TestStorageOptionsValidateUnresolvableDir = { ported = "oxia_server::option::opt
 
 ["oxiad/dataserver/rpc"]
 TestNewReplicationRpcProviderInvalidTLS = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
-TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_shard::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
-TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_shard::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_send_snapshot_invalid_target" }
-TestReplicationRpcProviderTruncate = { ported = "oxia_shard::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_truncate" }
-TestReplicationRpcProviderTruncateError = { ported = "oxia_shard::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_error" }
-TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_shard::rpc::tests::replication_rpc_provider::test_replication_rpc_provider_truncate_invalid_target" }
+TestReplicationRpcProviderGetReplicateStreamInvalidTarget = { ported = "oxia_shard::rpc::provider::tests::test_replication_rpc_provider_get_replicate_stream_invalid_target" }
+TestReplicationRpcProviderSendSnapshotInvalidTarget = { ported = "oxia_shard::rpc::provider::tests::test_replication_rpc_provider_send_snapshot_invalid_target" }
+TestReplicationRpcProviderTruncate = { ported = "oxia_shard::rpc::provider::tests::test_replication_rpc_provider_truncate" }
+TestReplicationRpcProviderTruncateError = { ported = "oxia_shard::rpc::provider::tests::test_replication_rpc_provider_truncate_error" }
+TestReplicationRpcProviderTruncateInvalidTarget = { ported = "oxia_shard::rpc::provider::tests::test_replication_rpc_provider_truncate_invalid_target" }
 
 ["oxiad/dataserver/wal"]
 TestReadWriteSegmentOpenTimestampIsCurrentTime = { not_applicable = "The oxia-wal crate was removed: the shard's log is fanwal 0.7 in the Go log's format (Format::V1), whose own tests cover this behaviour of the log. oxia_shard::replica::storage::log::tests checks the Go format and the shard's use of the log." }

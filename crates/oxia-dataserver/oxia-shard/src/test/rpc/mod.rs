@@ -12,11 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The tests of the replication RPCs, and the fakes of them that the tests of the
-//! data server use.
+//! The fakes of the calls between the members, which the tests of the shards and of the data
+//! server use, and the tests of the fakes.
 
 mod fake_replication_rpc;
 mod fixtures;
-mod replication_rpc_provider;
 
+#[cfg(test)]
+pub(super) use fixtures::run;
 pub use fixtures::{FakeReplicationRpc, SnapshotEvent};
