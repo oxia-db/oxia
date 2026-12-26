@@ -58,7 +58,7 @@ impl Default for Term {
 /// What the coordinator sets for a new term of the shard, beyond its number:
 /// the options of a `NewTerm` call.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct TermConfig {
+pub struct NewTermConfig {
     /// Whether the writes of the term record notifications.
     pub notifications_enabled: bool,
     /// The key sorting of the shard's namespace, which its database takes, or
@@ -90,17 +90,17 @@ impl TermOptions {
     /// has one, as Go's `ToDbOption`: without it, the notifications are
     /// enabled. The features are sorted by number, and the key sorting is left
     /// out.
-    pub fn of_new_term(options: Option<&TermConfig>) -> Self {
-        let Some(options) = options else {
+    pub fn of_new_term(config: Option<&NewTermConfig>) -> Self {
+        let Some(config) = config else {
             return TermOptions {
                 notifications_enabled: true,
                 ..TermOptions::default()
             };
         };
-        let mut features = options.features.clone();
+        let mut features = config.features.clone();
         features.sort_by_key(EnumValue::to_i32);
         TermOptions {
-            notifications_enabled: options.notifications_enabled,
+            notifications_enabled: config.notifications_enabled,
             features,
             ..TermOptions::default()
         }

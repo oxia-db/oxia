@@ -37,7 +37,7 @@ use crate::error::ShardError;
 use crate::leader::Leader;
 use crate::replica::Storage;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, Leadership, SplitRange, TermConfig};
+use crate::{FencedHead, Leadership, NewTermConfig, SplitRange};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
@@ -70,9 +70,10 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
     /// The status of the shard.
     async fn status(&self) -> ShardStatus;
 
-    /// Fences the shard in `term`, with the options of `config`, if the call has some, and
-    /// returns where its log ends, for the election.
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead>;
+    /// Fences the shard in `term`, with `config`, if the call has one, and returns where its
+    /// log ends, for the election.
+    async fn new_term(self, term: i64, config: Option<&NewTermConfig>)
+    -> Changed<F, R, FencedHead>;
 
     /// Leads the shard in the term of `leadership`, unless `cancelled` completes first.
     async fn become_leader(

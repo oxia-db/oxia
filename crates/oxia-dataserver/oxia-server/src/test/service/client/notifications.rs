@@ -26,7 +26,7 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{simulate, simulate_once};
-use oxia_shard::{Leadership, TermConfig};
+use oxia_shard::{Leadership, NewTermConfig};
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, fence, finish, handlers, lead, lead_cold, message, serve,
@@ -92,7 +92,7 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
 fn test_public_rpc_server_get_notifications_not_enabled() {
     simulate(async |env| {
         let led = env.shard(SHARD);
-        let config = TermConfig::default();
+        let config = NewTermConfig::default();
         let fenced = led.new_term(DEFAULT_NAMESPACE, 1, Some(&config)).await;
         fenced.unwrap();
         let leadership = Leadership {

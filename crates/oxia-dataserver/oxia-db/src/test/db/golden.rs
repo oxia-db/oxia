@@ -266,7 +266,7 @@ fn golden_entries() -> Vec<(GoldenEntry, bool)> {
 /// those that `ToDbOption` takes from a new term of the shard's key sorting
 /// with every feature.
 fn golden_term_options(encoder: Encoder) -> TermOptions {
-    let config = TermConfig {
+    let config = NewTermConfig {
         notifications_enabled: true,
         key_sorting: Some(encoder),
         features: feature::SUPPORTED

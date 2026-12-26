@@ -28,7 +28,7 @@ use crate::leader;
 use crate::replica::{Applying, Replica, Storage};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole, ShardState};
-use crate::{Leadership, Role, ShardStatus, SplitRange, TermConfig};
+use crate::{Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -105,7 +105,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         self.storage().status(Role::Fenced)
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
+    async fn new_term(
+        self,
+        term: i64,
+        config: Option<&NewTermConfig>,
+    ) -> Changed<F, R, FencedHead> {
         if let Err(error) = check_new_term(self.storage(), term, config) {
             return (Some(self.into()), Err(error));
         }
@@ -164,8 +168,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
     }
 }
 
-/// Fences the shard of `storage`, whose role ended, in `term`, with the options of `config`,
-/// once they are [checked](check_new_term).
+/// Fences the shard of `storage`, whose role ended, in `term`, with `config`, once they are
+/// [checked](check_new_term).
 ///
 /// The database takes the key sorting of the term: one that a stream of the leader
 /// opened, before the first term, sorts its keys hierarchically. If it can't, it stays
@@ -173,7 +177,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
 pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
     mut storage: Storage<F, R>,
     term: i64,
-    config: Option<&TermConfig>,
+    config: Option<&NewTermConfig>,
 ) -> Changed<F, R, FencedHead> {
     let current = storage.db.key_sorting();
     let key_sorting = config.and_then(|config| config.key_sorting);
@@ -201,8 +205,8 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
     (Some(fenced.into()), head)
 }
 
-/// Checks that the shard of `storage` can take `term`, with the options of `config`,
-/// before anything of it changes.
+/// Checks that the shard of `storage` can take `term`, with `config`, before anything of it
+/// changes.
 ///
 /// # Errors
 ///
@@ -212,7 +216,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
 pub(crate) fn check_new_term<F: Fs, R>(
     storage: &Storage<F, R>,
     term: i64,
-    config: Option<&TermConfig>,
+    config: Option<&NewTermConfig>,
 ) -> Result<(), ShardError> {
     let (env, current) = (&storage.env, storage.term);
     if term < current {

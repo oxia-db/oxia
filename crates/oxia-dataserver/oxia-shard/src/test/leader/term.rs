@@ -15,7 +15,7 @@
 //! The tests of the changes of term and of role.
 
 use crate::replica::storage::tests::entry_at;
-use crate::{Role, TermConfig};
+use crate::{NewTermConfig, Role};
 use oxia_proto::io::oxia::proto::v1::Status;
 use std::future::ready;
 
@@ -193,9 +193,9 @@ fn test_leader_controller_new_term_rejects_the_term_it_leads() {
 fn test_leader_controller_new_term_rejects_unsupported_feature() {
     simulate(async |env| {
         let lc = env.open().await;
-        let config = TermConfig {
+        let config = NewTermConfig {
             features: vec![EnumValue::from(999)],
-            ..TermConfig::default()
+            ..NewTermConfig::default()
         };
         let err = lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap_err();
         assert!(
@@ -210,10 +210,10 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
         assert_eq!(lc.term(), INVALID_TERM);
         assert_eq!(lc.role(), Role::NotMember);
 
-        let config = TermConfig {
+        let config = NewTermConfig {
             notifications_enabled: true,
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
-            ..TermConfig::default()
+            ..NewTermConfig::default()
         };
         let response = lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap();
         assert!(response.features_enabled.is_empty());
@@ -226,10 +226,10 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
 fn test_leader_controller_new_term_records_its_options() {
     simulate(async |env| {
         let lc = env.open().await;
-        let config = TermConfig {
+        let config = NewTermConfig {
             notifications_enabled: false,
             features: vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)],
-            ..TermConfig::default()
+            ..NewTermConfig::default()
         };
         lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap();
         let term = lc.db().unwrap().term();

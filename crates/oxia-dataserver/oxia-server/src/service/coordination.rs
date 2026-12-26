@@ -46,8 +46,8 @@ use oxia_proto::replication::{
 };
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use oxia_shard::{
-    FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardDirector, ShardStatus,
-    Stats, TermConfig, feature,
+    FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer, Role,
+    ShardDirector, ShardStatus, Stats, feature,
 };
 
 use super::stream::{change, run_to_end, run_to_end_with};
@@ -217,7 +217,7 @@ async fn new_term(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
     tracing::info!(%namespace, shard, term, "Received NewTerm request");
-    let config = request.options.as_option().map(term_config);
+    let config = request.options.as_option().map(new_term_config);
     let fenced = async {
         let shard = director.get(shard)?;
         shard.new_term(&namespace, term, config.as_ref()).await
@@ -337,8 +337,8 @@ pub(crate) fn key_encoder(key_sorting: EnumValue<KeySortingType>) -> Option<Enco
     }
 }
 
-fn term_config(options: &NewTermOptionsView<'_>) -> TermConfig {
-    TermConfig {
+fn new_term_config(options: &NewTermOptionsView<'_>) -> NewTermConfig {
+    NewTermConfig {
         notifications_enabled: options.enable_notifications,
         key_sorting: key_encoder(options.key_sorting),
         features: options.features.iter().copied().collect(),

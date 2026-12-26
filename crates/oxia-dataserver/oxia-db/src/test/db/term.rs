@@ -130,10 +130,10 @@ fn test_db_update_term_records() {
 fn test_db_update_term_pinned_features() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let config = TermConfig {
+        let config = NewTermConfig {
             notifications_enabled: true,
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
-            ..TermConfig::default()
+            ..NewTermConfig::default()
         };
         record_term(&db, 4, &TermOptions::of_new_term(Some(&config)), 0)
             .await
@@ -353,7 +353,7 @@ fn test_db_read_term_fails_on_corrupted_records() {
 fn test_term_options_of_new_term() {
     assert_eq!(TermOptions::of_new_term(None), options(true, 0, &[]));
 
-    let config = TermConfig {
+    let config = NewTermConfig {
         notifications_enabled: false,
         key_sorting: Some(Encoder::Natural),
         features: [5, 1, 3, 1, 999].map(EnumValue::from).to_vec(),

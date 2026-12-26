@@ -56,7 +56,7 @@ pub use self::shard::{Role, Shard, ShardStatus};
 pub use oxia_db::feature;
 /// What the coordinator sets for a new term, beyond its number, the range of a split child, the
 /// statistics of the database of a shard, and the offset of no entry.
-pub use oxia_db::{INVALID_OFFSET, SplitRange, Stats, TermConfig};
+pub use oxia_db::{INVALID_OFFSET, NewTermConfig, SplitRange, Stats};
 
 use self::error::ShardError;
 use self::rpc::ReplicationRpc;

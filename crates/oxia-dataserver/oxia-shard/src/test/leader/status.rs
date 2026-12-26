@@ -14,7 +14,7 @@
 
 //! The tests of the status of the shard, its features, its logs and its freeze.
 
-use crate::{Role, TermConfig};
+use crate::{NewTermConfig, Role};
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{control_entry, feature_enable, put, puts};
@@ -138,9 +138,9 @@ fn test_leader_controller_logs() {
             ))
             .await;
             let lc = env.open().await;
-            let config = TermConfig {
+            let config = NewTermConfig {
                 features: vec![EnumValue::from(999)],
-                ..TermConfig::default()
+                ..NewTermConfig::default()
             };
             lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap_err();
             new_term(&lc, 1).await.unwrap();

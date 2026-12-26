@@ -38,8 +38,8 @@ use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
 use crate::shard::ShardState;
 use crate::{
-    Director, DirectorConfig, FencedHead, LogConfig, Shard, ShardDirector, ShardStatus, SplitRange,
-    TermConfig,
+    Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardDirector,
+    ShardStatus, SplitRange,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -430,7 +430,7 @@ pub(super) async fn new_term<F: Fs + 'static>(
 pub(super) async fn new_term_with<F: Fs + 'static>(
     fc: &Fc<F>,
     term: i64,
-    config: &TermConfig,
+    config: &NewTermConfig,
 ) -> Result<FencedHead, ShardError> {
     fc.new_term(NAMESPACE, term, Some(config)).await
 }
@@ -487,10 +487,10 @@ pub(super) async fn read_value<F: Fs + 'static>(fc: &Fc<F>, key: &str) -> Option
     record.value.map(|value| String::from_utf8(value).unwrap())
 }
 
-pub(super) fn natural() -> TermConfig {
-    TermConfig {
+pub(super) fn natural() -> NewTermConfig {
+    NewTermConfig {
         key_sorting: Some(Encoder::Natural),
-        ..TermConfig::default()
+        ..NewTermConfig::default()
     }
 }
 

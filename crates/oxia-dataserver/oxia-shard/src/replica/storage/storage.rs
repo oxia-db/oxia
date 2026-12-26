@@ -27,7 +27,7 @@ use super::log::{self, ShardHooks, delete_log};
 use super::offsets::{Offsets, to_offset};
 use crate::error::ShardError;
 use crate::shard::ShardEnv;
-use crate::{Role, ShardStatus, TermConfig};
+use crate::{NewTermConfig, Role, ShardStatus};
 
 /// The log and the database of a shard on this member, in its term. Each part of the
 /// shard holds a clone, which is another handle on the same ones.
@@ -122,12 +122,12 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         opened.ok()
     }
 
-    /// Records `term`, with the options of `config`: every member keeps its term
-    /// across a restart, and never goes back to an earlier one.
+    /// Records `term`, with `config`: every member keeps its term across a restart, and
+    /// never goes back to an earlier one.
     pub(crate) async fn record_term(
         &mut self,
         term: i64,
-        config: Option<&TermConfig>,
+        config: Option<&NewTermConfig>,
     ) -> Result<(), ShardError> {
         let options = TermOptions::of_new_term(config);
         let recorded = self.db.write(Change::Term {

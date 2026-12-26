@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{FollowerHead, Leadership, Role, TermConfig};
+use crate::{FollowerHead, Leadership, NewTermConfig, Role};
 
 use std::rc::Rc;
 
@@ -142,10 +142,10 @@ fn test_follower_reject_truncate_invalid_term() {
 fn test_follower_new_term_rejects_unsupported_feature() {
     simulate(async |env| {
         let fc = env.open().await;
-        let config = |feature: EnumValue<Feature>| TermConfig {
+        let config = |feature: EnumValue<Feature>| NewTermConfig {
             notifications_enabled: true,
             features: vec![feature],
-            ..TermConfig::default()
+            ..NewTermConfig::default()
         };
         let err = new_term_with(&fc, 1, &config(EnumValue::from(999)))
             .await

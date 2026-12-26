@@ -29,7 +29,7 @@ use roble::sim::SimFs;
 
 use crate::replica::storage::tests::{TempDir, databases, log_buffer, log_config};
 use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
-use crate::{Director, DirectorConfig, Leadership, Shard, ShardDirector, TermConfig};
+use crate::{Director, DirectorConfig, Leadership, NewTermConfig, Shard, ShardDirector};
 
 pub const NAMESPACE: &str = "default";
 
@@ -65,10 +65,10 @@ pub(crate) async fn follow_with_entry(sd: &Rc<Sd>) {
 /// The shard `id`, a new one, which leads `term` alone, with the store of `key_sorting`.
 pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Rc<Sd> {
     let sd = env.shard(id);
-    let config = TermConfig {
+    let config = NewTermConfig {
         key_sorting,
         notifications_enabled: true,
-        ..TermConfig::default()
+        ..NewTermConfig::default()
     };
     let fenced = sd.new_term(NAMESPACE, term, Some(&config)).await;
     fenced.unwrap();

@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::{Role, TermConfig};
+use crate::{NewTermConfig, Role};
 use buffa::Message;
 use bytes::Bytes;
 
@@ -206,10 +206,10 @@ fn test_follower_handle_snapshot_with_wrong_term() {
         );
         assert_eq!(err.status().code(), Code::FailedPrecondition);
 
-        let config = TermConfig {
+        let config = NewTermConfig {
             notifications_enabled: true,
             key_sorting: None,
-            ..TermConfig::default()
+            ..NewTermConfig::default()
         };
         new_term_with(&fc, 5, &config).await.unwrap();
         assert_eq!(fc.role(), Role::Fenced);

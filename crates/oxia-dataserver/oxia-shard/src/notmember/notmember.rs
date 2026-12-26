@@ -23,7 +23,7 @@ use crate::follower::snapshot;
 use crate::replica::Storage;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.
@@ -54,7 +54,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
         self.storage.status(Role::NotMember)
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
+    async fn new_term(
+        self,
+        term: i64,
+        config: Option<&NewTermConfig>,
+    ) -> Changed<F, R, FencedHead> {
         if let Err(error) = check_new_term(&self.storage, term, config) {
             return (Some(self.into()), Err(error));
         }

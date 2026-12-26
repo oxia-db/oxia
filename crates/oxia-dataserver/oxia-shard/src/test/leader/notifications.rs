@@ -14,7 +14,7 @@
 
 //! The tests of the notifications and the sequence updates.
 
-use crate::TermConfig;
+use crate::NewTermConfig;
 use oxia_error::Status as GrpcStatus;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, GetSequenceUpdatesRequestView, NotificationType, PutRequest,
@@ -263,7 +263,7 @@ fn test_leader_controller_notifications_when_not_ready() {
 fn test_leader_controller_notifications_disabled() {
     simulate(async |env| {
         let lc = env.open().await;
-        let config = TermConfig::default();
+        let config = NewTermConfig::default();
         lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap();
         become_leader(&lc, 1, 1, &[]).await.unwrap();
         let (subscription, _) = env.subscribe(&lc, Some(INVALID_OFFSET));

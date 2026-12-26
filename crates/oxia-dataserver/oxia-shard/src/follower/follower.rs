@@ -28,7 +28,7 @@ use crate::fenced::{Fenced, check_new_term, fence, truncate_log};
 use crate::replica::{Applying, Replica, Storage};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
+use crate::{FencedHead, Leadership, NewTermConfig, Role, ShardStatus, SplitRange};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
@@ -104,7 +104,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
         self.storage().status(self.role())
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
+    async fn new_term(
+        self,
+        term: i64,
+        config: Option<&NewTermConfig>,
+    ) -> Changed<F, R, FencedHead> {
         if let Err(error) = check_new_term(self.storage(), term, config) {
             return (Some(self.into()), Err(error));
         }

@@ -54,8 +54,8 @@ use roble::Fs;
 
 pub use self::db::feature;
 pub use self::db::{
-    Change, Db, Gets, INVALID_OFFSET, INVALID_TERM, Keys, Records, Rejection, Stats, Term,
-    TermConfig, TermOptions, WeakDb, Written,
+    Change, Db, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig, Records, Rejection, Stats,
+    Term, TermOptions, WeakDb, Written,
 };
 pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};

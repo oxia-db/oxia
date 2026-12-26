@@ -24,7 +24,7 @@ use oxia_ctl::error::CtlError;
 use oxia_ctl::{Found, ServerCtl, generate_assignments};
 use oxia_proto::replication::Feature;
 use oxia_shard::error::ShardError;
-use oxia_shard::{Leadership, ShardDirector, TermConfig};
+use oxia_shard::{Leadership, NewTermConfig, ShardDirector};
 use tokio::sync::oneshot;
 
 use super::ToData;
@@ -100,7 +100,7 @@ pub(super) async fn lead_shards(
     shards: Vec<i64>,
     standalone: StandaloneShards,
 ) -> Result<(), DataServerError> {
-    let config = TermConfig {
+    let config = NewTermConfig {
         notifications_enabled: standalone.notifications_enabled,
         key_sorting: key_encoder(standalone.key_sorting.into()),
         features: Vec::new(),
@@ -120,7 +120,7 @@ pub(super) async fn lead_shards(
 async fn lead_shard(
     director: &impl ShardDirector,
     shard: i64,
-    config: &TermConfig,
+    config: &NewTermConfig,
 ) -> Result<(), ShardError> {
     let shard = director.create(shard)?;
     let namespace = DEFAULT_NAMESPACE;

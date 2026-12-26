@@ -30,7 +30,7 @@ use crate::leader::quorum::{Proposal, Proposed, Quorum};
 use crate::replica::{Replica, Storage};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, ShardStatus, SplitRange};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, which its replica answers once it applied them, and reads from the
@@ -195,7 +195,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         }
     }
 
-    async fn new_term(self, term: i64, config: Option<&TermConfig>) -> Changed<F, R, FencedHead> {
+    async fn new_term(
+        self,
+        term: i64,
+        config: Option<&NewTermConfig>,
+    ) -> Changed<F, R, FencedHead> {
         if let Err(error) = check_new_term(self.storage(), term, config) {
             return (Some(self.into()), Err(error));
         }

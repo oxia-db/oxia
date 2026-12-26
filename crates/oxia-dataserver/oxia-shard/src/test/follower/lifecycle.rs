@@ -22,7 +22,7 @@ use roble::Disk;
 
 use std::rc::Rc;
 
-use crate::{Role, ShardStatus, TermConfig};
+use crate::{NewTermConfig, Role, ShardStatus};
 use oxia_checksum::Checksum;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
@@ -205,9 +205,9 @@ fn test_follower_controller_new_follower_controller_opens_database_with_term_key
         (None, Encoder::Hierarchical),
     ] {
         simulate(async move |env| {
-            let config = TermConfig {
+            let config = NewTermConfig {
                 key_sorting,
-                ..TermConfig::default()
+                ..NewTermConfig::default()
             };
             let fc = env.shard();
             new_term_with(&fc, 1, &config).await.unwrap();
@@ -435,9 +435,9 @@ fn test_follower_controller_new_follower_controller_applies_new_term_options() {
         new_term(&fc, 1).await.unwrap();
         fc.close().await.unwrap();
 
-        let config = TermConfig {
+        let config = NewTermConfig {
             notifications_enabled: false,
-            ..TermConfig::default()
+            ..NewTermConfig::default()
         };
         let fc = env.shard();
         new_term_with(&fc, 2, &config).await.unwrap();

@@ -24,12 +24,12 @@ use super::{Shard, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::leader::Leader;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
-use crate::{FencedHead, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus, SplitRange};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the
-    /// term before, records the term, with the options of `config`, if the call has some,
-    /// and returns where its log ends and its commit offset, for the election.
+    /// term before, records the term, with `config`, if the call has one, and returns where
+    /// its log ends and its commit offset, for the election.
     ///
     /// # Errors
     ///
@@ -45,7 +45,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         &self,
         namespace: &str,
         term: i64,
-        config: Option<&TermConfig>,
+        config: Option<&NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
         let key_sorting = config.and_then(|config| config.key_sorting);
         self.change(namespace, key_sorting, async |state| {

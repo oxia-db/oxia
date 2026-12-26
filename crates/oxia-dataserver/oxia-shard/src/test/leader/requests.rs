@@ -26,7 +26,7 @@ use oxia_db::tests::{CapturedLogs, get_value, put, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD};
 use crate::error::ShardError;
-use crate::{FencedHead, FollowerHead, Leadership, NewFollower, Observer, TermConfig};
+use crate::{FencedHead, FollowerHead, Leadership, NewFollower, NewTermConfig, Observer};
 use buffa::{EnumValue, MessageView};
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::{
@@ -249,10 +249,10 @@ pub(super) fn feature_enable_values(features: &[EnumValue<Feature>]) -> ControlR
 }
 
 pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Feature]) {
-    let config = TermConfig {
+    let config = NewTermConfig {
         notifications_enabled: true,
         features: features.iter().map(|f| (*f).into()).collect(),
-        ..TermConfig::default()
+        ..NewTermConfig::default()
     };
     lc.new_term(NAMESPACE, term, Some(&config)).await.unwrap();
 }

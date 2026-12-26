@@ -47,7 +47,7 @@ pub(super) use self::records::{
     PointReader, decode_entry, push_hex16, put_internal, put_number, read_number, set_found,
     set_not_found,
 };
-pub use self::term::{INVALID_TERM, Term, TermConfig, TermOptions};
+pub use self::term::{INVALID_TERM, NewTermConfig, Term, TermOptions};
 pub use self::write::{Change, Rejection, Written};
 
 #[cfg(any(test, feature = "test-util"))]
