@@ -105,6 +105,43 @@ fn test_stream_replies_ends_the_handler_with_the_call() {
     });
 }
 
+/// A change goes on once its caller is gone.
+#[test]
+fn test_run_to_end_outlives_its_caller() {
+    run(|runtime| async move {
+        let done = Rc::new(Cell::new(false));
+        let change = run_to_end(&runtime, {
+            let done = Rc::clone(&done);
+            async move {
+                oxia_rt::sleep(Duration::from_millis(20)).await;
+                done.set(true);
+                Ok(())
+            }
+        });
+        let ended = oxia_rt::timeout(Duration::from_millis(1), change).await;
+        assert!(ended.is_err() && !done.get());
+        while !done.get() {
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+        }
+
+        let answer = run_to_end(&runtime, async { Ok(5) }).await;
+        assert_eq!(answer.unwrap(), 5);
+        let refused = run_to_end(&runtime, async { Err::<(), _>(Status::aborted("x")) });
+        assert_eq!(refused.await.unwrap_err().code(), Code::Aborted);
+    });
+}
+
+/// A change that panics answers its call. The task has a runtime of its own,
+/// as the test would end with that of `run`.
+#[test]
+fn test_run_to_end_of_a_change_that_panics() {
+    run(|_| async {
+        let change = async { panic!("the change panics") };
+        let answer = run_to_end::<()>(&Runtime::compio(), change).await;
+        assert_eq!(answer.unwrap_err().code(), Code::Internal);
+    });
+}
+
 #[test]
 fn test_into_single() {
     run(|_| async {

@@ -32,6 +32,7 @@ use grpc_compio::server::{Routes, SlotContext};
 use http::HeaderMap;
 use oxia_metrics::grpc::register;
 use oxia_proto::services::health::health_server::{self, HealthServer};
+use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
 use oxia_proto::services::replication::oxia_log_replication_server::{
     self, OxiaLogReplicationServer,
 };
@@ -39,19 +40,24 @@ use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use oxia_shard::ShardDirector;
 
-use crate::service::{HealthService, ReplicationService};
+use crate::service::{CoordinationService, HealthService, ReplicationService};
 use crate::slot::DataSlot;
 
-/// `OxiaLogReplication`, and the health.
+/// `OxiaCoordination`, `OxiaLogReplication`, and the health.
 pub(crate) fn internal_routes<D: ShardDirector + 'static>(
     slot_ctx: &SlotContext<DataSlot<D>>,
 ) -> Routes {
+    let coordination = OxiaCoordinationServer::new(CoordinationService::new(slot_ctx.clone()))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx))
         .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
     let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+    register(oxia_coordination_server::SERVICE_NAME);
     register(oxia_log_replication_server::SERVICE_NAME);
     register(health_server::SERVICE_NAME);
-    Routes::new(replication).add_service(HealthServer::new(health))
+    Routes::new(coordination)
+        .add_service(replication)
+        .add_service(HealthServer::new(health))
 }
 
 /// Routes a call to its shard, from its headers or from its message.
