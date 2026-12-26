@@ -37,9 +37,7 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio-util.workspace = true
 tracing.workspace = true
-nanometer = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
-rustix = { workspace = true, optional = true }
 tracing-subscriber = { workspace = true, optional = true }
 
 [dev-dependencies]
@@ -69,4 +67,4 @@ compio = { optional = true, workspace = true, features = ["net"] }
 [features]
 # The fixtures of the tests, for the tests of the crates that build on this one.
 # Only dev-dependencies turn it on.
-test-util = ["dep:compio", "dep:compio-dst", "dep:nanometer", "dep:opentelemetry_sdk", "dep:rustix", "dep:tracing-subscriber", "oxia-rt/test-util", "roble/sim"]
+test-util = ["dep:compio", "dep:compio-dst", "dep:opentelemetry_sdk", "dep:tracing-subscriber", "oxia-rt/test-util", "roble/sim"]

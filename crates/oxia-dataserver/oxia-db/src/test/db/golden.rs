@@ -14,7 +14,8 @@
 
 use super::*;
 
-/// The databases that the Go database writes, and the records that Pebble
+/// The databases that the Go database writes, and the records that Pebble reads
+/// from them.
 const GO_DATABASES_DIR: &str = concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../../oxiad/dataserver/database/testdata"

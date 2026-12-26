@@ -579,8 +579,8 @@ fn test_kv_db_conversion_recovers_from_failure_at_each_operation() {
 fn test_get_key_encoder_fails_when_marker_is_unreadable() {
     simulate(async |factory, fs| {
         write_marker(&fs, &factory.dir(NAMESPACE, 0), b"natural").await;
-        // After the look for the store
-        fs.fail_at(2);
+        // After the looks for the store and for the mark of an install
+        fs.fail_at(3);
         let err = factory.new_kv(NAMESPACE, 0, None).await.unwrap_err();
         assert!(err.to_string().contains("(Open)"), "{err}");
     });

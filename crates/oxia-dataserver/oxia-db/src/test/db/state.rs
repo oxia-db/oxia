@@ -27,8 +27,7 @@ fn test_new_db_fails_on_invalid_namespace() {
 
 /// The database refuses to open on an internal record that it can't read
 /// back, rather than serve the shard from a wrong state, and the failed open
-/// releases the store. Without the records of the splits, whose stores are
-/// refused (test_db_open_refuses_split_child).
+/// releases the store.
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
     let split_filter: &[u8] = b"__oxia/split-filter";
