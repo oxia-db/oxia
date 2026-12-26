@@ -18,3 +18,7 @@ mod health;
 mod stream;
 
 pub(crate) use self::health::HealthService;
+
+#[cfg(test)]
+#[path = "../test/service/mod.rs"]
+pub(crate) mod tests;

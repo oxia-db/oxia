@@ -13,8 +13,27 @@
 // limitations under the License.
 
 //! The route of a call, from the port that takes it to the service on the slot of its
-//! shard ([routing](../../../../../docs/rust/3-routing.md) §3): how the slot that accepts a call
-//! finds its shard, and what each port checks of it first.
+//! shard ([routing](../../../../../docs/rust/3-routing.md) §3).
+//!
+//! grpc-compio takes a call to the slot of its shard first ([`Placed`], with
+//! [`route_call`]), where the layer of the port ([`AuthorityCheck`] or
+//! [`InstanceCheck`]) checks it before its service gets it.
+//!
+//! [`Placed`]: route::Placed
+//! [`route_call`]: route::route_call
+//! [`AuthorityCheck`]: checks::AuthorityCheck
+//! [`InstanceCheck`]: checks::InstanceCheck
 
 mod checks;
 mod route;
+
+pub(crate) use self::checks::CalledAuthority;
+#[cfg(test)]
+pub(crate) use self::{
+    checks::{AuthorityCheck, InstanceCheck},
+    route::{Placed, find_method, route_call},
+};
+
+#[cfg(test)]
+#[path = "../test/route/mod.rs"]
+pub(crate) mod tests;

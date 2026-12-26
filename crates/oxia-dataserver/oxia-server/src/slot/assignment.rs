@@ -23,6 +23,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::task::{Poll, Waker};
 
+use oxia_async::Watch;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::Assignments;
 use oxia_error::{ProtocolError, Status};
@@ -35,8 +36,8 @@ use tokio::sync::Notify;
 /// The latest shard assignments that a data slot has heard of, as Go's
 /// `shardAssignmentDispatcher`.
 ///
-/// The slot owns it: it [applies](Self::update) each version that the ctl gives, and closes
-/// it, or drops it, when the server shuts down. The slots share each version: the
+/// The slot owns it: it [follows](Self::follow) the versions that the ctl gives, and closes
+/// it, or drops it, when the server shuts down. The slots share each version, and its watch: the
 /// calls read the reference that the slot keeps, and take no lock (D39). The stream of
 /// each client that asks for the assignments borrows what it shares through a
 /// [`ClientUpdates`]. The tasks of a slot run one at a time, and none of them
@@ -117,6 +118,13 @@ impl ShardAssignmentsDispatcher {
         drop(current);
         self.shared.changed.notify_waiters();
         self.shared.wake_clients();
+    }
+
+    /// Applies each version of the assignments that the ctl gives, for as long as the slot runs.
+    pub(crate) async fn follow(&self, mut latest: Watch<Arc<Assignments>>) {
+        loop {
+            self.update(latest.next().await);
+        }
     }
 
     /// Whether the assignments arrived, as Go's `Initialized`: a standalone
