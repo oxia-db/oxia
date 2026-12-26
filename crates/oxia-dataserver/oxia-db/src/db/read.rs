@@ -27,7 +27,7 @@ use super::iter::{ListIter, PrefixIter, RangeScanIter, skip_records};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::Cursor;
-use crate::{DbError, DbReader, NotificationBatches, SequenceUpdates, sequences};
+use crate::{DbError, DbReader, NotificationBatches, SequenceUpdates, sequences, split};
 
 impl<F: Fs> Inner<F> {
     /// Reads the record that `request` asks for, and writes it to `response`:
@@ -219,8 +219,12 @@ impl<F: Fs> Inner<F> {
         cursor: &mut Cursor,
         batches: &mut NotificationBatches,
     ) -> Result<bool, DbError> {
-        self.notifications_tracker
+        let read = self
+            .notifications_tracker
             .read_next(&self.kv, cursor, batches)
-            .await
+            .await?;
+        let inherited = self.inherited_notifications.borrow().clone();
+        split::notifications::filter(&inherited, batches)?;
+        Ok(read)
     }
 }

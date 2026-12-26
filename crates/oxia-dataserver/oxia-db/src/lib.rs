@@ -18,7 +18,9 @@
 //!
 //! A [`Database`] has one owner, which alone changes it, and gives everyone else a
 //! [`DatabaseReader`]: a [`Db`], which a [`Factory`] opens, and its [`DbReader`]s. A write is a
-//! batch of its own, which the checksum of the database chains to the ones before.
+//! batch of its own: the one that the Go database commits for it, byte for byte, which the checksum
+//! of the database chains to the ones before. The tests hold it to the databases that the Go
+//! database writes, and to the batches that it commits.
 //!
 //! A write also keeps what follows from its records: the entries of their secondary indexes
 //! (`sec_indexes`), the keys by which the end of a session deletes its ephemeral records
@@ -27,8 +29,9 @@
 //! (`sequences`).
 //!
 //! A split child filters the snapshot and the entries of its parent to its hash range, or holds all
-//! the records of its parent, with a deferred filter: its reads and its own writes apply it
-//! (`split`).
+//! the records of its parent until the split completes, with a deferred filter: its reads and its
+//! own writes apply it, and the child deletes the other records in steps. Of the notifications that
+//! it inherits, it delivers those of its side of the split (`split`).
 //!
 //! Not ported yet: Go's logs of an open that finds no notification, and of a pass of the trimmer that
 //! doesn't fail.
@@ -37,18 +40,8 @@ mod db;
 mod error;
 mod factory;
 #[cfg(not(any(test, feature = "test-util")))]
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "what uses it comes in the next patches"
-)]
 mod kvstore;
 #[cfg(any(test, feature = "test-util"))]
-#[allow(
-    dead_code,
-    unused_imports,
-    reason = "what uses it comes in the next patches"
-)]
 pub mod kvstore;
 mod notifications;
 mod sec_indexes;
@@ -224,7 +217,8 @@ pub trait DatabaseReader: Clone {
     /// How the keys sort.
     fn key_sorting(&self) -> Encoder;
 
-    /// Whether a split child holds records of its parent outside its hash range.
+    /// Whether a split child still holds records of its parent outside its hash range: its leader
+    /// proposes the steps that delete them (`SplitFilterRequest`).
     fn is_split_pending(&self) -> bool;
 
     /// The size of the database, and what it did since it opened.

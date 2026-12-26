@@ -20,14 +20,17 @@ use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, HashRange, KeyComparisonType, PutRequest, WriteRequest,
 };
-use oxia_proto::proto::SessionMetadata;
+use oxia_proto::proto::{ControlRequest, SessionMetadata, SplitFilterRequest};
+use oxia_proto::replication::Feature;
 use roble::sim::SimFs;
 
 use super::super::*;
 use crate::kvstore::IteratorConfig;
 use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::{key_in_range, split_ranges};
-use crate::tests::{NAMESPACE, Stores, index, open, put, session_of, text, write};
+use crate::tests::{
+    NAMESPACE, Stores, control_at, enable_features, index, open, put, session_of, text, write,
+};
 use crate::{Database, DatabaseReader, Db};
 
 pub struct DeferredSplitRecord {
@@ -125,8 +128,9 @@ pub async fn set_left_child_filter(db: &mut Db<SimFs>) {
         min_hash: left.min,
         max_hash: left.max,
         parent_term: 1,
+        cursor: Vec::new(),
     };
-    db.set_deferred_split_filter(filter, 0).await.unwrap();
+    db.set_deferred_split_filter(filter, None, 0).await.unwrap();
 }
 
 pub fn expected_get(
@@ -175,6 +179,28 @@ pub async fn held_keys(db: &Db<SimFs>) -> Vec<String> {
     keys
 }
 
+pub fn step_request(max_records: u32, max_bytes: u32) -> ControlRequest {
+    ControlRequest {
+        value: SplitFilterRequest {
+            max_records,
+            max_bytes,
+            ..SplitFilterRequest::default()
+        }
+        .into(),
+        ..ControlRequest::default()
+    }
+}
+
+pub async fn apply_split_filter_step(
+    db: &mut Db<SimFs>,
+    offset: i64,
+    max_records: u32,
+    max_bytes: u32,
+) {
+    let step = step_request(max_records, max_bytes);
+    control_at(db, &step, offset, 0).await.unwrap();
+}
+
 pub fn filter_excluding(key: &str) -> DeferredSplitFilter {
     let (left, right) = split_ranges();
     let other = if is_hash_in_range(xxh332(key.as_bytes()), &left) {
@@ -186,6 +212,7 @@ pub fn filter_excluding(key: &str) -> DeferredSplitFilter {
         min_hash: other.min,
         max_hash: other.max,
         parent_term: 1,
+        cursor: Vec::new(),
     }
 }
 
@@ -257,6 +284,8 @@ pub fn large_value() -> Vec<u8> {
 /// the other child too.
 pub async fn new_split_child_db(stores: &Stores, write: &WriteRequest) -> Db<SimFs> {
     let mut db = stores.open(Encoder::Hierarchical).await;
+    let feature = Feature::FEATURE_SPLIT_DEFERRED_FILTER;
+    enable_features(&mut db, &[feature], 0).await.unwrap();
     crate::tests::write(&mut db, write, 1).await.unwrap();
     set_left_child_filter(&mut db).await;
     db

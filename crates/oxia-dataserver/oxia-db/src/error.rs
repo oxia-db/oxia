@@ -121,6 +121,13 @@ pub enum DbError {
     /// JSON.
     #[error("invalid deferred split filter: {0}")]
     InvalidDeferredSplitFilter(#[source] serde_json::Error),
+    /// The record of the notifications that a split child inherited holds
+    /// none in JSON.
+    #[error("invalid inherited notifications: {0}")]
+    InvalidInheritedNotifications(#[source] serde_json::Error),
+    /// A notification batch that a split filters doesn't decode.
+    #[error("failed to deserialize notification batch: {0}")]
+    CorruptedNotificationBatch(#[source] DecodeError),
     /// A control request that the database doesn't apply: an unknown one.
     #[error("unsupported control request")]
     UnsupportedControlRequest,

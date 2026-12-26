@@ -33,7 +33,8 @@ fn test_new_db_fails_on_invalid_namespace() {
 fn test_new_db_fails_on_corrupted_internal_record() {
     let split_filter: &[u8] = b"__oxia/split-filter";
     let deferred_split_filter: &[u8] = b"__oxia/split-deferred-filter";
-    let cases: [(&str, &[u8], Vec<u8>, &str); 11] = [
+    let inherited_notifications: &[u8] = b"__oxia/split-notifications";
+    let cases: [(&str, &[u8], Vec<u8>, &str); 13] = [
         (
             "last-version-id",
             LAST_VERSION_ID_KEY,
@@ -82,6 +83,18 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             deferred_split_filter,
             entry_of("{"),
             "invalid deferred split filter",
+        ),
+        (
+            "inherited-notifications-entry",
+            inherited_notifications,
+            vec![0xff],
+            "doesn't decode",
+        ),
+        (
+            "inherited-notifications",
+            inherited_notifications,
+            entry_of("{"),
+            "invalid inherited notifications",
         ),
         (
             "notification-key",

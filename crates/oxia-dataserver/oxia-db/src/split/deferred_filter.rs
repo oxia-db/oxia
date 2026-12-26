@@ -13,22 +13,29 @@
 // limitations under the License.
 
 //! The filter of a split child seeded with all the data of its parent, from
-//! `split_deferred_filter.go`: the child holds the records outside its hash
-//! range, which its reads and its own writes skip.
+//! `split_deferred_filter.go`: the child deletes the records outside its hash
+//! range once the split completes, through its log, in steps, and until then
+//! its reads and its own writes skip them.
 
 use std::rc::Rc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use buffa::encoding::{Tag, WireType, decode_varint, skip_field};
 use buffa::{MessageView, SizeCache};
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::hash::xxh332;
-use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse};
-use oxia_proto::proto::StorageEntryView;
+use oxia_proto::io::oxia::proto::v1::{GetRequestView, GetResponse, HashRange};
+use oxia_proto::proto::{SplitFilterRequestView, StorageEntryView};
 use roble::Fs;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::filter::SPLIT_FILTER_KEY;
-use crate::db::{Inner, decode_entry, put_internal, set_found, set_not_found};
+use super::notifications::{
+    INHERITED_NOTIFICATIONS_KEY, InheritedNotifications, put_inherited_notifications,
+    split_notifications_range, with_split,
+};
+use crate::db::{Inner, Scratch, decode_entry, put_internal, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, WriteBatch};
 use crate::sec_indexes::keys::index_key;
 use crate::{Db, DbError};
@@ -37,10 +44,11 @@ pub(crate) const DEFERRED_SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-deferred-filt
 
 pub(super) const PARTITION_KEY_FIELD: u32 = 8;
 
-/// The filter of a split child seeded with all the data of its parent, in the parent's term
-/// `parent_term`, as Go's `DeferredSplitFilter`: the child keeps the records whose hash is in
-/// `[min_hash, max_hash]`. It holds the others too, and records the filter in JSON, with Go's field
-/// names:
+/// The filter of a split child seeded with all the data of its parent, in the
+/// parent's term `parent_term`, as Go's `DeferredSplitFilter`: the child
+/// keeps the records whose hash is in `[min_hash, max_hash]`, and deletes the
+/// others once the split completes, through its log, in steps (see
+/// `SplitFilterRequest`). Until then:
 ///
 /// - The child applies the entries of its parent, of the terms up to
 ///   `parent_term`, as the parent applied them, as Go's
@@ -48,6 +56,10 @@ pub(super) const PARTITION_KEY_FIELD: u32 = 8;
 ///   ids they assign, can depend on the records of the other child.
 /// - Its reads skip the records it doesn't keep, and so do the writes of its
 ///   own terms, for which the records don't exist: they drop one they find.
+///
+/// `cursor` is where the next step starts, as a key of the store (see
+/// [`Kv::scan`]): the child keeps all the records before it. It is recorded in
+/// JSON, with Go's field names, and the cursor in base64, as Go encodes bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
 pub(crate) struct DeferredSplitFilter {
@@ -57,6 +69,24 @@ pub(crate) struct DeferredSplitFilter {
     pub max_hash: u32,
     /// The term of the parent when it sent the snapshot.
     pub parent_term: i64,
+    /// Where the next step starts, or empty for the first record.
+    #[serde(
+        skip_serializing_if = "Vec::is_empty",
+        serialize_with = "to_base64",
+        deserialize_with = "from_base64"
+    )]
+    pub cursor: Vec<u8>,
+}
+
+fn to_base64<S: Serializer>(bytes: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+    serializer.serialize_str(&STANDARD.encode(bytes))
+}
+
+fn from_base64<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<u8>, D::Error> {
+    let encoded = Option::<String>::deserialize(deserializer)?;
+    encoded
+        .map_or(Ok(Vec::new()), |encoded| STANDARD.decode(encoded))
+        .map_err(serde::de::Error::custom)
 }
 
 impl DeferredSplitFilter {
@@ -80,6 +110,15 @@ impl DeferredSplitFilter {
             return true;
         }
         self.keeps_hash(xxh332(entry_partition_key(value).unwrap_or(key)))
+    }
+
+    /// The child's hash range.
+    pub(crate) fn hash_range(&self) -> HashRange {
+        HashRange {
+            min: self.min_hash,
+            max: self.max_hash,
+            ..HashRange::default()
+        }
     }
 }
 
@@ -111,18 +150,28 @@ impl<F: Fs> Db<F> {
     /// parent that is itself the child of an earlier split, seeded with a
     /// filtered snapshot, has the [`SplitFilter`](super::filter::SplitFilter) of that split, which
     /// the child drops: it gets no entry of the terms that it covers.
+    ///
+    /// The child also records the notifications that it delivers of the
+    /// batches it inherits, with the range of the parent, `parent_hash_range`,
+    /// if known.
     pub(crate) async fn set_deferred_split_filter(
         &mut self,
         filter: DeferredSplitFilter,
+        parent_hash_range: Option<&HashRange>,
         timestamp: u64,
     ) -> Result<(), DbError> {
+        let (min_hash, max_hash) =
+            split_notifications_range(&filter.hash_range(), parent_hash_range);
         let inner = &self.reader.inner;
+        let inherited = with_split(&inner.inherited_notifications.borrow(), min_hash, max_hash);
         let mut batch = inner.kv.write_batch();
         put_deferred_split_filter(&mut batch, &filter, timestamp)?;
+        put_inherited_notifications(&mut batch, &inherited, timestamp)?;
         batch.delete(SPLIT_FILTER_KEY)?;
         batch.commit().await?;
         inner.kv.flush().await?;
         inner.deferred_split_filter.replace(Some(Rc::new(filter)));
+        inner.inherited_notifications.replace(inherited);
         self.split_filter = None;
         Ok(())
     }
@@ -133,6 +182,60 @@ impl<F: Fs> Inner<F> {
     /// its hash range, if any, as Go's `DeferredSplitFilter`.
     pub(crate) fn deferred_split_filter(&self) -> Option<Rc<DeferredSplitFilter>> {
         self.deferred_split_filter.borrow().clone()
+    }
+
+    /// Deletes from `batch` the records that the child doesn't keep, with their internal keys,
+    /// among the next ones that `step` goes through, and returns the filter of the next step, or
+    /// none after the last one.
+    pub(crate) async fn apply_split_filter(
+        &self,
+        batch: &mut WriteBatch<'_, F>,
+        step: &SplitFilterRequestView<'_>,
+        timestamp: u64,
+        scratch: &mut Scratch,
+    ) -> Result<Option<DeferredSplitFilter>, DbError> {
+        let Some(filter) = self.deferred_split_filter() else {
+            return Ok(None);
+        };
+        let max_records = step.max_records.max(1);
+        let (mut records, mut size) = (0u32, 0u64);
+        let mut drop = Vec::new();
+        let next = self
+            .kv
+            .scan::<DbError>(&filter.cursor, |key, value| {
+                records += 1;
+                size += value.len() as u64;
+                if !filter.keeps_value(key, value) {
+                    drop.push((key.to_vec(), value.to_vec()));
+                }
+                Ok(records < max_records
+                    && (step.max_bytes == 0 || size < u64::from(step.max_bytes)))
+            })
+            .await?;
+        let features = self.features.get();
+        let Scratch {
+            internal_keys,
+            dropped,
+            ..
+        } = scratch;
+        for (key, value) in &drop {
+            if let Ok(entry) = StorageEntryView::decode_view(value) {
+                internal_keys
+                    .delete(batch, dropped, key, &entry, features)
+                    .await?;
+            }
+            batch.delete(key)?;
+        }
+        let Some(next) = next else {
+            batch.delete(DEFERRED_SPLIT_FILTER_KEY)?;
+            return Ok(None);
+        };
+        let updated = DeferredSplitFilter {
+            cursor: next,
+            ..(*filter).clone()
+        };
+        put_deferred_split_filter(batch, &updated, timestamp)?;
+        Ok(Some(updated))
     }
 
     pub(crate) async fn get_kept(
@@ -241,6 +344,27 @@ pub(crate) async fn read_deferred_split_filter<F: Fs>(
     serde_json::from_slice(entry.value)
         .map(Some)
         .map_err(DbError::InvalidDeferredSplitFilter)
+}
+
+pub(crate) async fn read_inherited_notifications<F: Fs>(
+    kv: &Kv<F>,
+    buf: &mut GetBuf,
+) -> Result<InheritedNotifications, DbError> {
+    let found = kv
+        .get(
+            INHERITED_NOTIFICATIONS_KEY,
+            Comparison::Equal,
+            IteratorConfig::NO_INTERNAL_KEYS,
+            buf,
+        )
+        .await?;
+    if !found {
+        return Ok(Vec::new());
+    }
+    let entry = decode_entry(INHERITED_NOTIFICATIONS_KEY, buf.value())?;
+    serde_json::from_slice::<Option<_>>(entry.value)
+        .map(Option::unwrap_or_default)
+        .map_err(DbError::InvalidInheritedNotifications)
 }
 
 // Its tests, whose helpers the tests of other modules use

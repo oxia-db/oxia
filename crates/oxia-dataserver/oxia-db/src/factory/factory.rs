@@ -38,7 +38,7 @@ pub struct Factory<F: Fs = FileFs> {
     pub(crate) config: FactoryConfig,
     pub(crate) caches: Caches<F>,
     /// How the writes reach the log of a store: it has none, as the log of the shard holds them.
-    /// The tests give it one, for a commit to fail.
+    /// The tests give it one, for a commit to fail, and to read its bytes.
     pub(crate) wal: Wal,
     /// Names the snapshots of the databases, across their reopens, so that a new
     /// one never takes the directory of one that a caller still holds.
@@ -160,9 +160,9 @@ impl<F: Fs> Factory<F> {
     /// epoch.
     ///
     /// If the term of the parent, which the snapshot records, pins
-    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records
-    /// ([`is_split_pending`](crate::DatabaseReader::is_split_pending)). Without it, this deletes
-    /// them.
+    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records until its leader proposes
+    /// the steps that delete them ([`is_split_pending`](crate::DatabaseReader::is_split_pending)).
+    /// Without it, this deletes them.
     ///
     /// # Errors
     ///

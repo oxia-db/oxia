@@ -15,11 +15,15 @@
 //! What a split child holds of the data of its parent.
 //!
 //! It filters the snapshot of its parent, and the parent's entries, to its hash
-//! range ([`filter`]), or holds all the records of its parent, with a deferred
-//! filter that its reads and its own writes apply ([`deferred_filter`]).
+//! range ([`filter`]), or holds all the records of its parent until the split
+//! completes, with a deferred filter that its reads and its own writes apply,
+//! and that it deletes the other records with, in steps ([`deferred_filter`]).
+//! It delivers, of the notifications that it inherits, those of its side of the
+//! split ([`notifications`]).
 
 pub(crate) mod deferred_filter;
 pub(crate) mod filter;
+pub(crate) mod notifications;
 mod split;
 
 pub use self::split::SplitRange;

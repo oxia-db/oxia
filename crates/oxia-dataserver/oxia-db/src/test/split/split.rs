@@ -20,6 +20,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::kvstore::tests::{DirFs, NAMESPACE, Stop, cold, files_in, finish_install, simulate_on};
 use crate::split::filter::tests::{key_in_range, split_ranges};
+use crate::split::notifications::{INHERITED_NOTIFICATIONS_OPEN, InheritedNotificationsSplit};
 use crate::tests::{
     Stores, control_entry, feature_enable, follow, key_exists, put, puts, record_term, simulate,
     split, status_of, write_entry,
@@ -30,6 +31,11 @@ use crate::{Database, DatabaseReader, Db, Factory, INVALID_OFFSET, TermConfig};
 fn left_child() -> SplitRange {
     SplitRange {
         hash_range: split_ranges().0,
+        parent_hash_range: Some(HashRange {
+            min: 0,
+            max: u32::MAX,
+            ..HashRange::default()
+        }),
     }
 }
 
@@ -98,7 +104,8 @@ fn a_split_deletes_the_records_of_the_other_child() {
 }
 
 /// With the deferred filter, which the term of the parent pins, the child holds the records of the
-/// other one, and its reads skip them.
+/// other one until its steps delete them, and its reads skip them. It delivers the notifications of
+/// its side of the range of the parent.
 #[test]
 fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
     simulate(async |stores| {
@@ -115,10 +122,18 @@ fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
             assert_eq!(status_of(db, &other).await, Status::KEY_NOT_FOUND);
             assert!(db.reader().is_split_pending());
             let filter = db.reader.inner.deferred_split_filter().unwrap();
-            let range = left_child().hash_range;
-            assert_eq!((filter.min_hash, filter.max_hash), (range.min, range.max));
+            assert_eq!(filter.hash_range(), left_child().hash_range);
             assert_eq!(filter.parent_term, 3);
             assert_eq!(db.split_filter, None);
+            let inherited = InheritedNotificationsSplit {
+                last_offset: INHERITED_NOTIFICATIONS_OPEN,
+                min_hash: 0,
+                max_hash: left_child().hash_range.max,
+            };
+            assert_eq!(
+                *db.reader.inner.inherited_notifications.borrow(),
+                [inherited]
+            );
             assert_eq!(db.checksum(), checksum);
             assert_eq!(db.reader().applied_offset(), 1);
         };

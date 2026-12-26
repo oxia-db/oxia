@@ -29,15 +29,19 @@ use crate::{Db, DbError};
 pub struct SplitRange {
     /// The hash range of the child.
     pub hash_range: HashRange,
+    /// The hash range of the parent, if the stream says it, which tells the child the
+    /// notifications that it delivers.
+    pub parent_hash_range: Option<HashRange>,
 }
 
 impl<F: Fs> Db<F> {
     /// Makes the database, which holds a snapshot of the parent, the one of the child of `range`,
     /// and flushes it: see [`Factory::split_snapshot`](crate::Factory::split_snapshot).
     ///
-    /// With the deferred filter, it only records the filter. Otherwise it deletes the other
-    /// records, and records the filter of the entries of the parent that the child still gets: the
-    /// checksum no longer holds then, and starts over.
+    /// With the deferred filter, it only records the filter: the child deletes the other records
+    /// once the split completes, through its log, in steps. Otherwise it deletes them, and records
+    /// the filter of the entries of the parent that the child still gets: the checksum no longer
+    /// holds then, and starts over.
     pub(crate) async fn keep_range(
         &mut self,
         range: &SplitRange,
@@ -54,8 +58,12 @@ impl<F: Fs> Db<F> {
                 min_hash,
                 max_hash,
                 parent_term,
+                cursor: Vec::new(),
             };
-            return self.set_deferred_split_filter(filter, timestamp).await;
+            let parent_hash_range = range.parent_hash_range.as_ref();
+            return self
+                .set_deferred_split_filter(filter, parent_hash_range, timestamp)
+                .await;
         }
         filter_db_for_split(&self.reader.inner.kv, &range.hash_range).await?;
         self.reset_checksum();
