@@ -23,14 +23,12 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::follow::{Stream, snapshot};
+use crate::follow::{Follower, Stream, snapshot};
 use crate::lead;
-use crate::replica::{Applying, Replica};
+use crate::replica::{Applying, Replica, Storage};
 use crate::rpc::ReplicationRpc;
-use crate::{
-    Change, Follower, Leadership, Role, ShardRole, ShardState, ShardStatus, SplitRange, Storage,
-    TermConfig,
-};
+use crate::shard::{Change, ShardRole, ShardState};
+use crate::{Leadership, Role, ShardStatus, SplitRange, TermConfig};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.

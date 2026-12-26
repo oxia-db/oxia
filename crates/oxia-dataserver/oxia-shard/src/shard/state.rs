@@ -20,12 +20,13 @@ use roble::Fs;
 
 use super::{Change, ShardRole};
 use crate::error::ShardError;
-use crate::follow::Stream;
+use crate::fenced::Fenced;
+use crate::follow::{Follower, Stream};
+use crate::lead::Leader;
+use crate::not_member::NotMember;
+use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;
-use crate::{
-    Fenced, FencedHead, Follower, Leader, Leadership, NotMember, Role, ShardStatus, SplitRange,
-    Storage, TermConfig,
-};
+use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 
 /// A shard whose files are open, in the role that it has in its term.
 pub(crate) enum ShardState<F: Fs + 'static, R: ReplicationRpc + 'static> {

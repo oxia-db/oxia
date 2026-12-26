@@ -25,9 +25,11 @@ use tokio::sync::RwLock;
 
 use super::{Change, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
+use crate::lead::Leader;
 use crate::metrics::DirectorMetrics;
+use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;
-use crate::{DirectorConfig, Leader, Role, Storage};
+use crate::{DirectorConfig, Role};
 
 /// A shard of a data slot on this member, as Go's leader and follower controllers.
 ///

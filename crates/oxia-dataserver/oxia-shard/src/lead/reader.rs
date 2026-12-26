@@ -35,8 +35,8 @@ use super::secondary_indexes::{
     IndexGetBuf, IndexListIter, IndexRangeScanIter, secondary_index_get, secondary_index_list,
     secondary_index_range_scan,
 };
-use crate::Storage;
 use crate::error::ShardError;
+use crate::replica::Storage;
 use crate::sm::StateMachine;
 
 /// The database of a shard that leads, for the reads of a client. A change of the shard

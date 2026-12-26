@@ -26,14 +26,13 @@ use oxia_db::tests::{put, puts};
 use oxia_db::{INVALID_OFFSET, NoOpCallback};
 
 use super::requests::{become_leader, get, new_term, write};
-use crate::LogOptions;
 use crate::error::ShardError;
 use crate::lead::WrapperUpdateCallback;
 use crate::replica::storage::tests::{
     TempDir, append, log_buffer, log_options, log_options_with, open_watched,
 };
 use crate::sm::apply_log_entry;
-use crate::{Director, DirectorConfig, Shard, ShardDirector};
+use crate::{Director, DirectorConfig, LogOptions, Shard, ShardDirector};
 use buffa::MessageView;
 use fanwal::{Buffer, Log};
 use oxia_db::{Db, TermOptions};

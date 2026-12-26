@@ -24,10 +24,12 @@ use oxia_proto::replication::{Feature, SnapshotChunkView, SnapshotResponse};
 use roble::Fs;
 
 use super::{Follower, Stream};
+use crate::SplitRange;
 use crate::error::ShardError;
+use crate::replica::Storage;
 use crate::replica::storage::delete_log;
 use crate::rpc::{ReplicationRpc, Replies, Requests};
-use crate::{Change, ShardEnv, ShardRole, ShardState, SplitRange, Storage};
+use crate::shard::{Change, ShardEnv, ShardRole, ShardState};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`,
 /// whose records outside the range of `split`, if any, go. The shard then follows the

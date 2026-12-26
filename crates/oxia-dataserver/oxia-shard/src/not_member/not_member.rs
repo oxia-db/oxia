@@ -20,10 +20,10 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
 use crate::follow::{Stream, snapshot};
+use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;
-use crate::{
-    Change, FencedHead, Leadership, Role, ShardRole, ShardStatus, SplitRange, Storage, TermConfig,
-};
+use crate::shard::{Change, ShardRole};
+use crate::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.

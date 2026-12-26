@@ -26,8 +26,9 @@ use roble::Fs;
 use super::log::{self, ShardHooks, delete_log};
 use super::offsets::{Offsets, to_offset};
 use crate::error::ShardError;
+use crate::shard::ShardEnv;
 use crate::sm::StateMachine;
-use crate::{Role, ShardEnv, ShardStatus, TermConfig};
+use crate::{Role, ShardStatus, TermConfig};
 
 /// The log and the database of a shard on this member, in its term. Each part of the
 /// shard holds a clone, which is another handle on the same ones.

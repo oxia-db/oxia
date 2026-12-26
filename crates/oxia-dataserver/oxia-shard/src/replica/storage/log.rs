@@ -28,8 +28,8 @@ use oxia_metrics::{labels_for_shard, meter_provider};
 use roble::Fs;
 
 use super::Offsets;
-use crate::ShardEnv;
 use crate::error::ShardError;
+use crate::shard::ShardEnv;
 
 /// The size of a segment of a log, as Go's default.
 pub const DEFAULT_SEGMENT_SIZE: u64 = 64 * 1024 * 1024;

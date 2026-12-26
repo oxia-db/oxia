@@ -25,15 +25,13 @@ use roble::Fs;
 
 use super::session_manager::Sessions;
 use crate::error::ShardError;
-use crate::fenced::{check_new_term, fence};
+use crate::fenced::{Fenced, check_new_term, fence};
 use crate::follow::Stream;
 use crate::lead::quorum::{Proposal, Proposed, Quorum};
-use crate::replica::Replica;
+use crate::replica::{Replica, Storage};
 use crate::rpc::ReplicationRpc;
-use crate::{
-    Change, Fenced, FencedHead, Leadership, NewFollower, Role, ShardRole, ShardStatus, SplitRange,
-    Storage, TermConfig,
-};
+use crate::shard::{Change, ShardRole};
+use crate::{FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, which its replica answers once it applied them, and reads from the

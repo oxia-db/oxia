@@ -23,8 +23,9 @@ use roble::Fs;
 use super::{Shard, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::follow::Stream;
+use crate::lead::Leader;
 use crate::rpc::{ReplicationRpc, Replies, Requests};
-use crate::{FencedHead, Leader, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig};
+use crate::{FencedHead, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the

@@ -28,11 +28,12 @@ use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 use tokio::sync::mpsc;
 
+use super::Storage;
 use crate::error::ShardError;
 use crate::lead::WrapperUpdateCallback;
+use crate::shard::ShardEnv;
 use crate::sm::proposal::Proposal;
 use crate::sm::{apply_log_entry, apply_log_entry_with_split_filter};
-use crate::{ShardEnv, Storage};
 
 /// Who waits for the entry of a proposal to be applied.
 #[derive(Debug)]

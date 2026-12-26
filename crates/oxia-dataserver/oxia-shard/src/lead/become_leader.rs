@@ -28,10 +28,9 @@ use roble::Fs;
 use super::leader::Leader;
 use super::session_manager::{Sessions, StoredSessions, read_sessions};
 use super::{checksums, split_filter};
-use crate::Storage;
 use crate::error::ShardError;
 use crate::lead::quorum::{FollowerHead, Proposal, Quorum};
-use crate::replica::{Applying, Replica};
+use crate::replica::{Applying, Replica, Storage};
 use crate::rpc::ReplicationRpc;
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes

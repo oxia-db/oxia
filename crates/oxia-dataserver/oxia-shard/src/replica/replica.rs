@@ -17,8 +17,7 @@
 use oxia_async::{CancellationToken, Tasks};
 use roble::Fs;
 
-use super::Applying;
-use crate::Storage;
+use super::{Applying, Storage};
 
 /// This member's copy of a shard: its log and its database, and the task that applies the
 /// committed entries of the one to the other. The task is the only writer of the database.

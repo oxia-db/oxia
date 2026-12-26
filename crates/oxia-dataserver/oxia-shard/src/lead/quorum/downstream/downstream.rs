@@ -24,8 +24,8 @@ use oxia_rpc::headers::{
 use roble::Fs;
 
 use super::sending::Sending;
-use crate::Storage;
 use crate::lead::quorum::Voter;
+use crate::replica::Storage;
 use crate::rpc::ReplicateStreamProvider;
 
 /// What a leader sends the entries for.

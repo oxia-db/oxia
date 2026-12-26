@@ -63,13 +63,7 @@ pub use oxia_db::feature;
 pub use oxia_db::{INVALID_OFFSET, Stats, TermConfig};
 
 use self::error::ShardError;
-use self::fenced::Fenced;
-use self::follow::Follower;
-use self::lead::Leader;
-use self::not_member::NotMember;
-use self::replica::Storage;
 use self::rpc::ReplicationRpc;
-use self::shard::{Change, ShardEnv, ShardRole, ShardState};
 
 /// A shard, as its director `D` gives it.
 pub type ShardOf<D> = Rc<Shard<<D as ShardDirector>::Fs, <D as ShardDirector>::Rpc>>;

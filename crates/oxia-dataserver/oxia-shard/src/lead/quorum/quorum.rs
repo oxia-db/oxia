@@ -34,8 +34,9 @@ use super::downstream::Downstream;
 use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
-use crate::replica::{Answer, Answers};
-use crate::{LogOptions, Role, ShardEnv, Storage};
+use crate::replica::{Answer, Answers, Storage};
+use crate::shard::ShardEnv;
+use crate::{LogOptions, Role};
 
 /// The quorum of the term that this member leads. It is the only writer of the log
 /// while the term lasts: it gives the entries their offsets, sends them to the

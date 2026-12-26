@@ -25,12 +25,11 @@ use roble::Fs;
 use super::snapshot;
 use super::upstream::{Stream, Upstream};
 use crate::error::ShardError;
-use crate::fenced::{check_new_term, fence, truncate_log};
-use crate::replica::{Applying, Replica};
+use crate::fenced::{Fenced, check_new_term, fence, truncate_log};
+use crate::replica::{Applying, Replica, Storage};
 use crate::rpc::ReplicationRpc;
-use crate::{
-    Change, Fenced, FencedHead, Leadership, Role, ShardRole, ShardStatus, Storage, TermConfig,
-};
+use crate::shard::{Change, ShardRole};
+use crate::{FencedHead, Leadership, Role, ShardStatus, TermConfig};
 
 /// The hash range of a split child, whose member observes the parent for it, as the
 /// streams of the parent say: the member keeps only its records of the parent's

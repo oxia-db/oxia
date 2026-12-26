@@ -33,17 +33,17 @@ use oxia_proto::replication::SnapshotResponse;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::LogOptions;
 use crate::error::ShardError;
 use crate::replica::storage::tests::{
     TempDir as WalDir, append_all, log_buffer, log_options_with, open_watched,
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
+use crate::shard::ShardState;
 use crate::sm::apply_log_entry;
 use crate::sm::tests::write_entry;
 use crate::{
-    Director, DirectorConfig, FencedHead, Shard, ShardDirector, ShardState, ShardStatus,
+    Director, DirectorConfig, FencedHead, LogOptions, Shard, ShardDirector, ShardStatus,
     SplitRange, TermConfig,
 };
 use fanwal::Buffer;

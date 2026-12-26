@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::Storage;
 use crate::lead::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::lead::quorum::votes::{Votes, tests::votes};
+use crate::replica::Storage;
 use crate::replica::storage::open_storage;
 use crate::replica::storage::tests::{TempDir, append_all, log_options_with};
 use crate::sm::StateMachine;

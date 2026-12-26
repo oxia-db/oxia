@@ -29,13 +29,14 @@ use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 use roble::Fs;
 
+use crate::Role;
 use crate::error::ShardError;
 use crate::lead::quorum::Quorum;
 use crate::lead::session_manager::Sessions;
+use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{Shard, ShardRole, ShardState};
 use crate::sm::StateMachine;
-use crate::{Role, Storage};
 
 /// What a client reads goes to `on_next`, which ends the read as it fails.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {

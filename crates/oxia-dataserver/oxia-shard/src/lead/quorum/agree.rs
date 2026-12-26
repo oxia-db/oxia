@@ -20,8 +20,8 @@ use oxia_proto::replication::{EntryId, TruncateRequest};
 use roble::Fs;
 
 use super::Quorum;
-use crate::Storage;
 use crate::error::ShardError;
+use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {

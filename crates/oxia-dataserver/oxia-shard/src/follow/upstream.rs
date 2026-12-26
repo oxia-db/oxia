@@ -27,8 +27,8 @@ use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Ack, AppendView, LogEntry};
 use roble::Fs;
 
-use crate::Storage;
 use crate::error::ShardError;
+use crate::replica::Storage;
 
 /// A stream of the leader: what it sends, and the replies to it.
 #[derive(Debug)]

@@ -35,8 +35,10 @@ pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};
 use crate::error::ShardError;
 use crate::follow::Stream;
+use crate::lead::Leader;
+use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;
-use crate::{FencedHead, Leader, Leadership, SplitRange, Storage, TermConfig};
+use crate::{FencedHead, Leadership, SplitRange, TermConfig};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.
