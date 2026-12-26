@@ -110,7 +110,7 @@ fn parse(args: &[&str]) -> Cmd {
 fn test_server_defaults() {
     let mut defaults = Config::default();
     defaults.fill_defaults();
-    assert_eq!(parse(&[]).config().unwrap(), defaults);
+    assert_eq!(parse(&[]).flags().complete().unwrap(), defaults);
 }
 
 #[test]
@@ -121,7 +121,7 @@ fn test_cmd_pre_run_applies_retention_flags() {
         "--notifications-retention-time",
         "7m",
     ]);
-    let storage = cmd.config().unwrap().storage;
+    let storage = cmd.flags().complete().unwrap().storage;
     assert_eq!(storage.wal.retention, DurationFlag::from_secs(5 * 60));
     assert_eq!(
         storage.notification.retention,
@@ -141,16 +141,15 @@ fn test_server_command_line_flags() {
         path
     };
     let path = file("config.yaml", CONFIG);
-    let expected = Config::read(&path).unwrap();
+    let expected = Config::read(&path, Config::default()).unwrap();
 
-    assert_eq!(parse(FLAGS).config().unwrap(), expected);
+    assert_eq!(parse(FLAGS).flags().complete().unwrap(), expected);
 
-    let sconfig = format!("--sconfig={}", file("empty.yaml", "").display());
-    let cmd = parse(&[FLAGS, &[&sconfig]].concat());
-    assert_eq!(cmd.config().unwrap(), expected);
+    let empty = file("empty.yaml", "");
+    let config = Config::read(&empty, parse(FLAGS).flags());
+    assert_eq!(config.unwrap(), expected);
 
     // The flags of other values than those of the file
-    let sconfig = format!("--sconfig={}", path.display());
     let others: Vec<String> = FLAGS
         .iter()
         .map(|flag| match flag.split_once('=') {
@@ -163,9 +162,9 @@ fn test_server_command_line_flags() {
         })
         .collect();
     let others: Vec<&str> = others.iter().map(String::as_str).collect();
-    let cmd = parse(&[&others[..], &[&sconfig]].concat());
-    assert_ne!(cmd.flags(), expected);
-    assert_eq!(cmd.config().unwrap(), expected);
+    let flags = parse(&others).flags();
+    assert_ne!(flags, expected);
+    assert_eq!(Config::read(&path, flags).unwrap(), expected);
 }
 
 /// Unlike in Go, a flag wins over a `false` of the file, but for the sync of
@@ -188,19 +187,17 @@ observability:
   log: { level: "warn" }
 "#;
     fs::write(&path, yaml).unwrap();
-    let mut expected = Config::read(&path).unwrap();
+    let mut expected = Config::read(&path, Config::default()).unwrap();
     expected.server.public.tls.insecure_skip_verify = true;
     expected.server.public.tls.client_auth = true;
 
-    let sconfig = format!("--sconfig={}", path.display());
     let cmd = parse(&[
         "--tls-insecure-skip-verify",
         "--tls-client-auth",
         "--wal-sync-data=true",
-        &sconfig,
     ]);
 
-    assert_eq!(cmd.config().unwrap(), expected);
+    assert_eq!(Config::read(&path, cmd.flags()).unwrap(), expected);
 }
 
 #[test]
@@ -210,8 +207,10 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
     let path = dir.join("dataserver.yaml");
     let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
     fs::write(&path, level("info")).unwrap();
-    let (publish, mut config) = watch::channel(Config::read(&path).unwrap());
-    watch_config(path.clone(), publish).unwrap();
+    let flags = parse(&["--wal-dir=logs"]).flags();
+    let config = Config::read(&path, flags.clone()).unwrap();
+    let (publish, mut config) = watch::channel(config);
+    watch_config(path.clone(), flags, publish).unwrap();
 
     replace(&path, "server: [");
     thread::sleep(CONFIG_POLL_INTERVAL * 2);
@@ -224,6 +223,8 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
     assert!(changed);
     let current = config.borrow_and_update().clone();
     assert_eq!(current.observability.log.level, "debug");
+    // The flags still fill what the file leaves out
+    assert_eq!(current.storage.wal.dir, Path::new("logs"));
     thread::sleep(CONFIG_POLL_INTERVAL * 2);
     assert!(!config.has_changed().unwrap());
     drop(config);

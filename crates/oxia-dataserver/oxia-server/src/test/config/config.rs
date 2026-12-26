@@ -67,7 +67,7 @@ observability:
 "#,
     );
 
-    let config = Config::read(&path).unwrap();
+    let config = Config::read(&path, Config::default()).unwrap();
 
     let tls = |cert: &str, key: &str| TlsOptions {
         cert_file: cert.to_owned(),
@@ -148,7 +148,7 @@ storage:
 "#,
     );
 
-    let config = Config::read(&path).unwrap();
+    let config = Config::read(&path, Config::default()).unwrap();
 
     let mut expected = defaults();
     expected.server.public.bind_address = "0.0.0.0:7000".to_owned();
@@ -162,7 +162,7 @@ fn test_options_read_empty_file() {
     let dir = TempDir::new("empty");
     let path = dir.write("");
 
-    let config = Config::read(&path).unwrap();
+    let config = Config::read(&path, Config::default()).unwrap();
 
     assert_eq!(config, defaults());
 }
@@ -170,7 +170,7 @@ fn test_options_read_empty_file() {
 /// The case of Go's `TestServer_ConfigFileNotFound`, in `cmd/server`.
 #[test]
 fn test_options_read_file_not_found() {
-    let error = Config::read(Path::new("/nonexistent/config.yaml")).unwrap_err();
+    let error = Config::read(Path::new("/nonexistent/config.yaml"), Config::default()).unwrap_err();
 
     let DataServerError::ReadConfig(CodecError::Read { source, .. }) = &error else {
         panic!("{error:?}");
@@ -190,7 +190,7 @@ server:
 ",
     );
 
-    let error = Config::read(&path).unwrap_err();
+    let error = Config::read(&path, Config::default()).unwrap_err();
 
     assert!(
         matches!(error, DataServerError::ReadConfig(CodecError::Parse { .. })),
@@ -214,7 +214,7 @@ storage:
 ",
     );
 
-    let error = Config::read(&path).unwrap_err();
+    let error = Config::read(&path, Config::default()).unwrap_err();
 
     assert!(
         matches!(error, DataServerError::SameDir { .. }),
@@ -235,14 +235,14 @@ storage:
 fn test_config_read_cores() {
     let dir = TempDir::new("cores");
 
-    let config = Config::read(&dir.write("server:\n  cores: 4\n")).unwrap();
+    let config = Config::read(&dir.write("server:\n  cores: 4\n"), Config::default()).unwrap();
 
     assert_eq!(config.server.cores, 4);
-    let config = Config::read(&dir.write("server:\n  cores: 0\n")).unwrap();
+    let config = Config::read(&dir.write("server:\n  cores: 0\n"), Config::default()).unwrap();
     assert_eq!(config.server.cores, default_cores().get());
     for cores in ["-1", "all"] {
         let path = dir.write(&format!("server:\n  cores: {cores}\n"));
-        let error = Config::read(&path).unwrap_err();
+        let error = Config::read(&path, Config::default()).unwrap_err();
         assert!(
             matches!(error, DataServerError::ReadConfig(CodecError::Parse { .. })),
             "{cores}: {error:?}"
@@ -257,7 +257,7 @@ fn test_config_read_durations() {
     let dir = TempDir::new("durations");
     let read = |retention: &str| {
         let path = dir.write(&format!("storage:\n  wal:\n    retention: {retention}\n"));
-        Config::read(&path)
+        Config::read(&path, Config::default())
     };
 
     let config = read("1.5h").unwrap();

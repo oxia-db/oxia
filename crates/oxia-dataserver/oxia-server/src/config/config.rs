@@ -328,18 +328,33 @@ impl FeatureFlagsConfig {
 }
 
 impl Config {
-    /// Reads the configuration from the file at `path`, then fills its defaults
-    /// and checks it, as Go's `TryReadAndInitConf` does.
+    /// Reads the configuration from the file at `path`, over the `flags`, which
+    /// [fill](Self::merge) what the file leaves out, then
+    /// [completes](Self::complete) it, as Go's `TryReadAndInitConf` does.
+    ///
+    /// The zero values count as left out, so a flag wins over a `false` of the
+    /// file too, where Go keeps the `false`.
     ///
     /// # Errors
     ///
     /// If the file can't be read, isn't the YAML of a configuration, or if the
     /// configuration is refused.
-    pub fn read(path: &Path) -> Result<Config, DataServerError> {
+    pub fn read(path: &Path, flags: Config) -> Result<Config, DataServerError> {
         let mut config: Config = codec::read_yaml(path)?;
-        config.fill_defaults();
-        config.validate()?;
-        Ok(config)
+        config.merge(flags);
+        config.complete()
+    }
+
+    /// The configuration with its [defaults](Self::fill_defaults), once it is
+    /// [checked](Self::validate).
+    ///
+    /// # Errors
+    ///
+    /// If the configuration is refused.
+    pub fn complete(mut self) -> Result<Config, DataServerError> {
+        self.fill_defaults();
+        self.validate()?;
+        Ok(self)
     }
 
     /// Gives the keys that aren't set the values of `other`, such as those of the

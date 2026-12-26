@@ -2341,7 +2341,6 @@ dependencies = [
  "oxia-server",
  "oxia-signal",
  "oxia-tls",
- "oxia-yaml",
  "rcgen",
  "roble",
  "serde",

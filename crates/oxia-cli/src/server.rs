@@ -20,11 +20,9 @@ use std::{fs, thread};
 use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
 use oxia_server::config::Config;
-use oxia_server::error::DataServerError;
 use oxia_server::{DataServer, Server, ServerConfig};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
-use oxia_yaml as codec;
 use tokio::sync::watch;
 
 use crate::common::banner::{self, Field};
@@ -157,7 +155,12 @@ impl Cmd {
         banner: Option<impl FnOnce() -> W>,
     ) -> io::Result<()> {
         // Checked before the banner, as Go does
-        let config = self.config().map_err(io::Error::other)?;
+        let flags = self.flags();
+        let config = match &self.sconfig {
+            Some(path) => Config::read(path, flags.clone()),
+            None => flags.clone().complete(),
+        };
+        let config = config.map_err(io::Error::other)?;
         if let Some(out) = banner {
             // Before the output is opened: a lock of stdout is not held across an await
             let instance_id = banner::get_instance_id_field(&config.storage.database.dir).await;
@@ -165,7 +168,7 @@ impl Cmd {
         }
         let (publish, config_watch) = watch::channel(config.clone());
         if let Some(path) = &self.sconfig {
-            watch_config(path.clone(), publish)?;
+            watch_config(path.clone(), flags, publish)?;
         }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
@@ -186,21 +189,7 @@ impl Cmd {
         server.close().await.map_err(io::Error::other)
     }
 
-    /// The configuration of the flags and of the file, which Go reads over that
-    /// of the flags: a flag counts where the file has no value. The zero values
-    /// count as none, so a flag wins over a `false` of the file too, where Go
-    /// keeps the `false`.
-    fn config(&self) -> Result<Config, DataServerError> {
-        let mut config = self.flags();
-        if let Some(path) = &self.sconfig {
-            let flags = std::mem::replace(&mut config, codec::read_yaml(path)?);
-            config.merge(flags);
-        }
-        config.fill_defaults();
-        config.validate()?;
-        Ok(config)
-    }
-
+    /// The configuration of the flags, which a file goes over.
     fn flags(&self) -> Config {
         let mut config = Config::default();
         config
@@ -283,12 +272,12 @@ fn print_banner(out: &mut impl Write, instance_id: Field, config: &Config) {
 /// How often the configuration file is read for its changes.
 const CONFIG_POLL_INTERVAL: Duration = Duration::from_secs(1);
 
-/// Publishes the configuration of the file at `path` each time it changes, as
+/// Publishes the configuration of the file at `path`, over the `flags`, each time it changes, as
 /// Go's watch of the file, on a thread of its own, until no one watches it: a
 /// configuration that fails to parse is left out, with a warning. Go is told
 /// of the changes of the file; the thread reads it every
 /// [`CONFIG_POLL_INTERVAL`] instead, for the changes of its content.
-fn watch_config(path: PathBuf, publish: watch::Sender<Config>) -> io::Result<()> {
+fn watch_config(path: PathBuf, flags: Config, publish: watch::Sender<Config>) -> io::Result<()> {
     let mut content = fs::read(&path).ok();
     thread::Builder::new()
         .name("oxia-sconfig".to_owned())
@@ -300,7 +289,7 @@ fn watch_config(path: PathBuf, publish: watch::Sender<Config>) -> io::Result<()>
                     continue;
                 }
                 content = read;
-                let current = match Config::read(&path) {
+                let current = match Config::read(&path, flags.clone()) {
                     Ok(current) => current,
                     Err(err) => {
                         tracing::warn!(%err, "parse updated configuration file failed");
