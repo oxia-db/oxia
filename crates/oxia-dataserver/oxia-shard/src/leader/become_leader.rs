@@ -93,15 +93,20 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
             return (Some(replica.into()), Err(error));
         }
     };
-    let sessions = Rc::new(Sessions::new(&env.namespace, env.shard));
-    let orphaned_ephemerals = sessions.initialize(stored_sessions);
+    let StoredSessions {
+        sessions,
+        orphaned_records,
+    } = stored_sessions;
+    let quorum = Rc::new(quorum);
+    let ctx = tasks.ctx().child_token();
+    let sessions = Sessions::start(ctx, &env, Rc::clone(&quorum), sessions);
     let leader = Leader {
         replica: replica.start(tasks.ctx().child_token(), applying),
-        quorum: Rc::new(quorum),
-        sessions,
+        quorum,
+        sessions: Rc::new(sessions),
         tasks,
     };
-    if let Err(error) = leader.start(leadership, orphaned_ephemerals).await {
+    if let Err(error) = leader.start(leadership, orphaned_records).await {
         return (Some(leader.close().await.into()), Err(error));
     }
     env.published.lead(Serving::new(&leader));
@@ -190,7 +195,7 @@ fn check_features<F: Fs + 'static, R>(
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
-    /// Proposes what the leader has to, ahead of the writes of its term.
+    /// Proposes what the leader has to, ahead of the writes of its clients.
     async fn start(
         &self,
         leadership: &Leadership,
@@ -200,8 +205,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         let applied_offset = self.replica.log().offsets().applied_offset();
         self.enable_features(&leadership.features_supported).await?;
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
-        let expiry = Rc::clone(&self.sessions).expiry_loop(Rc::clone(&self.quorum));
-        self.tasks.spawn(expiry);
         if let Some(interval) = env.config.checksum_interval {
             let records = checksums::run(Rc::clone(&self.quorum), db.clone(), interval);
             self.tasks.spawn(records);

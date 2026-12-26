@@ -23,13 +23,10 @@ use roble::Fs;
 use super::{Promise, Shard};
 use crate::ShardWriter;
 use crate::error::ShardError;
-use crate::leader::quorum::{Proposal, Quorum};
+use crate::leader::quorum::Proposal;
 use crate::leader::session::Sessions;
 use crate::leader::{Reader, Serving};
 use crate::rpc::ReplicationRpc;
-
-/// The sessions of a term, and the quorum that they write to.
-type TermSessions<F, R> = (Rc<Sessions>, Rc<Quorum<F, R>>);
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// What `take` takes of what the leader of the shard serves its clients with.
@@ -72,6 +69,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// id. Its key, which holds its metadata, is written in the entry whose offset is its id,
     /// and it expires unless it gets a keep-alive within `timeout_ms`.
     ///
+    /// The leader goes on with it without the caller, who may go away: the session is there all
+    /// the same, until it expires.
+    ///
     /// # Errors
     ///
     /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
@@ -81,8 +81,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         timeout_ms: u32,
         identity: &[u8],
     ) -> Result<i64, ShardError> {
-        let (sessions, quorum) = self.sessions()?;
-        sessions.create_session(&quorum, timeout_ms, identity).await
+        let sessions = self.sessions()?;
+        sessions.create_session(timeout_ms, identity).await
     }
 
     /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
@@ -92,24 +92,22 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Those of [`reader`](Self::reader), and [`ShardError::SessionNotFound`]: the session
     /// isn't live.
     pub async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        let (sessions, _) = self.sessions()?;
-        sessions.keep_alive(session_id)
+        self.sessions()?.keep_alive(session_id)
     }
 
     /// Closes the session `session_id`, as Go's `CloseSession`: its key is deleted, which
-    /// deletes its ephemeral records.
+    /// deletes its ephemeral records. The leader goes on with it without the caller.
     ///
     /// # Errors
     ///
     /// Those of [`keep_alive`](Self::keep_alive) and [`write`](Self::write).
     pub async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
-        let (sessions, quorum) = self.sessions()?;
-        sessions.close_session(&quorum, session_id).await
+        self.sessions()?.close_session(session_id).await
     }
 
     /// The sessions of the term that the shard leads, as Go's `currentSessionManager`: they
     /// refuse the calls once the term ends.
-    fn sessions(&self) -> Result<TermSessions<F, R>, ShardError> {
-        self.ask_leader(|leader| (Rc::clone(&leader.sessions), Rc::clone(&leader.quorum)))
+    fn sessions(&self) -> Result<Rc<Sessions>, ShardError> {
+        self.ask_leader(|leader| Rc::clone(&leader.sessions))
     }
 }

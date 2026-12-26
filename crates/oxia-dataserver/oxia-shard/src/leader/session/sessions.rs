@@ -12,78 +12,79 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The sessions of a term, with their writes, through the quorum, and the task that expires them.
+//! The handle on the sessions of a term.
 
-use std::cell::RefCell;
+use std::collections::BTreeMap;
 use std::rc::Rc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
-use oxia_db::{StoredSessions, session_key};
+use oxia_async::{CancellationToken, Tasks, promise};
+use oxia_db::StoredSession;
 use oxia_metrics::labels_for_shard;
-use oxia_proto::io::oxia::proto::v1::{DeleteRequest, WriteRequest};
-use oxia_proto::proto::SessionMetadata;
 use roble::Fs;
-use tokio::sync::Notify;
+use tokio::sync::mpsc;
 
-use super::live::LiveSessions;
-use super::session::{Session, validate_session_timeout};
-use crate::ShardWriter;
+use super::actor::{Actor, Answer, Call, Creation};
+use super::live::{LiveSessions, LiveSessionsReader};
+use super::session::validate_session_timeout;
 use crate::error::ShardError;
-use crate::leader::quorum::{Proposal, Quorum};
+use crate::leader::quorum::Proposal;
+use crate::shard::{Committed, ShardEnv};
+use crate::{Role, ShardWriter};
 
-/// The sessions that the expiry task deletes in one write, as Go's
-/// `expiryBatchSize`.
-const EXPIRY_BATCH_SIZE: usize = 128;
-
-/// How long the expiry task sleeps with no session queued, as Go's
-/// `idleExpiryWait`.
-const IDLE_EXPIRY_WAIT: Duration = Duration::from_secs(60 * 60);
-
-/// The sessions of a term, as Go's `sessionManager` is to its leader: the live ones, with
-/// the nudge of the task that expires them, and their writes, through the quorum of the term.
-/// The leader owns it while it leads the term, and stops it when the term ends; its calls and
-/// the expiry task hold it until they end.
+/// The sessions of a term, as Go's `sessionManager` is to its leader: the handle on their
+/// [actor](super::actor), which has the live ones, and has the quorum of the term write what
+/// changes them.
 ///
-/// That task, Go's `expiryLoop` and `expireSessions`, sleeps until the earliest deadline, or
-/// until a new session has an earlier one, takes the due sessions, and deletes their keys
-/// through the quorum in batches of 128, each checked again right before its deletion, as a
-/// client may have kept its session alive meanwhile.
+/// The leader starts them, and closes them as its term ends. The calls of the clients hold them
+/// until they are answered.
 #[derive(Debug)]
 pub(crate) struct Sessions {
-    shard: i64,
-    live: RefCell<LiveSessions>,
-    /// Wakes the expiry task, when a session is queued ahead of every other,
-    /// or the term ends.
-    wake: Notify,
+    calls: mpsc::UnboundedSender<Call>,
+    live: LiveSessionsReader,
+    /// The actor, in the context of the term.
+    tasks: Tasks,
 }
 
 impl Sessions {
-    /// The sessions of a term of `shard` of `namespace`, none yet.
-    pub(crate) fn new(namespace: &str, shard: i64) -> Self {
-        let labels = labels_for_shard(namespace, shard);
-        Sessions {
-            shard,
-            live: RefCell::new(LiveSessions::new(&labels)),
-            wake: Notify::new(),
-        }
+    /// Starts the sessions of the term that `quorum` leads, in the context `ctx`: those that are
+    /// `stored` in the database of the shard of `env` are live again, from now on.
+    pub(crate) fn start<F: Fs, R, W>(
+        ctx: CancellationToken,
+        env: &ShardEnv<F, R>,
+        quorum: Rc<W>,
+        stored: BTreeMap<i64, StoredSession>,
+    ) -> Self
+    where
+        W: ShardWriter<Request = Proposal, Response = Committed> + 'static,
+    {
+        let (sessions, actor) = Self::new(ctx, env, quorum, stored);
+        sessions.tasks.spawn(actor.run());
+        sessions
     }
 
-    /// Starts the sessions that a new leader read, as Go's `Initialize`, and
-    /// returns the keys of the ephemeral records whose session is gone.
-    pub(crate) fn initialize(&self, stored: StoredSessions) -> Vec<Vec<u8>> {
-        let now = Instant::now();
-        self.live.borrow_mut().initialize(stored, now)
-    }
-
-    fn is_stopped(&self) -> bool {
-        self.live.borrow().stopped
-    }
-
-    /// Stops the sessions, as Go's `stop`, and wakes their expiry task, which
-    /// then ends.
-    pub(crate) fn stop(&self) {
-        self.live.borrow_mut().stop();
-        self.wake.notify_one();
+    /// The sessions of [`start`](Self::start), and their actor, which doesn't run yet.
+    pub(super) fn new<F: Fs, R, W>(
+        ctx: CancellationToken,
+        env: &ShardEnv<F, R>,
+        quorum: Rc<W>,
+        stored: BTreeMap<i64, StoredSession>,
+    ) -> (Self, Actor<W>)
+    where
+        W: ShardWriter<Request = Proposal, Response = Committed>,
+    {
+        let mut live = LiveSessions::new(&labels_for_shard(&env.namespace, env.shard));
+        live.initialize(stored, Instant::now());
+        let tasks = Tasks::new(env.config.runtime.clone(), ctx);
+        let (calls, to_take) = mpsc::unbounded_channel();
+        let sessions = Sessions {
+            calls,
+            live: live.reader(),
+            tasks,
+        };
+        let ctx = sessions.tasks.ctx().clone();
+        let actor = Actor::new(env.shard, quorum, ctx, to_take, live);
+        (sessions, actor)
     }
 
     /// Creates a session of the client `identity`, as Go's `CreateSession`, and returns its
@@ -94,32 +95,34 @@ impl Sessions {
     ///
     /// - [`ShardError::InvalidSessionTimeout`]: the timeout is out of bounds.
     /// - Those of the [write](ShardWriter::write) of the quorum, and of the apply of the write.
-    pub(crate) async fn create_session<F: Fs + 'static, R: 'static>(
+    pub(crate) async fn create_session(
         &self,
-        quorum: &Quorum<F, R>,
         timeout_ms: u32,
         identity: &[u8],
     ) -> Result<i64, ShardError> {
         validate_session_timeout(timeout_ms)?;
-        let metadata = SessionMetadata {
-            timeout_ms,
-            identity: identity.into(),
-            ..SessionMetadata::default()
-        };
-        let created = quorum.write(Proposal::CreateSession(metadata)).await?;
-        let session_id = created.await?.offset;
-        let now = Instant::now();
-        let mut live = self.live.borrow_mut();
-        if live.start_session(session_id, timeout_ms, identity, now) {
-            self.wake.notify_one();
-        }
-        live.metrics.created.inc();
-        Ok(session_id)
+        self.call(|client| {
+            Call::Create(Creation {
+                timeout_ms,
+                identity: identity.into(),
+                client,
+            })
+        })
+        .await
     }
 
-    /// Keeps the session `session_id` alive, as Go's `KeepAlive`.
+    /// Keeps the session `session_id` alive, as Go's `KeepAlive`. It doesn't go through the actor,
+    /// and allocates nothing.
+    ///
+    /// # Errors
+    ///
+    /// - [`ShardError::NotLeader`]: the term has ended.
+    /// - [`ShardError::SessionNotFound`]: the session isn't live.
     pub(crate) fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
-        self.live.borrow().keep_alive(session_id, Instant::now())
+        if self.tasks.ctx().is_cancelled() {
+            return Err(ShardError::NotLeader { role: Role::Leader });
+        }
+        self.live.keep_alive(session_id, Instant::now())
     }
 
     /// Closes the session `session_id`, as Go's `CloseSession`: its key is deleted, which
@@ -129,105 +132,27 @@ impl Sessions {
     ///
     /// - [`ShardError::SessionNotFound`]: the session isn't live.
     /// - Those of the [write](ShardWriter::write) of the quorum, and of the apply of the write.
-    pub(crate) async fn close_session<F: Fs + 'static, R: 'static>(
-        &self,
-        quorum: &Quorum<F, R>,
-        session_id: i64,
-    ) -> Result<(), ShardError> {
-        self.live.borrow_mut().close_session(session_id)?;
-        self.delete_sessions(quorum, &[session_id]).await?;
-        self.live.borrow().metrics.closed.inc();
-        Ok(())
+    pub(crate) async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
+        self.call(|client| Call::Close { session_id, client }).await
     }
 
-    /// Deletes the keys of the sessions `ids`, as Go's `deleteSessions`, which
-    /// deletes their ephemeral records. The key of a session already deleted
-    /// is deleted again: the expiry and the close of a session can both do it.
-    async fn delete_sessions<F: Fs + 'static, R: 'static>(
-        &self,
-        quorum: &Quorum<F, R>,
-        ids: &[i64],
-    ) -> Result<(), ShardError> {
-        let deletes = ids
-            .iter()
-            .map(|&id| {
-                let mut key = Vec::new();
-                session_key(id, &mut key);
-                DeleteRequest {
-                    key,
-                    ..DeleteRequest::default()
-                }
-            })
-            .collect();
-        let request = WriteRequest {
-            shard: Some(self.shard),
-            deletes,
-            ..WriteRequest::default()
-        };
-        quorum.write(Proposal::Write(request)).await?.await?;
-        Ok(())
+    /// Has the actor take the call that `call` makes, with what gives its answer, which this waits
+    /// for. A caller that goes away meanwhile doesn't take the call back.
+    async fn call<T>(&self, call: impl FnOnce(Answer<T>) -> Call) -> Result<T, ShardError> {
+        let (client, answered) = promise();
+        // An actor that has ended, or that ends, drops the call, and its answer with it
+        let _ = self.calls.send(call(client));
+        let role = Role::Leader;
+        answered
+            .await
+            .unwrap_or(Err(ShardError::NotLeader { role }))
     }
 
-    /// The expiry task, as Go's `expiryLoop`: it expires the sessions whose
-    /// deadline has passed, and ends once they are stopped.
-    pub(crate) async fn expiry_loop<F: Fs + 'static, R: 'static>(
-        self: Rc<Self>,
-        quorum: Rc<Quorum<F, R>>,
-    ) {
-        loop {
-            let (due, next) = {
-                let mut live = self.live.borrow_mut();
-                if live.stopped {
-                    return;
-                }
-                live.collect_due_sessions(Instant::now())
-            };
-            if !due.is_empty() {
-                self.expire_sessions(&quorum, &due).await;
-                continue;
-            }
-            let wait = next.map_or(IDLE_EXPIRY_WAIT, |next| {
-                next.saturating_duration_since(Instant::now())
-            });
-            let _ = oxia_rt::timeout(wait, self.wake.notified()).await;
-        }
-    }
-
-    /// Deletes the keys of the `due` sessions, as Go's `expireSessions`, in
-    /// batches, and removes them from the live ones.
-    async fn expire_sessions<F: Fs + 'static, R: 'static>(
-        &self,
-        quorum: &Quorum<F, R>,
-        due: &[Rc<Session>],
-    ) {
-        for batch in due.chunks(EXPIRY_BATCH_SIZE) {
-            if self.is_stopped() {
-                return;
-            }
-            let expired = self
-                .live
-                .borrow_mut()
-                .requeue_refreshed(batch, Instant::now());
-            if expired.is_empty() {
-                continue;
-            }
-            let ids: Vec<_> = expired.iter().map(|session| session.id).collect();
-            for session in &expired {
-                tracing::warn!(
-                    session_id = session.id,
-                    client_identity = %session.client_identity.escape_ascii(),
-                    "Session expired"
-                );
-            }
-            if let Err(error) = self.delete_sessions(quorum, &ids).await {
-                tracing::error!(%error, count = ids.len(), "Failed to delete expired sessions");
-            }
-            let mut live = self.live.borrow_mut();
-            for id in ids {
-                live.remove_session(id);
-                live.metrics.expired.inc();
-            }
-        }
+    /// Ends the sessions with their term, as Go's `stop`: the calls from now on hear that it has
+    /// ended. It waits for the answers of the writes that are in flight, so the quorum and the
+    /// replica of the leader, which give them, end first.
+    pub(crate) async fn close(&self) {
+        self.tasks.close().await;
     }
 }
 

@@ -115,10 +115,11 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
   notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
   follower          Follower, its Upstream, and the install of a snapshot
-  leader            Leader: how a member becomes it, the reads and the sessions of the
-                    clients, and what it does on its own
+  leader            Leader: how a member becomes it, the reads of the clients, and what it
+                    does on its own
     quorum          the proposals of the term, and the votes of its members
       downstream    what the leader sends another member
+    session         the Sessions of the clients, a handle; their actor; and the live ones
   replica           Replica: the log with its offsets, the database, and what applies
                     the one to the other
   rpc               the calls to the followers, and the streams that a shard serves

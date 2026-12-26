@@ -27,14 +27,15 @@ pub(crate) const MIN_SESSION_TIMEOUT: Duration = Duration::from_secs(2);
 
 /// A live session of the leader of a shard.
 ///
-/// Shared, in an `Rc`. [`LiveSessions`] owns it: it keeps it in its map
-/// and its expiry queue, and only it changes its deadlines. The due sessions
-/// that [`LiveSessions::collect_due_sessions`] returns borrow it while the
-/// expiry task deletes their keys, until the task hands them back to
+/// Shared, in an `Rc`. [`LiveSessions`] owns it, in its map and its expiry
+/// queue. A keep-alive borrows it, through their [reader], to move its
+/// deadline. The loop of the sessions holds those that are due, from
+/// [`LiveSessions::collect_due_sessions`] until it hands them back to
 /// [`LiveSessions::requeue_refreshed`]. No lock: the tasks of the leader run
 /// one at a time, on the data slot of its shard.
 ///
 /// [`LiveSessions`]: super::live::LiveSessions
+/// [reader]: super::live::LiveSessionsReader
 /// [`LiveSessions::collect_due_sessions`]: super::live::LiveSessions::collect_due_sessions
 /// [`LiveSessions::requeue_refreshed`]: super::live::LiveSessions::requeue_refreshed
 #[derive(Debug)]
@@ -48,7 +49,7 @@ pub(super) struct Session {
     /// the timeout.
     pub(super) deadline: Cell<Instant>,
     /// The deadline with which the session is in the expiry queue, or `None`
-    /// once the expiry task took it out. It lags behind `deadline`, since a
+    /// once the loop took it out. It lags behind `deadline`, since a
     /// keep-alive leaves the queue as it is: the session is queued again at
     /// its deadline when the queued one comes.
     pub(super) queued_at: Cell<Option<Instant>>,

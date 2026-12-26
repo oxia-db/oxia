@@ -20,7 +20,12 @@
 //! its metadata: `Sessions` writes it through the quorum, as it creates a session, whose id is the
 //! offset of the entry, and deletes it once the session ends, which deletes its ephemeral records.
 //! A new leader restores the sessions that its database holds.
+//!
+//! `Sessions` is the handle on an actor ([`actor`]), whose loop alone creates, closes and expires
+//! sessions. It finishes what it starts, though the client goes away meanwhile. A keep-alive doesn't
+//! go through it: it only moves the deadline of a session, among those that the loop publishes.
 
+mod actor;
 mod live;
 mod session;
 mod sessions;

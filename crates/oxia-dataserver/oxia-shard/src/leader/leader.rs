@@ -38,9 +38,8 @@ pub(crate) struct Leader<F: Fs, R> {
     pub(super) replica: Replica<F, R>,
     pub(super) quorum: Rc<Quorum<F, R>>,
     pub(super) sessions: Rc<Sessions>,
-    /// Those that propose on their own: the expiry of the sessions, the records of the
-    /// checksum, and the filter of a split child. Their context is the one of the leader, the
-    /// parent of the others.
+    /// Those that propose on their own: the records of the checksum, and the filter of a split
+    /// child. Their context is the one of the leader, the parent of the others.
     pub(super) tasks: Tasks,
 }
 
@@ -141,11 +140,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             tasks,
         } = self;
         replica.publish(Role::Fenced);
-        sessions.stop();
         tasks.ctx().cancel();
         quorum.close().await;
         replica.stop().await;
-        // The proposals of the tasks are answered: they end
+        // The proposals of the others are answered: they end
+        sessions.close().await;
         tasks.close().await;
         replica
     }

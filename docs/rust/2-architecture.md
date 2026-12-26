@@ -181,7 +181,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | The goroutine that trims the old notifications | The task that applies, between two entries. |
 | A goroutine per stream, per follower, per subscription | A task each. |
-| The session lock | Nothing. |
+| The session lock, and the goroutine that expires the sessions | One task, which alone creates, closes and expires them (§3.3). |
 | The three goroutines of a follower | Two tasks: one appends what the leader sends and acknowledges what is durable, the other applies, as on a leader. |
 
 **What is kept is the order, not the locks.** These are the orders the Go server
@@ -331,7 +331,7 @@ What a state has beside its replica:
 | `Upstream` | A follower | Appends the entries of the leader's stream at the offsets that the leader gave them, acknowledges those that are durable, and moves the commit offset to what the leader committed. It is the only writer of the log. |
 | `Quorum` | A leader | Gives the proposals their offsets, counts the members that hold each entry, and moves the commit offset once a majority does. It is the only writer of the log. |
 | `Downstream` | The quorum of a leader, one for each other member | Sends the member the durable entries after its last ack, and a snapshot first to one behind the log. The acks of a follower are votes of the quorum; those of an observer, such as the member of a split child, are not. |
-| `Sessions` | A leader | Keeps the sessions of the clients alive during its term, and tells which are due. The sessions themselves are records of the database (§5), from which the next leader restores them. |
+| `Sessions` | A leader | Creates the sessions of the clients during its term, keeps them alive, closes them, and expires those that are due. The sessions themselves are records of the database (§5), from which the next leader restores them. |
 
 A part closes in one way: it cancels its context, which ends those of its own parts too,
 then waits for its tasks. A task leaves only where it waits, so nothing cuts an apply
@@ -350,12 +350,27 @@ again until it does, or until its state ends. The two are apart because they are
 stages (D52): a proposal may never be applied, and a committed entry always is, by every
 member.
 
+**The sessions are an actor too** (D53). One task alone has the live ones, their
+deadlines, and what is in flight, as plain fields. Its loop waits for the end of its
+context, the answer to the oldest proposal in flight, the earliest deadline, or a call. A
+creation, a close and an expiry are each a proposal, and what comes once it is answered.
+The loop doesn't wait for one answer before the next proposal, so several are in flight at
+once. It finishes what it starts, though the client goes away: a session whose record is
+written is live, or closed. A keep-alive doesn't go through it. It finds its session among
+the live ones, which the loop publishes, and moves its deadline.
+
+As the term ends, the loop proposes nothing more. The leader ends its quorum and its
+replica first: they say what became of the proposals in flight. It waits for the loop last,
+which tells the clients.
+
 **What a leader does on its own.** Three tasks of a leader propose what no call asks
 for. They go through the quorum as the write of a client does, so every member does the
 same at the same offset:
 
-- **The expiry of the sessions.** One task for all of them: it sleeps until the earliest
-  deadline, then deletes the sessions that are due, with their ephemeral records.
+- **The expiry of the sessions.** Their loop, one for all of them, sleeps until the
+  earliest deadline, then deletes the sessions that are due, with their ephemeral records,
+  128 at a time. Each batch waits for the answer to the one before, and is checked again as
+  it goes: a client may have kept its session alive meanwhile.
 - **The record of the checksums.** Every `scheduler.checksum.interval`, if the database
   has the feature, each member publishes the checksum of its database at the same
   offset, so that one that diverges shows ([compatibility](4-compatibility.md) §3).

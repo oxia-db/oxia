@@ -15,6 +15,8 @@
 //! The shared fixtures of the tests of the sessions, through the leader.
 
 use std::rc::Rc;
+use std::sync::LazyLock;
+use std::time::{Duration, Instant};
 
 use buffa::Message;
 use oxia_db::tests::{put, puts, session_of};
@@ -25,6 +27,12 @@ use oxia_proto::replication::Feature;
 
 use crate::error::ShardError;
 use crate::leader::tests::{Env, Lc, become_leader, new_term};
+
+/// The time `secs` seconds into a test, for what takes its times as arguments.
+pub(in crate::leader::session) fn at(secs: u64) -> Instant {
+    static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+    *START + Duration::from_secs(secs)
+}
 
 /// The leader of the term 1 of the shard, of key sorting `key_sorting`, with
 /// the `features`.
