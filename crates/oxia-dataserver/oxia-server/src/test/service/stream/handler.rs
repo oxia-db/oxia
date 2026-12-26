@@ -50,7 +50,7 @@ fn test_stream_replies() {
         ] {
             let mut stream = stream_replies(|replies| async move {
                 for reply in ["a", "b", "c"] {
-                    replies.send(reply).await?;
+                    replies.send(reply).await;
                 }
                 status
             });
@@ -75,7 +75,7 @@ fn test_stream_replies_holds_the_handler_back() {
             |replies| async move {
                 for i in 0..100 {
                     made.set(i + 1);
-                    replies.send("x").await?;
+                    replies.send("x").await;
                 }
                 Ok(())
             }
@@ -97,7 +97,7 @@ fn test_stream_replies_ends_the_handler_with_the_call() {
             let held = Rc::clone(&held);
             |replies| async move {
                 let _held = held;
-                replies.send("a").await?;
+                replies.send("a").await;
                 pending().await
             }
         });
@@ -129,7 +129,7 @@ fn test_stream_replies_ends_the_handler_with_the_database() {
             |replies| async move {
                 let _held = held;
                 call.replace(Some(replies.call()));
-                replies.send("a").await?;
+                replies.send("a").await;
                 pending().await
             }
         });
@@ -188,12 +188,15 @@ fn test_run_to_end_of_a_change_that_panics() {
 #[test]
 fn test_into_single() {
     run(|_| async {
-        let single = stream_replies(|replies| async move { Ok(replies.send("a").await?) });
+        let single = stream_replies(|replies| async move {
+            replies.send("a").await;
+            Ok(())
+        });
         assert_eq!(single.into_single().await.unwrap(), "a");
         let none = stream_replies(|_| async { Ok(()) });
         assert_eq!(none.into_single().await.unwrap_err().code(), Code::Internal);
         let failed = stream_replies(|replies| async move {
-            replies.send("a").await?;
+            replies.send("a").await;
             Err(Status::aborted("x"))
         });
         assert_eq!(

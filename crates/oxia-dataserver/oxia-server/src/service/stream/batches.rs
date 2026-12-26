@@ -19,9 +19,8 @@ use std::mem;
 use buffa::encoding::varint_len;
 use buffa::types::put_len_delimited_header;
 use buffa::{Message, SizeCache};
-use oxia_shard::error::ShardError;
 
-use super::{ReplySink, TaskReplies};
+use super::TaskReplies;
 
 /// The replies of a read: messages of type `M`, each with the results that come until it is
 /// full. The results are the field 1 of the message, which they are encoded into as they
@@ -67,45 +66,28 @@ impl<'a, M: Message> Batches<'a, M> {
     }
 
     /// Adds `result`, which counts for `bytes`.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Cancelled`] once the client is gone.
-    pub(crate) async fn push(
-        &mut self,
-        result: &impl Message,
-        bytes: usize,
-    ) -> Result<(), ShardError> {
+    pub(crate) async fn push(&mut self, result: &impl Message, bytes: usize) {
         let mut sizes = SizeCache::new();
         let len = result.compute_size(&mut sizes);
         self.push_header(len as usize);
         result.write_to(&mut sizes, &mut self.message);
-        self.count(bytes).await
+        self.count(bytes).await;
     }
 
     /// Adds `result`, as [`push`](Self::push) does, for the messages whose results are bytes.
-    pub(crate) async fn push_bytes(
-        &mut self,
-        result: &[u8],
-        bytes: usize,
-    ) -> Result<(), ShardError> {
+    pub(crate) async fn push_bytes(&mut self, result: &[u8], bytes: usize) {
         self.push_header(result.len());
         self.message.extend_from_slice(result);
-        self.count(bytes).await
+        self.count(bytes).await;
     }
 
     /// Sends the results that are left. Without any result at all, it sends what the messages
     /// have beside them, if anything.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Cancelled`] once the client is gone.
-    pub(crate) async fn finish(mut self) -> Result<(), ShardError> {
+    pub(crate) async fn finish(mut self) {
         let said = self.last_len.is_some() || self.rest.encoded_len() == 0;
-        if self.message.is_empty() && said {
-            return Ok(());
+        if !self.message.is_empty() || !said {
+            self.send().await;
         }
-        self.send().await
     }
 
     /// Appends the header of a result, with room for the `len` bytes that come after it.
@@ -123,19 +105,18 @@ impl<'a, M: Message> Batches<'a, M> {
         put_len_delimited_header(1, len as u64, &mut self.message);
     }
 
-    async fn count(&mut self, bytes: usize) -> Result<(), ShardError> {
+    async fn count(&mut self, bytes: usize) {
         self.results += 1;
         self.bytes += bytes;
-        if self.results < self.max_results && self.bytes < self.max_bytes {
-            return Ok(());
+        if self.results >= self.max_results || self.bytes >= self.max_bytes {
+            self.send().await;
         }
-        self.send().await
     }
 
-    async fn send(&mut self) -> Result<(), ShardError> {
+    async fn send(&mut self) {
         self.rest.encode(&mut self.message);
         self.last_len = Some(self.message.len());
         (self.results, self.bytes) = (0, 0);
-        self.replies.send(mem::take(&mut self.message)).await
+        self.replies.send(mem::take(&mut self.message)).await;
     }
 }

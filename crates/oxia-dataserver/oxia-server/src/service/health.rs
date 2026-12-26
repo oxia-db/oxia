@@ -33,7 +33,7 @@ use oxia_proto::grpc::health::v1::{
 };
 use oxia_proto::services::health::health_server::Health;
 
-use super::stream::{ReplySink, ReplyStream, stream_replies};
+use super::stream::{ReplyStream, stream_replies};
 use crate::error::decode_error;
 use crate::slot::ShardAssignmentsDispatcher;
 
@@ -76,7 +76,7 @@ impl Health for HealthService {
         let service = decode_service(request.get_ref())?;
         let assignments = Rc::clone(&self.assignments);
         Ok(Response::new(stream_replies(|replies| async move {
-            let send = async |status| Ok(replies.send(status).await?);
+            let send = async |status| replies.send(status).await;
             watch(&service, &assignments, send).await
         })))
     }
@@ -126,15 +126,15 @@ fn decode_service(message: &[u8]) -> Result<String, Status> {
 ///
 /// # Errors
 ///
-/// Those of `send`, and [`ProtocolError::ResourceUnavailable`] for a watch that
-/// comes once the server closes: it gets no status, where Go's may get one as it
+/// [`ProtocolError::ResourceUnavailable`] for a watch that comes once the server
+/// closes: it gets no status, where Go's may get one as it
 /// ends. A client of gRPC watches again at once after a watch that gave it a
 /// status, and so would call the server without a pause until it has closed.
 /// After one that gave it none, it waits longer each time.
 async fn watch(
     service: &str,
     assignments: &ShardAssignmentsDispatcher,
-    mut send: impl AsyncFnMut(Bytes) -> Result<(), Status>,
+    mut send: impl AsyncFnMut(Bytes),
 ) -> Result<(), Status> {
     if assignments.is_closed() {
         return Err(ProtocolError::ResourceUnavailable.into());
@@ -144,7 +144,7 @@ async fn watch(
         let status = serving_status(service, assignments);
         let status = status.unwrap_or(ServingStatus::SERVICE_UNKNOWN);
         if sent != Some(status) {
-            send(response(status).encode_to_bytes()).await?;
+            send(response(status).encode_to_bytes()).await;
             sent = Some(status);
         } else if assignments.is_closed() {
             return Ok(());

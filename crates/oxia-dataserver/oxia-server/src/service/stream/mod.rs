@@ -26,21 +26,7 @@
 mod batches;
 mod handler;
 
-use bytes::Bytes;
-use oxia_shard::error::ShardError;
-
 pub(crate) use self::batches::Batches;
 pub(crate) use self::handler::{
     ReplyStream, TaskReplies, run_to_end, stream_apart, stream_replies,
 };
-
-/// Where a handler sends its replies: [`TaskReplies`] on the task of its call,
-/// or [`Replies`](oxia_shard::rpc::Replies) on a task of its own.
-pub(crate) trait ReplySink {
-    /// Sends `message`, once there is room for it.
-    ///
-    /// # Errors
-    ///
-    /// [`ShardError::Cancelled`] once the client is gone.
-    fn send(&self, message: impl Into<Bytes>) -> impl Future<Output = Result<(), ShardError>>;
-}

@@ -43,7 +43,7 @@ use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
 use tokio::sync::mpsc;
 
-use super::stream::{Batches, ReplySink, ReplyStream, TaskReplies, stream_apart, stream_replies};
+use super::stream::{Batches, ReplyStream, TaskReplies, stream_apart, stream_replies};
 use crate::error::decode_error;
 use crate::route::{CalledAuthority, refuse_authority};
 use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
@@ -268,7 +268,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     async fn read(&self, message: &[u8], replies: &TaskReplies) -> Result<(), Status> {
         let request = ReadRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
-        let read = async {
+        let read: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
             let _ends = leader.end_on_close(replies.call())?;
             let mut gets = leader.read(&request).await?;
@@ -276,9 +276,10 @@ impl<D: ShardDirector + 'static> Handlers<D> {
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_READ_VALUE_SIZE);
             while let Some(response) = gets.next().await? {
                 let value = response.value.as_deref().unwrap_or_default();
-                batches.push(response, bytes_encoded_len(value)).await?;
+                batches.push(response, bytes_encoded_len(value)).await;
             }
-            batches.finish().await
+            batches.finish().await;
+            Ok(())
         }
         .await;
         read.map_err(|error| self.complain("Failed to perform read operation", shard, error))
@@ -287,7 +288,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     async fn list(&self, message: &[u8], replies: &TaskReplies) -> Result<(), Status> {
         let request = ListRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
-        let listed = async {
+        let listed: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
             let _ends = leader.end_on_close(replies.call())?;
             let mut keys = leader.list(&request).await?;
@@ -298,9 +299,10 @@ impl<D: ShardDirector + 'static> Handlers<D> {
             };
             let mut batches = Batches::new(replies, rest, MAX_TOTAL_LIST_KEY_SIZE);
             while let Some(key) = keys.next().await? {
-                batches.push_bytes(key, bytes_encoded_len(key)).await?;
+                batches.push_bytes(key, bytes_encoded_len(key)).await;
             }
-            batches.finish().await
+            batches.finish().await;
+            Ok(())
         }
         .await;
         listed.map_err(|error| self.complain("Failed to perform list operation", shard, error))
@@ -309,7 +311,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     async fn range_scan(&self, message: &[u8], replies: &TaskReplies) -> Result<(), Status> {
         let request = RangeScanRequestView::decode_view(message).map_err(decode_error)?;
         let shard = require_shard(request.shard)?;
-        let scanned = async {
+        let scanned: Result<(), ShardError> = async {
             let leader = self.leader(shard)?;
             let _ends = leader.end_on_close(replies.call())?;
             let mut records = leader.range_scan(&request).await?;
@@ -321,9 +323,10 @@ impl<D: ShardDirector + 'static> Handlers<D> {
             let mut batches = batches.max_results(MAX_TOTAL_SCAN_BATCH_COUNT);
             while let Some(record) = records.next().await? {
                 let bytes = record.value.as_ref().map_or(0, Vec::len);
-                batches.push(record, bytes).await?;
+                batches.push(record, bytes).await;
             }
-            batches.finish().await
+            batches.finish().await;
+            Ok(())
         }
         .await;
         scanned
@@ -335,7 +338,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     async fn get_sequence_updates(
         &self,
         message: &[u8],
-        replies: &impl ReplySink,
+        replies: &TaskReplies,
     ) -> Result<(), Status> {
         let request = GetSequenceUpdatesRequestView::decode_view(message).map_err(decode_error)?;
         let shard = request.shard;
@@ -348,11 +351,10 @@ impl<D: ShardDirector + 'static> Handlers<D> {
                 while let Some(key) = last_keys.next().await {
                     response.highest_sequence_key.clear();
                     response.highest_sequence_key.extend_from_slice(key);
-                    replies.send(response.encode_to_vec()).await?;
+                    replies.send(response.encode_to_vec()).await;
                 }
-                Ok(())
             };
-            leader.while_leading(updates).await?.unwrap_or(Ok(()))
+            leader.while_leading(updates).await.map(drop)
         }
         .await;
         served.map_err(|error| {
@@ -374,7 +376,7 @@ impl<D: ShardDirector + 'static> Handlers<D> {
                 loop {
                     // The codec sends the encoded batches as they are
                     for (_, batch) in notifications.next().await?.iter() {
-                        replies.send(batch.to_vec()).await?;
+                        replies.send(batch.to_vec()).await;
                     }
                 }
             };
@@ -442,7 +444,7 @@ async fn get_shard_assignments(
     assignments: &ShardAssignmentsDispatcher,
     authority: Option<&str>,
     message: &[u8],
-    replies: &impl ReplySink,
+    replies: &TaskReplies,
 ) -> Result<(), Status> {
     let request = ShardAssignmentsRequest::decode_from_slice(message).map_err(decode_error)?;
     let namespace = &request.namespace;
@@ -452,7 +454,7 @@ async fn get_shard_assignments(
         tracing::warn!(%error, "Failed to add client for shards assignments notifications");
     })?;
     while let Some(assignments) = updates.next().await {
-        replies.send(assignments.encode_to_vec()).await?;
+        replies.send(assignments.encode_to_vec()).await;
     }
     Ok(())
 }

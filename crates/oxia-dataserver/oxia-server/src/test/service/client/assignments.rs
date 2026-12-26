@@ -15,7 +15,6 @@
 //! `GetShardAssignments`, over the assignments of a slot, which the tests
 //! change and close.
 
-use std::pin::Pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::task::Poll;
@@ -26,17 +25,19 @@ use bytes::Bytes;
 use oxia_db::tests::poll_now;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
-use oxia_shard::rpc::LocalClient;
 
+use super::fixtures::next_reply;
 use crate::error::decode_error;
 use crate::service::client::get_shard_assignments;
+use crate::service::stream::{ReplyStream, stream_replies};
 use crate::service::tests::fixtures::{assignments, leading};
 
-/// A client on `a:1` that asks for the assignments. One response waits for it,
-/// and the handler to send the next one.
+/// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once
+/// the client took the one before.
 struct Asking {
-    client: LocalClient,
-    handler: Pin<Box<dyn Future<Output = Result<(), Status>>>>,
+    stream: ReplyStream,
+    /// The reply that the transport took.
+    taken: Option<Bytes>,
     ended: Option<Result<(), Status>>,
 }
 
@@ -46,13 +47,12 @@ impl Asking {
     }
 
     fn start_with(dispatcher: &Rc<ShardAssignmentsDispatcher>, message: Bytes) -> Self {
-        let (client, _, replies) = LocalClient::open(1);
         let dispatcher = Rc::clone(dispatcher);
         let mut asking = Asking {
-            client,
-            handler: Box::pin(async move {
+            stream: stream_replies(|replies| async move {
                 get_shard_assignments(&dispatcher, Some("a:1"), &message, &replies).await
             }),
+            taken: None,
             ended: None,
         };
         asking.serve();
@@ -68,21 +68,24 @@ impl Asking {
         Self::start_with(dispatcher, request.encode_to_bytes())
     }
 
-    /// Lets the handler do what it can.
+    /// Has the transport take the next reply, if it has none.
     fn serve(&mut self) {
-        if self.ended.is_none()
-            && let Poll::Ready(ended) = poll_now(self.handler.as_mut())
+        if self.taken.is_none()
+            && self.ended.is_none()
+            && let Poll::Ready(next) = poll_now(next_reply(&mut self.stream))
         {
-            self.ended = Some(ended);
+            match next {
+                Some(Ok(reply)) => self.taken = Some(reply),
+                Some(Err(status)) => self.ended = Some(Err(status)),
+                None => self.ended = Some(Ok(())),
+            }
         }
     }
 
     /// The next response, or None if there is none now.
     fn next_message(&mut self) -> Option<Bytes> {
         self.serve();
-        let Poll::Ready(message) = poll_now(self.client.next()) else {
-            return None;
-        };
+        let message = self.taken.take();
         self.serve();
         message
     }
@@ -196,9 +199,8 @@ fn test_get_shard_assignments_of_a_namespace() {
     assert_eq!(error, Some(ProtocolError::NamespaceNotFound));
 }
 
-/// Go's `TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments`: the
-/// update that the handler waits to send goes out, and of those that arrive
-/// meanwhile, only the latest.
+/// Go's `TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments`: a client
+/// that is busy with a version gets the latest one next, not those in between.
 #[test]
 fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
     let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
@@ -210,7 +212,6 @@ fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
     }
 
     assert_eq!(client.next(), Some(leading("server1")));
-    assert_eq!(client.next(), Some(leading("server2")));
     // The client is not cut off: it gets the latest one then
     assert_eq!(client.next(), Some(leading("server5")));
     assert_eq!(client.next(), None);

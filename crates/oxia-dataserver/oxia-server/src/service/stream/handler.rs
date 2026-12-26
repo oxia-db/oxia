@@ -31,8 +31,6 @@ use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
 use tokio::sync::{mpsc, oneshot};
 
-use super::ReplySink;
-
 #[cfg(test)]
 #[path = "../../test/service/stream/handler.rs"]
 mod tests;
@@ -40,12 +38,6 @@ mod tests;
 /// The replies of a handler on a task of its own that wait for the call to
 /// send them. The transport has a queue too.
 const REPLIES: usize = 16;
-
-impl ReplySink for Replies {
-    async fn send(&self, message: impl Into<Bytes>) -> Result<(), ShardError> {
-        Replies::send(self, message).await
-    }
-}
 
 /// Runs `change` on a task of its own, to its end, even once the client is
 /// gone, and returns what it returns.
@@ -107,10 +99,9 @@ impl TaskReplies {
     pub(crate) fn call(&self) -> Rc<dyn ReadInProgress> {
         Rc::<Call>::clone(&self.0)
     }
-}
 
-impl ReplySink for TaskReplies {
-    async fn send(&self, message: impl Into<Bytes>) -> Result<(), ShardError> {
+    /// Sends `message`, once there is room for it.
+    pub(crate) async fn send(&self, message: impl Into<Bytes>) {
         // Nothing wakes a handler that waits here: its call polls it again for
         // the next reply, once it has taken the one before
         let has_room = |_: &mut Context<'_>| match *self.0.reply.borrow() {
@@ -119,7 +110,6 @@ impl ReplySink for TaskReplies {
         };
         poll_fn(has_room).await;
         self.0.reply.replace(Some(message.into()));
-        Ok(())
     }
 }
 

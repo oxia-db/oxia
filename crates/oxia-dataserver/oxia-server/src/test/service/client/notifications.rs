@@ -23,14 +23,12 @@ use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequest, GetSequenceUpdatesResponse, NotificationBatch, NotificationsRequest,
     PutRequest,
 };
-use oxia_shard::rpc::LocalClient;
 use oxia_shard::tests::{simulate, simulate_once};
 use oxia_shard::{Leadership, NewTermConfig, Shard};
 
 use super::fixtures::{
-    Calls, SHARD, ToCaller, capture_logs, fence, finish, handlers, lead, lead_cold, message, serve,
+    Calls, SHARD, ToCaller, capture_logs, fence, finish, lead, lead_cold, message, serve,
 };
-use crate::slot::ShardAssignmentsDispatcher;
 
 #[test]
 fn test_public_rpc_server_get_notifications() {
@@ -215,31 +213,6 @@ fn test_public_rpc_server_get_sequence_updates_fails_with_the_disk() {
         let status = calls.end_of(&led, "GetSequenceUpdates", &request).await;
         env.fs.stop_failing();
         assert_eq!(status.code(), Code::Unknown, "{status}");
-        led.close().await.unwrap();
-    });
-}
-
-/// The updates of a sequence stop at the first that a client that is gone doesn't take.
-#[test]
-fn test_public_rpc_server_get_sequence_updates_stops_without_its_client() {
-    simulate(async |env| {
-        let led = lead(&env, &[]).await;
-        let sequential = PutRequest {
-            sequence_key_delta: vec![1],
-            partition_key: Some("x".into()),
-            ..put("a", "v")
-        };
-        led.write_and_wait(puts(vec![sequential])).await.unwrap();
-        let request = message(&GetSequenceUpdatesRequest {
-            shard: SHARD,
-            key: b"a".to_vec(),
-            ..GetSequenceUpdatesRequest::default()
-        });
-        let (client, _requests, replies) = LocalClient::open(1);
-        drop(client);
-        let handlers = handlers(&env, ShardAssignmentsDispatcher::new());
-        let updated = handlers.get_sequence_updates(&request, &replies).await;
-        assert_eq!(updated.unwrap_err().code(), Code::Cancelled);
         led.close().await.unwrap();
     });
 }
