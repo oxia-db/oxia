@@ -222,7 +222,8 @@ pub enum ShardError {
     /// No live session has the id, as Go's `ErrSessionNotFound`.
     #[error("{}", ProtocolError::SessionNotFound)]
     SessionNotFound,
-    /// The client of the call is gone, as Go's `context.Canceled`.
+    /// The client of the call is gone, or the shard gave up on the server that the call waited for,
+    /// as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
     /// The database of the shard was replaced since a checkpoint, as Go's

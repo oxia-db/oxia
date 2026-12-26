@@ -84,7 +84,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///   replication factor has room for.
     /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
     ///   doesn't support.
-    /// - [`ShardError::Cancelled`]: a later term came while the leader waited for its followers.
+    /// - [`ShardError::Cancelled`]: a later term, or the deletion of the shard, came while the
+    ///   leader waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
     pub async fn become_leader(
         &self,
@@ -181,7 +182,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// - [`ShardError::Replicating`]: a replication stream is open.
     /// - [`ShardError::InvalidTerm`]: the snapshot's term isn't the shard's.
     /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the snapshot's
-    ///   files failed, or a later term came while the shard waited for a chunk.
+    ///   files failed, or a later term, the deletion of the shard or the next snapshot of the
+    ///   leader came while the shard waited for a chunk.
     pub async fn install_snapshot(
         &self,
         namespace: &str,
@@ -218,7 +220,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///   doesn't have.
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - [`ShardError::Rpc`]: the truncation of the follower failed.
-    /// - [`ShardError::Cancelled`]: a later term came while the leader waited for the follower.
+    /// - [`ShardError::Cancelled`]: a later term, or the deletion of the shard, came while the
+    ///   leader waited for the follower.
     /// - Those of the log.
     pub async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
         self.change(|answer| Change::AddFollower {

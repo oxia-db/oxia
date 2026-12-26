@@ -20,8 +20,9 @@
 //!   to the shard is a method of it.
 //! - Those that move the shard from one role to the next (`changes`), or that need its database in
 //!   any role, are messages (`call`) to its main loop (`actor`), which takes them one at a time, in
-//!   the order in which they come. A change runs in a task of its own, with the state of the shard,
-//!   and gives it back in its next role: the loop never waits for anything but the next message.
+//!   the order in which they come, but for a later term, which goes ahead. A change runs in a task
+//!   of its own, with the state of the shard, and gives it back in its next role: the loop never
+//!   waits for anything but the next message.
 //! - Those of the clients (`clients`), and the status, don't go through the loop, nor wait for a
 //!   change: they take what the shard [publishes](Published).
 //!
