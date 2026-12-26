@@ -513,8 +513,9 @@ fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
     );
 }
 
-/// An election that fails once the log is committed ends all that it started: the shard is
-/// fenced in its term, and knows what its leaders told it. Not in the Go tests.
+/// A member that fails to become the leader once its log is committed ends all that it
+/// started: the shard is fenced in its term, and knows what its leaders told it. Not in the
+/// Go tests.
 #[test]
 fn test_leader_controller_become_leader_fails_when_the_features_cant_be_enabled() {
     simulate(async |env| {

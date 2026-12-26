@@ -37,7 +37,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     ) -> Result<i64, ShardError> {
         let env = &self.storage.env;
         let (term, log) = (self.storage.term, &self.storage.log);
-        let leader_head = &self.election_head;
+        let leader_head = &self.leader_head;
         tracing::debug!(
             namespace = env.namespace,
             shard = env.shard,

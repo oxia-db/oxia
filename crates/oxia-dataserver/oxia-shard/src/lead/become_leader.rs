@@ -40,73 +40,142 @@ use crate::wal::ShardLog;
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
 pub(super) const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
 
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
-    /// Leads the shard of `storage` in its term, as Go's `BecomeLeader`: it attaches the
-    /// followers of `leadership`, commits the entries of the earlier terms, applies those
-    /// that its database doesn't hold, and serves the clients from then on.
-    ///
-    /// # Errors
-    ///
-    /// - Those of [`Quorum::add_follower`].
-    /// - [`ShardError::Cancelled`]: `cancelled` completed while the leader waited for its
-    ///   followers to commit its entries, as the context of Go's call.
-    /// - [`ShardError::Closed`]: the shard closed meanwhile.
-    /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
-    ///   doesn't support.
-    /// - Those of the database and of the log, and of an entry that doesn't apply.
-    pub(crate) async fn elect(
-        storage: Storage<F, R>,
-        leadership: &Leadership,
-        cancelled: impl Future<Output = ()>,
-    ) -> Result<Self, ShardError> {
-        let head = storage.log.last_entry_id().await?;
-        let tasks = Tasks::new(
-            storage.env.config.runtime.clone(),
-            storage.env.ctx.child_token(),
-        );
-        let (quorum, answers) = Quorum::new(
-            tasks.ctx().child_token(),
-            storage.clone(),
-            head,
-            leadership.replication_factor,
-        );
-        let mut applying = Applying::new(storage.clone()).answering(answers);
-        let election = Election {
-            storage: &storage,
-            quorum: &quorum,
-            leadership,
-        };
-        let stored_sessions = match election.run(&mut applying, cancelled).await {
-            Ok(stored_sessions) => stored_sessions,
-            Err(error) => {
-                quorum.close().await;
-                return Err(error);
-            }
-        };
-        let env = &storage.env;
-        let labels = labels_for_shard(&env.namespace, env.shard);
-        let sessions = Rc::new(Sessions::new(&labels));
-        let orphaned_ephemerals = sessions.initialize(stored_sessions);
-        let leader = Leader {
-            local: Replica::Local(Local::new(tasks.ctx().child_token(), applying)),
-            quorum: Rc::new(quorum),
-            storage,
-            sessions,
-            tasks,
-        };
-        if let Err(error) = leader.start(leadership, orphaned_ephemerals).await {
-            leader.close().await;
+/// Leads the shard of `storage`, which is fenced, in its term, as Go's `BecomeLeader`: it
+/// attaches the followers of `leadership`, commits the entries of the earlier terms, applies
+/// those that its database doesn't hold, and serves the clients from then on.
+///
+/// # Errors
+///
+/// - Those of [`Quorum::add_follower`].
+/// - [`ShardError::Cancelled`]: `cancelled` completed while the leader waited for its
+///   followers to commit its entries, as the context of Go's call.
+/// - [`ShardError::Closed`]: the shard closed meanwhile.
+/// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
+///   doesn't support.
+/// - Those of the database and of the log, and of an entry that doesn't apply.
+pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    storage: Storage<F, R>,
+    leadership: &Leadership,
+    cancelled: impl Future<Output = ()>,
+) -> Result<Leader<F, R>, ShardError> {
+    let head = storage.log.last_entry_id().await?;
+    let env = Rc::clone(&storage.env);
+    let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
+    let (quorum, answers) = Quorum::new(
+        tasks.ctx().child_token(),
+        storage.clone(),
+        head,
+        leadership.replication_factor,
+    );
+    let mut applying = Applying::new(storage.clone()).answering(answers);
+    let caught_up = catch_up(&quorum, &mut applying, leadership, cancelled).await;
+    let stored_sessions = match caught_up {
+        Ok(stored_sessions) => stored_sessions,
+        Err(error) => {
+            quorum.close().await;
             return Err(error);
         }
-        tracing::info!(
-            namespace = leader.storage.env.namespace,
-            shard = leader.storage.env.shard,
-            term = leader.storage.term,
-            "Started leading the shard"
-        );
-        Ok(leader)
+    };
+    let labels = labels_for_shard(&env.namespace, env.shard);
+    let sessions = Rc::new(Sessions::new(&labels));
+    let orphaned_ephemerals = sessions.initialize(stored_sessions);
+    let leader = Leader {
+        local: Replica::Local(Local::new(tasks.ctx().child_token(), applying)),
+        quorum: Rc::new(quorum),
+        storage,
+        sessions,
+        tasks,
+    };
+    if let Err(error) = leader.start(leadership, orphaned_ephemerals).await {
+        leader.close().await;
+        return Err(error);
     }
+    tracing::info!(
+        namespace = env.namespace,
+        shard = env.shard,
+        term = leader.storage.term,
+        "Started leading the shard"
+    );
+    Ok(leader)
+}
 
+/// Commits the log, once the followers of `leadership` are attached, and applies it with
+/// `applying`. Returns the sessions that the database then holds.
+async fn catch_up<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    quorum: &Quorum<F, R>,
+    applying: &mut Applying<F, R>,
+    leadership: &Leadership,
+    cancelled: impl Future<Output = ()>,
+) -> Result<StoredSessions, ShardError> {
+    for follower in &leadership.followers {
+        quorum.add_follower(follower).await?;
+    }
+    commit_log(quorum, cancelled).await?;
+    let storage = quorum.storage();
+    applying
+        .apply_up_to(storage.offsets.commit_offset())
+        .await?;
+    let sessions = read_sessions(&storage.sm).await;
+    let sessions = sessions.inspect_err(|error| {
+        tracing::error!(
+            namespace = storage.env.namespace,
+            shard = storage.env.shard,
+            term = storage.term,
+            %error,
+            "Failed to initialize session manager"
+        );
+    })?;
+    check_features(storage, &leadership.features_supported)?;
+    Ok(sessions)
+}
+
+/// Commits every entry of the log. The votes for those of an earlier term don't: they are
+/// committed with an entry of this term after them.
+async fn commit_log<F: Fs + 'static, R: 'static>(
+    quorum: &Quorum<F, R>,
+    cancelled: impl Future<Output = ()>,
+) -> Result<(), ShardError> {
+    let (storage, head_offset) = (quorum.storage(), quorum.head_offset());
+    if head_offset <= storage.offsets.applied_offset() {
+        return Ok(());
+    }
+    let mut no_op = quorum.propose(Proposal::NoOp)?;
+    let mut commit = storage.offsets.subscribe();
+    let offset = u64::try_from(head_offset + 1).unwrap_or(0);
+    tokio::select! {
+        biased;
+        () = commit.wait(offset) => Ok(()),
+        // Nothing applies it yet: the log dropped it
+        dropped = &mut no_op => dropped.map(drop),
+        () = cancelled => Err(ShardError::Cancelled),
+        () = storage.env.ctx.cancelled() => Err(ShardError::Closed),
+    }
+}
+
+/// Checks that the ensemble, which supports the features `supported`, supports those that
+/// the database of `storage` enabled: a member without them would apply the entries
+/// differently.
+fn check_features<F: Fs + 'static, R>(
+    storage: &Storage<F, R>,
+    supported: &[EnumValue<Feature>],
+) -> Result<(), ShardError> {
+    let enabled = storage.sm.features();
+    let features = feature::missing(enabled.iter().map(EnumValue::from), supported);
+    if features.is_empty() {
+        return Ok(());
+    }
+    let term = storage.term;
+    tracing::warn!(
+        namespace = storage.env.namespace,
+        shard = storage.env.shard,
+        term,
+        missing = ?features,
+        "Refusing to lead: the ensemble does not support features already enabled on the shard"
+    );
+    Err(ShardError::MissingFeatures { term, features })
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// Proposes what the leader has to, ahead of the writes of its term.
     async fn start(
         &self,
@@ -194,81 +263,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
                 "Failed to delete the ephemeral records of sessions that are gone"
             );
         }
-    }
-}
-
-/// What an election works on, until the member leads.
-struct Election<'a, F: Fs, R> {
-    storage: &'a Storage<F, R>,
-    quorum: &'a Quorum<F, R>,
-    leadership: &'a Leadership,
-}
-
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Election<'_, F, R> {
-    /// Commits the log, and applies it with `applying`. Returns the sessions that the
-    /// database then holds.
-    async fn run(
-        &self,
-        applying: &mut Applying<F, R>,
-        cancelled: impl Future<Output = ()>,
-    ) -> Result<StoredSessions, ShardError> {
-        for follower in &self.leadership.followers {
-            self.quorum.add_follower(follower).await?;
-        }
-        self.commit_log(cancelled).await?;
-        let commit_offset = self.storage.offsets.commit_offset();
-        applying.apply_up_to(commit_offset).await?;
-        let sessions = read_sessions(&self.storage.sm).await;
-        let sessions = sessions.inspect_err(|error| {
-            tracing::error!(
-                namespace = self.storage.env.namespace,
-                shard = self.storage.env.shard,
-                term = self.storage.term,
-                %error,
-                "Failed to initialize session manager"
-            );
-        })?;
-        self.check_features()?;
-        Ok(sessions)
-    }
-
-    /// Commits every entry of the log. The votes for those of an earlier term don't: they
-    /// are committed with an entry of this term after them.
-    async fn commit_log(&self, cancelled: impl Future<Output = ()>) -> Result<(), ShardError> {
-        let head_offset = self.quorum.head_offset();
-        if head_offset <= self.storage.offsets.applied_offset() {
-            return Ok(());
-        }
-        let mut no_op = self.quorum.propose(Proposal::NoOp)?;
-        let mut commit = self.storage.offsets.subscribe();
-        let offset = u64::try_from(head_offset + 1).unwrap_or(0);
-        tokio::select! {
-            biased;
-            () = commit.wait(offset) => Ok(()),
-            // Nothing applies it yet: the log dropped it
-            dropped = &mut no_op => dropped.map(drop),
-            () = cancelled => Err(ShardError::Cancelled),
-            () = self.storage.env.ctx.cancelled() => Err(ShardError::Closed),
-        }
-    }
-
-    /// Checks that the ensemble supports the features that the database enabled: a member
-    /// without them would apply the entries differently.
-    fn check_features(&self) -> Result<(), ShardError> {
-        let enabled = self.storage.sm.features();
-        let enabled = enabled.iter().map(EnumValue::from);
-        let features = feature::missing(enabled, &self.leadership.features_supported);
-        if features.is_empty() {
-            return Ok(());
-        }
-        let term = self.storage.term;
-        tracing::warn!(
-            namespace = self.storage.env.namespace,
-            shard = self.storage.env.shard,
-            term,
-            missing = ?features,
-            "Refusing to lead: the ensemble does not support features already enabled on the shard"
-        );
-        Err(ShardError::MissingFeatures { term, features })
     }
 }

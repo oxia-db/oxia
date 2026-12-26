@@ -195,13 +195,13 @@ fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
     });
 }
 
-/// An election that fails ends its parts, and leaves the shard fenced.
+/// A member that fails to become the leader ends its parts, and stays fenced.
 fn assert_released(env: &Env, lc: &Lc) {
     assert_eq!(lc.role(), Role::Fenced);
     assert_eq!(env.rpc.open.get(), 0);
 }
 
-/// An entry at another offset than its own fails the election, rather than be applied
+/// A member doesn't lead with an entry at another offset than its own, rather than apply it
 /// there: a log written before the log refused such an append can hold one, after an
 /// append that failed and a crash. Not in the Go tests.
 #[test]

@@ -39,7 +39,7 @@ const SPLIT_FILTER_STEP_BYTES: u32 = 4 * 1024 * 1024;
 
 /// Deletes the records that the shard holds outside its hash range since its split, if any,
 /// while `quorum` leads. It first waits for a majority of the shard to hold the entries up
-/// to `offset`, the last one applied when the leader was elected.
+/// to `offset`, the last one applied when the member became the leader.
 pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
     quorum: Rc<Quorum<F, R>>,
     offset: i64,

@@ -23,11 +23,12 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::follow::snapshot;
+use crate::lead;
 use crate::replica::{Applying, Local, Replica, Stream};
 use crate::rpc::ReplicationRpc;
 use crate::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use crate::wal::ShardLog;
-use crate::{Change, Follower, Leader, ShardRole, ShardState, Storage};
+use crate::{Change, Follower, ShardRole, ShardState, Storage};
 
 /// A shard in a term that has no leader yet, as far as this member knows: it takes no
 /// entry, and tells the coordinator where its log ends. It still applies the entries that
@@ -106,7 +107,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
             return (Some(self.into()), Err(error));
         }
         let storage = self.stop().await;
-        match Leader::elect(storage.clone(), leadership, cancelled).await {
+        match lead::become_leader(storage.clone(), leadership, cancelled).await {
             Ok(leader) => (Some(leader.into()), Ok(())),
             Err(error) => (Some(Fenced::new(storage).into()), Err(error)),
         }

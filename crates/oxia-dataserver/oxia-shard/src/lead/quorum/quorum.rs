@@ -46,9 +46,9 @@ use crate::{ShardEnv, Storage};
 /// applies its entry once it is committed.
 pub(crate) struct Quorum<F: Fs, R> {
     pub(super) storage: Storage<F, R>,
-    /// Where the log ended when the member was elected, which the truncation of the
+    /// Where the log ended when the member became the leader, which the truncation of the
     /// followers compares theirs with.
-    pub(super) election_head: EntryId,
+    pub(super) leader_head: EntryId,
     max_entry_size: usize,
     pub(super) votes: Rc<Votes>,
     /// The members that get the entries, each a [`Replica::Downstream`].
@@ -96,12 +96,12 @@ impl Future for Proposed {
 
 impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
     /// Leads the term of `storage`, in an ensemble of `replication_factor` members, none
-    /// of which gets its entries yet. `election_head` is where the log ends. Returns the
+    /// of which gets its entries yet. `leader_head` is where the log ends. Returns the
     /// answers of its proposals too, for the [`Local`](crate::replica::Local) of the leader.
     pub(crate) fn new(
         ctx: CancellationToken,
         storage: Storage<F, R>,
-        election_head: EntryId,
+        leader_head: EntryId,
         replication_factor: u32,
     ) -> (Self, Answers) {
         let env = &storage.env;
@@ -125,7 +125,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         let quorum = Quorum {
             max_entry_size: max_entry_size(&env.config.wal_options),
             storage,
-            election_head,
+            leader_head,
             votes,
             downstreams: RefCell::default(),
             appended,
