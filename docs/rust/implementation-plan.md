@@ -123,8 +123,9 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
                     the one to the other
   rpc               the calls to the followers, and the streams that a shard serves
 
-oxia-db           Database, DbError
-  db                the Db: its one write, its reads, its term and its features
+oxia-db           Database, DatabaseReader, DbError
+  db                the Db, which makes the changes, its DbReaders, and what it keeps
+                    for itself, such as its term and its features
   factory           how the databases of a core open
   kvstore           the store, on roble
   sec_indexes       the entries of the secondary indexes, and the reads through them
@@ -427,9 +428,9 @@ from the views of the request, and the notifications into a buffer that it reuse
 which the tracker of the notifications caches for the readers. What allocates is the
 decoding of the views (above), and the reads of a batch, which return their values in
 buffers of their own. A pass of the trimmer of the notifications deletes the batches
-past their retention, in a batch of its own, outside the checksum, while it holds the
-database as a write does: a task of the database runs one every tenth of the retention,
-within 500 ms and 5 minutes, from its open to its close. One range deletion that Go
+past their retention, in a batch of its own, outside the checksum. It has the database
+to itself, as a write does: the replica runs one every tenth of the retention, within
+500 ms and 5 minutes, between two entries that it applies. One range deletion that Go
 writes, roble refuses ([architecture](2-architecture.md) §5). The proposals of the
 leader are ported too, and the filters of a split child's data and notifications, and
 the database's side of the deferred split filter: its record, its steps, and the reads

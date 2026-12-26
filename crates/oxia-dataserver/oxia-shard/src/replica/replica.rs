@@ -304,8 +304,8 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         Ok(self.log.last_offset())
     }
 
-    /// Closes the log, then the database, once every other handle on it is dropped, such as those
-    /// of the reads in progress. Both close even when one fails to.
+    /// Closes the log, then the database, once every reader of it is dropped, such as those of the
+    /// reads in progress. Both close even when one fails to.
     pub(crate) async fn close(self) -> Result<(), ShardError> {
         let db = self.owner.into_db().await;
         let log = self.log.close().await;

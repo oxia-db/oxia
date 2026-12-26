@@ -28,16 +28,17 @@ threads there are, and starts the slots. The
 [implementation plan](implementation-plan.md) §2 has all the crates, and what each
 directory of these holds.
 
-Each of the three, and `oxia-db` below the shards, has one trait at its root, which says
-what it does, one type that implements it, and one error (D52). A method of the trait is
-a whole operation, so that a caller has no step to remember between two calls:
+Each of the three has one trait at its root, which says what it does, one type that
+implements it, and one error (D52). `oxia-db`, below the shards, has two, as who changes
+a database and who reads it are not the same. A method of a trait is a whole operation,
+so that a caller has no step to remember between two calls:
 
 | Crate | Trait | Type | Error |
 |---|---|---|---|
 | `oxia-server` | `DataServer`, the life of a server (§6). | `Server` | `DataServerError`: why the server doesn't start, or stops by itself. |
 | `oxia-ctl` | `ServerCtl`, what changes the whole server. | `Ctl` | `CtlError` |
 | `oxia-shard` | `ShardDirector`, the shards of a data slot. | `Director` | `ShardError` |
-| `oxia-db` | `Database`, the records of a shard (§5). | `Db` | `DbError` |
+| `oxia-db` | `Database`, the records of a shard, for the owner that changes them, and `DatabaseReader`, for whoever reads them (§5). | `Db` and `DbReader` | `DbError` |
 
 An error wraps those of the crates below. A call fails with a gRPC status: `CtlError`
 and `ShardError` give theirs, as Go's `IntoGrpcStatusError` does.
@@ -178,6 +179,7 @@ and the mutexes go, because between two points where a task waits nothing else r
 | The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. One task of the shard takes what is durable, in the order of the offsets. |
 | The tracker's mutex and condition | Plain fields, the last entry that each member holds. They move the commit offset, a watch of fanwal's that who waits subscribes to. |
 | The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
+| The goroutine that trims the old notifications | The task that applies, between two entries. |
 | A goroutine per stream, per follower, per subscription | A task each. |
 | The session lock | Nothing. |
 | The three goroutines of a follower | Two tasks: one appends what the leader sends and acknowledges what is durable, the other applies, as on a leader. |
@@ -223,12 +225,13 @@ The `Shard` that the director holds is a handle: the calls are its methods, all 
 
 **Who doesn't wait.** The clients and `GetStatus` don't go through the loop. Each role
 publishes itself as it starts: its term and its log, and a leader what its clients need,
-which is its quorum, its sessions and its database. A client takes its handles there, and
-goes on with them, so a change doesn't wait for a long read, nor for a write that no
-majority holds yet. A leader publishes itself last as it starts, and withdraws first as it
-stops: a client that comes while the shard changes hears at once that it doesn't lead,
-where Go's waits, and tries again. While the leader attaches a follower, or freezes the
-writes, its clients go on, and a change that is refused never interrupts them.
+which is its quorum, its sessions and a reader of its database. A client takes its
+handles there, and goes on with them, so a change doesn't wait for a long read, nor for a
+write that no majority holds yet. A leader publishes itself last as it starts, and
+withdraws first as it stops: a client that comes while the shard changes hears at once
+that it doesn't lead, where Go's waits, and tries again. While the leader attaches a
+follower, or freezes the writes, its clients go on, and a change that is refused never
+interrupts them.
 
 The status of a shard that changes is the one from before the change, as Go's follower
 gives it. Only a leader that ends says so at once. A coordinator that takes over gives each
@@ -309,12 +312,17 @@ in every state with a term, so every member applies an entry in the same way; on
 leader, it also answers those who wait for the entry. `NotMember` has none running, as
 nothing is committed for it without a term.
 
+The database has one owner at a time, which alone changes it (§5). It is the task while
+it runs, which also trims the old notifications between two entries. Once it has ended,
+the task gives the database back to the replica, which records the next term in it, or
+keeps the range of a split child. Everyone else gets a reader.
+
 The log stays in the replica in every state, a leader's too: every state applies from
 it, and it outlives the term. Who writes to it, the upstream of a follower or the quorum
 of a leader, never both, gets a handle on it, and none on the database, which neither
-uses. A leader hands the database to who does: each downstream, for the snapshot of a
-member behind the log, and two of its own tasks (below), the record of the checksums and
-the deferred filter of a split child.
+uses. A leader gives a reader of the database to who does: each downstream, for the
+snapshot of a member behind the log, and two of its own tasks (below), the record of the
+checksums and the deferred filter of a split child.
 
 What a state has beside its replica:
 
@@ -328,18 +336,18 @@ What a state has beside its replica:
 A part closes in one way: it cancels its context, which ends those of its own parts too,
 then waits for its tasks. A task leaves only where it waits, so nothing cuts an apply
 halfway, and the appends in flight are durable, or dropped by the log, once the state
-has ended. The handles of a task on the database go with it: those left are of the reads
-in progress of the clients, which the close of the database waits for.
+has ended. The readers of the database that a task has go with it: those left are of the
+reads in progress of the clients, which the close of the database waits for.
 
-**A proposal, then a change.** What a leader wants to change is a `Proposal`: a write of
+**A proposal, then an entry.** What a leader wants to change is a `Proposal`: a write of
 a client, a new session, or a request of the leader itself. One kind is empty: the first
 entry of a leader whose log has entries of earlier terms, which it commits. The quorum
 gives a proposal its offset and encodes its entry, so that nothing else decides what the
 log holds. A proposal can still fail: the log can drop its entry, and a term that ends
 leaves it to the next leader. Once a majority holds the entry, it is decided, and each
-member makes it a `Change` of its database (§5): a replica whose database fails to take
-it tries again until it does, or until its state ends. They are two types because they
-are two stages (D52): a proposal may never be applied, and a change always is, by every
+member applies it to its database (§5): a replica whose database fails to take it tries
+again until it does, or until its state ends. The two are apart because they are two
+stages (D52): a proposal may never be applied, and a committed entry always is, by every
 member.
 
 **What a leader does on its own.** Three tasks of a leader propose what no call asks
@@ -463,44 +471,59 @@ removes files.
 
 A shard's database is a roble store (D1), with Pebble's own log off. The crate `oxia-db`
 is what the Go `database` package is, and its module `kvstore`, which no other crate
-sees, what Go's `kvstore` package is, on roble where Go has Pebble.
+sees, what Go's `kvstore` package is, on roble where Go has Pebble. A `Factory`, one per
+core, opens the databases of its shards.
 
-**The trait `Database`** is all that a shard sees of it (D52), and `Db` implements it. A
-`Factory`, one per core, opens the databases of its shards.
+**One owner changes it, and anyone reads it.** Each has a trait, and the two are all
+that a shard sees of a database (D52):
 
-- **One method writes**: `write`, which takes a `Change`.
-- **The clients read** with `read`, `list` and `range_scan`, each through a secondary
-  index if the request names one, with `sequence_updates`, and with `notifications`.
-- **The shard asks** what the database knows: the last entry applied, the term, the
-  features, the statistics, and the sessions that a new leader restores.
-- **Its files** go through `snapshot`, `flush`, `close` and `delete`. A clone is another
-  handle on the same database, and `close` waits until the others are dropped, with
-  those of the reads in progress: nothing reads a database that is closed.
+- **`Database`**, which `Db` implements, is for the owner (§3.3). It has a method for each
+  kind of change:
+  - `apply`, for a committed entry of the log;
+  - `set_term`, for the term that the shard is fenced in, with its configuration, which
+    no entry holds;
+  - `split`, for the range of a split child, once the snapshot of its parent is its
+    database;
+  - `trim_notifications`, for the old notifications (below).
+- **`DatabaseReader`**, which `DbReader` implements, is for everyone else. A clone of a
+  reader is another one, and each keeps the database open.
+  - The clients read with `read`, `list` and `range_scan`, each through a secondary
+    index if the request names one, with `sequence_updates`, and with `notifications`.
+  - The shard asks what the database knows: the last entry applied, the term, the
+    features, the statistics, and the sessions that a new leader restores.
+  - The files are read by a `snapshot`, for another member or a backup, and made durable
+    by a `flush`, for the log, which can then trim. The owner changes the database
+    meanwhile.
 
-**A `Change`** is decided when it comes to the database (§3.3). It is one of three:
+The owner closes the database, or deletes it. That waits until the readers are dropped,
+with those of the reads in progress: nothing reads a database that is closed.
 
-- an entry of the log;
-- the term that the shard is fenced in, with its configuration, which no entry holds;
-- the range of a split child, once the snapshot of its parent is its database.
+**One change at a time**, though everything runs on one thread. A change waits in the
+middle: it reads the records that it replaces, some of them from the disk, and other
+tasks run meanwhile. A second one that started there would give the same version ids
+again, and read records that the first is about to change. So a change borrows the whole
+database until it ends (`&mut self`), and a second one doesn't compile: there is no lock
+to take, and no way around it.
 
-All of them take the same lock, and so does the trimmer of the old notifications. An
-entry goes in whole or not at all, and only if it is the one after the last applied: any
-other is refused (`OutOfOrder`) before anything is written, as the log refuses an append
-at another offset. A term never goes back either. Each write builds on the one before:
-on its version ids, on its checksum, and on the records that it left. So two members
-hold the same records only if they applied the same entries in the same order, and the
-database makes sure of it itself, whoever calls it.
-
-**Why one method**, when everything runs on one thread. A write waits in the middle: it
-reads the records that it replaces, some of them from the disk, and other tasks run
-meanwhile. A second write that started there would give the same version ids again, and
-read records that the first is about to change. With one method there is one lock to
-take, and no way around it.
+An entry goes in whole or not at all, and only if it is the one after the last applied:
+any other is refused (`OutOfOrder`) before anything is written, as the log refuses an
+append at another offset. A term never goes back either. Each change builds on the one
+before: on its version ids, on its checksum, and on the records that it left. So two
+members hold the same records only if they applied the same entries in the same order,
+and the database makes sure of it itself, whoever has it.
 
 **Why no channel** to a task that writes. The log is the queue already: its entries wait
 there, durable and in their order, until the replica takes the next one. And an entry
 that fails to apply must hold back those after it, which through a channel would be on
 their way already.
+
+**The old notifications** are trimmed every tenth of their retention, within 500 ms and
+5 minutes, as in Go. The database says when the next trim is due, and its owner runs it,
+between two entries: a task of the database itself would have to take turns with them.
+The task of the replica has one timer from a trim to the next, so that an entry costs
+neither a timer nor a look at the clock. A trim that is due goes ahead of the entries,
+which may come without a gap. Each member trims by its own clock, so the checksum
+doesn't count it.
 
 **All that an entry does is in the database**, in one batch: the records, the entries of
 their secondary indexes (`sec_indexes`), the keys that tie the ephemeral records to
