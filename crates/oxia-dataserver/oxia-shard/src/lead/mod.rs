@@ -12,17 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard that leads its term, from `oxiad/dataserver/controller/lead`: its election, what
-//! it does with the calls of the clients and of the coordinator, and what a split child
-//! does once it leads. The [`quorum`] of the term has what a majority of its members holds.
+//! A shard that leads its term, from `oxiad/dataserver/controller/lead`: how it becomes the
+//! leader, what it does with the calls of the clients and of the coordinator, and what a split
+//! child does once it leads. The [`quorum`] of the term has what a majority of its members
+//! holds.
 //!
 //! Its clients read from its database with a [`Reader`], through the secondary indexes too, and
 //! have the sessions of its term, [`session_manager::SessionManager`]. The callback of the
 //! writes, [`WrapperUpdateCallback`], keeps the shadow keys of the sessions and the entries of
 //! the indexes in step with the records. The followers apply the writes with it too.
 
+mod become_leader;
 mod checksums;
-mod election;
 mod leader;
 pub(crate) mod quorum;
 mod reader;
