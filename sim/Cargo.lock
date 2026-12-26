@@ -2339,7 +2339,6 @@ dependencies = [
  "oxia-rpc",
  "oxia-rt",
  "oxia-server",
- "oxia-shard",
  "oxia-signal",
  "oxia-tls",
  "oxia-yaml",
@@ -2350,6 +2349,7 @@ dependencies = [
  "tikv-jemallocator",
  "tokio",
  "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

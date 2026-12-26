@@ -21,7 +21,7 @@ use clap::{ArgAction, Args};
 use oxia_config::Duration as DurationFlag;
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
-use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
+use oxia_server::{DataServer, Server, ServerConfig};
 use oxia_signal::notify_context;
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
@@ -169,7 +169,21 @@ impl Cmd {
         }
         let signalled = notify_context()?;
         version::register_metric(&Info::current());
-        run(config, config_watch, signalled).await
+        let ctx = signalled.child_token();
+        let config = ServerConfig::new(config).with_changes(config_watch);
+        let started = Server::bootstrap(ctx.clone(), config).await;
+        let server = started.map_err(io::Error::other)?;
+        tracing::info!(
+            public_port = server.public_port(),
+            internal_port = server.internal_port(),
+            "Started the data server"
+        );
+        ctx.cancelled().await;
+        // A server that fails cancels it too, and its close says why
+        if signalled.is_cancelled() {
+            tracing::info!("Shutting down the data server");
+        }
+        server.close().await.map_err(io::Error::other)
     }
 
     /// The configuration of the flags and of the file, which Go reads over that
@@ -299,40 +313,6 @@ fn watch_config(path: PathBuf, publish: watch::Sender<Config>) -> io::Result<()>
             }
         })?;
     Ok(())
-}
-
-/// Runs a data server until a signal comes, and applies the changes of its
-/// configuration meanwhile.
-async fn run(
-    config: Config,
-    changes: watch::Receiver<Config>,
-    signalled: CancellationToken,
-) -> io::Result<()> {
-    let (config, ctx) = (ServerConfig::new(config), signalled.child_token());
-    let started = Server::bootstrap(ctx.clone(), config.with_changes(changes)).await;
-    let server = started.map_err(io::Error::other)?;
-    tracing::info!(
-        public_port = server.public_port(),
-        internal_port = server.internal_port(),
-        "Started the data server"
-    );
-    serve(&signalled, &ctx, server, "data server").await
-}
-
-/// Runs `server`, which its logs call the `name`, until its context, `ctx`, is
-/// cancelled, and closes it then. A signal cancels it, through `signalled`, its
-/// parent, and so does a server that fails, whose close says why.
-pub(crate) async fn serve(
-    signalled: &CancellationToken,
-    ctx: &CancellationToken,
-    server: impl DataServer,
-    name: &str,
-) -> io::Result<()> {
-    ctx.cancelled().await;
-    if signalled.is_cancelled() {
-        tracing::info!("Shutting down the {name}");
-    }
-    server.close().await.map_err(io::Error::other)
 }
 
 #[cfg(test)]

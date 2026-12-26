@@ -27,7 +27,6 @@ use oxia_signal::notify_context;
 
 use crate::common::banner::{self, Field};
 use crate::common::version::{self, Info};
-use crate::server::serve;
 
 #[derive(Debug, Args)]
 #[command(
@@ -103,7 +102,12 @@ impl Cmd {
             data_dir = %self.data_dir.display(),
             "Started the standalone server"
         );
-        serve(&signalled, &ctx, server, "standalone server").await
+        ctx.cancelled().await;
+        // A server that fails cancels it too, and its close says why
+        if signalled.is_cancelled() {
+            tracing::info!("Shutting down the standalone server");
+        }
+        server.close().await.map_err(io::Error::other)
     }
 
     fn shards(&self) -> StandaloneShards {

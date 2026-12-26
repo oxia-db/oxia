@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::path::Path;
+
 use buffa::Message;
 use bytes::Bytes;
 use clap::Parser;
@@ -19,9 +21,12 @@ use http::{HeaderMap, HeaderName};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, HandshakeRequest, NewTermRequest};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::headers::METADATA_INSTANCE_ID;
-use oxia_rt::Runtime;
-use oxia_shard::rpc::ReplicationRpcProvider;
-use roble::FileFs;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
+use tracing::field::{Field as LogField, Visit};
+use tracing::{Event, Subscriber};
+use tracing_subscriber::Layer;
+use tracing_subscriber::layer::{Context, SubscriberExt};
+use tracing_subscriber::util::SubscriberInitExt;
 
 use super::*;
 
@@ -226,28 +231,51 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
 }
 
 /// The process ends, with an error, once a task of a slot has panicked, though
-/// no signal comes. It is a process of its own, which must not hang.
-#[test]
-fn test_serve_ends_the_process_when_a_slot_panics() {
-    const CHILD: &str = "OXIA_TEST_CHILD_DIR";
+/// no signal comes: here a leader's, as it logs that its follower is away.
+#[compio::test]
+async fn test_exec_fails_when_a_slot_panics() {
+    let test = "test_exec_fails_when_a_slot_panics";
     if let Some(dir) = std::env::var_os(CHILD) {
-        let error = serve_until_a_panic(&PathBuf::from(dir)).unwrap_err();
-        assert_eq!(error.to_string(), "data-0 panicked: a bug");
+        let error =
+            exec_with_a_bug(Path::new(&dir), "Error while pushing entries to follower").await;
+        assert_eq!(error.unwrap_err().to_string(), "data-0 panicked: a bug");
         return;
     }
-    let dir = TempDir::new("slot-panics");
+    let output = run_alone(test);
+    assert!(output.status.success(), "{output:?}");
+}
+
+/// So it does once a task of the main thread has: here the server's own, as it
+/// logs that the configuration changed. The panic is that of the command.
+#[compio::test]
+async fn test_exec_panics_when_the_task_of_the_server_does() {
+    let test = "test_exec_panics_when_the_task_of_the_server_does";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let ended = exec_with_a_bug(Path::new(&dir), "configuration options has changed").await;
+        println!("the command returned {ended:?}");
+        return;
+    }
+    let output = run_alone(test);
+    assert_eq!(output.status.code(), Some(101), "{output:?}");
+    let output = String::from_utf8(output.stdout).unwrap();
+    assert!(!output.contains("the command returned"), "{output}");
+}
+
+/// Where the child process of [`run_alone`] keeps its files.
+const CHILD: &str = "OXIA_TEST_CHILD_DIR";
+
+/// Runs the test `test` alone, in a process of its own, which must not hang.
+fn run_alone(test: &str) -> std::process::Output {
+    let dir = TempDir::new(test);
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "server::tests::test_serve_ends_the_process_when_a_slot_panics",
-            "--exact",
-        ])
+        .args([&format!("server::tests::{test}"), "--exact", "--nocapture"])
         .env(CHILD, &dir.0)
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
     for _ in 0..600 {
-        if let Some(status) = child.try_wait().unwrap() {
-            assert!(status.success(), "{status}");
-            return;
+        if child.try_wait().unwrap().is_some() {
+            return child.wait_with_output().unwrap();
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -255,25 +283,68 @@ fn test_serve_ends_the_process_when_a_slot_panics() {
     panic!("the process goes on");
 }
 
-/// Runs a server whose slot panics once the server serves: a leader's task, as it calls its
-/// follower.
-fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
-    let mut config = Config::default();
-    config.server.cores = 1;
-    config.server.public.bind_address = "127.0.0.1:0".to_owned();
-    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
-    config.storage.database.dir = dir.join("db");
-    config.storage.wal.dir = dir.join("wal");
-    Runtime::block_on_compio(|_| async move {
-        let new_rpc = |_| ReplicationRpcProvider::new(None, || panic!("a bug"));
-        let config = ServerConfig::with_rpc(config, FileFs, new_rpc);
-        let signalled = notify_context()?;
-        let ctx = signalled.child_token();
-        let server = Server::bootstrap(ctx.clone(), config).await.unwrap();
-        lead_with_a_follower(server.internal_port()).await;
-        serve(&signalled, &ctx, server, "data server").await
-    })?
+/// Runs the command on the files of `dir`, with a logger that panics on the line `bug`. Once the
+/// server serves, its shard gets a follower that is away, and its configuration changes.
+async fn exec_with_a_bug(dir: &Path, bug: &'static str) -> io::Result<()> {
+    let (started, mut port) = unbounded_channel();
+    let logger = tracing_subscriber::registry().with(BuggyLogger { bug, started });
+    logger.init();
+    let path = dir.join("config.yaml");
+    let config = format!(
+        "server: {{ cores: 1, public: {{ bindAddress: '127.0.0.1:0' }}, internal: {{ bindAddress: '127.0.0.1:0' }} }}\n\
+         storage: {{ wal: {{ dir: '{0}/wal' }}, database: {{ dir: '{0}/db' }} }}\n\
+         observability: {{ metric: {{ bindAddress: '127.0.0.1:0' }} }}\n",
+        dir.display()
+    );
+    fs::write(&path, &config).unwrap();
+    let cmd = parse(&[&format!("--sconfig={}", path.display())]);
+    let change = async {
+        lead_with_a_follower(port.recv().await.unwrap()).await;
+        replace(&path, &format!("{config}# changed\n"));
+        std::future::pending().await
+    };
+    tokio::select! {
+        ended = cmd.exec(None::<fn() -> Vec<u8>>) => ended,
+        () = change => unreachable!("it waits for ever"),
+    }
+}
+
+/// A logger that panics on the lines that start with `bug`, and gives the internal port of the
+/// server once it has started.
+struct BuggyLogger {
+    bug: &'static str,
+    started: UnboundedSender<u16>,
+}
+
+impl<S: Subscriber> Layer<S> for BuggyLogger {
+    fn on_event(&self, event: &Event<'_>, _: Context<'_, S>) {
+        let mut line = Line::default();
+        event.record(&mut line);
+        assert!(!line.message.starts_with(self.bug), "a bug");
+        if let Some(port) = line.internal_port {
+            let _ = self.started.send(port);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Line {
+    message: String,
+    internal_port: Option<u16>,
+}
+
+impl Visit for Line {
+    fn record_u64(&mut self, field: &LogField, value: u64) {
+        if field.name() == "internal_port" {
+            self.internal_port = u16::try_from(value).ok();
+        }
+    }
+
+    fn record_debug(&mut self, field: &LogField, value: &dyn std::fmt::Debug) {
+        if field.name() == "message" {
+            self.message = format!("{value:?}");
+        }
+    }
 }
 
 /// Has the shard 0 of the server on `port` lead, with a follower that it then calls.
@@ -320,7 +391,7 @@ async fn lead_with_a_follower(port: u16) {
 
 /// Replaces the file at `path` with `content` at once, as a rename, so that
 /// the watch never reads it truncated.
-fn replace(path: &std::path::Path, content: &str) {
+fn replace(path: &Path, content: &str) {
     let written = path.with_extension("tmp");
     fs::write(&written, content).unwrap();
     fs::rename(&written, path).unwrap();
