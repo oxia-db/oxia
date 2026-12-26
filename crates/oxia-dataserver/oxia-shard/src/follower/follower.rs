@@ -23,10 +23,11 @@ use super::upstream::Upstream;
 use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence};
 use crate::files::Files;
+use crate::leader;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
-use crate::{FencedHead, NewTermConfig, Role};
+use crate::{FencedHead, Leadership, NewTermConfig, Role};
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.
@@ -78,6 +79,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
             return (Some(self.into()), Err(error));
         }
         fence(self.stop().await, term, config).await
+    }
+
+    async fn become_leader(
+        self,
+        leadership: &Leadership,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        if let Err(error) = self.replica().check_term(leadership.term) {
+            return (Some(self.into()), Err(error));
+        }
+        leader::become_leader(self.stop().await, leadership, ctx).await
     }
 
     async fn truncate(self, term: i64, head_offset: i64) -> Changed<F, R, i64> {

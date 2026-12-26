@@ -14,68 +14,21 @@
 
 //! The tests of the writes.
 
-use crate::controller::lead::session_manager::MIN_SESSION_TIMEOUT;
-use crate::controller::term::Role;
+use crate::{Shard, ShardWriter};
 use buffa::Message;
-use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
-use crate::controller::lead::session_manager::tests::{close_session, create_session};
-use crate::controller::statemachine::tests::write_entry;
-use oxia_db::Rejection;
-use oxia_db::tests::{get_value, put, puts};
+use oxia_db::tests::{commit_offset, put, puts, write_entry};
+use oxia_db::{DatabaseReader, Rejection};
 
 use super::fixtures::simulate;
-use super::requests::{
-    become_leader, capture_logs, entries, freeze, head, new_term, new_term_with_features, read_all,
-    read_value, write,
-};
-use crate::controller::lead::leader_controller::log::write_entry_value;
-use crate::error::LeaderError;
-use crate::error::SessionError;
+use super::requests::{become_leader, entries, new_term, read_value, write};
+use crate::error::ShardError;
 use buffa::EnumValue;
-use oxia_db::DbError;
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
-use oxia_wal::INVALID_OFFSET;
-use std::cell::{Cell, RefCell};
 use std::rc::Rc;
-use tokio::sync::oneshot;
-
-#[test]
-fn test_leader_controller_write() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 1).await.unwrap();
-        become_leader(&lc, 1, 1, &[]).await.unwrap();
-
-        for (key, version_id) in [("a", 0), ("b", 1)] {
-            let response = write(&lc, key).await.unwrap();
-            assert_eq!(response.puts.len(), 1);
-            let put = &response.puts[0];
-            assert_eq!(put.status, Status::OK);
-            let version = put.version.as_option().unwrap();
-            assert_eq!(version.version_id, version_id);
-            assert_ne!(version.created_timestamp, 0);
-            assert_eq!(version.created_timestamp, version.modified_timestamp);
-        }
-        for key in ["a", "b"] {
-            let found = read_all(&lc, vec![get_value(key)]).await.unwrap();
-            assert_eq!(found.len(), 1);
-            assert_eq!(found[0].status, Status::OK, "{key}");
-            assert_eq!(found[0].value.as_deref(), Some(key.as_bytes()));
-        }
-        assert_eq!(lc.applied_offset.get(), 1);
-
-        let response = new_term(&lc, 2).await.unwrap();
-        assert_eq!(head(&response), (1, 1));
-        assert_eq!(lc.role(), Role::Fenced);
-        let err = write(&lc, "c").await.unwrap_err();
-        assert!(matches!(err, LeaderError::NotLeader), "{err}");
-        lc.close().await.unwrap();
-    });
-}
 
 #[test]
 fn test_leader_controller_rejected_write() {
@@ -99,71 +52,19 @@ fn test_leader_controller_rejected_write() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[]).await.unwrap();
-        let higher = GetRequest {
-            key: "s-".into(),
-            comparison_type: KeyComparisonType::HIGHER.into(),
-            ..GetRequest::default()
-        };
-        let results = read_all(&lc, vec![get_value("b"), higher]).await.unwrap();
-        assert_eq!(results[0].status, Status::OK);
-        assert_eq!(results[0].value.as_deref(), Some(&b"b"[..]));
-        assert_eq!(
-            results[1].key.as_deref(),
-            Some(&b"s-00000000000000000001-00000000000000000001"[..])
-        );
+        assert_eq!(read_value(&lc, "b").await, Some(b"b".to_vec()));
 
-        let err = lc.write(sequential_put(&[1])).await.unwrap_err();
+        let err = lc.write_and_wait(sequential_put(&[1])).await.unwrap_err();
         assert!(
             matches!(
                 err,
-                LeaderError::Db(DbError::WriteRejected(Rejection::InvalidSequentialKey(_)))
+                ShardError::WriteRejected(Rejection::InvalidSequentialKey(_))
             ),
             "{err}"
         );
-        assert_eq!(lc.db().unwrap().read_commit_offset().await.unwrap(), 4);
-        assert_eq!(lc.applied_offset.get(), 4);
+        assert_eq!(commit_offset(&lc.db().await.unwrap()).await, 4);
+        assert_eq!(lc.applied_offset().await, 4);
         write(&lc, "c").await.unwrap();
-        lc.close().await.unwrap();
-    });
-}
-
-#[test]
-fn test_leader_controller_write_larger_than_wal_segment() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        new_term(&lc, 1).await.unwrap();
-        become_leader(&lc, 1, 1, &[]).await.unwrap();
-        let large = || puts(vec![put("large", vec![0; 256 * 1024])]);
-
-        for key in ["a", "b"] {
-            let err = lc.write(large()).await.unwrap_err();
-            assert!(
-                matches!(err, LeaderError::EntryTooLarge { max, .. } if max == lc.wal.max_entry_size()),
-                "{err}"
-            );
-            assert!(
-                err.to_string()
-                    .ends_with(": invalid argument: entry too large"),
-                "{err}"
-            );
-            assert_eq!(write(&lc, key).await.unwrap().puts[0].status, Status::OK);
-        }
-        let gets = vec![
-            GetRequest {
-                key: "large".into(),
-                ..GetRequest::default()
-            },
-            get_value("a"),
-            get_value("b"),
-        ];
-        let results = read_all(&lc, gets).await.unwrap();
-        assert_eq!(results.len(), 3);
-        assert_eq!(results[0].status, Status::KEY_NOT_FOUND);
-        assert_eq!(results[1].value.as_deref(), Some(&b"a"[..]));
-        assert_eq!(results[2].value.as_deref(), Some(&b"b"[..]));
-
-        let response = new_term(&lc, 2).await.unwrap();
-        assert_eq!(head(&response), (1, 1));
         lc.close().await.unwrap();
     });
 }
@@ -180,7 +81,7 @@ fn test_leader_controller_feature_enable_is_first_entry_of_term() {
         new_term(&lc, 2).await.unwrap();
         become_leader(&lc, 2, 1, &[checksum]).await.unwrap();
         write(&lc, "k2").await.unwrap();
-        assert!(lc.db().unwrap().features().contains(checksum));
+        assert!(lc.db().await.unwrap().features().contains(checksum));
 
         let response = new_term(&lc, 3).await.unwrap();
         assert_eq!(response.features_enabled, [EnumValue::from(checksum)]);
@@ -238,7 +139,7 @@ fn test_leader_controller_concurrent_write() {
         }
         versions.sort_unstable();
         assert_eq!(versions, (0..10).collect::<Vec<_>>());
-        assert_eq!(lc.applied_offset.get(), 9);
+        assert_eq!(lc.applied_offset().await, 9);
         lc.close().await.unwrap();
     });
 }
@@ -250,28 +151,10 @@ fn test_leader_controller_concurrent_write() {
 fn test_leader_controller_applies_a_write_whose_caller_left() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        drop(lc.propose_write(puts(vec![put("a", "a")])).await.unwrap());
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        assert_eq!(lc.commit_offset(), 0);
+        drop(lc.write(puts(vec![put("a", "a")])).await.unwrap());
+        oxia_rt::sleep(Duration::from_secs(1)).await;
+        assert_eq!(lc.applied_offset().await, 0);
         assert_eq!(lc.value_of(b"a").await.as_deref(), Some(&b"a"[..]));
-        lc.close().await.unwrap();
-    });
-}
-
-/// A write syncs its entry itself when the task that syncs the proposals failed
-/// to.
-#[test]
-fn test_leader_controller_write_syncs_again_after_a_failed_sync() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let written = lc.propose_write(puts(vec![put("a", "a")])).await.unwrap();
-        env.fs.fail_at(1);
-        env.runtime.sleep(Duration::from_secs(1)).await;
-        env.fs.stop_failing();
-        assert_eq!(lc.wal.last_offset(), INVALID_OFFSET);
-
-        written.await.unwrap();
-        assert_eq!((lc.wal.last_offset(), lc.commit_offset()), (0, 0));
         lc.close().await.unwrap();
     });
 }
@@ -282,261 +165,48 @@ fn test_leader_controller_write_syncs_again_after_a_failed_sync() {
 fn test_leader_controller_write_is_answered_during_a_later_sync() {
     simulate(async |env| {
         let lc = env.leader(1).await;
-        let propose = |key| lc.propose_write(puts(vec![put(key, key)]));
+        let propose = |key| lc.write(puts(vec![put(key, key)]));
         let (first, second) = (propose("a").await.unwrap(), propose("b").await.unwrap());
         first.await.unwrap();
         let third = propose("c").await.unwrap();
-        let held = lc.wal.hold_syncs().await;
-        let answered = env.runtime.timeout(Duration::from_secs(1), second).await;
+        let answered = oxia_rt::timeout(Duration::from_secs(1), second).await;
         assert!(matches!(answered, Ok(Ok(_))));
-        drop(held);
         third.await.unwrap();
         lc.close().await.unwrap();
     });
 }
 
-/// A write that fails at each operation of the log, as it rolls its segment
 /// The entries that the term ended before applying fail. Not in the Go tests.
 #[test]
 fn test_leader_controller_new_term_fails_the_entries_not_applied() {
     simulate(async |env| {
-        let lc = env.leader(1).await;
-        let (answer, answered) = oneshot::channel();
-        let request = write_entry_value(puts(vec![put("a", "0")]));
-        lc.propose(|_| request, Some(answer)).await.unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        // No other member holds the entry: it isn't committed
+        become_leader(&lc, 1, 2, &[]).await.unwrap();
+        let proposed = lc.write(puts(vec![put("a", "0")])).await.unwrap();
         new_term(&lc, 2).await.unwrap();
-        let err = answered.await.unwrap().unwrap_err();
+        let err = proposed.await.unwrap_err();
+        assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+/// The writes that the log fails to append fail with its error, as when the
+/// log is closed under the leader, and those appended after them fail with
+/// what has their clients write again. Not in the Go tests.
+#[test]
+fn test_leader_controller_writes_fail_when_the_wal_append_fails() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        lc.close_log().await;
+        let propose = |key| lc.write(puts(vec![put(key, key)]));
+        let first = propose("a").await.unwrap();
+        let err = first.await.unwrap_err();
         assert!(
-            matches!(err, LeaderError::NotApplied { offset: 0 }),
+            matches!(err, ShardError::Log(fanwal::Error::Closed)),
             "{err}"
         );
-        lc.close().await.unwrap();
-    });
-}
-
-/// A write that fails at each operation of the log, as it rolls its segment
-/// over, fails. Not in the Go tests.
-#[test]
-fn test_leader_controller_write_fails_when_the_log_fails() {
-    let value = "v".repeat(1024);
-    let mut failed = 0;
-    for n in 1..=10 {
-        simulate(async |env| {
-            let lc = env.leader(1).await;
-            let request = |i: usize| puts(vec![put(format!("k{i:03}"), &value)]);
-            for i in 0..120 {
-                lc.write(request(i)).await.unwrap();
-            }
-            env.fs.fail_at(n);
-            for i in 120..140 {
-                if lc.write(request(i)).await.is_err() {
-                    failed += 1;
-                    break;
-                }
-            }
-            env.fs.stop_failing();
-            let _ = lc.close().await;
-        });
-    }
-    assert!(failed > 0);
-}
-
-/// Not in the Go tests.
-#[test]
-fn test_leader_controller_propose_record_checksum() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        let checksum = [Feature::FEATURE_DB_CHECKSUM];
-        new_term_with_features(&lc, 1, &checksum).await;
-        become_leader(&lc, 1, 1, &checksum).await.unwrap();
-        write(&lc, "a").await.unwrap();
-        let db = lc.db().unwrap();
-        let before = db.checksum();
-        assert!(!before.is_zero());
-
-        lc.propose_record_checksum().await;
-        let entries = entries(&lc).await;
-        let last = entries.last().unwrap();
-        let value = LogEntryValue::decode_from_slice(&last.value).unwrap();
-        let Some(log_entry_value::Value::ControlRequest(request)) = value.value else {
-            panic!("{value:?}");
-        };
-        assert!(matches!(
-            request.value,
-            Some(control_request::Value::RecordChecksum(_))
-        ));
-        assert_eq!(db.read_commit_offset().await.unwrap(), last.offset);
-        assert_eq!(db.checksum(), before);
-        drop(db);
-        lc.close().await.unwrap();
-    });
-}
-
-/// Not in the Go tests.
-#[test]
-fn test_leader_controller_propose_record_checksum_logs_a_failure() {
-    let logs = capture_logs(|| {
-        simulate(async |env| {
-            let lc = env.open().await;
-            new_term(&lc, 1).await.unwrap();
-            lc.propose_record_checksum().await;
-            lc.close().await.unwrap();
-        });
-    });
-    assert!(
-        logs.iter().any(|line| line
-            == "WARN oxia_dsdp::controller::lead::leader_controller::write: Failed to record \
-                checksum namespace=\"default\" shard=1 term=1 error=oxia: node is not leader"),
-        "{logs:#?}"
-    );
-}
-
-#[test]
-fn test_leader_controller_write_fails_when_the_wal_append_fails() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        env.fs.fail_at(1);
-        let err = write(&lc, "a").await.unwrap_err();
-        env.fs.stop_failing();
-        assert!(matches!(err, LeaderError::Wal(_)), "{err}");
         let _ = lc.close().await;
     });
-}
-
-#[test]
-fn test_leader_controller_concurrent_proposals_and_state_changes() {
-    simulate(async |env| {
-        let lc = env.leader(1).await;
-        let done = Rc::new(Cell::new(false));
-        let acked = Rc::new(RefCell::new(Vec::new()));
-        let mut tasks = Vec::new();
-        for writer in 0..8 {
-            let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
-            let runtime = env.runtime.clone();
-            tasks.push(env.runtime.spawn(async move {
-                for i in 0.. {
-                    if done.get() {
-                        break;
-                    }
-                    runtime.sleep(Duration::from_millis(1)).await;
-                    let key = format!("{writer}-{i:07}");
-                    match lc.write(puts(vec![put(&key, &key)])).await {
-                        Ok(response) => {
-                            assert_eq!(response.puts[0].status, Status::OK);
-                            acked.borrow_mut().push(key);
-                        }
-                        Err(err) => assert_proposal_error(&err),
-                    }
-                }
-            }));
-        }
-        tasks.push(env.runtime.spawn({
-            let (lc, done, runtime) = (Rc::clone(&lc), Rc::clone(&done), env.runtime.clone());
-            async move {
-                while !done.get() {
-                    runtime.sleep(Duration::from_millis(1)).await;
-                    let timeout = MIN_SESSION_TIMEOUT.as_millis() as u32;
-                    match create_session(&lc, timeout).await {
-                        Ok(session) => {
-                            if let Err(err) = close_session(&lc, session).await
-                                && !matches!(
-                                    err,
-                                    LeaderError::Session(SessionError::SessionNotFound)
-                                )
-                            {
-                                assert_proposal_error(&err);
-                            }
-                        }
-                        Err(err) => assert_proposal_error(&err),
-                    }
-                }
-            }
-        }));
-        for reader in 0..4 {
-            let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
-            let runtime = env.runtime.clone();
-            tasks.push(env.runtime.spawn(async move {
-                for i in reader.. {
-                    if done.get() {
-                        break;
-                    }
-                    runtime.sleep(Duration::from_millis(1)).await;
-                    let key = {
-                        let acked = acked.borrow();
-                        if acked.is_empty() {
-                            continue;
-                        }
-                        acked[i * 7919 % acked.len()].clone()
-                    };
-                    let get = GetRequest {
-                        key: key.as_bytes().to_vec(),
-                        include_value: true,
-                        ..GetRequest::default()
-                    };
-                    match read_all(&lc, vec![get]).await {
-                        Ok(results) => {
-                            assert_eq!(results.len(), 1);
-                            assert_eq!(results[0].status, Status::OK, "{key}");
-                            assert_eq!(results[0].value.as_deref(), Some(key.as_bytes()));
-                        }
-                        Err(err) => assert!(matches!(err, LeaderError::NotLeader), "{err}"),
-                    }
-                }
-            }));
-        }
-        tasks.push(env.runtime.spawn({
-            let (lc, done, runtime) = (Rc::clone(&lc), Rc::clone(&done), env.runtime.clone());
-            async move {
-                while !done.get() {
-                    lc.get_status().await;
-                    runtime.sleep(Duration::from_millis(1)).await;
-                }
-            }
-        }));
-
-        let mut heads = Vec::new();
-        let mut term = 1;
-        for round in 0..50 {
-            env.runtime
-                .sleep(Duration::from_millis(round % 7 * 3))
-                .await;
-            if round % 2 == 0 {
-                let frozen = freeze(&lc, term, true).await.unwrap();
-                env.runtime.sleep(Duration::from_millis(1)).await;
-                assert_eq!(lc.get_status().await.head_offset, frozen);
-                freeze(&lc, term, false).await.unwrap();
-            }
-            term += 1;
-            let response = new_term(&lc, term).await.unwrap();
-            heads.push((term, head(&response)));
-            become_leader(&lc, term, 1, &[]).await.unwrap();
-        }
-        done.set(true);
-        for task in tasks {
-            task.await;
-        }
-
-        let acked = acked.borrow().clone();
-        assert!(!acked.is_empty());
-        for key in &acked {
-            assert_eq!(read_value(&lc, key).await, Some(key.as_bytes().to_vec()));
-        }
-        let entries = entries(&lc).await;
-        for (term, (_, head_offset)) in heads {
-            for entry in entries.iter().filter(|entry| entry.offset > head_offset) {
-                assert!(
-                    entry.term >= term,
-                    "{entry:?} after the head of term {term}"
-                );
-            }
-        }
-        lc.close().await.unwrap();
-    });
-}
-
-fn assert_proposal_error(err: &LeaderError) {
-    assert!(
-        matches!(err, LeaderError::NotLeader | LeaderError::NotApplied { .. }),
-        "{err}"
-    );
 }

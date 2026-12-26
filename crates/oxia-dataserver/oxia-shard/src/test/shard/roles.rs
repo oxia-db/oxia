@@ -17,17 +17,37 @@
 
 use std::path::Path;
 
-use oxia_db::INVALID_OFFSET;
+use crate::rpc::LocalClient;
+use oxia_db::tests::{put, puts};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_error::ProtocolError;
 
-use crate::Shard;
-use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, simulate};
+use crate::director::tests::{INVALID_NAMESPACE, NAMESPACE, Sd, lead, simulate};
 use crate::error::ShardError;
+use crate::{Leadership, Role, Shard};
 
 /// A shard has its checkpoint and its commit offset in every role.
 #[test]
 fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
     simulate(async |env| {
+        // A shard led here, with two entries
+        let led = lead(&env, 1, 1, None).await;
+        for key in ["a", "b"] {
+            led.write_and_wait(puts(vec![put(key, "v")])).await.unwrap();
+        }
+        assert_eq!(led.commit_offset().await.unwrap(), 1);
+        let checkpoint = led.checkpoint().await.unwrap();
+        let databases = env.director.databases();
+        let files = checkpoint.snapshot.base_path();
+        let state = databases.read_checkpoint(files).await.unwrap();
+        assert_eq!(state.applied_offset, 1);
+        checkpoint.snapshot.close().await.unwrap();
+        let dir = led
+            .with_database(checkpoint.generation, async |dir: &Path| dir.to_owned())
+            .await
+            .unwrap();
+        assert_eq!(dir, databases.dir(NAMESPACE, 1));
+
         // A shard followed here, with no entry yet
         let followed = env.shard(2);
         followed.new_term(NAMESPACE, 1, None).await.unwrap();
@@ -55,9 +75,91 @@ fn test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard() {
             Some(ProtocolError::NodeIsNotMember)
         );
 
-        for shard in [followed, absent] {
+        for shard in [led, followed, absent] {
             shard.close().await.unwrap();
         }
+    });
+}
+
+/// A leader steps down for a call of another leader of its term, and of no other term. The
+/// log and the database stay open meanwhile.
+#[test]
+fn test_shards_director_get_or_create_follower() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 2, None).await;
+        assert_eq!((sd.role().await, sd.term().await), (Role::Leader, 2));
+        sd.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
+
+        // Should fail if the term is wrong
+        let err = sd.truncate(NAMESPACE, 1, 0).await.unwrap_err();
+        assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        assert_eq!(sd.role().await, Role::Leader);
+
+        // Will step down if the term is correct
+        assert_eq!(sd.truncate(NAMESPACE, 2, 0).await.unwrap(), 0);
+        assert_eq!((sd.role().await, sd.term().await), (Role::Follower, 2));
+        let err = sd
+            .write_and_wait(puts(vec![put("b", "v")]))
+            .await
+            .unwrap_err();
+        let role = Role::Follower;
+        assert!(
+            matches!(err, ShardError::NotLeader { role: r } if r == role),
+            "{err}"
+        );
+
+        // And leads again
+        lead_again(&sd, 2).await.unwrap();
+        assert_eq!(sd.role().await, Role::Leader);
+        sd.write_and_wait(puts(vec![put("b", "v")])).await.unwrap();
+        assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
+        sd.close().await.unwrap();
+    });
+}
+
+/// A leader steps down for a stream, or a snapshot, of another leader of its term, or of one
+/// that doesn't say its term.
+#[test]
+fn test_shards_director_get_or_create_follower_for_a_stream() {
+    simulate(async |env| {
+        let sd = lead(&env, 1, 2, None).await;
+        sd.write_and_wait(puts(vec![put("a", "v")])).await.unwrap();
+        // Both of a leader that sends nothing
+        let replicate = async |term| {
+            let (client, requests, replies) = LocalClient::open(1);
+            client.finish().await;
+            let ended = sd.append_entries(NAMESPACE, term, requests, replies);
+            ended.await
+        };
+        let install = async |term| {
+            let (client, requests, replies) = LocalClient::open(1);
+            client.finish().await;
+            let ended = sd.install_snapshot(NAMESPACE, term, requests, replies);
+            ended.await
+        };
+
+        for err in [replicate(1).await, install(1).await] {
+            let err = err.unwrap_err();
+            assert!(matches!(err, ShardError::InvalidTerm { .. }), "{err}");
+        }
+        let err = lead_again(&sd, 2).await.unwrap_err();
+        let role = Role::Leader;
+        assert!(
+            matches!(err, ShardError::InvalidStatus { role: r } if r == role),
+            "{err}"
+        );
+        assert_eq!(sd.role().await, Role::Leader);
+
+        for term in [2, INVALID_TERM] {
+            replicate(term).await.unwrap();
+            assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
+            lead_again(&sd, 2).await.unwrap();
+            install(term).await.unwrap();
+            assert_eq!((sd.role().await, sd.term().await), (Role::Fenced, 2));
+            lead_again(&sd, 2).await.unwrap();
+        }
+        assert_eq!(sd.value_of(b"a").await.as_deref(), Some(&b"v"[..]));
+        sd.close().await.unwrap();
     });
 }
 
@@ -68,7 +170,15 @@ fn test_shards_director_open_with_an_invalid_namespace() {
         sd.new_term(INVALID_NAMESPACE, 1, None).await.unwrap_err();
         let err = sd.get_status().await.unwrap_err();
         assert!(matches!(err, ShardError::NotMember), "{err}");
-        sd.new_term(NAMESPACE, 1, None).await.unwrap();
+        let err = sd
+            .write_and_wait(puts(vec![put("a", "v")]))
+            .await
+            .unwrap_err();
+        let role = Role::NotMember;
+        assert!(
+            matches!(err, ShardError::NotLeader { role: r } if r == role),
+            "{err}"
+        );
         sd.close().await.unwrap();
     });
 }
@@ -81,4 +191,14 @@ fn test_shards_director_debug() {
         assert!(director.contains("ShardHandle { id: 1, .. }"), "{director}");
         sd.close().await.unwrap();
     });
+}
+
+/// Has `sd` lead `term` alone, once fenced in it.
+async fn lead_again(sd: &Sd, term: i64) -> Result<(), ShardError> {
+    let leadership = Leadership {
+        term,
+        replication_factor: 1,
+        ..Leadership::default()
+    };
+    sd.become_leader(NAMESPACE, leadership).await
 }

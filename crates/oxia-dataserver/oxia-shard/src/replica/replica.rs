@@ -85,7 +85,8 @@ impl<F: Fs> Owner<F> {
 
 impl<F: Fs> Task<F> {
     /// Ends the task, after the entry that it applies, if it applies one, and returns the
-    /// database. All else that it has goes with it: its cursor on the log.
+    /// database. All else that it has goes with it: its cursor on the log, and the answers that it
+    /// hasn't given, which fail.
     async fn end(&mut self) -> Db<F> {
         self.tasks.close().await;
         let db = (&mut self.db).await;
@@ -157,6 +158,16 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         &self.applied
     }
 
+    /// Applies the entries of the log up to `offset`, which are committed, with `applying`, which
+    /// is of this replica, and fails on the first that doesn't apply.
+    pub(crate) async fn apply_up_to(
+        &mut self,
+        applying: &mut Applying<F, R>,
+        offset: i64,
+    ) -> Result<(), ShardError> {
+        applying.apply_up_to(self.owner.db().await, offset).await
+    }
+
     /// Starts the task, in the context `ctx` of a role. It has the database until the role
     /// [stops](Self::stop) it, and goes on with `applying`, which is of this replica: it applies
     /// the entries as they are committed, and trims the old notifications. A task that still runs
@@ -192,7 +203,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
     }
 
     /// Ends the task, if it runs, after the entry that it applies, if it applies one: the replica
-    /// has the database again.
+    /// has the database again. The answers that the task hasn't given fail.
     pub(crate) async fn stop(&mut self) {
         self.owner.db().await;
     }

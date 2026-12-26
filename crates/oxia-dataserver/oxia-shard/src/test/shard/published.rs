@@ -14,15 +14,24 @@
 
 //! The tests of what a shard publishes before its first role, and after its last.
 
-use super::*;
+use roble::sim::SimFs;
 
-/// A shard whose files aren't open has no member here, whatever the stream of a leader says of it as
-/// it ends.
+use super::*;
+use crate::rpc::tests::FakeReplicationRpc;
+
+/// A shard whose files aren't open has no member here, whatever the stream of a leader says of it
+/// as it ends.
 #[test]
 fn a_shard_whose_files_are_closed_has_no_member() {
-    let published = Published::default();
+    let published = Published::<SimFs, FakeReplicationRpc>::default();
     published.follow();
     assert_eq!(published.role(), Role::NotMember);
     let err = published.status().unwrap_err();
     assert!(matches!(err, ShardError::NotMember), "{err}");
+    let err = published.ask_leader(|_| ()).unwrap_err();
+    let role = Role::NotMember;
+    assert!(
+        matches!(err, ShardError::NotLeader { role: r } if r == role),
+        "{err}"
+    );
 }

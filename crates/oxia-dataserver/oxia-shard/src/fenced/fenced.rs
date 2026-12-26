@@ -25,10 +25,11 @@ use roble::Fs;
 use crate::error::ShardError;
 use crate::files::Files;
 use crate::follower::{Follower, snapshot};
+use crate::leader;
 use crate::replica::{Applying, Replica};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole, ShardState};
-use crate::{NewTermConfig, Role};
+use crate::{Leadership, NewTermConfig, Role};
 
 /// Where the log of a shard ends once it is fenced in a new term, which the
 /// coordinator elects the leader from.
@@ -112,6 +113,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
             return (Some(self.into()), Err(error));
         }
         fence(self.stop().await, term, config).await
+    }
+
+    async fn become_leader(
+        self,
+        leadership: &Leadership,
+        ctx: &CancellationToken,
+    ) -> Changed<F, R, ()> {
+        if let Err(error) = self.files.replica.check_term(leadership.term) {
+            return (Some(self.into()), Err(error));
+        }
+        leader::become_leader(self.stop().await, leadership, ctx).await
     }
 
     async fn truncate(mut self, term: i64, head_offset: i64) -> Changed<F, R, i64> {

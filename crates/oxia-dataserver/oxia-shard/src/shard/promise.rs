@@ -27,8 +27,9 @@ use crate::error::ShardError;
 ///
 /// It never hangs, and fails with:
 ///
-/// - [`ShardError::NotApplied`]: the term ended before the write was applied. It is in the log: the
-///   next leader decides.
+/// - [`ShardError::WriteRejected`]: the write was rejected, and applied with no effect.
+/// - [`ShardError::NotApplied`]: the term ended before the write was applied, as it or an entry
+///   before it kept failing to apply. It is in the log: the next leader decides.
 /// - [`ShardError::NotLeader`]: the term ended before the leader took the write: nobody has it.
 /// - [`ShardError::Rewound`]: an append before it failed, and the log dropped it.
 /// - Those of the log.
@@ -56,6 +57,14 @@ impl Promise<Committed> {
         Promise {
             committed,
             answer: |committed| committed,
+        }
+    }
+
+    /// The same promise, for a client: of the response alone.
+    pub(crate) fn response(self) -> Promise<WriteResponse> {
+        Promise {
+            committed: self.committed,
+            answer: |committed| committed.response,
         }
     }
 }

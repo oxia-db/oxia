@@ -22,6 +22,7 @@ use oxia_proto::replication::{Append, Feature, LogEntry};
 
 use super::fixtures::*;
 use crate::error::ShardError;
+use crate::leader::tests::become_leader;
 use oxia_db::kvstore::tests::Op;
 use oxia_db::tests::put_raw;
 use oxia_db::{DatabaseReader, INVALID_OFFSET, INVALID_TERM};
@@ -482,8 +483,21 @@ fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
     });
 }
 
-/// One that starts over from the snapshot of a leader knows only what the snapshot
-/// holds. Not in the Go tests.
+/// A member that led knows only what its own quorum committed, even if it then changes its key
+/// sorting. Not in the Go tests.
+#[test]
+fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_once_it_leads() {
+    on_disk("follower-led", async |env| {
+        let fc = follower_told(&env, 5).await;
+        new_term(&fc, 2).await.unwrap();
+        become_leader(&fc, 2, 1, &[]).await.unwrap();
+        let res = new_term_with(&fc, 3, &natural()).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((1, 0), 0));
+        fc.close().await.unwrap();
+    });
+}
+
+/// So does one that starts over from the snapshot of a leader. Not in the Go tests.
 #[test]
 fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_with_a_snapshot() {
     simulate(async |env| {
@@ -595,11 +609,16 @@ fn test_follower_refuses_the_calls_of_another_term() {
         new_term(&fc, 2).await.unwrap();
         truncate(&fc, 2, INVALID_OFFSET).await.unwrap();
 
-        let err = new_term(&fc, 1).await.unwrap_err();
-        assert!(
-            matches!(err, ShardError::InvalidTerm { current: 2, .. }),
-            "{err}"
-        );
+        let mut refused = vec![new_term(&fc, 1).await.unwrap_err()];
+        for term in [1, 3] {
+            refused.push(become_leader(&fc, term, 1, &[]).await.unwrap_err());
+        }
+        for err in refused {
+            assert!(
+                matches!(err, ShardError::InvalidTerm { current: 2, .. }),
+                "{err}"
+            );
+        }
         assert_eq!((fc.role().await, fc.term().await), (Role::Follower, 2));
         fc.close().await.unwrap();
     });

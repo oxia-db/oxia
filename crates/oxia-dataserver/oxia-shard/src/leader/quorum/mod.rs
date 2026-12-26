@@ -32,3 +32,7 @@ mod votes;
 use self::majority::majority;
 pub(crate) use self::proposal::Proposal;
 pub(crate) use self::quorum::Quorum;
+
+// What the tests of the leader look for in its log
+#[cfg(test)]
+pub(in crate::leader) use self::proposal::NO_OP_VALUE;

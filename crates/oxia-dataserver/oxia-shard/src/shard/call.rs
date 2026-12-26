@@ -23,7 +23,7 @@ use roble::Fs;
 use super::{Changed, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::rpc::{ReplicationRpc, Stream};
-use crate::{FencedHead, NewTermConfig};
+use crate::{FencedHead, Leadership, NewTermConfig};
 
 /// What a call finds in a shard, which it doesn't change.
 type Look<F, R> = Box<dyn FnOnce(Option<&ShardState<F, R>>)>;
@@ -70,6 +70,11 @@ impl<T> Answer<T> {
             tracing::warn!(shard = self.shard, term = self.term, %error, "{} failed", self.call);
         }
     }
+
+    /// Waits until the caller is gone.
+    async fn abandoned(&mut self) {
+        self.resolver.abandoned().await;
+    }
 }
 
 /// A change that a caller asks for: the method of the [`ShardHandle`](super::ShardHandle) that has
@@ -85,6 +90,11 @@ pub(super) enum Change {
         term: i64,
         config: Option<NewTermConfig>,
         answer: Answer<FencedHead>,
+    },
+    BecomeLeader {
+        namespace: String,
+        leadership: Leadership,
+        answer: Answer<()>,
     },
     Truncate {
         namespace: String,
@@ -145,7 +155,8 @@ impl Change {
                 let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
                 (namespace, key_sorting)
             }
-            Change::Truncate { namespace, .. }
+            Change::BecomeLeader { namespace, .. }
+            | Change::Truncate { namespace, .. }
             | Change::Replicate { namespace, .. }
             | Change::InstallSnapshot { namespace, .. }
             | Change::Delete { namespace, .. } => (namespace, None),
@@ -160,13 +171,14 @@ impl Change {
             Change::Open { answer, .. } | Change::Truncate { answer, .. } => {
                 answer.resolve(Err(error));
             }
-            Change::InstallSnapshot { answer, .. } | Change::Delete { answer, .. } => {
-                answer.resolve(Err(error));
-            }
+            Change::BecomeLeader { answer, .. }
+            | Change::InstallSnapshot { answer, .. }
+            | Change::Delete { answer, .. } => answer.resolve(Err(error)),
         }
     }
 
-    /// Changes the shard, which is in `state`. What waits for another server does so in `ctx`.
+    /// Changes the shard, which is in `state`. What waits for another server does so in `ctx`,
+    /// the context of the change.
     ///
     /// The large changes are in boxes of their own: a task has room for the largest, and moving it
     /// about would take most of a stack.
@@ -189,6 +201,23 @@ impl Change {
                 Box::pin(state.new_term(term, config.as_ref())).await,
                 answer,
             ),
+            Change::BecomeLeader {
+                leadership,
+                mut answer,
+                ..
+            } => {
+                let mut led = Box::pin(state.become_leader(&leadership, ctx));
+                let changed = tokio::select! {
+                    biased;
+                    changed = &mut led => changed,
+                    // The others go on without their caller. Go's election ends with its call
+                    () = answer.abandoned() => {
+                        ctx.cancel();
+                        led.await
+                    }
+                };
+                Ended::new(changed, answer)
+            }
             Change::Truncate {
                 term,
                 head_offset,

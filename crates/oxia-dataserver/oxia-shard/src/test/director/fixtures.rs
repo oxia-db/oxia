@@ -20,6 +20,7 @@ use std::rc::Rc;
 use buffa::Message;
 use oxia_db::tests::{put, puts, write_entry};
 use oxia_db::{Factory, INVALID_OFFSET};
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::Append;
 use oxia_rt::Runtime;
 use roble::Fs;
@@ -27,7 +28,9 @@ use roble::sim::SimFs;
 
 use crate::log::tests::{TempDir, databases, log_buffer, log_config};
 use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
-use crate::{Director, DirectorConfig, Shard, ShardDirector, ShardHandle};
+use crate::{
+    Director, DirectorConfig, Leadership, NewTermConfig, Shard, ShardDirector, ShardHandle,
+};
 
 pub const NAMESPACE: &str = "default";
 
@@ -57,6 +60,25 @@ pub(crate) async fn follow_with_entry(env: &Env, sd: &Rc<Sd>) {
     assert!(client.next().await.is_some());
     drop(client);
     let _ = replicating.await;
+}
+
+/// The shard `id`, a new one, which leads `term` alone, with the store of `key_sorting`.
+pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Encoder>) -> Rc<Sd> {
+    let sd = env.shard(id);
+    let config = NewTermConfig {
+        key_sorting,
+        notifications_enabled: true,
+        ..NewTermConfig::default()
+    };
+    let fenced = sd.new_term(NAMESPACE, term, Some(config)).await;
+    fenced.unwrap();
+    let leadership = Leadership {
+        term,
+        replication_factor: 1,
+        ..Leadership::default()
+    };
+    sd.become_leader(NAMESPACE, leadership).await.unwrap();
+    sd
 }
 
 pub type Sd = ShardHandle<SimFs, ReplicationRpcProvider>;

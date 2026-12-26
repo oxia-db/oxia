@@ -16,10 +16,11 @@
 
 use std::rc::Rc;
 
-use super::fixtures::{NAMESPACE, simulate};
-use crate::error::ShardError;
-use crate::{Role, Shard, ShardDirector};
 use oxia_db::INVALID_OFFSET;
+
+use super::fixtures::{NAMESPACE, lead, simulate};
+use crate::error::ShardError;
+use crate::{Leadership, Role, Shard, ShardDirector};
 
 /// The slot runs a shard once: it stays as its calls left it.
 #[test]
@@ -88,6 +89,13 @@ fn test_shard_director_get_checks_the_role() {
         check(Role::NotMember);
         shard.new_term(NAMESPACE, 1, None).await.unwrap();
         check(Role::Fenced);
+        let leadership = Leadership {
+            term: 1,
+            replication_factor: 1,
+            ..Leadership::default()
+        };
+        shard.become_leader(NAMESPACE, leadership).await.unwrap();
+        check(Role::Leader);
         shard.truncate(NAMESPACE, 1, INVALID_OFFSET).await.unwrap();
         check(Role::Follower);
 
@@ -131,15 +139,16 @@ fn test_shard_director_remove_forgets_a_deleted_shard() {
 fn test_shard_director_close_closes_the_shards() {
     simulate(async |env| {
         let director = &env.director;
-        let opened = director.get_or_create(2).unwrap();
-        opened.open(NAMESPACE, None).await.unwrap();
+        let leading = lead(&env, 1, 1, None).await;
+        let following = director.get_or_create(2).unwrap();
+        following.open(NAMESPACE, None).await.unwrap();
         // No call opened it
         let unopened = director.get_or_create(3).unwrap();
 
         // The second time does nothing
         for _ in 0..2 {
             director.close().await;
-            for shard in [&opened, &unopened] {
+            for shard in [&leading, &following, &unopened] {
                 let here = director.get(shard.id(), None).unwrap();
                 for err in [
                     here.get_status().await.unwrap_err(),

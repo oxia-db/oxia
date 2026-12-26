@@ -14,6 +14,9 @@
 
 //! What a shard is in its term, and what it reports of it.
 
+use buffa::EnumValue;
+use oxia_proto::replication::Feature;
+
 /// The role of a shard on this server, as Go's serving status.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Role {
@@ -34,8 +37,11 @@ pub struct ShardStatus {
     pub term: i64,
     /// The role of the shard in its term.
     pub role: Role,
-    /// The offset of the last entry of the log.
+    /// The offset of the last entry of the log: appended by a follower, synced
+    /// by a leader.
     pub head_offset: i64,
     /// The offset of the last entry committed.
     pub commit_offset: i64,
+    /// The features pinned by the term, which only a leader reports.
+    pub term_features: Option<Vec<EnumValue<Feature>>>,
 }

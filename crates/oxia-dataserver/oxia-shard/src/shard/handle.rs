@@ -30,7 +30,7 @@ use super::call::{Answer, Call, Change};
 use super::{Published, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
-use crate::{DirectorConfig, FencedHead, NewTermConfig, Role, Shard, ShardStatus};
+use crate::{DirectorConfig, FencedHead, Leadership, NewTermConfig, Role, Shard, ShardStatus};
 
 /// A reader of the database of a shard, with the environment that names it.
 type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, DbReader<F>);
@@ -42,12 +42,21 @@ pub struct ShardHandle<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// The calls to the actor, which takes them in their order.
     calls: mpsc::UnboundedSender<Call<F, R>>,
     /// What the calls that don't wait for the actor take.
-    published: Rc<Published>,
+    pub(super) published: Rc<Published<F, R>>,
     /// The task of the actor, in the context of the shard: once it is cancelled, the shard is
     /// closed, or closes.
     actor: Tasks,
     /// How the files closed, for the first who waits for it.
     closed: Cell<Option<Promise<Result<(), ShardError>>>>,
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Drop for ShardHandle<F, R> {
+    /// No client is left to serve. What the leader published has a handle on the database, and on
+    /// the quorum, whose environment has a handle on it: nothing else would free them if the actor
+    /// goes before it closes the shard, as when its server fails to start.
+    fn drop(&mut self) {
+        self.published.close();
+    }
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for ShardHandle<F, R> {
@@ -116,12 +125,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         answered.await.unwrap_or(Err(ShardError::Closed))
     }
 
-    /// Checks that the shard isn't closed, and doesn't close.
+    /// Checks that the shard isn't closed, and doesn't close: another member may lead it since,
+    /// and what this one has is then old.
     ///
     /// # Errors
     ///
     /// [`ShardError::Closed`].
-    fn check_open(&self) -> Result<(), ShardError> {
+    pub(super) fn check_open(&self) -> Result<(), ShardError> {
         if self.actor.ctx().is_cancelled() {
             return Err(ShardError::Closed);
         }
@@ -179,6 +189,21 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
             term,
             config,
             answer,
+        })
+        .await
+    }
+
+    async fn become_leader(
+        &self,
+        namespace: &str,
+        leadership: Leadership,
+    ) -> Result<(), ShardError> {
+        self.change("BecomeLeader", leadership.term, |answer| {
+            Change::BecomeLeader {
+                namespace: namespace.to_owned(),
+                leadership,
+                answer,
+            }
         })
         .await
     }

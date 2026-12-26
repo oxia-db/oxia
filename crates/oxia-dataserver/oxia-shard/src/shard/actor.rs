@@ -39,8 +39,8 @@ use crate::rpc::ReplicationRpc;
 pub(super) struct Actor<F: Fs + 'static, R: ReplicationRpc + 'static> {
     id: i64,
     config: Rc<DirectorConfig<F, R>>,
-    published: Rc<Published>,
-    /// The context of the shard, the parent of those of its roles.
+    published: Rc<Published<F, R>>,
+    /// The context of the shard, the parent of those of its roles and of its changes.
     ctx: CancellationToken,
     calls: mpsc::UnboundedReceiver<Call<F, R>>,
     /// None while a change has it, or while the files of the shard aren't open: no call opened it
@@ -64,11 +64,11 @@ enum Event<F: Fs + 'static, R: ReplicationRpc + 'static> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
     /// The shard `id` of the director of `config`, which no call opened yet. It takes the `calls`
-    /// until `ctx` is cancelled, and publishes itself in `published`.
+    /// until `ctx` is cancelled, and its clients see `published`.
     pub(super) fn new(
         id: i64,
         config: Rc<DirectorConfig<F, R>>,
-        published: Rc<Published>,
+        published: Rc<Published<F, R>>,
         ctx: CancellationToken,
         calls: mpsc::UnboundedReceiver<Call<F, R>>,
     ) -> Self {
@@ -143,7 +143,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
     }
 
     fn change(&mut self, state: Box<ShardState<F, R>>, change: Box<Change>) {
-        let ctx = self.ctx.clone();
+        let ctx = self.ctx.child_token();
         self.start(async move { Event::Changed(change.run(*state, &ctx).await) });
     }
 

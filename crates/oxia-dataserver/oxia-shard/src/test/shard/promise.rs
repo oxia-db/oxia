@@ -23,7 +23,7 @@ fn test_promise_fails_once_nobody_has_the_write() {
     simulate(async |_| {
         let (resolver, committed) = promise();
         drop(resolver);
-        let error = Promise::new(committed).await.unwrap_err();
+        let error = Promise::new(committed).response().await.unwrap_err();
         let role = Role::Leader;
         assert_eq!(
             error.to_string(),
