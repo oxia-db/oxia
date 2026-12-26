@@ -20,10 +20,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use bytes::Bytes;
-use grpc_compio::BoxError;
-use grpc_compio::server::{Slot, SlotBridge, SlotContext, Slots};
 use http::HeaderMap;
-use oxia_async::watch;
 use oxia_auth::{METADATA_AUTHORIZATION_KEY, PROVIDER_OIDC};
 use oxia_db::tests::CapturedLogs;
 use oxia_error::{Code, ProtocolError};
@@ -31,11 +28,9 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::spawn;
-use oxia_shard::Director;
 use oxia_shard::rpc::InstanceIdSource;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
-use roble::FileFs;
 use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 
 use super::fixtures::{
@@ -44,9 +39,7 @@ use super::fixtures::{
     start, value,
 };
 use crate::config::Config;
-use crate::dataserver::ask_to_lead;
 use crate::error::DataServerError;
-use crate::slot::{CtlSlot, DataSlot};
 use crate::{CancellationToken, DataServer, Lifecycle, StandaloneShards};
 
 /// The only shard of a standalone server.
@@ -557,33 +550,36 @@ async fn test_server_start_cancelled_at_any_time_frees_the_ports() {
     server.unwrap().close().await.unwrap();
 }
 
-/// A slot that fails as it starts leads no shard of a standalone server: the slot says why, and
-/// what asks for the shards doesn't say that it has stopped.
+/// A slot that fails as it starts leads no shard of a standalone server: the start says why the
+/// slot failed, as the log does, and not that it has stopped.
 ///
-/// On slots of its own: those of a server only fail so early with a panic, which can abort the
-/// process with compio-executor 0.1.4, as the slot drops the message that asks it to lead.
+/// The slot panics while the ctl slot waits for its answer, and wakes it as it unwinds, which
+/// aborted the process with compio-executor 0.1.4: the test runs in one of its own.
 #[compio::test]
 async fn test_server_start_fails_when_a_slot_that_would_lead_fails() {
-    type TestDirector = Director<FileFs, FakeReplicationRpc>;
-    type TestData = DataSlot<TestDirector>;
-    type TestCtl = CtlSlot<TestDirector>;
-
-    let bridge = SlotBridge::<TestCtl, TestData>::new();
-    let data = Slots::new("data", 1)
-        .mailbox(|_: SlotContext| Err::<TestData, BoxError>("no data slot".into()))
-        .bridge(&bridge)
-        .serve();
-    let ctl = Slot::new("ctl")
-        .mailbox(|_: SlotContext| TestCtl::new(CancellationToken::new(), 1, None, watch().0))
-        .bridge(&bridge)
-        .serve();
-    ask_to_lead(&ctl, ONE_SHARD).await.unwrap();
-    let error = data.ready().await.unwrap_err();
-    assert!(error.to_string().contains("no data slot"), "{error}");
-    let ended = data.await.unwrap_err();
-    assert_eq!(ended.to_string(), error.to_string());
-    ctl.shutdown();
-    ctl.await.unwrap();
+    let dir = DataDir::for_child("slots-lead");
+    if run_alone(
+        module_path!(),
+        "test_server_start_fails_when_a_slot_that_would_lead_fails",
+        &dir,
+    ) {
+        return;
+    }
+    let logs = CapturedLogs::new(tracing::Level::ERROR);
+    let started = new_server(config(1, &dir))
+        .standalone(ONE_SHARD)
+        .rpc(|_, _| -> Rc<FakeReplicationRpc> {
+            // The ctl slot asks it to lead meanwhile
+            std::thread::sleep(Duration::from_millis(100));
+            panic!("no data slot")
+        })
+        .bootstrap();
+    let error = started.await.unwrap_err();
+    assert!(matches!(error, DataServerError::Slot(_)), "{error}");
+    let message = error.to_string();
+    assert!(message.contains("slot data-0 panicked"), "{message}");
+    let logged = logs.lines("The data server stopped error=");
+    assert_eq!(logged.len(), 1, "{logged:?}");
 }
 
 /// The ports serve TLS with the configuration of each, and the public one checks the
