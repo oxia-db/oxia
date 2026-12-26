@@ -27,6 +27,7 @@ buffa.workspace = true
 buffa-types.workspace = true
 bytes.workspace = true
 grpc-compio.workspace = true
+oxia-key.workspace = true
 thiserror.workspace = true
 
 [build-dependencies]

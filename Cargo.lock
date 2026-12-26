@@ -2818,6 +2818,7 @@ dependencies = [
  "futures-util",
  "grpc-compio",
  "grpc-compio-build",
+ "oxia-key",
  "oxia-rt",
  "proc-macro2",
  "protox",

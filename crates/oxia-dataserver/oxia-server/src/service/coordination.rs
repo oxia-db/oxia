@@ -34,7 +34,6 @@ use grpc_compio::server::SlotContext;
 use grpc_compio::{Request, Response, Status};
 use oxia_ctl::Binding;
 use oxia_ctl::error::CtlError;
-use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::__buffa::view::Int32HashRangeView;
 use oxia_proto::io::oxia::proto::v1::{Int32HashRange, ShardAssignments};
 use oxia_proto::replication::__buffa::view::EntryIdView;
@@ -43,9 +42,9 @@ use oxia_proto::replication::{
     BecomeLeaderRequestView, BecomeLeaderResponse, CoordinationShardAssignmentsResponse,
     DeleteShardRequest, DeleteShardResponse, EntryId, Feature, FreezeShardRequest,
     FreezeShardResponse, GetInfoRequest, GetInfoResponse, GetStatusRequest, GetStatusResponse,
-    HandshakeRequest, HandshakeResponse, HandshakeStatus, KeySortingType, NewTermOptionsView,
-    NewTermRequest, NewTermResponse, RemoveObserverRequest, RemoveObserverResponse, ServingStatus,
-    ShardStats, TermFeatures,
+    HandshakeRequest, HandshakeResponse, HandshakeStatus, NewTermOptionsView, NewTermRequest,
+    NewTermResponse, RemoveObserverRequest, RemoveObserverResponse, ServingStatus, ShardStats,
+    TermFeatures,
 };
 use oxia_proto::services::RequestView;
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
@@ -363,20 +362,11 @@ async fn get_status(
     Ok(get_status_response(status).encode_to_bytes())
 }
 
-/// The encoder of the keys of `key_sorting`, or none for one that the data
-/// server doesn't know, which leaves a database in its own.
-pub(crate) fn key_encoder(key_sorting: EnumValue<KeySortingType>) -> Option<Encoder> {
-    match key_sorting.as_known() {
-        Some(KeySortingType::NATURAL) => Some(Encoder::Natural),
-        Some(KeySortingType::HIERARCHICAL) => Some(Encoder::Hierarchical),
-        _ => None,
-    }
-}
-
 fn new_term_config(options: &NewTermOptionsView<'_>) -> NewTermConfig {
     NewTermConfig {
         notifications_enabled: options.enable_notifications,
-        key_sorting: key_encoder(options.key_sorting),
+        // One that this server doesn't know leaves a database in its own too
+        key_sorting: options.key_sorting.as_known().and_then(Into::into),
         features: options.features.iter().copied().collect(),
     }
 }

@@ -15,8 +15,10 @@
 use std::collections::BTreeMap;
 
 use buffa::{Message, MessageView};
+use oxia_key::compare::Encoder;
 use oxia_proto::replication::{
-    AddFollowerRequest, BecomeLeaderRequest, Feature, FollowerFeatures, NewTermOptions,
+    AddFollowerRequest, BecomeLeaderRequest, Feature, FollowerFeatures, KeySortingType,
+    NewTermOptions,
 };
 
 use crate::service::coordination::*;
@@ -37,8 +39,9 @@ fn range(min: u32, max: u32) -> Int32HashRange {
     }
 }
 
+/// A key sorting that isn't set, or that this server doesn't know, leaves a database in its own.
 #[test]
-fn test_key_encoder() {
+fn test_new_term_config_key_sorting() {
     let cases = [
         (
             EnumValue::from(KeySortingType::NATURAL),
@@ -52,11 +55,13 @@ fn test_key_encoder() {
         (EnumValue::from(7), None),
     ];
     for (key_sorting, expected) in cases {
-        assert_eq!(
-            crate::service::key_encoder(key_sorting),
-            expected,
-            "{key_sorting:?}"
-        );
+        let options = NewTermOptions {
+            key_sorting,
+            ..NewTermOptions::default()
+        };
+        let bytes = options.encode_to_vec();
+        let config = new_term_config(&NewTermOptionsView::decode_view(&bytes).unwrap());
+        assert_eq!(config.key_sorting, expected, "{key_sorting:?}");
     }
 }
 

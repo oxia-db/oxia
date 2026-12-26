@@ -28,7 +28,6 @@ use tokio::sync::oneshot;
 use super::ToData;
 use crate::config::StandaloneShards;
 use crate::error::DataServerError;
-use crate::service::key_encoder;
 
 #[cfg(test)]
 #[path = "../test/slot/standalone.rs"]
@@ -100,7 +99,7 @@ pub(super) async fn lead_shards(
 ) -> Result<(), DataServerError> {
     let config = NewTermConfig {
         notifications_enabled: standalone.notifications_enabled,
-        key_sorting: key_encoder(standalone.key_sorting.into()),
+        key_sorting: standalone.key_sorting.into(),
         features: Vec::new(),
     };
     for shard in shards {
