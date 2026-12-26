@@ -19,6 +19,11 @@
 //! slot. grpc-compio takes a call to the slot of its shard first ([`Placed`], with
 //! [`route_call`]), where the layer of the port ([`AuthorityCheck`] or
 //! [`InstanceCheck`]) checks it before its service gets it.
+//!
+//! [`Placed`]: route::Placed
+//! [`route_call`]: route::route_call
+//! [`AuthorityCheck`]: checks::AuthorityCheck
+//! [`InstanceCheck`]: checks::InstanceCheck
 
 mod checks;
 mod route;

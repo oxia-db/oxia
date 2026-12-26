@@ -343,9 +343,9 @@ director only looks a shard up, and only the shard concerned waits, on its own l
 
 The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2. The
 log is [fanwal](https://crates.io/crates/fanwal) 0.9, in the Go log's format
-(`Format::V1`). A shard has no module for it, and no layer of Oxia's on top of it (D52):
-`Storage` opens the log, the quorum of a leader or the upstream of a follower appends to
-it, never both, and the replica reads what is committed. The storage adds what fanwal
+(`Format::V1`). It has no directory in `oxia-shard`, and no layer of Oxia's on top of it
+(D52): `Storage` opens the log, the quorum of a leader or the upstream of a follower
+appends to it, never both, and the replica reads what is committed. The storage adds what fanwal
 can't know: where the log of the shard is, its offsets as Oxia counts them, with -1 for
 none, and what to do when something happens to the log, such as the flush of the
 database before a trim.
@@ -361,7 +361,7 @@ database before a trim.
   (`WriteFailed`), every entry that isn't durable yet fails with it, and fanwal goes on
   at its last durable entry: the shard fails their writes, and the next entry takes the
   failed offset again. So an entry is never at another offset than its own, whatever
-  a crash leaves. The replay checks it all the same, for the logs written before.
+  a crash leaves. The database checks it all the same (§5), for the logs written before.
 - **Reading.** Each stream to a member reads the leader's log with a cursor of its own,
   from the entry after the member's last ack, which waits at the durable end of the log:
   a member never gets an entry that the leader can still lose. A cursor below the log's

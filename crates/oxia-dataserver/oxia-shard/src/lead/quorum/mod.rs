@@ -16,7 +16,7 @@
 //!
 //! - it takes the [`Proposal`]s, and appends the entry of each at the next offset. What
 //!   [`propose`](Quorum::propose) returns tells what the entry did, once it is applied;
-//! - it commits an entry once a [`majority`] of the members holds it, by their [`Votes`];
+//! - it commits an entry once a [majority](majority()) of the members holds it, by their [`Votes`];
 //! - it has a [`Downstream`](downstream::Downstream) send the entries to each other member: to the
 //!   followers, which vote, and to the observers, which don't (`members`), from the last entry that
 //!   the two logs have in common on (`agree`);
