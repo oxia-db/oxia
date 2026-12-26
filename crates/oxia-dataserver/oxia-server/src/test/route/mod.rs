@@ -13,7 +13,7 @@
 // limitations under the License.
 
 //! The routing and the checks of the two ports of a server on real slots, whose
-//! service says where each call came.
+//! service says where each call came. The tests of the services use the server too.
 
 pub(crate) mod fixtures;
 mod refusals;

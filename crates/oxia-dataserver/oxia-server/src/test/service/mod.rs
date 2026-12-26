@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! What the tests of the services share.
+//! The services of the internal port, on a server with real slots.
 
 pub(crate) mod fixtures;
+mod internal;

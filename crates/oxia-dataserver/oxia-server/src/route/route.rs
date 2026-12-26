@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! How grpc-compio finds the slot of a call: from the shard that the call names,
-//! which this slot runs, or else the one that the ctl slot says, which the slot
-//! remembers until the shard is deleted.
+//! The services of the internal port, and how grpc-compio finds the slot of a call:
+//! from the shard that the call names, which this slot runs, or else the one that the
+//! ctl slot says, which the slot remembers until the shard is deleted.
 //!
 //! The table of the [`ShardMethod`]s says where a call to each names its shard,
 //! which the slot that accepts it finds before anything decodes the call. A call
@@ -22,17 +22,37 @@
 //! its method needs it: its handler refuses it.
 
 use std::pin::Pin;
+use std::rc::Rc;
 
 use buffa::DecodeError;
 use buffa::encoding::{Tag, WireType, check_wire_type, skip_field};
 use buffa::types::decode_int64;
 use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, SlotId};
-use grpc_compio::server::SlotContext;
+use grpc_compio::server::{Routes, SlotContext};
 use http::HeaderMap;
+use oxia_metrics::grpc::register;
+use oxia_proto::services::health::health_server::{self, HealthServer};
+use oxia_proto::services::replication::oxia_log_replication_server::{
+    self, OxiaLogReplicationServer,
+};
+use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use oxia_shard::ShardDirector;
 
+use crate::service::{HealthService, ReplicationService};
 use crate::slot::DataSlot;
+
+/// `OxiaLogReplication`, and the health.
+pub(crate) fn internal_routes<D: ShardDirector + 'static>(
+    slot_ctx: &SlotContext<DataSlot<D>>,
+) -> Routes {
+    let replication = OxiaLogReplicationServer::new(ReplicationService::new(slot_ctx))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+    register(oxia_log_replication_server::SERVICE_NAME);
+    register(health_server::SERVICE_NAME);
+    Routes::new(replication).add_service(HealthServer::new(health))
+}
 
 /// Routes a call to its shard, from its headers or from its message.
 #[must_use]
