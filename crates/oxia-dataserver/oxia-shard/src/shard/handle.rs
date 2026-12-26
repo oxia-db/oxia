@@ -328,7 +328,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
     }
 
     async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
-        let sessions = self.sessions()?;
+        let sessions = self.writable_sessions()?;
         sessions.create_session(timeout_ms, identity).await
     }
 
@@ -337,7 +337,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
     }
 
     async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
-        self.sessions()?.close_session(session_id).await
+        let sessions = self.writable_sessions()?;
+        sessions.close_session(session_id).await
     }
 
     async fn while_leading<T>(

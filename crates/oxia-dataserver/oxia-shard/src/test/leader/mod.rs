@@ -31,7 +31,7 @@ mod status;
 mod term;
 mod write;
 
-pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
+pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate, yield_now};
 pub(super) use self::requests::entries;
 pub(crate) use self::requests::{
     add_follower, add_observer, become_leader, become_leader_request, become_leader_with,

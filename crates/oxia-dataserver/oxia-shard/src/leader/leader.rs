@@ -118,7 +118,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// frozen, the last one that the split children must reach.
     pub(crate) async fn freeze(&self, frozen: bool) -> i64 {
         let env = self.replica.env();
+        if frozen {
+            env.published.freeze(true);
+        }
         let head_offset = self.quorum.freeze(frozen).await;
+        if !frozen {
+            env.published.freeze(false);
+        }
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,

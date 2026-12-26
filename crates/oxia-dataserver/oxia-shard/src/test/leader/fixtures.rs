@@ -15,7 +15,10 @@
 //! The shared fixtures of the leader's tests: the environment of a test, and its simulation.
 
 use std::cell::RefCell;
+use std::future::poll_fn;
+use std::mem;
 use std::rc::Rc;
+use std::task::{Context, Poll};
 use std::time::Duration;
 
 use buffa::Message;
@@ -455,4 +458,17 @@ pub(in crate::leader) fn for_each_failing_op(mut test: impl FnMut(u64) -> bool) 
     while test(n) {
         n += 1;
     }
+}
+
+/// Lets the other tasks run, once each.
+pub(crate) async fn yield_now() {
+    let mut yielded = false;
+    let ready = |cx: &mut Context<'_>| {
+        if mem::replace(&mut yielded, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    };
+    poll_fn(ready).await;
 }

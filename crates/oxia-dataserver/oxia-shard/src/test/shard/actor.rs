@@ -15,7 +15,6 @@
 //! The tests of the main loop of a shard: what waits and what doesn't, and how it ends.
 
 use std::cell::{Cell, RefCell};
-use std::future::poll_fn;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::Arc;
@@ -30,7 +29,7 @@ use oxia_rt::{JoinHandle, Runtime};
 use super::*;
 use crate::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
-    become_leader_with, freeze, new_term, read_all, simulate, write,
+    become_leader_with, freeze, new_term, read_all, simulate, write, yield_now,
 };
 use crate::rpc::LocalClient;
 use crate::{NewTermConfig, Shard, ShardStatus, ShardWriter};
@@ -720,17 +719,4 @@ async fn elect(env: &Env, lc: &Rc<Lc>) -> JoinHandle<Result<(), ShardError>> {
 fn commit(env: &Env) {
     env.rpc.ack("f1", 0);
     env.rpc.ack("f1", 1);
-}
-
-/// Lets the other tasks run, once each.
-async fn yield_now() {
-    let mut yielded = false;
-    let ready = |cx: &mut std::task::Context<'_>| {
-        if mem::replace(&mut yielded, true) {
-            return Poll::Ready(());
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    };
-    poll_fn(ready).await;
 }

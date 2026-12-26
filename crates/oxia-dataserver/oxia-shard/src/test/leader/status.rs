@@ -14,12 +14,15 @@
 
 //! The tests of the status of the shard, its features, its logs and its freeze.
 
+use std::pin::pin;
+use std::task::Poll;
+
 use crate::{NewTermConfig, Role, Shard, ShardWriter};
 use oxia_proto::io::oxia::proto::v1::Status;
 
-use oxia_db::tests::{control_entry, feature_enable, put, puts};
+use oxia_db::tests::{control_entry, feature_enable, poll_now, put, puts};
 
-use super::fixtures::{NAMESPACE, simulate};
+use super::fixtures::{NAMESPACE, simulate, yield_now};
 use super::requests::{
     become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features,
     read_value, write,
@@ -201,9 +204,15 @@ fn test_leader_controller_freeze() {
         assert_eq!(lc.role().await, Role::Leader);
         assert_eq!(lc.term().await, 1);
 
-        // The writes are refused while frozen, and the head doesn't advance
-        let err = write(&lc, "b").await.unwrap_err();
-        assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
+        // The writes are refused at once while frozen, and the head doesn't advance
+        for refused in [
+            poll_now(lc.write(puts(vec![put("b", "b")]))).map_ok(drop),
+            poll_now(lc.create_session(5_000, b"client")).map_ok(drop),
+            poll_now(lc.close_session(0)),
+        ] {
+            let refused = matches!(refused, Poll::Ready(Err(ShardError::NotLeader { .. })));
+            assert!(refused);
+        }
         assert_eq!(lc.get_status().await.unwrap().head_offset, 0);
 
         // The reads go on
@@ -244,6 +253,29 @@ fn test_leader_controller_freeze_covers_accepted_writes() {
         assert_eq!(head_offset, 0);
         written.await.unwrap();
 
+        lc.close().await.unwrap();
+    });
+}
+
+/// A leader takes the writes again once its quorum does: until then it refuses them at once, and it
+/// refuses none that it took.
+#[test]
+fn test_leader_controller_refuses_no_write_that_it_took_as_it_thaws() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        freeze(&lc, 1, true).await.unwrap();
+        let mut thawed = pin!(freeze(&lc, 1, false));
+        let mut taken = Vec::new();
+        while poll_now(thawed.as_mut()).is_pending() {
+            if let Ok(written) = lc.write(puts(vec![put("a", "a")])).await {
+                taken.push(written);
+            }
+            yield_now().await;
+        }
+        for written in taken {
+            written.await.unwrap();
+        }
+        write(&lc, "b").await.unwrap();
         lc.close().await.unwrap();
     });
 }

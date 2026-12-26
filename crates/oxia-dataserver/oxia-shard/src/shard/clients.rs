@@ -41,6 +41,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
         self.published.ask_leader(take)
     }
 
+    /// As [`ask_leader`](Self::ask_leader), for a call that writes: a leader whose writes are frozen
+    /// refuses it.
+    pub(super) fn ask_writer<T>(
+        &self,
+        take: impl FnOnce(&Serving<F, R>) -> T,
+    ) -> Result<T, ShardError> {
+        self.check_open()?;
+        self.published.ask_writer(take)
+    }
+
     /// The replica of the shard, which leads. A read goes on with it while the shard changes.
     fn replica(&self) -> Result<Rc<ReplicaReader<F>>, ShardError> {
         self.ask_leader(|leader| Rc::clone(&leader.replica))
@@ -51,6 +61,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     pub(super) fn sessions(&self) -> Result<Rc<Sessions>, ShardError> {
         self.ask_leader(|leader| Rc::clone(&leader.sessions))
     }
+
+    /// The [sessions](Self::sessions), for a call that writes.
+    pub(super) fn writable_sessions(&self) -> Result<Rc<Sessions>, ShardError> {
+        self.ask_writer(|leader| Rc::clone(&leader.sessions))
+    }
 }
 
 /// The writes of the clients go to the quorum of the leader.
@@ -59,7 +74,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardWriter for ShardHandle<F
     type Response = WriteResponse;
 
     async fn write(&self, request: WriteRequest) -> Result<Promise<WriteResponse>, ShardError> {
-        let quorum = self.ask_leader(|leader| Rc::clone(&leader.quorum))?;
+        let quorum = self.ask_writer(|leader| Rc::clone(&leader.quorum))?;
         let written = quorum.write(Proposal::Write(request)).await?;
         Ok(written.response())
     }

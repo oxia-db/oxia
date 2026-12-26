@@ -37,6 +37,8 @@ pub(crate) struct Serving<F: Fs, R> {
     pub(crate) replica: Rc<ReplicaReader<F>>,
     pub(super) log: LogReader,
     pub(super) term: Term,
+    /// Whether the writes are frozen, for a split.
+    pub(crate) is_frozen: bool,
 }
 
 impl<F: Fs + 'static, R: 'static> Serving<F, R> {
@@ -49,6 +51,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
             replica: Rc::new(ReplicaReader::new(replica)),
             log: replica.log().clone(),
             term: replica.term().clone(),
+            is_frozen: false,
         }
     }
 

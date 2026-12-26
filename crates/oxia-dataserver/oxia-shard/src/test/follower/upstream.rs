@@ -15,9 +15,8 @@
 //! The tests of the stream of a leader, from Go's log synchronizer.
 
 use std::cell::RefCell;
-use std::future::poll_fn;
 use std::pin::Pin;
-use std::task::{Context, Poll};
+use std::task::Poll;
 use std::time::Duration;
 
 use crate::rpc::LocalClient;
@@ -31,6 +30,7 @@ use super::*;
 use crate::Role;
 use crate::files::Files;
 use crate::files::tests::open_in;
+use crate::leader::tests::yield_now;
 use crate::log::LogReader;
 use crate::log::tests::{TempDir, append_all, entry_at};
 use crate::rpc::tests::FakeReplicationRpc;
@@ -513,19 +513,6 @@ fn the_future_of_the_loop_is_small() {
         let ((), files) = tokio::join!(run, upstream.close());
         env.files.replace(Some(files));
     });
-}
-
-/// Lets the other tasks run, once each.
-async fn yield_now() {
-    let mut yielded = false;
-    let ready = |cx: &mut Context<'_>| {
-        if std::mem::replace(&mut yielded, true) {
-            return Poll::Ready(());
-        }
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    };
-    poll_fn(ready).await;
 }
 
 /// The messages that wait for either end of the call.
