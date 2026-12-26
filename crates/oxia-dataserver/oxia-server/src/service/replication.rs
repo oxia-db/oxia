@@ -39,8 +39,8 @@ use oxia_shard::term::SplitRange;
 use oxia_shard::{Director, ShardDirector};
 use roble::Fs;
 
+use super::stream::{ReplyStream, change, stream_apart};
 use crate::error::decode_error;
-use crate::stream::{ReplyStream, change, stream_apart};
 
 /// The entries of a leader that wait for the log, besides the one that it
 /// appends.

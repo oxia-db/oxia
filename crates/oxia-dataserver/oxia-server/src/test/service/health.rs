@@ -34,7 +34,7 @@ use oxia_proto::services::health::health_server::Health;
 
 use super::{HealthService, READINESS};
 use crate::error::decode_error;
-use crate::stream::ReplyStream;
+use crate::service::stream::ReplyStream;
 
 #[test]
 fn test_shard_assignment_dispatcher_readiness_probe() {

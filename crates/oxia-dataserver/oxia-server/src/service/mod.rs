@@ -21,6 +21,7 @@ mod client;
 mod coordination;
 mod health;
 mod replication;
+mod stream;
 
 pub(crate) use self::client::ClientService;
 pub(crate) use self::coordination::{CoordinationService, key_encoder};

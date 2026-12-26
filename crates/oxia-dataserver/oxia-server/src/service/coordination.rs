@@ -53,9 +53,9 @@ use oxia_shard::term::{
 use oxia_shard::{Director, ShardDirector, feature};
 use roble::Fs;
 
+use super::stream::{change, run_to_end, run_to_end_with};
 use crate::error::decode_error;
 use crate::slot::{Data, DataSlot, ToCtl};
-use crate::stream::{change, run_to_end, run_to_end_with};
 
 /// The service of the coordinator on a data slot.
 #[derive(Debug)]

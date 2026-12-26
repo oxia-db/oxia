@@ -33,9 +33,9 @@ use oxia_proto::grpc::health::v1::{
 };
 use oxia_proto::services::health::health_server::Health;
 
+use super::stream::{ReplySink, ReplyStream, stream_replies};
 use crate::error::decode_error;
 use crate::slot::ShardAssignmentsDispatcher;
-use crate::stream::{ReplySink, ReplyStream, stream_replies};
 
 /// The service whose status says whether the server is ready for the clients,
 /// as Go's `ReadinessProbeService`.

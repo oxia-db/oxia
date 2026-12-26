@@ -27,7 +27,6 @@ mod route;
 mod server;
 mod service;
 mod slot;
-mod stream;
 
 use self::error::DataServerError;
 pub use self::server::{Server, ServerConfig, StandaloneShards};

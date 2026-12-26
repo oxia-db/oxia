@@ -16,7 +16,7 @@
 //!
 //! A handler decodes the request, runs it on the leader of its shard, and encodes the answer:
 //! its error is the status that the call ends with. One that changes the shard runs to its
-//! end, even once the client is gone (see [`crate::stream`]).
+//! end, even once the client is gone (see [`stream`](super::stream)).
 
 use std::rc::Rc;
 
@@ -46,12 +46,12 @@ use oxia_shard::{Director, ShardDirector};
 use roble::Fs;
 use tokio::sync::mpsc;
 
+use super::stream::{
+    Batches, ReplySink, ReplyStream, TaskReplies, change, stream_apart, stream_replies,
+};
 use crate::error::decode_error;
 use crate::route::{CalledAuthority, refuse_authority};
 use crate::slot::{Data, ShardAssignmentsDispatcher};
-use crate::stream::{
-    Batches, ReplySink, ReplyStream, TaskReplies, change, stream_apart, stream_replies,
-};
 
 /// The writes of a stream that wait for the shard, besides those that it has appended.
 const WRITES_AHEAD: usize = 64;
