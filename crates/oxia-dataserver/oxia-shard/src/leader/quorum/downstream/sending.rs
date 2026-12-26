@@ -34,6 +34,7 @@ use roble::Fs;
 use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::error::ShardError;
+use crate::leader::quorum::Voter;
 use crate::log::{LogReader, to_offset};
 use crate::replica::Replica;
 use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
@@ -49,6 +50,8 @@ pub(super) struct Sending<F: Fs, R> {
     db: DbReader<F>,
     member: String,
     target: Target,
+    /// Where the acks go, if they are votes.
+    voter: Option<Voter>,
     /// The shard of the member: that of the leader, unless it observes for another.
     shard: i64,
     /// The last entry that the member holds, for all that the leader knows.
@@ -83,12 +86,24 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
             db: replica.reader().clone(),
             member,
             target,
+            voter: None,
             shard,
             ack_offset: Cell::new(ack_offset),
             ack_offset_gauge,
             acknowledged: Cell::new(false),
             metrics,
         }
+    }
+
+    /// The last entry that the member holds, for all that the leader knows.
+    pub(super) fn ack_offset(&self) -> i64 {
+        self.ack_offset.get()
+    }
+
+    /// The acks go to `voter`, if they are votes, and are reported, from now on.
+    pub(super) fn join(&mut self, voter: Option<Voter>) {
+        self.voter = voter;
+        self.ack_offset_gauge.record(self.ack_offset());
     }
 
     /// Sends a stream after another, until it is cancelled.
@@ -152,7 +167,9 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     fn restart(&self, offset: i64) {
         self.ack_offset.set(offset);
         self.ack_offset_gauge.record(offset);
-        self.target.restart(offset);
+        if let Some(voter) = &self.voter {
+            voter.restart(offset);
+        }
     }
 
     /// The member acknowledged the entries up to `offset`. An ack past the log is ignored: no
@@ -173,7 +190,9 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
         let ack_offset = offset.max(self.ack_offset.get());
         self.ack_offset.set(ack_offset);
         self.ack_offset_gauge.record(ack_offset);
-        self.target.ack(offset);
+        if let Some(voter) = &self.voter {
+            voter.ack(offset);
+        }
     }
 
     /// Sends a snapshot, if the member needs one, then the entries after its last

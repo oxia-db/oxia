@@ -27,6 +27,7 @@ use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
 use crate::files::Files;
 use crate::leader::quorum::Quorum;
+use crate::log::Log;
 use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole};
@@ -38,6 +39,8 @@ use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, Role, SplitRange
 pub(crate) struct Leader<F: Fs, R> {
     pub(super) replica: Replica<F, R>,
     pub(super) quorum: Rc<Quorum<F, R>>,
+    /// The log, which the quorum gives back as it ends.
+    pub(super) log: Promise<Log>,
     pub(super) sessions: Rc<Sessions>,
     /// Those that propose on their own: the records of the checksum, and the filter of a split
     /// child. Their context is the one of the leader, the parent of the others.
@@ -77,7 +80,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
                 .add_observer(observer, head, &self.replica, ctx)
                 .await;
         }
-        if !quorum.has_follower(&head.name) && quorum.is_full() {
+        if !quorum.has_follower(&head.name).await? && quorum.is_full().await? {
             return Err(ShardError::AllFollowersAttached);
         }
         quorum.add_follower(head, &self.replica, ctx).await
@@ -116,12 +119,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
 
     /// Freezes the writes, for a split, or unfreezes them. Returns the head offset: once
     /// frozen, the last one that the split children must reach.
-    pub(crate) async fn freeze(&self, frozen: bool) -> i64 {
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended.
+    pub(crate) async fn freeze(&self, frozen: bool) -> Result<i64, ShardError> {
         let env = self.replica.env();
         if frozen {
             env.published.freeze(true);
         }
-        let head_offset = self.quorum.freeze(frozen).await;
+        let head_offset = self.quorum.freeze(frozen).await?;
         if !frozen {
             env.published.freeze(false);
         }
@@ -133,7 +140,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             head_offset,
             "Set shard write-freeze"
         );
-        head_offset
+        Ok(head_offset)
     }
 
     /// Ends the parts of the leader, and gives back the files. The clients that come from now on
@@ -143,12 +150,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         let Leader {
             mut replica,
             quorum,
+            log,
             sessions,
             tasks,
         } = self;
         replica.publish(Role::Fenced);
         tasks.ctx().cancel();
-        let log = quorum.close().await;
+        let log = quorum.close(log).await;
         replica.stop().await;
         // The proposals of the others are answered: they end
         sessions.close().await;

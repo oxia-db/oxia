@@ -84,6 +84,25 @@ fn test_leader_controller_get_status() {
     });
 }
 
+/// The head of a leader is the last entry that its disk holds, as Go's: the log can still drop one
+/// that is on its way there.
+#[test]
+fn test_leader_controller_get_status_has_the_head_that_the_disk_holds() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let (log, quorum) = (lc.log().await, lc.quorum().await);
+        let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
+        while log.next_offset() == 0 {
+            yield_now().await;
+        }
+        let head_offset = || quorum.env().published.status().unwrap().head_offset;
+        assert_eq!(head_offset(), INVALID_OFFSET);
+        written.await.unwrap();
+        assert_eq!(head_offset(), 0);
+        lc.close().await.unwrap();
+    });
+}
+
 /// A closed shard has no status, and refuses its deletion.
 #[test]
 fn test_leader_controller_get_status_and_delete_shard_once_closed() {

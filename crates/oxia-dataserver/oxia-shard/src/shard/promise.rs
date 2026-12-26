@@ -30,7 +30,8 @@ use crate::error::ShardError;
 /// - [`ShardError::WriteRejected`]: the write was rejected, and applied with no effect.
 /// - [`ShardError::NotApplied`]: the term ended before the write was applied, as it or an entry
 ///   before it kept failing to apply. It is in the log: the next leader decides.
-/// - [`ShardError::NotLeader`]: the term ended, and nobody has the write.
+/// - [`ShardError::NotLeader`]: the term ended, or the writes were frozen, for a split, before the
+///   leader took the write: nobody has it.
 /// - [`ShardError::Rewound`]: an append before it failed, and the log dropped it.
 /// - Those of the log.
 ///

@@ -51,7 +51,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             follower_commit_offset = ?commit_offset,
             "Needs truncation?"
         );
-        let leader_head_offset = self.head_offset();
+        let leader_head_offset = log.durable_offset();
         if let Some(commit_offset) = commit_offset
             && commit_offset > leader_head_offset
         {

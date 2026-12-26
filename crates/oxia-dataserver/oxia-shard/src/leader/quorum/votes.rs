@@ -14,22 +14,18 @@
 
 //! Which entries of its log a term commits, by the votes of its members.
 
-use std::cell::{Cell, RefCell};
-use std::rc::Rc;
-
 use oxia_db::INVALID_OFFSET;
-use oxia_metrics::{SyncGauge, Unit, labels_for_shard, new_sync_gauge};
+use tokio::sync::mpsc;
 
 use super::majority;
 use crate::error::ShardError;
-use crate::log::WatchedOffset;
 
 /// The votes of the members of a term: the last entry that each one holds. A member that
 /// holds an entry holds those before it, so one offset per member tells which entries a
-/// majority holds. Each vote moves the quorum commit offset to the last of them.
+/// majority holds.
 ///
-/// The [`Quorum`](super::Quorum) of the term owns it. The task that settles its appends
-/// votes for the leader, and each follower votes through its [`Voter`].
+/// The [loop](super::actor) of the quorum has them. It votes for the leader, as the log makes its
+/// entries durable, and takes the [acks](Ack) of the followers.
 #[derive(Debug)]
 pub(super) struct Votes {
     replication_factor: u32,
@@ -40,77 +36,49 @@ pub(super) struct Votes {
     /// of this term after it is committed.
     first_offset: i64,
     /// The last entry that the leader made durable.
-    durable_offset: Cell<i64>,
+    durable_offset: i64,
     /// The last entry that each follower holds, by the slot of its [`Voter`].
-    ack_offsets: RefCell<Vec<i64>>,
-    /// The one of the log, which the quorum has.
-    quorum_commit: WatchedOffset,
-    head_offset_gauge: SyncGauge,
-    commit_offset_gauge: SyncGauge,
+    ack_offsets: Vec<i64>,
 }
 
 impl Votes {
     /// The votes of the leader of an ensemble of `replication_factor` members, whose
-    /// log is durable up to `durable_offset`, before any follower joins. They move
-    /// `quorum_commit`.
-    pub(super) fn new(
-        namespace: &str,
-        shard: i64,
-        replication_factor: u32,
-        durable_offset: i64,
-        quorum_commit: WatchedOffset,
-    ) -> Rc<Self> {
-        let labels = labels_for_shard(namespace, shard);
-        let gauge = |name, description| new_sync_gauge(name, description, Unit::NONE, &labels);
-        let votes = Votes {
+    /// log is durable up to `durable_offset`, before any follower joins.
+    pub(super) fn new(replication_factor: u32, durable_offset: i64) -> Self {
+        Votes {
             replication_factor,
             required: majority(replication_factor) as usize - 1,
             first_offset: durable_offset + 1,
-            durable_offset: Cell::new(durable_offset),
-            ack_offsets: RefCell::default(),
-            quorum_commit,
-            head_offset_gauge: gauge("oxia_server_leader_head_offset", "The current head offset"),
-            commit_offset_gauge: gauge(
-                "oxia_server_leader_commit_offset",
-                "The current commit offset",
-            ),
-        };
-        votes.count();
-        Rc::new(votes)
+            durable_offset,
+            ack_offsets: Vec::new(),
+        }
     }
 
     /// The last entry that the leader made durable, as Go's head offset.
     pub(super) fn durable_offset(&self) -> i64 {
-        self.durable_offset.get()
-    }
-
-    /// Whether a majority holds the entry at `offset`. It is of the replication factor,
-    /// whoever has joined.
-    pub(super) fn majority_holds(&self, offset: i64) -> bool {
-        self.holders(offset) > self.required
+        self.durable_offset
     }
 
     /// Whether the replication factor has no room for another follower.
     pub(super) fn is_full(&self) -> bool {
         // As Go's unsigned subtraction, a replication factor of 0, that of a request that
         // leaves it unset, has room for any number
-        self.ack_offsets.borrow().len() >= self.replication_factor.wrapping_sub(1) as usize
+        self.ack_offsets.len() >= self.replication_factor.wrapping_sub(1) as usize
     }
 
     /// The leader's log is durable up to `offset`.
-    pub(super) fn durable(&self, offset: i64) {
-        self.durable_offset.set(offset.max(self.durable_offset()));
-        self.count();
+    pub(super) fn durable(&mut self, offset: i64) {
+        self.durable_offset = offset.max(self.durable_offset);
     }
 
-    /// Counts a follower that holds the entries up to `ack_offset`.
+    /// Counts a follower that holds the entries up to `ack_offset`. Returns its slot.
     ///
     /// # Errors
     ///
     /// - [`ShardError::AckOffsetPastHead`]: it holds entries that the leader doesn't.
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for it.
-    pub(super) fn join(self: &Rc<Self>, ack_offset: i64) -> Result<Voter, ShardError> {
-        let head_offset = self.durable_offset();
+    pub(super) fn join(&mut self, ack_offset: i64) -> Result<usize, ShardError> {
+        let head_offset = self.durable_offset;
         if ack_offset > head_offset {
             return Err(ShardError::AckOffsetPastHead {
                 ack_offset,
@@ -122,67 +90,97 @@ impl Votes {
                 replication_factor: self.replication_factor,
             });
         }
-        let slot = self.ack_offsets.borrow().len();
-        self.ack_offsets.borrow_mut().push(ack_offset);
-        self.count();
-        Ok(Voter {
-            votes: Rc::clone(self),
-            slot,
-        })
+        self.ack_offsets.push(ack_offset);
+        Ok(self.ack_offsets.len() - 1)
     }
 
-    /// Commits the entries of the term that a majority holds.
-    fn count(&self) {
+    /// Takes what a follower says that it holds.
+    pub(super) fn take(&mut self, ack: &Ack) {
+        let held = &mut self.ack_offsets[ack.slot];
+        *held = if ack.is_restart {
+            ack.offset
+        } else {
+            ack.offset.max(*held)
+        };
+    }
+
+    /// The last entry that the votes commit, with those before it: one of the term, which a
+    /// majority holds. None before the first.
+    pub(super) fn committed(&self) -> Option<i64> {
         let offset = self.majority_offset();
-        if offset >= self.first_offset {
-            self.quorum_commit.set(offset);
-        }
-        self.head_offset_gauge.record(self.durable_offset());
-        self.commit_offset_gauge.record(self.quorum_commit.get());
+        (offset >= self.first_offset).then_some(offset)
+    }
+
+    /// Whether a majority holds the entry at `offset`. It is of the replication factor,
+    /// whoever has joined.
+    pub(super) fn majority_holds(&self, offset: i64) -> bool {
+        self.holders(offset) > self.required
     }
 
     /// The last entry that a majority holds, or [`INVALID_OFFSET`]. The leader is in it: a
     /// follower that acknowledges an entry that the leader doesn't have, which only a
     /// broken or hostile one does, commits nothing.
     fn majority_offset(&self) -> i64 {
-        let durable_offset = self.durable_offset();
         if self.required == 0 {
-            return durable_offset;
+            return self.durable_offset;
         }
-        let ack_offsets = self.ack_offsets.borrow();
-        let held = ack_offsets.iter().map(|offset| durable_offset.min(*offset));
+        let held = self.ack_offsets.iter();
+        let held = held.map(|offset| self.durable_offset.min(*offset));
         let held = held.filter(|offset| self.majority_holds(*offset));
         held.max().unwrap_or(INVALID_OFFSET)
     }
 
     /// How many members hold the entry at `offset`, the leader with them.
     fn holders(&self, offset: i64) -> usize {
-        let ack_offsets = self.ack_offsets.borrow();
-        let followers = ack_offsets.iter().filter(|acked| **acked >= offset);
-        usize::from(self.durable_offset() >= offset) + followers.count()
+        let followers = self.ack_offsets.iter().filter(|acked| **acked >= offset);
+        usize::from(self.durable_offset >= offset) + followers.count()
     }
 }
 
-/// The vote of a follower.
+/// What a follower votes with. What it says goes to the [`Votes`] through one channel, in the order
+/// in which it says it.
 #[derive(Debug)]
 pub(super) struct Voter {
-    votes: Rc<Votes>,
     /// Its slot in the votes.
     slot: usize,
+    acks: mpsc::UnboundedSender<Ack>,
+}
+
+/// What a follower says that it holds.
+#[derive(Debug)]
+pub(super) struct Ack {
+    slot: usize,
+    /// It holds the entries up to this one.
+    offset: i64,
+    /// Whether it holds none after it, whatever it acknowledged before.
+    is_restart: bool,
 }
 
 impl Voter {
+    /// The voter of the follower that [joined](Votes::join) at `slot`, whose `acks` go to the votes.
+    pub(super) fn new(slot: usize, acks: mpsc::UnboundedSender<Ack>) -> Self {
+        Voter { slot, acks }
+    }
+
     /// The follower holds the entries up to `offset`.
     pub(super) fn ack(&self, offset: i64) {
-        let acked = self.votes.ack_offsets.borrow()[self.slot];
-        self.restart(offset.max(acked));
+        self.say(offset, false);
     }
 
     /// The follower holds the entries up to `offset`, and none after it, whatever it
     /// acknowledged: it lost its files, or took a snapshot.
     pub(super) fn restart(&self, offset: i64) {
-        self.votes.ack_offsets.borrow_mut()[self.slot] = offset;
-        self.votes.count();
+        self.say(offset, true);
+    }
+
+    fn say(&self, offset: i64, is_restart: bool) {
+        let slot = self.slot;
+        // A term that has ended counts no more
+        let _ = self.acks.send(Ack {
+            slot,
+            offset,
+            is_restart,
+        });
     }
 }
 

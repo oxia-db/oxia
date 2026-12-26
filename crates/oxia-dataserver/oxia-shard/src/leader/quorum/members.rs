@@ -23,7 +23,8 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use super::Quorum;
-use super::downstream::{Downstream, Target, split_metadata};
+use super::actor::Call;
+use super::downstream::{Joining, Target, split_metadata};
 use crate::error::ShardError;
 use crate::replica::Replica;
 use crate::rpc::ReplicationRpc;
@@ -99,6 +100,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// - [`ShardError::Cancelled`], or [`ShardError::Closed`] if the shard closes: `ctx` was
     ///   cancelled before its answer.
     /// - [`ShardError::TooManyFollowers`]: the replication factor has no room for it.
+    /// - [`ShardError::NotLeader`]: the term ended.
     /// - Those of the log.
     pub(crate) async fn add_follower(
         &self,
@@ -106,8 +108,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         replica: &Replica<F, R>,
         ctx: &CancellationToken,
     ) -> Result<(), ShardError> {
-        let member = Member::Follower(follower.name.clone());
-        if self.downstreams.borrow().contains_key(&member) {
+        if self.has_follower(&follower.name).await? {
             return Ok(());
         }
         let env = &self.env;
@@ -128,7 +129,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         let features = &replica.term().config.features;
         let advertise_commit = Feature::FEATURE_COMMIT_ADVERTISEMENT;
         let target = Target::Follower {
-            voter: self.votes.join(ack_offset)?,
             advertise_commit: features
                 .iter()
                 .any(|f| f.as_known() == Some(advertise_commit)),
@@ -138,7 +138,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             env.shard,
             name.clone(),
         );
-        self.attach(member, name, target, ack_offset, gauge, replica);
+        let member = Member::Follower(name.clone());
+        let attached = self.attach(member, name, target, ack_offset, gauge, replica);
+        attached.await?;
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
@@ -147,20 +149,33 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             leader_election_head_offset = self.leader_head.offset,
             follower = name,
             follower_ack_offset = ack_offset,
-            head_offset = self.head_offset(),
+            head_offset = self.reader.durable_offset(),
             "Added follower"
         );
         Ok(())
     }
 
     /// Whether the replication factor has no room for another follower.
-    pub(crate) fn is_full(&self) -> bool {
-        self.votes.is_full()
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended.
+    pub(crate) async fn is_full(&self) -> Result<bool, ShardError> {
+        self.look(|actor| actor.votes.is_full()).await
     }
 
-    pub(crate) fn has_follower(&self, name: &str) -> bool {
-        let member = Member::Follower(name.to_owned());
-        self.downstreams.borrow().contains_key(&member)
+    /// Whether the follower `name` gets the entries.
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended.
+    pub(crate) async fn has_follower(&self, name: &str) -> Result<bool, ShardError> {
+        self.has_member(Member::Follower(name.to_owned())).await
+    }
+
+    async fn has_member(&self, member: Member) -> Result<bool, ShardError> {
+        self.look(move |actor| actor.downstreams.contains_key(&member))
+            .await
     }
 
     /// Attaches `member`, which observes the shard for `observer`, once its log ends
@@ -185,7 +200,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             name: name.clone(),
             shard,
         };
-        if self.downstreams.borrow().contains_key(&member) {
+        if self.has_member(member.clone()).await? {
             return Ok(());
         }
         // The commit offset of an observer is of the shard that it observes for, not of
@@ -215,27 +230,34 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             env.shard,
             format!("{name}:{shard}"),
         );
-        self.attach(member, name, target, ack_offset, gauge, replica);
+        let attached = self.attach(member, name, target, ack_offset, gauge, replica);
+        attached.await?;
         tracing::info!(
             namespace = env.namespace,
             shard = env.shard,
             term = self.term,
             follower = name,
             follower_ack_offset = ack_offset,
-            head_offset = self.head_offset(),
+            head_offset = self.reader.durable_offset(),
             "Added observer follower"
         );
         Ok(())
     }
 
     /// Detaches the observer `name` for `shard`. One not attached is left as it is.
-    pub(crate) async fn remove_observer(&self, name: &str, shard: i64) {
+    ///
+    /// # Errors
+    ///
+    /// [`ShardError::NotLeader`]: the term ended.
+    pub(crate) async fn remove_observer(&self, name: &str, shard: i64) -> Result<(), ShardError> {
         let member = Member::Observer {
             name: name.to_owned(),
             shard,
         };
-        let observer = self.downstreams.borrow_mut().remove(&member);
-        let Some(observer) = observer else { return };
+        let detached = self.call(|answer| Call::Detach { member, answer }).await;
+        let Some(observer) = detached? else {
+            return Ok(());
+        };
         observer.close().await;
         tracing::info!(
             namespace = self.env.namespace,
@@ -245,9 +267,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             target_shard = shard,
             "Removed observer follower"
         );
+        Ok(())
     }
 
-    fn attach(
+    /// Has the loop send the entries to `member`, called `name`, whose log now ends at `ack_offset`,
+    /// where it matches the one of the leader.
+    async fn attach(
         &self,
         member: Member,
         name: &str,
@@ -255,16 +280,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
         ack_offset: i64,
         gauge: SyncGauge,
         replica: &Replica<F, R>,
-    ) {
-        let downstream = Downstream::new(
-            self.tasks.ctx().child_token(),
-            replica,
-            name.to_owned(),
-            target,
-            ack_offset,
-            gauge,
-        );
-        self.downstreams.borrow_mut().insert(member, downstream);
+    ) -> Result<(), ShardError> {
+        let ctx = self.tasks.ctx().child_token();
+        let joining = Joining::new(ctx, replica, name.to_owned(), target, ack_offset, gauge);
+        let joining = Box::new(joining);
+        let attach = |answer| Call::Attach {
+            member,
+            joining,
+            answer,
+        };
+        self.call(attach).await?
     }
 }
 

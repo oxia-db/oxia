@@ -219,7 +219,7 @@ impl Env {
         db.close().await.unwrap();
     }
 
-    pub(super) async fn append_writes(&self, offsets: std::ops::Range<i64>) {
+    pub(in crate::leader) async fn append_writes(&self, offsets: std::ops::Range<i64>) {
         for offset in offsets {
             let request = puts(vec![put(format!("key-{offset}"), "v")]);
             self.append(&write_entry(offset, request)).await;
@@ -234,7 +234,7 @@ impl Env {
 
     /// Appends `entry` to the log of the shard: a log that ends before it
     /// starts over at it.
-    pub(super) async fn append(&self, entry: &LogEntry) {
+    pub(in crate::leader) async fn append(&self, entry: &LogEntry) {
         let wal = self.open_wal(NAMESPACE).await;
         if wal.next_offset() < entry.offset as u64 {
             wal.reset(entry.offset as u64, 0).await.unwrap();

@@ -145,12 +145,6 @@ impl Log {
         self.reader.quorum_commit.set(offset);
     }
 
-    /// The quorum commit offset itself, for the votes of the quorum that has the log: each of them
-    /// moves it.
-    pub(crate) fn quorum_commit(&mut self) -> WatchedOffset {
-        self.reader.quorum_commit.clone()
-    }
-
     /// The highest commit offset that a leader told this member, which can be past what the
     /// member holds.
     pub(crate) fn heard_offset(&self) -> i64 {

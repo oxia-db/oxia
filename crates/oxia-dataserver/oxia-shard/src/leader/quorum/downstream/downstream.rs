@@ -31,16 +31,15 @@ use crate::rpc::ReplicateStreamProvider;
 /// What a leader sends the entries for.
 #[derive(Debug)]
 pub(in crate::leader::quorum) enum Target {
-    /// A follower of the shard: its acks are votes.
+    /// A follower of the shard.
     Follower {
-        voter: Voter,
         /// Whether it gets the advances of the commit offset once it has every
         /// entry, as the term pins `FEATURE_COMMIT_ADVERTISEMENT`.
         advertise_commit: bool,
     },
     /// A member of another shard that observes this one, such as a split child. It
-    /// always gets the advances of the commit offset, and its acks are no votes. One
-    /// that holds no entry is seeded with a snapshot that holds one.
+    /// always gets the advances of the commit offset. One that holds no entry is seeded
+    /// with a snapshot that holds one.
     Observer {
         /// The shard that it observes for.
         shard: i64,
@@ -56,25 +55,8 @@ impl Target {
 
     pub(super) fn advertises_commit(&self) -> bool {
         match self {
-            Target::Follower {
-                advertise_commit, ..
-            } => *advertise_commit,
+            Target::Follower { advertise_commit } => *advertise_commit,
             Target::Observer { .. } => true,
-        }
-    }
-
-    /// The member acknowledged the entries up to `offset`.
-    pub(super) fn ack(&self, offset: i64) {
-        if let Target::Follower { voter, .. } = self {
-            voter.ack(offset);
-        }
-    }
-
-    /// The member holds the entries up to `offset`, and none after it, whatever it
-    /// acknowledged before.
-    pub(super) fn restart(&self, offset: i64) {
-        if let Target::Follower { voter, .. } = self {
-            voter.restart(offset);
         }
     }
 }
@@ -90,33 +72,47 @@ pub(in crate::leader::quorum) struct Downstream {
 }
 
 impl Downstream {
-    /// Sends the entries of `replica`, the leader's, to `member`, which holds those up to
-    /// `ack_offset`. Reports its acks to `ack_offset_gauge`.
-    pub(in crate::leader::quorum) fn new<F: Fs + 'static, R: ReplicateStreamProvider + 'static>(
+    /// Ends the stream, and waits until the files of a snapshot that it sends are gone.
+    pub(in crate::leader::quorum) async fn close(self) {
+        self.tasks.close().await;
+    }
+}
+
+/// A [`Downstream`] that sends nothing yet: a follower first gets its slot in the votes.
+pub(in crate::leader::quorum) struct Joining<F: Fs, R> {
+    tasks: Tasks,
+    sending: Sending<F, R>,
+}
+
+impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Joining<F, R> {
+    /// To send the entries of the log of `replica`, the leader's, to `member`, which holds those up
+    /// to `ack_offset`. Its acks will be reported to `ack_offset_gauge`.
+    pub(in crate::leader::quorum) fn new(
         ctx: CancellationToken,
         replica: &Replica<F, R>,
         member: String,
         target: Target,
         ack_offset: i64,
         ack_offset_gauge: SyncGauge,
-    ) -> Downstream {
+    ) -> Self {
         let tasks = Tasks::new(replica.env().config.runtime.clone(), ctx);
-        ack_offset_gauge.record(ack_offset);
-        let sending = Sending::new(
-            tasks.ctx().clone(),
-            replica,
-            member,
-            target,
-            ack_offset,
-            ack_offset_gauge,
-        );
-        tasks.spawn(sending.run());
-        Downstream { tasks }
+        let ctx = tasks.ctx().clone();
+        let sending = Sending::new(ctx, replica, member, target, ack_offset, ack_offset_gauge);
+        Joining { tasks, sending }
     }
 
-    /// Ends the stream, and waits until the files of a snapshot that it sends are gone.
-    pub(in crate::leader::quorum) async fn close(self) {
-        self.tasks.close().await;
+    /// The last entry that the member holds.
+    pub(in crate::leader::quorum) fn ack_offset(&self) -> i64 {
+        self.sending.ack_offset()
+    }
+
+    /// Starts to send. The acks go to `voter`, unless there is none: those of an observer are no
+    /// votes.
+    pub(in crate::leader::quorum) fn start(self, voter: Option<Voter>) -> Downstream {
+        let Joining { tasks, mut sending } = self;
+        sending.join(voter);
+        tasks.spawn(sending.run());
+        Downstream { tasks }
     }
 }
 

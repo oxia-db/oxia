@@ -80,7 +80,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let Files { log, mut replica } = files;
     let env = Rc::clone(replica.env());
     let tasks = Tasks::new(env.config.runtime.clone(), env.ctx.child_token());
-    let (quorum, answers) = Quorum::new(
+    let (quorum, answers, log) = Quorum::start(
         tasks.ctx().child_token(),
         &replica,
         log,
@@ -92,7 +92,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let stored_sessions = match caught_up.await {
         Ok(stored_sessions) => stored_sessions,
         Err(error) => {
-            let log = quorum.close().await;
+            let log = quorum.close(log).await;
             return (Some(Files { log, replica }.into()), Err(error));
         }
     };
@@ -106,6 +106,7 @@ pub(crate) async fn become_leader<F: Fs + 'static, R: ReplicationRpc + 'static>(
     let leader = Leader {
         replica: replica.start(tasks.ctx().child_token(), applying),
         quorum,
+        log,
         sessions: Rc::new(sessions),
         tasks,
     };
@@ -158,7 +159,7 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
     quorum: &Quorum<F, R>,
     ctx: &CancellationToken,
 ) -> Result<(), ShardError> {
-    let (log, head_offset) = (replica.log(), quorum.head_offset());
+    let (log, head_offset) = (replica.log(), replica.log().durable_offset());
     if head_offset <= log.applied_offset() {
         return Ok(());
     }
@@ -167,9 +168,10 @@ async fn commit_log<F: Fs + 'static, R: 'static>(
     tokio::select! {
         biased;
         () = commit.wait(head_offset + 1) => Ok(()),
+        // Ahead of the no-op, which a shard that closes drops too
+        () = ctx.cancelled() => Err(replica.env().interrupted()),
         // Nothing applies it yet: the log dropped it
         dropped = no_op => dropped.map(drop),
-        () = ctx.cancelled() => Err(replica.env().interrupted()),
     }
 }
 

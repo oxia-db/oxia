@@ -314,8 +314,7 @@ impl Change {
                 let removed = match leader_in(&state, term) {
                     Ok(leader) => {
                         let quorum = leader.quorum();
-                        quorum.remove_observer(&follower, target_shard).await;
-                        Ok(())
+                        quorum.remove_observer(&follower, target_shard).await
                     }
                     Err(error) => Err(error),
                 };
@@ -327,7 +326,7 @@ impl Change {
                 answer,
             } => {
                 let head_offset = match leader_in(&state, term) {
-                    Ok(leader) => Ok(leader.freeze(frozen).await),
+                    Ok(leader) => leader.freeze(frozen).await,
                     Err(error) => Err(error),
                 };
                 Ended::new((Some(state), head_offset), answer)

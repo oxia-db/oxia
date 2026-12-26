@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::cell::Cell;
+use std::time::Duration;
 
 use buffa::Message;
 use oxia_db::kvstore::tests::DirFs;
@@ -98,7 +99,7 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
             .unwrap();
         add_follower(&lc, 2, "f1", (-1, -1), None).await.unwrap();
 
-        oxia_rt::sleep(10 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         assert_eq!(
             lc.log().await.last_offset(),
             -1,
@@ -132,10 +133,10 @@ fn test_leader_controller_start_deferred_split_filter_stops_when_term_changes() 
         become_leader(&lc, 2, 3, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER])
             .await
             .unwrap();
-        oxia_rt::sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
+        oxia_rt::sleep(Duration::from_millis(200)).await;
 
         new_term(&lc, 3).await.unwrap();
-        oxia_rt::sleep(2 * SPLIT_FILTER_QUORUM_CHECK_INTERVAL).await;
+        oxia_rt::sleep(Duration::from_millis(200)).await;
         assert_eq!(lc.role().await, Role::Fenced);
         assert_eq!(lc.term().await, 3);
         assert!(lc.db().await.unwrap().is_split_pending());
@@ -177,8 +178,8 @@ fn test_leader_controller_apply_deferred_split_filter() {
             become_leader(&lc, 2, 1, &[]).await.unwrap();
 
             let (quorum, db) = (lc.quorum().await, lc.db().await.unwrap());
-            let failure = append_value(&quorum, vec![0xff]);
-            quorum.settled().await;
+            let failure = append_value(&quorum, vec![0xff]).await;
+            quorum.settled().await.unwrap();
 
             let stopped = Rc::new(Cell::new(false));
             let deletion = {

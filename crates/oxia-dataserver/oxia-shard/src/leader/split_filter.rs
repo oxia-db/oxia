@@ -19,7 +19,6 @@
 //! that doesn't hold such records.
 
 use std::rc::Rc;
-use std::time::Duration;
 
 use oxia_backoff::backoff::new_back_off;
 use oxia_db::{DatabaseReader, DbReader};
@@ -31,8 +30,6 @@ use crate::ShardWriter;
 use crate::error::ShardError;
 use crate::leader::quorum::{Proposal, Quorum};
 use crate::rpc::ReplicationRpc;
-
-pub(super) const SPLIT_FILTER_QUORUM_CHECK_INTERVAL: Duration = Duration::from_millis(100);
 
 /// The bounds of a step of the deferred split filter, which every replica of the shard
 /// applies like a write: the records it goes through, and the size of their entries, which
@@ -65,17 +62,14 @@ pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
         );
         return;
     }
-    while !quorum.majority_holds(offset) {
-        let sleep = oxia_rt::sleep(SPLIT_FILTER_QUORUM_CHECK_INTERVAL);
-        if quorum.ctx().run_until_cancelled(sleep).await.is_none() {
-            tracing::info!(
-                namespace = env.namespace,
-                shard = env.shard,
-                term,
-                "Stopped waiting for a majority of the shard to hold its entries: the node no longer leads the term"
-            );
-            return;
-        }
+    if quorum.held(offset).await.is_err() {
+        tracing::info!(
+            namespace = env.namespace,
+            shard = env.shard,
+            term,
+            "Stopped waiting for a majority of the shard to hold its entries: the node no longer leads the term"
+        );
+        return;
     }
     delete_records(&quorum, &db).await;
 }

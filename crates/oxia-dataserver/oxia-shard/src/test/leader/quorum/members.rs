@@ -17,13 +17,15 @@ use super::*;
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
     /// The members that get the entries, in the order in which they close: the followers,
     /// then the observers with the shard that they observe for.
-    pub(crate) fn members(&self) -> Vec<String> {
-        let downstreams = self.downstreams.borrow();
-        let names = downstreams.keys().map(|member| match member {
-            Member::Follower(name) => name.clone(),
-            Member::Observer { name, shard } => format!("{name}:{shard}"),
+    pub(crate) async fn members(&self) -> Vec<String> {
+        let members = self.look(|actor| {
+            let names = actor.downstreams.keys().map(|member| match member {
+                Member::Follower(name) => name.clone(),
+                Member::Observer { name, shard } => format!("{name}:{shard}"),
+            });
+            names.collect()
         });
-        names.collect()
+        members.await.unwrap()
     }
 }
 

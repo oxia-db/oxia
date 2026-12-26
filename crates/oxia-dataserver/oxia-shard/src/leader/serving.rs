@@ -60,7 +60,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
         ShardStatus {
             term: self.term.number,
             role: Role::Leader,
-            head_offset: self.quorum.head_offset(),
+            head_offset: self.log.durable_offset(),
             commit_offset: self.log.quorum_commit_offset(),
             stats: None,
             term_features: Some(self.term.config.features.clone()),

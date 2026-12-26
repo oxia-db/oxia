@@ -14,8 +14,8 @@
 
 use crate::files::Files;
 use crate::files::tests::open_files;
-use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
-use crate::leader::quorum::votes::{Votes, tests::votes};
+use crate::leader::quorum::downstream::{Downstream, Joining, Target, split_metadata};
+use crate::leader::quorum::votes::{Ack, Voter, Votes};
 use crate::log::Log;
 use crate::log::tests::{TempDir, append_all, databases, log_config_with};
 use crate::replica::Replica;
@@ -37,6 +37,7 @@ use std::path::Path;
 use oxia_proto::replication::SnapshotChunk;
 use roble::Fs;
 use roble::sim::SimFs;
+use tokio::sync::mpsc;
 
 use crate::rpc::tests::{FakeReplicationRpc, SnapshotEvent};
 use oxia_db::Database;
@@ -56,8 +57,68 @@ pub(super) struct Env {
     /// Its log, whose entries and quorum commit offset the test moves by hand.
     log: Rc<RefCell<Log>>,
     pub(super) wal: Wal,
+    votes: RefCell<Option<Rc<Counted>>>,
     pub(super) provider: Rc<FakeReplicationRpc>,
     pub(super) appended: usize,
+}
+
+/// The votes of the leader's term, which the test counts rather than the loop of a quorum: it takes
+/// the acks, and commits what a majority holds, whenever the test looks at them.
+pub(super) struct Counted {
+    votes: RefCell<Votes>,
+    to_count: mpsc::UnboundedSender<Ack>,
+    acks: RefCell<mpsc::UnboundedReceiver<Ack>>,
+    log: Rc<RefCell<Log>>,
+}
+
+impl Counted {
+    /// The leader made the entries up to `offset` durable.
+    pub(super) fn lead(&self, offset: i64) {
+        self.votes.borrow_mut().durable(offset);
+        self.count();
+    }
+
+    /// The vote of a follower that holds the entries up to `ack_offset`.
+    fn join(&self, ack_offset: i64) -> Voter {
+        let slot = self.votes.borrow_mut().join(ack_offset).unwrap();
+        self.count();
+        Voter::new(slot, self.to_count.clone())
+    }
+
+    /// The vote of a follower that holds the entries up to `ack_offset`, for the test to cast.
+    pub(super) fn voter(self: &Rc<Self>, ack_offset: i64) -> ByHand {
+        let (votes, voter) = (Rc::clone(self), self.join(ack_offset));
+        ByHand { votes, voter }
+    }
+
+    /// How many members hold the entry at `offset`, the leader with them.
+    pub(super) fn members_with(&self, offset: i64) -> usize {
+        self.count();
+        self.votes.borrow().members_with(offset)
+    }
+
+    fn count(&self) {
+        let mut votes = self.votes.borrow_mut();
+        while let Ok(ack) = self.acks.borrow_mut().try_recv() {
+            votes.take(&ack);
+        }
+        if let Some(offset) = votes.committed() {
+            self.log.borrow_mut().commit_up_to(offset);
+        }
+    }
+}
+
+/// The vote of a follower that gets no entry, which the test casts.
+pub(super) struct ByHand {
+    votes: Rc<Counted>,
+    voter: Voter,
+}
+
+impl ByHand {
+    pub(super) fn ack(&self, offset: i64) {
+        self.voter.ack(offset);
+        self.votes.count();
+    }
 }
 
 /// A member that the leader sends the entries to, and what it acknowledged.
@@ -93,34 +154,40 @@ impl Env {
         replication_factor: u32,
         durable_offset: i64,
         commit_offset: i64,
-    ) -> Rc<Votes> {
-        let mut log = self.log.borrow_mut();
-        log.commit_up_to(commit_offset);
-        votes(replication_factor, durable_offset, &log.quorum_commit())
+    ) -> Rc<Counted> {
+        self.log.borrow_mut().commit_up_to(commit_offset);
+        let (to_count, acks) = mpsc::unbounded_channel();
+        let votes = Rc::new(Counted {
+            votes: RefCell::new(Votes::new(replication_factor, durable_offset)),
+            to_count,
+            acks: RefCell::new(acks),
+            log: Rc::clone(&self.log),
+        });
+        self.votes.replace(Some(Rc::clone(&votes)));
+        votes
     }
 
     pub(super) fn commit_offset(&self) -> i64 {
+        if let Some(votes) = &*self.votes.borrow() {
+            votes.count();
+        }
         self.replica.log().quorum_commit_offset()
     }
 
     /// Sends the entries to the follower `f1`, which holds those up to `ack_offset`.
-    pub(super) fn follower(&self, votes: &Rc<Votes>, ack_offset: i64, advertise: bool) -> Member {
+    pub(super) fn follower(&self, votes: &Counted, ack_offset: i64, advertise: bool) -> Member {
         self.follower_named("f1", votes, ack_offset, advertise)
     }
 
     pub(super) fn follower_named(
         &self,
         name: &str,
-        votes: &Rc<Votes>,
+        votes: &Counted,
         ack_offset: i64,
         advertise_commit: bool,
     ) -> Member {
-        let voter = votes.voter(ack_offset);
-        let target = Target::Follower {
-            voter,
-            advertise_commit,
-        };
-        self.attach(name, target, ack_offset)
+        let target = Target::Follower { advertise_commit };
+        self.attach(name, target, ack_offset, Some(votes.join(ack_offset)))
     }
 
     /// Sends the entries to the member `f1` of a split child.
@@ -143,14 +210,14 @@ impl Env {
             shard: SHARD,
             split_metadata: split_metadata(range, None),
         };
-        self.attach(name, target, ack_offset)
+        self.attach(name, target, ack_offset, None)
     }
 
-    fn attach(&self, name: &str, target: Target, ack_offset: i64) -> Member {
+    fn attach(&self, name: &str, target: Target, ack_offset: i64, voter: Option<Voter>) -> Member {
         static MEMBERS: AtomicUsize = AtomicUsize::new(0);
         let id = MEMBERS.fetch_add(1, Ordering::Relaxed).to_string();
         let labels = [KeyValue::new("id", id.clone())];
-        let downstream = Downstream::new(
+        let joining = Joining::new(
             CancellationToken::new(),
             &self.replica,
             name.to_owned(),
@@ -158,6 +225,7 @@ impl Env {
             ack_offset,
             new_sync_gauge(ACK_OFFSET, "", Unit::NONE, &labels),
         );
+        let downstream = joining.start(voter);
         Member { downstream, id }
     }
 
@@ -279,6 +347,7 @@ async fn with_env(runtime: Runtime, writes: &[WriteRequest], test: &impl AsyncFn
         fs,
         wal: replica.log().wal().clone(),
         log: Rc::clone(&log),
+        votes: RefCell::default(),
         replica: Rc::clone(&replica),
         provider,
         appended: 0,
