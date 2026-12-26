@@ -164,8 +164,8 @@ prometheus = { version = "0.14", default-features = false }
 protox = "0.10"
 # As proc-macro2.
 quote = "1"
-# The output of `oxia-rs version -o json`, the options of a shard's term,
-# which its database keeps as Go writes them, and the configuration files of
+# The output of `oxia-rs version -o json`, the configuration of a shard's term,
+# which its database keeps as Go writes it, and the configuration files of
 # the servers.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
