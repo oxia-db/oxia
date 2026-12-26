@@ -79,7 +79,7 @@ How each thing a Go test relies on converts:
 | In Go | In Rust |
 |---|---|
 | Mock gRPC streams (`MockServerReplicateStream`, `MockRpcClient`, …) | The frames of [routing](3-routing.md) §4, exchanged in memory. A shard's entry takes frames, so a test drives a shard with no network and no mock of one. |
-| Fakes of the director, dispatcher and controllers | The same fakes, on the interfaces between the services, the ctl slot and a shard. |
+| Fakes of the director, dispatcher and controllers | The real ones, on a disk of the test's: a service gets its shard from a director, as in a server. Only the other servers are fakes: the followers of a leader, behind `ReplicationRpc`. |
 | `MockedClock`, and waits in real time | A unit test runs on compio and its real clock (D48). Logic that depends on time takes the time as an argument, or is a function of durations, and is tested as such; a loop is tested by its effect, with a short interval, never by asserting an exact time or that something hasn't happened yet. A test that needs an exact deadline, or a fixed timeout too long to wait out, is a scenario of the simulation (§5), in virtual time. |
 | A Pebble store and a log in a temporary directory | roble and the log on roble's simulated filesystem, or on a temporary directory where the test is about real files. |
 | `errorfs`, the crashable filesystem, `os.Chmod` | The simulated filesystem, which fails any single operation and crashes on command. It renames files only: a test that renames directories, as the installation of a snapshot does, runs on `DirFs`, a layer over it in the tests of `oxia-db`. |
@@ -353,10 +353,11 @@ reports, as Go's coordinator negotiates them.
   of a write, the mixed clusters, Maelstrom. Longer simulations and Maelstrom runs go
   nightly.
 - **Sanitizers.** The Go tests run with the race detector. One thread per shard removes
-  the races it looks for inside a shard, and leaves the queues between cores. These are
-  tokio's channels ([routing](3-routing.md) §5), which tokio tests under a concurrency
-  checker, loom. What the server does with a frame is work of one thread, which the
-  simulation runs in any order of the cores' tasks.
+  the races it looks for inside a shard, and leaves what the cores share: their queues,
+  and the watch of the assignments, a value behind a mutex. The queues are tokio's
+  channels ([routing](3-routing.md) §5), which tokio tests under a concurrency checker,
+  loom. What the server does with a frame is work of one thread, which the simulation
+  runs in any order of the cores' tasks.
 
 ## 7. Open questions
 
