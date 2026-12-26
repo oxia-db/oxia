@@ -17,6 +17,10 @@
 //! A handler runs on the task of its call, and is dropped as the client goes
 //! away ([`stream_replies`]).
 
+pub(crate) use self::batches::Batches;
+pub(crate) use self::handler::TaskReplies;
+
+mod batches;
 mod handler;
 
 pub(crate) use self::handler::{ReplyStream, stream_replies};

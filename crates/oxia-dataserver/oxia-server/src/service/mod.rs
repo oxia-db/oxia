@@ -17,6 +17,8 @@
 mod health;
 mod stream;
 
+mod client;
+
 pub(crate) use self::health::HealthService;
 
 #[cfg(test)]
