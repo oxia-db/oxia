@@ -24,12 +24,12 @@ use std::time::Duration;
 use buffa::EnumValue;
 use oxia_db::tests::{CapturedLogs, get_value, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
-use oxia_rt::{JoinHandle, Runtime};
+use oxia_rt::{JoinHandle, Runtime, yield_now};
 
 use super::*;
 use crate::leader::tests::{
     Env, Lc, NAMESPACE, SHARD, add_follower, add_observer, become_leader, become_leader_request,
-    become_leader_with, freeze, new_term, read_all, simulate, write, yield_now,
+    become_leader_with, freeze, new_term, read_all, simulate, write,
 };
 use crate::rpc::LocalClient;
 use crate::{NewTermConfig, Shard, ShardStatus, ShardWriter};

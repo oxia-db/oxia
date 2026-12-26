@@ -26,6 +26,7 @@ use oxia_async::{CancellationToken, Resolver};
 use oxia_metrics::{SyncGauge, Unit, labels_for_shard, new_sync_gauge};
 use oxia_proto::replication::LogEntry;
 use roble::Fs;
+use oxia_rt::yield_now;
 use tokio::sync::mpsc;
 
 use super::downstream::{Downstream, Joining};
@@ -39,7 +40,9 @@ use crate::replica::{Answer, Replica};
 use crate::rpc::ReplicateStreamProvider;
 use crate::shard::{Committed, ShardEnv};
 
-/// How many proposals the loop takes at once: the disk and the acks wait for no more than these.
+/// How many proposals the loop takes at once. The disk and the acks, and the other shards of the
+/// slot, wait for no more than these, but as the leader freezes its writes, or settles them: the
+/// loop then takes all that wait.
 const MAX_PROPOSALS_AT_ONCE: usize = 64;
 
 /// A proposal on its way to the log.
@@ -190,7 +193,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
                 }
                 Some(ack) = self.acks.recv() => self.on_ack(&ack),
                 // Last, as the clients can make many at once
-                Some(proposed) = self.proposals.recv() => self.on_proposal(proposed),
+                Some(proposed) = self.proposals.recv() => self.on_proposal(proposed).await,
             }
         }
         // Those that wait, for room too, are in no log: the clients hear that the shard doesn't lead
@@ -260,12 +263,13 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
         }
     }
 
-    /// Appends the entry of `proposed`, and those of some that wait behind it.
-    fn on_proposal(&mut self, proposed: Proposed) {
+    /// Appends the entry of `proposed`, and those of some that wait behind it. The rest waits for
+    /// the other tasks of the slot, which write to the disk and read the acks.
+    async fn on_proposal(&mut self, proposed: Proposed) {
         self.append(proposed);
         for _ in 1..MAX_PROPOSALS_AT_ONCE {
             let Ok(proposed) = self.proposals.try_recv() else {
-                break;
+                return;
             };
             self.append(proposed);
         }
@@ -274,6 +278,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider + 'static> Actor<F, R> {
     /// Appends the entry of `proposed` at the next offset of the log, unless the quorum is frozen.
     fn append(&mut self, proposed: Proposed) {
         if self.is_frozen {
+        yield_now().await;
             // Dropped: the clients route their writes again, to the split children once the split
             // completes
             return;

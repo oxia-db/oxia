@@ -22,7 +22,7 @@ use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{control_entry, feature_enable, poll_now, put, puts};
 
-use super::fixtures::{NAMESPACE, simulate, yield_now};
+use super::fixtures::{NAMESPACE, simulate};
 use super::requests::{
     become_leader, capture_logs, delete_shard, freeze, new_term, new_term_with_features,
     read_value, write,
@@ -31,6 +31,7 @@ use crate::error::ShardError;
 use buffa::EnumValue;
 use oxia_db::{DbError, INVALID_OFFSET};
 use oxia_proto::replication::Feature;
+use oxia_rt::yield_now;
 
 #[test]
 fn test_leader_controller_is_feature_enabled() {

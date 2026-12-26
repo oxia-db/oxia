@@ -212,6 +212,32 @@ fn a_member_that_joins_as_the_term_ends_is_not_attached() {
     }
 }
 
+/// The clients can make many proposals at once. The loop takes a few, after what the disk and the
+/// members tell it, and gives way to the other tasks before it takes the next ones.
+#[test]
+fn many_proposals_hold_up_neither_the_disk_nor_the_members() {
+    simulate(async |env| {
+        let (mut term, voter) = Term::with_voter(&env).await;
+        let _first = term.propose();
+        term.run();
+        term.write_up_to(0).await;
+        let many = 2 * MAX_PROPOSALS_AT_ONCE;
+        let _many: Vec<_> = (0..many).map(|_| term.propose()).collect();
+        term.run();
+        let appended = 1 + MAX_PROPOSALS_AT_ONCE as i64;
+        assert_eq!(
+            (term.answers(), term.reader.next_offset()),
+            (vec![0], appended)
+        );
+
+        voter.ack(0);
+        term.run();
+        assert_eq!(term.committed(), 0);
+        assert_eq!(term.reader.next_offset(), 1 + many as i64);
+        term.close().await;
+    });
+}
+
 /// What is on its way as the term ends still counts: the entries that the disk then has, and the
 /// acks that came. The log goes back with nothing on its way.
 #[test]

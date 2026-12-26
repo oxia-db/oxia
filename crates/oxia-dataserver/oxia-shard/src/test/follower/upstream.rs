@@ -23,14 +23,13 @@ use crate::rpc::LocalClient;
 use oxia_db::Database;
 use oxia_db::tests::{CapturedLogs, logged_test, poll_now};
 use oxia_proto::replication::Append;
-use oxia_rt::Runtime;
+use oxia_rt::{Runtime, yield_now};
 use roble::sim::SimFs;
 
 use super::*;
 use crate::Role;
 use crate::files::Files;
 use crate::files::tests::open_in;
-use crate::leader::tests::yield_now;
 use crate::log::LogReader;
 use crate::log::tests::{TempDir, append_all, entry_at};
 use crate::rpc::tests::FakeReplicationRpc;

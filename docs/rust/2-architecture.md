@@ -388,7 +388,9 @@ out with it where their logs match, and has it truncate its own. What waits for 
 as the freeze of the writes does, stands behind the entries in flight.
 
 A proposal goes to the loop through a channel, which has room for 1024: whoever makes one
-more waits for room. So as the term ends, one that the loop didn't take is in no log, and
+more waits for room. The loop takes 64 at once, then gives way to the other tasks of the
+slot, so that a client that writes much holds up neither the disk, nor the members, nor
+the other shards. As the term ends, a proposal that the loop didn't take is in no log, and
 whoever made it hears that the shard doesn't lead. The loop then ends its downstreams,
 waits until the entries in flight are durable, or dropped, counts the last acks, and gives
 the log back. The replica ends after it: whoever waits for an entry that it didn't apply

@@ -36,7 +36,7 @@ mod time;
 
 pub use compio::time::{sleep, sleep_until};
 pub use error::Elapsed;
-pub use runtime::{JoinHandle, Runtime, panic_message};
+pub use runtime::{JoinHandle, Runtime, panic_message, yield_now};
 pub use time::timeout;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

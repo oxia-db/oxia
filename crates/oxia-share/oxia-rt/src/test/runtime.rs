@@ -253,6 +253,25 @@ fn test_join_handle_drop_cancels_and_detach_runs() {
     .expect("compio starts");
 }
 
+/// The other tasks run once each before one that yields goes on.
+#[test]
+fn test_yield_now_gives_way_to_the_other_tasks() {
+    Runtime::block_on_compio(|rt| async move {
+        let ran = Rc::new(Cell::new(0));
+        let counts = |ran: &Rc<Cell<i32>>| {
+            let ran = Rc::clone(ran);
+            async move { ran.set(ran.get() + 1) }
+        };
+        for _ in 0..3 {
+            rt.spawn(counts(&ran)).detach();
+        }
+        assert_eq!(ran.get(), 0);
+        yield_now().await;
+        assert_eq!(ran.get(), 3);
+    })
+    .expect("compio starts");
+}
+
 #[test]
 #[should_panic(expected = "a task's panic")]
 fn test_join_handle_resumes_a_task_panic() {
@@ -289,20 +308,6 @@ fn test_panic_message() {
     ];
     let messages = payloads.map(|payload| panic_message(&*payload));
     assert_eq!(messages, ["literal", "formatted", "Box<dyn Any>"]);
-}
-
-// Lets the other tasks of the thread run once.
-async fn yield_now() {
-    let mut yielded = false;
-    poll_fn(|cx| {
-        if yielded {
-            return Poll::Ready(());
-        }
-        yielded = true;
-        cx.waker().wake_by_ref();
-        Poll::Pending
-    })
-    .await;
 }
 
 /// Whether the test runs in the process of its own that it starts, which
