@@ -95,9 +95,7 @@ fn test_db_simple() {
 #[test]
 fn test_db_records_its_metrics() {
     simulate(async move |stores| {
-        let db = Db::open(&stores.factory, "db-metrics", 1, Some(Encoder::Natural))
-            .await
-            .unwrap();
+        let db = open(&stores.factory, "db-metrics", 1, Some(Encoder::Natural)).await;
         let request = WriteRequest {
             puts: vec![put("a", "0"), put("b", "1")],
             deletes: vec![delete("a")],

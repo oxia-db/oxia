@@ -14,11 +14,7 @@
 
 use std::fmt;
 
-use oxia_key::url::path_escape;
 use oxia_proto::io::oxia::proto::v1::HashRange;
-use oxia_proto::proto::__buffa::oneof::log_entry_value;
-use oxia_proto::proto::WriteRequests;
-use oxia_proto::replication::LogEntryView;
 
 use super::*;
 use crate::DbError;
@@ -30,19 +26,23 @@ pub struct Stores {
     pub factory: Factory<SimFs>,
     pub fs: SimFs,
     pub runtime: Runtime,
-    pub env: StoreEnv<SimFs>,
-    options: FactoryOptions,
+}
+
+/// Opens the database of `shard` of `namespace`, with `encoder`, or with its own without one.
+pub async fn open<F: Fs>(
+    factory: &Factory<F>,
+    namespace: &str,
+    shard: i64,
+    encoder: Option<Encoder>,
+) -> Db<F> {
+    factory.open(namespace, shard, encoder).await.unwrap()
 }
 
 pub async fn assert_read_failures<T: PartialEq + std::fmt::Debug>(
     stores: &Stores,
     read: impl AsyncFn(&Db<SimFs>) -> Result<T, DbError>,
 ) {
-    let open = async || {
-        Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-            .await
-            .unwrap()
-    };
+    let open = async || open(&stores.cold_factory(), NAMESPACE, 1, None).await;
     let db = open().await;
     let expected = read(&db).await.unwrap();
     db.close().await.unwrap();
@@ -73,15 +73,13 @@ pub async fn assert_read_failures<T: PartialEq + std::fmt::Debug>(
 impl Stores {
     /// Opens the database of shard 1, with `encoder`.
     pub async fn open(&self, encoder: Encoder) -> Db<SimFs> {
-        Db::open(&self.factory, NAMESPACE, 1, Some(encoder))
-            .await
-            .unwrap()
+        open(&self.factory, NAMESPACE, 1, Some(encoder)).await
     }
 
     /// A factory of its own over the same files, whose caches are empty: the
     /// reads of its stores wait on the disk, and fail when it fails.
     pub fn cold_factory(&self) -> Factory<SimFs> {
-        Factory::new(self.env.clone(), self.options.clone())
+        cold(&self.factory)
     }
 }
 
@@ -113,19 +111,18 @@ impl Stores {
     /// The stores on a new simulated filesystem, read and written on `runtime`.
     pub fn new(runtime: Runtime, use_wal: bool) -> Self {
         let fs = SimFs::new();
-        let env = StoreEnv::new(fs.clone(), runtime.clone());
-        let options = FactoryOptions {
-            data_dir: "data".into(),
+        let config = FactoryConfig {
             cache_size_mb: 1,
-            use_wal,
-            sync_data: use_wal,
+            ..FactoryConfig::default()
         };
+        let wal = if use_wal { Wal::Synced } else { Wal::Off };
         Self {
-            factory: Factory::new(env.clone(), options.clone()),
+            factory: Factory {
+                wal,
+                ..Factory::new(fs.clone(), runtime.clone(), config)
+            },
             fs,
             runtime,
-            env,
-            options,
         }
     }
 }
@@ -218,45 +215,6 @@ pub async fn apply<F: Fs>(
         .await
 }
 
-/// `entry`, as a cursor of the log reads it.
-pub fn view(entry: &LogEntry) -> LogEntryView<'_> {
-    LogEntryView {
-        term: entry.term,
-        offset: entry.offset,
-        value: &entry.value,
-        timestamp: entry.timestamp,
-        ..LogEntryView::default()
-    }
-}
-
-/// The log entry at `offset` of the write `request`, as the leader of the term 1 writes it.
-pub fn write_entry(offset: i64, request: WriteRequest) -> LogEntry {
-    let requests = WriteRequests {
-        writes: vec![request],
-        ..Default::default()
-    };
-    log_entry(offset, requests.into())
-}
-
-/// The log entry at `offset` of the control request `request`, as the leader of the term 1
-/// writes it.
-pub fn control_entry(offset: i64, request: ControlRequest) -> LogEntry {
-    log_entry(offset, request.into())
-}
-
-fn log_entry(offset: i64, value: Option<log_entry_value::Value>) -> LogEntry {
-    let value = LogEntryValue {
-        value,
-        ..Default::default()
-    };
-    LogEntry {
-        term: 1,
-        offset,
-        value: value.encode_to_vec(),
-        ..Default::default()
-    }
-}
-
 /// Applies the control request `request` at `offset`, at the time `timestamp`.
 pub async fn control_at(
     db: &Db<SimFs>,
@@ -280,19 +238,6 @@ pub async fn enable_features(
     control_at(db, &feature_enable(features), offset, 0).await
 }
 
-/// The control request that enables `features`.
-pub fn feature_enable(features: &[Feature]) -> ControlRequest {
-    let features = features.iter().map(|&feature| feature.into()).collect();
-    ControlRequest {
-        value: FeatureEnableRequest {
-            features,
-            ..Default::default()
-        }
-        .into(),
-        ..Default::default()
-    }
-}
-
 /// Reads what `request` asks for.
 pub async fn get<F: Fs>(db: &Db<F>, request: &GetRequest) -> Result<GetResponse, DbError> {
     let bytes = request.encode_to_vec();
@@ -300,24 +245,6 @@ pub async fn get<F: Fs>(db: &Db<F>, request: &GetRequest) -> Result<GetResponse,
     let mut response = GetResponse::default();
     db.get(&view, &mut GetBuf::new(), &mut response).await?;
     Ok(response)
-}
-
-/// The request of the record of `key`, with its value.
-pub fn get_value(key: &str) -> GetRequest {
-    GetRequest {
-        key: key.into(),
-        include_value: true,
-        ..Default::default()
-    }
-}
-
-/// The request of the record that `comparison` finds from `key`.
-pub fn get_by(key: &str, comparison: KeyComparisonType) -> GetRequest {
-    GetRequest {
-        key: key.into(),
-        comparison_type: comparison.into(),
-        ..Default::default()
-    }
 }
 
 /// The status of the record of `key`.
@@ -345,15 +272,6 @@ pub async fn list<F: Fs>(db: &Db<F>, request: &ListRequest) -> Vec<String> {
 /// lists them.
 pub async fn list_all(db: &Db<SimFs>) -> Vec<String> {
     list(db, &ListRequest::default()).await
-}
-
-/// The request of a list of the keys from `start` up to `end`.
-pub fn list_range(start: &str, end: &str) -> ListRequest {
-    ListRequest {
-        start_inclusive: start.into(),
-        end_exclusive: end.into(),
-        ..Default::default()
-    }
 }
 
 /// The records that `request` scans.
@@ -388,90 +306,6 @@ pub async fn scan_keys(
     Ok(keys)
 }
 
-/// The request of a range scan of the records from `start` up to `end`.
-pub fn scan_range(start: &str, end: &str) -> RangeScanRequest {
-    RangeScanRequest {
-        start_inclusive: start.into(),
-        end_exclusive: end.into(),
-        ..Default::default()
-    }
-}
-
-/// The keys of `records`, as text.
-pub fn keys_of(records: &[GetResponse]) -> Vec<String> {
-    let keys = records.iter().map(|record| record.key.as_deref().unwrap());
-    keys.map(text).collect()
-}
-
-/// The value of `record`, as text.
-pub fn value_of(record: &GetResponse) -> String {
-    text(record.value.as_deref().unwrap())
-}
-
-/// The status of each put of `response`, with the version id and the
-/// modifications count of the put if it has a version.
-pub fn put_results(response: &WriteResponse) -> Vec<(Status, Option<(i64, i64)>)> {
-    let result = |put: &PutResponse| {
-        let version = put.version.as_option();
-        let version = version.map(|version| (version.version_id, version.modifications_count));
-        (status(put.status), version)
-    };
-    response.puts.iter().map(result).collect()
-}
-
-/// The status of each put of `response`.
-pub fn put_statuses(response: &WriteResponse) -> Vec<Status> {
-    response.puts.iter().map(|put| status(put.status)).collect()
-}
-
-/// The status of each deletion of `response`.
-pub fn delete_statuses(response: &WriteResponse) -> Vec<Status> {
-    response
-        .deletes
-        .iter()
-        .map(|delete| status(delete.status))
-        .collect()
-}
-
-/// The status of each range deletion of `response`.
-pub fn delete_range_statuses(response: &WriteResponse) -> Vec<Status> {
-    response
-        .delete_ranges
-        .iter()
-        .map(|range| status(range.status))
-        .collect()
-}
-
-/// `status`, which is a known one.
-pub fn status(status: EnumValue<Status>) -> Status {
-    status.as_known().unwrap()
-}
-
-pub fn puts(puts: Vec<PutRequest>) -> WriteRequest {
-    WriteRequest {
-        puts,
-        ..Default::default()
-    }
-}
-
-pub fn put(key: impl AsRef<[u8]>, value: impl AsRef<[u8]>) -> PutRequest {
-    PutRequest {
-        key: key.as_ref().to_vec(),
-        value: value.as_ref().to_vec(),
-        ..Default::default()
-    }
-}
-
-/// A put of the value "0" whose key the sequence of `key` generates, with
-/// the partition key "x".
-pub fn sequential(key: &str, deltas: &[u64]) -> PutRequest {
-    PutRequest {
-        partition_key: Some(b"x".to_vec()),
-        sequence_key_delta: deltas.to_vec(),
-        ..put(key, "0")
-    }
-}
-
 /// Applies the write of the sequential put `put` at `offset`, and returns the
 /// key that the put generated, or why the write was rejected.
 pub async fn sequential_key(
@@ -489,13 +323,6 @@ pub async fn sequential_key(
     }
 }
 
-/// The key of the sequence of `prefix` with `values`.
-pub fn seq_key(prefix: &str, values: &[u64]) -> String {
-    values.iter().fold(prefix.to_string(), |key, value| {
-        format!("{key}-{value:020}")
-    })
-}
-
 /// `key`, or an empty key if its sequential put was rejected for its key.
 pub fn key_or_empty(key: Result<String, Rejection>) -> String {
     match key {
@@ -505,44 +332,11 @@ pub fn key_or_empty(key: Result<String, Rejection>) -> String {
     }
 }
 
-pub fn delete(key: &str) -> DeleteRequest {
-    DeleteRequest {
-        key: key.into(),
-        ..Default::default()
-    }
-}
-
-pub fn delete_range(start: &str, end: &str) -> DeleteRangeRequest {
-    DeleteRangeRequest {
-        start_inclusive: start.into(),
-        end_exclusive: end.into(),
-        ..Default::default()
-    }
-}
-
-/// The secondary index `name` of a put, with the key `key`.
-pub fn index(name: &str, key: &str) -> SecondaryIndex {
-    SecondaryIndex {
-        index_name: name.into(),
-        secondary_key: key.into(),
-        ..Default::default()
-    }
-}
-
 /// Puts `value` in `key` as it is, past the database, as Go's `putRawKey`.
 pub async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
     let mut batch = db.kv.write_batch();
     batch.put(key, value).unwrap();
     batch.commit().await.unwrap();
-}
-
-/// The bytes of a storage entry that holds `value`, as Go's `marshalEntry`.
-pub fn entry_of(value: &str) -> Vec<u8> {
-    StorageEntry {
-        value: value.into(),
-        ..Default::default()
-    }
-    .encode_to_vec()
 }
 
 /// Every record of the store, internal ones included, with its value as it
@@ -607,29 +401,6 @@ pub async fn notification_batch<F: Fs>(db: &Db<F>, offset: i64) -> Option<Notifi
     found.then(|| NotificationBatch::decode_from_slice(buf.value()).unwrap())
 }
 
-/// The key of the notification batch of the write at `offset`.
-pub fn batch_key(offset: i64) -> Vec<u8> {
-    let mut key = Vec::new();
-    notification_key(offset, &mut key);
-    key
-}
-
-/// A notification of a batch: its key, type, version id and range end.
-type NotificationOf = (String, NotificationType, Option<i64>, Option<String>);
-
-/// The shard, the offset and the time of `batch`, then its notifications.
-pub fn summary(batch: &NotificationBatch) -> (i64, i64, u64, Vec<NotificationOf>) {
-    let notification = |entry: &NotificationEntry| {
-        let key = text(entry.key.as_deref().unwrap_or_default());
-        let notification = &entry.value;
-        let range_last = notification.key_range_last.as_deref().map(text);
-        let kind = notification.r#type.as_known().unwrap();
-        (key, kind, notification.version_id, range_last)
-    };
-    let notifications = batch.notifications.iter().map(notification).collect();
-    (batch.shard, batch.offset, batch.timestamp, notifications)
-}
-
 /// The offset of the first notification batch retained, or -1 if none is, as
 /// Go's `firstNotification`: it reads from the batch after the last one that
 /// the retention deleted, which waits once every batch is deleted.
@@ -669,34 +440,11 @@ pub async fn read_notifications<F: Fs>(
     Ok(Some(decoded))
 }
 
-/// The offsets of `batches`.
-pub fn offsets(batches: &[NotificationBatch]) -> Vec<i64> {
-    batches.iter().map(|batch| batch.offset).collect()
-}
-
 /// Applies at `offset` a put of the key `k<offset>`, as Go's
 /// `writeNotification`.
 pub async fn write_notification(db: &Db<SimFs>, offset: i64) {
     let request = puts(vec![put(format!("k{offset}"), "v")]);
     write(db, &request, offset).await.unwrap();
-}
-
-/// The keys of the notifications of `batch`, as text.
-pub fn notification_keys(batch: &NotificationBatch) -> Vec<String> {
-    batch
-        .notifications
-        .iter()
-        .map(|entry| text(entry.key.as_deref().unwrap_or_default()))
-        .collect()
-}
-
-/// The notification of `key` in `batch`.
-pub fn find_notification<'a>(batch: &'a NotificationBatch, key: &str) -> Option<&'a Notification> {
-    let entry = batch
-        .notifications
-        .iter()
-        .find(|entry| entry.key.as_deref() == Some(key.as_bytes()))?;
-    Some(&entry.value)
 }
 
 /// The text that a subscriber of the tests logs: each writer that it makes
@@ -737,11 +485,6 @@ impl Wake for WakeCounter {
     }
 }
 
-/// A key, or a value, as text: its ASCII, and its other bytes escaped.
-pub fn text(bytes: &[u8]) -> String {
-    bytes.escape_ascii().to_string()
-}
-
 pub struct Lcg(pub u64);
 
 impl Lcg {
@@ -761,39 +504,3 @@ pub fn compute<T: 'static>(use_wal: bool, test: impl AsyncFnOnce(Stores) -> T + 
     Runtime::block_on_compio(|runtime| async move { test(Stores::new(runtime, use_wal)).await })
         .expect("compio starts")
 }
-
-/// The key of the session `id`.
-pub fn session_of(id: i64) -> Vec<u8> {
-    let mut key = b"__oxia/session/".to_vec();
-    if id < 0 {
-        key.extend_from_slice(format!("-{:015x}", id.unsigned_abs()).as_bytes());
-    } else {
-        key.extend_from_slice(format!("{id:016x}").as_bytes());
-    }
-    key
-}
-
-/// The shadow key of the ephemeral record at `key`, of the session `id`.
-pub fn shadow_of(id: i64, key: &[u8]) -> Vec<u8> {
-    let mut shadow = session_of(id);
-    shadow.push(b'/');
-    path_escape(key, &mut shadow);
-    shadow
-}
-
-/// The key of the entry that the index `name`, with the secondary key
-/// `secondary_key`, gives the record at `key`.
-pub fn index_key_of(key: &[u8], name: &str, secondary_key: &str) -> Vec<u8> {
-    let mut entry = format!("__oxia/idx/{name}/{secondary_key}\x01").into_bytes();
-    path_escape(key, &mut entry);
-    entry
-}
-
-/// Ephemeral keys whose escaped form starts with a byte below '/', and above
-/// it. With the natural key sorting, the legacy range of the shadow keys of a
-/// session only holds the shadow keys of the former.
-pub const EPHEMERAL_KEYS_BELOW_SLASH: [&str; 6] =
-    ["!bang", "$dollar", "-dash", ".dot", "/x/y", "é"];
-
-pub const EPHEMERAL_KEYS_ABOVE_SLASH: [&str; 8] =
-    ["0eph", "9", ":colon", "@at", "A", "_under", "a", "~tilde"];

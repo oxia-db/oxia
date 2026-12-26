@@ -19,8 +19,8 @@ use oxia_proto::proto::{SessionMetadata, StorageEntry};
 
 use super::*;
 use crate::tests::{
-    CapturedLogs, EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, NAMESPACE, put, put_raw,
-    put_statuses, puts, session_of, shadow_of, simulate, write,
+    CapturedLogs, EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, NAMESPACE, open, put,
+    put_raw, put_statuses, puts, session_of, shadow_of, simulate, write,
 };
 
 /// The session of the tests.
@@ -254,9 +254,7 @@ fn test_read_sessions_fails_when_reads_fail() {
         let logs = CapturedLogs::new(tracing::Level::DEBUG);
         let mut failures = 0;
         for n in 1.. {
-            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                .await
-                .unwrap();
+            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let stored = db.sessions().await;

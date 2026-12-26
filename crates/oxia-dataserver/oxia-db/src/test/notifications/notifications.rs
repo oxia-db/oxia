@@ -34,8 +34,8 @@ use super::super::cache;
 use super::*;
 use crate::tests::{
     Logs, NAMESPACE, WakeCounter, batch_key, delete, delete_range, delete_range_statuses,
-    first_notification, notification_keys, offsets, poll_now, process_write, put, put_raw, puts,
-    read_notifications, simulate, stored_value, write, write_at, write_notification,
+    first_notification, notification_keys, offsets, open, poll_now, process_write, put, put_raw,
+    puts, read_notifications, simulate, stored_value, write, write_at, write_notification,
 };
 use crate::{Db, NotificationBatches, Written};
 
@@ -283,9 +283,7 @@ fn test_db_notifications_cache_checksum() {
     simulate(async |stores| {
         let mut replicas = Vec::new();
         for namespace in ["leader", "follower"] {
-            let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
-                .await
-                .unwrap();
+            let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
             db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             replicas.push(db);
         }
@@ -569,16 +567,12 @@ fn test_notifications_tracker_read_next_notifications_fails_when_read_fails() {
         db.kv.flush().await.unwrap();
         write_notification(&db, 12).await;
         db.close().await.unwrap();
-        let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-            .await
-            .unwrap();
+        let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
         db.close().await.unwrap();
 
         let mut failures = 0;
         for n in 1.. {
-            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                .await
-                .unwrap();
+            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let mut reader = db.notifications_reader(0);
             let mut batches = NotificationBatches::default();
             let ops = stores.fs.ops();
@@ -620,9 +614,7 @@ fn test_notifications_tracker_cached_write_allocations() {
     simulate(async |stores| {
         let mut dbs = Vec::new();
         for namespace in ["cached", "uncached"] {
-            let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
-                .await
-                .unwrap();
+            let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
             dbs.push(db);
         }
         cache_notifications(&dbs[0]);

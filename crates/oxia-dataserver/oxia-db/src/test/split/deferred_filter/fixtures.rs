@@ -30,7 +30,7 @@ use crate::kvstore::IteratorOpts;
 use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{
-    NAMESPACE, Stores, control_at, enable_features, index, put, session_of, text, write,
+    NAMESPACE, Stores, control_at, enable_features, index, open, put, session_of, text, write,
 };
 
 pub struct DeferredSplitRecord {
@@ -116,9 +116,10 @@ pub fn sort_keys(db: &Db<SimFs>, keys: &mut [String]) {
 }
 
 pub fn compare(db: &Db<SimFs>, a: &str, b: &str) -> Ordering {
+    let encoder = db.encoder();
     let (mut a_buf, mut b_buf) = (Vec::new(), Vec::new());
-    db.raw_kv()
-        .compare_keys(a.as_bytes(), b.as_bytes(), &mut a_buf, &mut b_buf)
+    let a = encoder.encode(a.as_bytes(), &mut a_buf);
+    a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
 }
 
 pub async fn set_left_child_filter(db: &Db<SimFs>) {
@@ -164,7 +165,7 @@ pub fn get_request(key: &str, comparison: KeyComparisonType) -> GetRequest {
 
 pub async fn held_keys(db: &Db<SimFs>) -> Vec<String> {
     let mut it = db
-        .raw_kv()
+        .kv
         .range_scan(b"", b"", IteratorOpts::NO_INTERNAL_KEYS)
         .await
         .unwrap();
@@ -291,9 +292,7 @@ pub async fn new_split_child_db(stores: &Stores, write: &WriteRequest) -> Db<Sim
 /// Closes `db`, and opens it again with empty caches.
 pub async fn cold(stores: &Stores, db: Db<SimFs>) -> Db<SimFs> {
     db.close().await.unwrap();
-    Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-        .await
-        .unwrap()
+    open(&stores.cold_factory(), NAMESPACE, 1, None).await
 }
 
 /// Reads the entries of the index "idx" into the cache.

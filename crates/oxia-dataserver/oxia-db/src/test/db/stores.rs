@@ -24,7 +24,7 @@ use crate::{Db, DbError};
 
 /// A write of an internal key.
 #[derive(Debug)]
-pub enum Write {
+pub(crate) enum Write {
     /// The put of an empty value at the key, as of a shadow key or of the
     /// entry of an index.
     Put(Vec<u8>),
@@ -33,7 +33,7 @@ pub enum Write {
 }
 
 /// Opens the store of `shard`, with `encoder`.
-pub async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<SimFs> {
+pub(crate) async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<SimFs> {
     let factory = &stores.factory;
     factory
         .new_kv(NAMESPACE, shard, Some(encoder))
@@ -42,7 +42,7 @@ pub async fn new_kv(stores: &Stores, shard: i64, encoder: Encoder) -> Kv<SimFs> 
 }
 
 /// Puts `records`, keys and values, in `kv`.
-pub async fn put_records(kv: &Kv<SimFs>, records: &[(&[u8], &[u8])]) {
+pub(crate) async fn put_records(kv: &Kv<SimFs>, records: &[(&[u8], &[u8])]) {
     let mut batch = kv.write_batch();
     for (key, value) in records {
         batch.put(key, value).unwrap();
@@ -52,7 +52,7 @@ pub async fn put_records(kv: &Kv<SimFs>, records: &[(&[u8], &[u8])]) {
 
 /// Asserts that `batch` holds `writes`, in their order: it holds the bytes of
 /// a batch of `kv` with these writes.
-pub fn assert_writes(
+pub(crate) fn assert_writes(
     kv: &Kv<SimFs>,
     batch: &WriteBatch<'_, SimFs>,
     writes: &[Write],
@@ -74,7 +74,7 @@ pub fn assert_writes(
 /// caches, with the n-th operation of the filesystem failing, from the first,
 /// until a run doesn't reach it. A run either succeeds or fails with the
 /// simulated failure. Returns how many failed.
-pub async fn count_read_failures(
+pub(crate) async fn count_read_failures(
     stores: &Stores,
     mut run: impl AsyncFnMut(&Kv<SimFs>) -> Result<(), DbError>,
 ) -> usize {

@@ -15,29 +15,26 @@
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
 
-use oxia_key::validation::validate_namespace;
-use roble::{Disk, Fs, WriteBuf};
+use roble::{Disk, FileFs, Fs, WriteBuf};
 
-use super::factory::{Factory, database_replaced, generation_key, remove_all};
+use super::formats::{holds_files, make_db_backup_path, remove_stale_backup, rename_durably};
+use super::remove_all;
 use crate::DbError;
-use crate::kvstore::formats::{
-    holds_files, make_db_backup_path, remove_stale_backup, rename_durably,
-};
 
 /// Installs a snapshot that a leader sends, chunk by chunk, in place of the
-/// store of a shard, as Go's `pebbleSnapshotLoader`: the files of a checkpoint
-/// of the leader's store, which roble and Pebble both open.
+/// database of a shard, as Go's `pebbleSnapshotLoader`: the files of a checkpoint
+/// of the leader's, which roble and Pebble both open.
 ///
 /// It writes the files under `snapshots`, and [`complete`](Self::complete)
-/// replaces the store with them: a crash at any point leaves one of the two
+/// replaces the database with them: a crash at any point leaves one of the two
 /// whole, which the next open of the shard finds (D22,
 /// `docs/rust/4-compatibility.md` §2.3). Once it completes, the snapshot is
 /// durable: the leader doesn't send it again once the follower acknowledged
 /// it. [`close`](Self::close) removes what a loader that didn't complete
 /// wrote.
-pub struct SnapshotLoader<F: Fs> {
+pub struct SnapshotLoader<F: Fs = FileFs> {
     fs: F,
-    /// The directory of the store.
+    /// The directory of the database.
     dir: PathBuf,
     /// Where the files are written.
     staged_dir: PathBuf,
@@ -56,33 +53,22 @@ impl<F: Fs> fmt::Debug for SnapshotLoader<F> {
     }
 }
 
-impl<F: Fs> Factory<F> {
-    /// A loader of a snapshot in place of the store of `shard` of
-    /// `namespace`, as Go's `NewSnapshotLoader`. The store must be closed, and
-    /// stay so until the loader is: its generation counts the replacement from
-    /// here on, whether or not the snapshot completes.
-    ///
-    /// # Errors
-    ///
-    /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
-    /// - [`DbError::Store`]: the filesystem failed.
-    pub async fn new_snapshot_loader(
-        &self,
-        namespace: &str,
-        shard: i64,
-    ) -> Result<SnapshotLoader<F>, DbError> {
-        validate_namespace(namespace)?;
-        let fs = self.env.fs.clone();
-        let dir = self.database_dir(namespace, shard);
-        let staged_dir = self.snapshots_dir(shard).join("install");
-        database_replaced(&self.generations, &generation_key(namespace, shard));
+impl<F: Fs> SnapshotLoader<F> {
+    /// A loader of the database in `dir`, under `data_dir`, which writes the files in
+    /// `staged_dir` first.
+    pub(crate) async fn new(
+        fs: F,
+        data_dir: &Path,
+        dir: PathBuf,
+        staged_dir: PathBuf,
+    ) -> Result<Self, DbError> {
         // What an installation that a crash interrupted left
         remove_all(&fs, &staged_dir).await?;
         fs.mkdir_all(&staged_dir).await?;
-        // The first store of the namespace makes its directory, which must
+        // The first database of the namespace makes its directory, which must
         // survive a crash too
         fs.mkdir_all(dir.parent().unwrap_or(Path::new(""))).await?;
-        fs.sync_dir(&self.options.data_dir).await?;
+        fs.sync_dir(data_dir).await?;
         Ok(SnapshotLoader {
             fs,
             dir,
@@ -91,9 +77,7 @@ impl<F: Fs> Factory<F> {
             complete: false,
         })
     }
-}
 
-impl<F: Fs> SnapshotLoader<F> {
     /// Writes `content`, the chunk `index` of `count` of the file `name`, as
     /// Go's `AddChunk`: the first chunk creates the file, and the last syncs
     /// and closes it.
@@ -101,7 +85,7 @@ impl<F: Fs> SnapshotLoader<F> {
     /// # Errors
     ///
     /// - [`DbError::InvalidSnapshotFile`]: `name` isn't the name of a file in
-    ///   the directory of the store.
+    ///   the directory of the database.
     /// - [`DbError::InconsistentSnapshot`]: a file starts before the last one
     ///   ended, or a chunk comes for no file.
     /// - [`DbError::Store`]: the filesystem failed.
@@ -146,11 +130,11 @@ impl<F: Fs> SnapshotLoader<F> {
         Ok(())
     }
 
-    /// Replaces the store with the files of the snapshot, as Go's `Complete`
-    /// makes them durable: the store is moved to its backup, and the files to
+    /// Replaces the database with the files of the snapshot, as Go's `Complete`
+    /// makes them durable: the database is moved to its backup, and the files to
     /// its place, before the backup is removed. Each step is durable before
     /// the next one relies on it. If it fails, or stops, the next open of the
-    /// shard finds the store or the snapshot, whole.
+    /// shard finds the database or the snapshot, whole.
     ///
     /// # Errors
     ///
@@ -164,7 +148,7 @@ impl<F: Fs> SnapshotLoader<F> {
         }
         self.fs.sync_dir(&self.staged_dir).await?;
         let backup = make_db_backup_path(&self.dir);
-        // With no store in its place, a backup is the store of the shard, and
+        // With no database in its place, a backup is the one of the shard, and
         // stays until the snapshot is there
         if holds_files(&self.fs, &self.dir).await? {
             remove_stale_backup(&self.fs, &self.dir).await?;

@@ -160,7 +160,7 @@ fn test_kv_key_prefix_iterator_seeks_over_other_keys() {
         kv.flush().await.unwrap();
         kv.close().await.unwrap();
         let open = async || {
-            let cold = Factory::new(factory.env.clone(), factory.options.clone());
+            let cold = cold(&factory);
             cold.new_kv(NAMESPACE, 1, None).await.unwrap()
         };
 
@@ -169,7 +169,7 @@ fn test_kv_key_prefix_iterator_seeks_over_other_keys() {
             .range_scan(first.as_bytes(), b"", SHOW_INTERNAL_KEYS)
             .await
             .unwrap();
-        assert!(it.seek_ge(first.as_bytes()).await.unwrap());
+        assert!(it.is_valid());
         let read = fs.bytes_read();
         let mut stepped = 0;
         while it.next().await.unwrap() && it.key() != last.as_bytes() {
@@ -497,8 +497,8 @@ fn test_kv_iterator_read_failures() {
 }
 
 /// Once its buffers have grown and the blocks it reads are in the cache, an
-/// iterator allocates nothing to seek or to step to a key of its range, over
-/// the internal keys that it hides too (D39). Not in the Go tests.
+/// iterator allocates nothing to go to either end of its range, or to step to a
+/// key, over the internal keys that it hides too (D39). Not in the Go tests.
 #[test]
 #[cfg(not(target_env = "msvc"))]
 fn test_key_iter_allocations() {
@@ -521,21 +521,20 @@ fn test_key_iter_allocations() {
             .await;
             kv.flush().await.unwrap();
             let keys = scan_all_keys(&kv, NO_INTERNAL_KEYS).await;
-            let last = &keys[keys.len() - 1];
 
             let mut it = kv.range_scan(b"", b"", NO_INTERNAL_KEYS).await.unwrap();
             // The first two rounds grow the buffers: roble's scan passes its
             // own from one key to another, and a buffer can meet the longest
             // key only in the second round
             for round in 0..3 {
-                let mut moves = vec![allocated_bytes(|| poll_now(it.seek_ge(&keys[0])))];
+                let mut moves = vec![allocated_bytes(|| poll_now(it.first()))];
                 for _ in 1..keys.len() {
                     moves.push(allocated_bytes(|| poll_now(it.next())));
                 }
                 for _ in 1..keys.len() {
                     moves.push(allocated_bytes(|| poll_now(it.prev())));
                 }
-                moves.push(allocated_bytes(|| poll_now(it.seek_lt(last))));
+                moves.push(allocated_bytes(|| poll_now(it.last())));
                 for (i, (n, poll)) in moves.into_iter().enumerate() {
                     let context = format!("{} round {round} move {i}", encoder.name());
                     assert!(matches!(poll, Poll::Ready(Ok(true))), "{context}");

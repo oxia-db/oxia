@@ -44,7 +44,8 @@ use std::time::Instant;
 use oxia_key::compare::Encoder;
 use roble::{Access, Caches, Db, Disk, Fs, Options, ReadBuf, Wal, WriteBuf};
 
-use super::{DbError, StoreEnv, remove_all};
+use super::{StoreEnv, remove_all};
+use crate::DbError;
 
 /// The file of the marker, in the store's directory.
 pub(super) const MARKER_FILE_NAME: &str = "oxia-key-encoding-format";

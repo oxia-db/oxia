@@ -24,7 +24,7 @@ use roble::sim::SimFs;
 use crate::sec_indexes::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
 };
-use crate::tests::{NAMESPACE, Stores, index, put, puts, status, text};
+use crate::tests::{NAMESPACE, Stores, index, open, put, puts, status, text};
 use crate::{Db, DbError};
 
 /// The session of the tests.
@@ -177,9 +177,7 @@ pub(crate) fn deletes(keys: &[&[u8]]) -> WriteRequest {
 
 /// Opens the database of shard 1 with empty caches: its reads go to the disk.
 pub(crate) async fn open_cold(stores: &Stores) -> Db<SimFs> {
-    Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-        .await
-        .unwrap()
+    open(&stores.cold_factory(), NAMESPACE, 1, None).await
 }
 
 /// How many of `failures` failed at `at`.

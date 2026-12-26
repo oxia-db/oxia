@@ -25,7 +25,7 @@ use roble::sim::SimFs;
 use super::*;
 use crate::Db;
 use crate::tests::{
-    Logs, Stores, batch_key, key_exists, logged_test, notification_batch, notification_keys,
+    Logs, Stores, batch_key, key_exists, logged_test, notification_batch, notification_keys, open,
     put_raw, simulate,
 };
 
@@ -39,7 +39,7 @@ fn test_filter_db_for_split_user_keys() {
         put_storage_entry(&db, &left_key, None).await;
         put_storage_entry(&db, &right_key, None).await;
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         assert!(key_exists(&db, left_key.as_bytes()).await);
         assert!(!key_exists(&db, right_key.as_bytes()).await);
@@ -55,7 +55,7 @@ fn test_filter_db_for_split_partition_key() {
         let left_pk = key_in_range("pk-{}", &left);
         put_storage_entry(&db, "some-key", Some(&left_pk)).await;
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         assert!(key_exists(&db, b"some-key").await);
         db.close().await.unwrap();
@@ -74,7 +74,7 @@ fn test_filter_db_for_split_empty_partition_key() {
             .unwrap();
         put_storage_entry(&db, &key, Some("")).await;
 
-        filter_db_for_split(db.raw_kv(), &matching).await.unwrap();
+        filter_db_for_split(&db.kv, &matching).await.unwrap();
 
         assert!(key_exists(&db, key.as_bytes()).await);
         db.close().await.unwrap();
@@ -100,7 +100,7 @@ fn test_filter_db_for_split_metadata_keys() {
         put_raw(&db, CHECKSUM_KEY, b"999").await;
         assert_eq!(Feature::FEATURE_DB_CHECKSUM as i32, 1);
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         for key in kept {
             assert!(key_exists(&db, key).await, "{}", key.escape_ascii());
@@ -121,7 +121,7 @@ fn test_filter_db_for_split_notifications() {
         put_notification_batch(&db, 1, &[&right_key]).await;
         put_notification_batch(&db, 2, &[&left_key, &right_key]).await;
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         let nb0 = notification_batch(&db, 0).await.unwrap();
         assert_eq!(notification_keys(&nb0), vec![left_key.clone()]);
@@ -154,7 +154,7 @@ fn test_filter_db_for_split_session_keys() {
             put_record(&db, key, &entry).await;
         }
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         assert!(key_exists(&db, session_meta_key.as_bytes()).await);
         assert!(key_exists(&db, &left_shadow).await);
@@ -177,7 +177,7 @@ fn test_filter_db_for_split_secondary_index_keys() {
         put_record(&db, &left_primary, &indexed(&[("myidx", b"sec1")])).await;
         put_record(&db, &right_primary, &indexed(&[("myidx", b"sec2")])).await;
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         assert!(key_exists(&db, &left_idx).await);
         assert!(!key_exists(&db, &right_idx).await);
@@ -207,7 +207,7 @@ fn test_filter_db_for_split_secondary_index_keys_with_separator() {
             put_record(&db, key, &indexed(&[("myidx", &sneaky), ("myidx", b"")])).await;
         }
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         assert!(key_exists(&db, &left_sneaky).await);
         assert!(!key_exists(&db, &right_sneaky).await);
@@ -262,7 +262,7 @@ fn test_filter_db_for_split_partitioned_record_internal_keys() {
             let keys: Vec<&str> = records.iter().map(String::as_str).collect();
             put_notification_batch(&db, 0, &keys).await;
 
-            filter_db_for_split(db.raw_kv(), hash_range).await.unwrap();
+            filter_db_for_split(&db.kv, hash_range).await.unwrap();
 
             for record in &records {
                 let index_key = index_entry_key("pk", partition_key.as_bytes(), record);
@@ -293,7 +293,7 @@ fn test_filter_db_for_split_dangling_internal_keys() {
             put_raw(&db, &idx_key, b"").await;
             put_raw(&db, &shadow, b"").await;
 
-            filter_db_for_split(db.raw_kv(), hash_range).await.unwrap();
+            filter_db_for_split(&db.kv, hash_range).await.unwrap();
 
             assert!(key_exists(&db, &idx_key).await);
             assert!(key_exists(&db, &shadow).await);
@@ -445,9 +445,7 @@ fn test_filter_db_for_split_chunked_commits() {
         put_notification_batch(&db, 0, &[in_key, out_key]).await;
         put_notification_batch(&db, 1, &[out_key]).await;
 
-        filter_in_chunks(db.raw_kv(), &left, 7, 1 << 20)
-            .await
-            .unwrap();
+        filter_in_chunks(&db.kv, &left, 7, 1 << 20).await.unwrap();
 
         let mut deleted = 0;
         for key in &keys {
@@ -481,14 +479,14 @@ fn test_filter_db_for_split_read_failure() {
                 for i in 0..10 {
                     put_storage_entry(&db, &format!("{prefix}-{i}"), None).await;
                 }
-                db.raw_kv().flush().await.unwrap();
+                db.kv.flush().await.unwrap();
             }
             put_storage_entry(&db, &other_key, None).await;
             db.close().await.unwrap();
 
             let cold = cold_db(&stores).await;
             stores.fs.fail_at(n);
-            let result = filter_db_for_split(cold.raw_kv(), &left).await;
+            let result = filter_db_for_split(&cold.kv, &left).await;
             stores.fs.stop_failing();
             let failed = result.is_err();
             if failed {
@@ -508,7 +506,7 @@ fn test_filter_db_for_split_keeps_unknown_internal_keys() {
         put_raw(&db, b"__oxia/unknown", b"v").await;
         let (left, _) = split_ranges();
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         assert!(key_exists(&db, b"__oxia/unknown").await);
         db.close().await.unwrap();
@@ -526,7 +524,7 @@ fn test_filter_db_for_split_places_unreadable_record_by_key() {
         put_raw(&db, kept_key.as_bytes(), &[0xff]).await;
         put_raw(&db, other_key.as_bytes(), &[0xff]).await;
 
-        filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+        filter_db_for_split(&db.kv, &left).await.unwrap();
 
         assert!(key_exists(&db, kept_key.as_bytes()).await);
         assert!(!key_exists(&db, other_key.as_bytes()).await);
@@ -541,7 +539,7 @@ fn test_filter_db_for_split_fails_on_corrupted_notification_batch() {
         put_raw(&db, &batch_key(0), &[0xff]).await;
         let (left, _) = split_ranges();
 
-        let err = filter_db_for_split(db.raw_kv(), &left).await.unwrap_err();
+        let err = filter_db_for_split(&db.kv, &left).await.unwrap_err();
         assert!(
             matches!(&err, DbError::CorruptedRecord { key, .. } if *key == batch_key(0)),
             "{err}"
@@ -565,7 +563,7 @@ fn test_filter_db_for_split_fails_when_storage_fails() {
             put_storage_entry(&db, &other_key, None).await;
 
             stores.fs.fail_at(n);
-            let result = filter_db_for_split(db.raw_kv(), &left).await;
+            let result = filter_db_for_split(&db.kv, &left).await;
             stores.fs.stop_failing();
             let failed = result.is_err();
             if failed {
@@ -594,7 +592,7 @@ fn test_filter_db_for_split_fails_when_chunk_fails_to_be_committed() {
             }
 
             stores.fs.fail_at(n);
-            let result = filter_in_chunks(db.raw_kv(), &left, 1, usize::MAX).await;
+            let result = filter_in_chunks(&db.kv, &left, 1, usize::MAX).await;
             stores.fs.stop_failing();
             let _ = db.close().await;
             failures += usize::from(result.is_err());
@@ -620,7 +618,7 @@ fn test_filter_db_for_split_logs() {
             let (left, right) = split_ranges();
             put_storage_entry(&db, &key_in_range("key-{}", &right), None).await;
 
-            filter_db_for_split(db.raw_kv(), &left).await.unwrap();
+            filter_db_for_split(&db.kv, &left).await.unwrap();
 
             db.close().await.unwrap();
         });
@@ -646,7 +644,7 @@ fn test_db_set_split_filter_fails_when_write_fails() {
             let result = db.set_split_filter(filter, 0).await;
             stores.fs.stop_failing();
             if result.is_err() {
-                assert_eq!(db.split_filter(), None);
+                assert_eq!(db.split_filter.get(), None);
             }
             let _ = db.close().await;
             failures += usize::from(result.is_err());
@@ -748,14 +746,13 @@ pub fn shadow_key(id: i64, key: &str) -> Vec<u8> {
 
 /// The database of shard 1 on a cold factory, whose reads wait on the disk.
 async fn cold_db(stores: &Stores) -> Db<SimFs> {
-    Db::open(
+    open(
         &stores.cold_factory(),
         "default",
         1,
         Some(Encoder::Hierarchical),
     )
     .await
-    .unwrap()
 }
 
 fn put_of(key: &str, partition_key: Option<&str>) -> PutRequest {

@@ -20,13 +20,13 @@ use oxia_rt::Runtime;
 
 use super::super::*;
 use super::fixtures::*;
+use crate::DbError;
 use crate::split::filter::SPLIT_FILTER_KEY;
 use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{
-    Stores, WriteFailure, delete_statuses, entry_of, get, index_key_of, key_exists, put, put_raw,
-    shadow_of, simulate, text, write, write_of_parent,
+    Stores, WriteFailure, delete_statuses, entry_of, get, index_key_of, key_exists, open, put,
+    put_raw, shadow_of, simulate, text, write, write_of_parent,
 };
-use crate::{Db, DbError};
 
 #[test]
 fn test_deferred_split_filter_child_write_keeps_internal_keys() {
@@ -79,9 +79,7 @@ fn test_deferred_split_filter_recovery() {
 #[test]
 fn test_deferred_split_filter_parent_writes() {
     simulate(async move |stores| {
-        let parent = Db::open(&stores.factory, "parent", 1, Some(Encoder::Natural))
-            .await
-            .unwrap();
+        let parent = open(&stores.factory, "parent", 1, Some(Encoder::Natural)).await;
         let child = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
         put_deferred_split_records(&parent, &records).await;

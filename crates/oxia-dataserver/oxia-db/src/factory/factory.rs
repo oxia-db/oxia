@@ -1,0 +1,156 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::rc::Rc;
+
+use oxia_key::compare::Encoder;
+use oxia_key::validation::{KEYWORD_NAMESPACE_SNAPSHOTS, validate_namespace};
+use oxia_rt::Runtime;
+use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
+
+use super::FactoryConfig;
+use crate::kvstore::{StoreEnv, database_replaced, generation_key, remove_all};
+use crate::{Db, DbError, SnapshotLoader};
+
+/// Opens the databases of the shards of a data slot, which share one block cache, and has their
+/// files.
+#[derive(Debug)]
+pub struct Factory<F: Fs = FileFs> {
+    pub(crate) env: StoreEnv<F>,
+    pub(crate) config: FactoryConfig,
+    pub(crate) caches: Caches<F>,
+    /// How the writes reach the log of a store: it has none, as the log of the shard holds them.
+    /// The tests give it one, for a commit to fail, and to read its bytes.
+    pub(crate) wal: Wal,
+    /// Names the snapshots of the databases, across their reopens, so that a new
+    /// one never takes the directory of one that a caller still holds.
+    pub(crate) snapshot_counter: Rc<Cell<i64>>,
+    /// The replacements of the database of each shard, by [`generation_key`].
+    pub(crate) generations: Rc<RefCell<HashMap<String, u64>>>,
+}
+
+impl<F: Fs> Factory<F> {
+    /// The databases in `fs`, whose tasks run on `runtime`, with `config`, whose empty fields take
+    /// their defaults.
+    pub fn new(fs: F, runtime: Runtime, mut config: FactoryConfig) -> Self {
+        config.ensure_defaults();
+        // The blocks only: unlike Pebble's, roble's memtables are not in the
+        // block cache, which Go makes room for on top of the configured size
+        let mut caches = Caches::new(DEFAULT_OPEN_TABLES, config.cache_size_mb << 20);
+        if let Some(provider) = &config.meter_provider {
+            caches = caches.meter_provider(&**provider, &[]);
+        }
+        Factory {
+            env: StoreEnv { fs, runtime },
+            config,
+            caches,
+            wal: Wal::Off,
+            snapshot_counter: Rc::default(),
+            generations: Rc::default(),
+        }
+    }
+
+    /// Opens the database of `shard` of `namespace`, which it creates if there is none, with the
+    /// key sorting `key_sorting`, or with its own without one. A database of another sorting is
+    /// converted to it. A conversion, or the install of a snapshot, that stopped before it did is
+    /// finished, or undone.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
+    /// - [`DbError::UnknownKeyEncoding`], [`DbError::LegacyEncoding`]: the key sorting of the
+    ///   database isn't known.
+    /// - [`DbError::Conversion`]: the conversion failed. The database is as it was, or converted.
+    /// - [`DbError::UnsupportedFeatures`]: the database enabled a feature that this binary doesn't
+    ///   support.
+    /// - Those of the store, and those of a record that is damaged.
+    pub async fn open(
+        &self,
+        namespace: &str,
+        shard: i64,
+        key_sorting: Option<Encoder>,
+    ) -> Result<Db<F>, DbError> {
+        Db::open(self, namespace, shard, key_sorting).await
+    }
+
+    /// Loads a snapshot in place of the database of `shard` of `namespace`, as Go's
+    /// `NewSnapshotLoader`. The database must be closed, and stay so until the loader is: its
+    /// [generation](Self::generation) counts the replacement from here on, whether or not the
+    /// snapshot completes.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
+    /// - [`DbError::Store`]: the filesystem failed.
+    pub async fn load_snapshot(
+        &self,
+        namespace: &str,
+        shard: i64,
+    ) -> Result<SnapshotLoader<F>, DbError> {
+        validate_namespace(namespace)?;
+        database_replaced(&self.generations, &generation_key(namespace, shard));
+        let staged_dir = self.snapshots_dir(shard).join("install");
+        let (fs, dir) = (self.env.fs.clone(), self.dir(namespace, shard));
+        SnapshotLoader::new(fs, &self.config.data_dir, dir, staged_dir).await
+    }
+
+    /// Removes the snapshots that a previous run of the server left of `shard`: the files of each,
+    /// those that it was installing too. Their directories stay, empty, as roble's filesystem
+    /// removes none; a snapshot takes one that holds no file. The shard calls it once, before it
+    /// opens its database. Go's factory removes those of every shard when it opens.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::Store`]: the filesystem failed to remove them.
+    pub async fn remove_snapshots(&self, shard: i64) -> Result<(), DbError> {
+        Ok(remove_all(&self.env.fs, &self.snapshots_dir(shard)).await?)
+    }
+
+    /// The directory of the database of `shard` of `namespace`, which must name one: the open
+    /// checks it.
+    pub fn dir(&self, namespace: &str, shard: i64) -> PathBuf {
+        self.config
+            .data_dir
+            .join(namespace)
+            .join(format!("shard-{shard}"))
+    }
+
+    /// Counts the replacements of the database of `shard` of `namespace` since the factory was
+    /// made, as Go's `DatabaseGeneration`: the snapshots loaded in its place, and its deletions. A
+    /// caller that took a checkpoint compares it to tell whether the database on disk is still the
+    /// one of the checkpoint.
+    pub fn generation(&self, namespace: &str, shard: i64) -> u64 {
+        let generations = self.generations.borrow();
+        generations
+            .get(&generation_key(namespace, shard))
+            .copied()
+            .unwrap_or(0)
+    }
+
+    /// The directory of the snapshots of a shard: those taken of its database, and
+    /// the one being installed.
+    pub(crate) fn snapshots_dir(&self, shard: i64) -> PathBuf {
+        self.config
+            .data_dir
+            .join(KEYWORD_NAMESPACE_SNAPSHOTS)
+            .join(format!("shard-{shard}"))
+    }
+}
+
+#[cfg(test)]
+#[path = "../test/factory/factory.rs"]
+mod tests;

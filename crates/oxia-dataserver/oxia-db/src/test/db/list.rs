@@ -239,9 +239,7 @@ fn test_db_range_scan_fails_when_read_fails() {
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
         let mut failures = 0;
         for n in 1.. {
-            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                .await
-                .unwrap();
+            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let scanned = scan_keys(&db, &view).await;
@@ -484,9 +482,7 @@ fn test_prefix_iterator_record_fails_on_read_error() {
 
         let mut failures = 0;
         for n in 1.. {
-            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                .await
-                .unwrap();
+            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let mut it = db.key_prefix_iterator(b"", b"").unwrap();
             let mut response = GetResponse::default();
             let ops = stores.fs.ops();

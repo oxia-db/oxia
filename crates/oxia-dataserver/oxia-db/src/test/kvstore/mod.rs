@@ -18,7 +18,6 @@
 #![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
 
 mod dir_fs;
-mod factory;
 mod fixtures;
 mod iterators;
 mod kv;
@@ -28,6 +27,8 @@ mod snapshots;
 mod write_batch;
 
 pub use self::dir_fs::DirFs;
-pub use self::fixtures::put_all;
-pub use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric, on_disk};
-pub use self::fixtures::{NAMESPACE, new_kv, put_keys, read_snapshot, simulate};
+pub use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric};
+pub(crate) use self::fixtures::{
+    NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, cold, collected, found, get, new_kv,
+    on_disk, put_all, put_keys, read_snapshot, simulate,
+};

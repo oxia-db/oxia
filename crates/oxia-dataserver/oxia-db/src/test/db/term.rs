@@ -19,7 +19,7 @@ use oxia_rt::Runtime;
 
 use super::*;
 use crate::INVALID_OFFSET;
-use crate::tests::{NAMESPACE, Stores, dump, entry_of, put_raw, simulate};
+use crate::tests::{NAMESPACE, Stores, dump, entry_of, open, put_raw, simulate};
 
 /// A database without a term reads none, and reads back the term that it
 /// records, with its options, after it opens again.
@@ -137,9 +137,7 @@ fn test_db_update_term_survives_crash() {
         drop(db);
         stores.fs.crash();
 
-        let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-            .await
-            .unwrap();
+        let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
         assert_eq!(db.read_term().await.unwrap(), (3, options));
         db.close().await.unwrap();
     });
@@ -182,9 +180,7 @@ fn test_db_update_term_fails_when_write_fails() {
                     drop(db);
                     stores.fs.crash();
 
-                    db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                        .await
-                        .unwrap();
+                    db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
                     let read = db.read_term().await.unwrap();
                     assert!(read == none || read == recorded, "{name}: {read:?}");
                     db.update_term(5, &options, 0).await.unwrap();
@@ -193,9 +189,7 @@ fn test_db_update_term_fails_when_write_fails() {
                 drop(db);
                 stores.fs.crash();
 
-                let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                    .await
-                    .unwrap();
+                let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
                 assert_eq!(db.read_term().await.unwrap(), recorded, "{name}");
                 db.close().await.unwrap();
                 failures += usize::from(errored);

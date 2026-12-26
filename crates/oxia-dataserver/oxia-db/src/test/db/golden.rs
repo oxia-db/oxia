@@ -159,11 +159,8 @@ fn test_db_golden() {
     for reopen in [false, true] {
         simulate(async move |stores| {
             for (shard, encoder) in GO_DATABASES.into_iter().enumerate() {
-                let open = async || {
-                    Db::open(&stores.factory, NAMESPACE, shard as i64, Some(encoder))
-                        .await
-                        .unwrap()
-                };
+                let open =
+                    async || open(&stores.factory, NAMESPACE, shard as i64, Some(encoder)).await;
                 let mut db = open().await;
                 for (offset, (entry, flush)) in golden_entries().into_iter().enumerate() {
                     let timestamp = GOLDEN_TIMESTAMP + offset as u64;

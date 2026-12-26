@@ -126,9 +126,7 @@ fn test_db_rejected_write() {
         for (name, rejected, cause, message) in cases {
             let stores = Stores::new(runtime.clone(), false);
             let open = async |namespace| {
-                let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
-                    .await
-                    .unwrap();
+                let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
                 db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
                 db
             };

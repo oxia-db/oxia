@@ -17,8 +17,8 @@
 //!
 //! It encodes the keys, so that the store sorts them in the order of the
 //! shard's key sorting (`oxia_key::compare`), and keeps the internal keys
-//! out of the reads that don't ask for them. A [`Factory`] opens the stores of
-//! the shards of a core, which share one block cache.
+//! out of the reads that don't ask for them. The [`Factory`](crate::Factory) opens the stores of
+//! the shards of a slot, which share one block cache.
 //!
 //! roble's defaults are the options that Go gives Pebble: 4 MiB memtables,
 //! 16 KiB blocks with a bloom filter of 10 bits per key, L0 uncompressed and
@@ -36,29 +36,24 @@
 //! A store records Oxia's own metrics, `oxia_server_kv_*`, next to roble's
 //! (D21), which a factory exports when it is given a meter provider.
 
-mod factory;
 mod formats;
 mod iterators;
 mod kv;
+mod open;
 mod snapshot;
 mod snapshot_loader;
 mod snapshot_reader;
 mod write_batch;
 
-pub use roble::Comparison;
+pub(crate) use roble::Comparison;
 
-pub use self::factory::{
-    DEFAULT_NOTIFICATIONS_RETENTION, Factory, FactoryOptions, MAX_SNAPSHOT_CHUNK_SIZE, StoreEnv,
-};
-pub use self::iterators::{KeyIter, PrefixIter};
-pub use self::kv::{GetBuf, IteratorOpts, Kv};
+pub(crate) use self::iterators::{KeyIter, PrefixIter};
+pub(crate) use self::kv::{GetBuf, IteratorOpts, Kv};
+pub(crate) use self::open::{StoreEnv, database_replaced, generation_key, remove_all};
 pub use self::snapshot::{Snapshot, SnapshotChunk};
 pub use self::snapshot_loader::SnapshotLoader;
-pub use self::snapshot_reader::{SnapshotReader, open_snapshot_reader};
-pub use self::write_batch::WriteBatch;
-
-use self::factory::remove_all;
-use super::DbError;
+pub(crate) use self::snapshot_reader::{SnapshotReader, open_snapshot_reader};
+pub(crate) use self::write_batch::WriteBatch;
 
 #[cfg(any(test, feature = "test-util"))]
 #[allow(

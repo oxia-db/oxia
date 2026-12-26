@@ -25,6 +25,7 @@ mod list;
 mod notification_batches;
 mod process_write;
 mod rejections;
+mod requests;
 mod sequential_keys;
 mod state;
 mod stores;
@@ -58,27 +59,27 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::roble_format::batch::Batch;
 use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
-use roble::{DefaultEnv, Fs, Options};
+use roble::{DefaultEnv, Fs, Options, Wal};
 
 use super::db::DELETE_RANGE_THRESHOLD;
 use super::records::feature_flag_key;
 use super::*;
 use crate::feature::{self, Features};
-use crate::kvstore::tests::{Op, kv_metric, on_disk};
-use crate::kvstore::{
-    Comparison, Factory, FactoryOptions, GetBuf, IteratorOpts, StoreEnv, WriteBatch,
-};
+use crate::kvstore::tests::{Op, cold, kv_metric, on_disk};
+use crate::kvstore::{Comparison, GetBuf, IteratorOpts, WriteBatch};
 use crate::notifications::{NOTIFICATIONS_PREFIX, notification_key};
 use crate::sequences::waiters::tests::{receive_now, received, sequences};
 use crate::split::deferred_filter::tests::set_left_child_filter;
 use crate::{
-    DbError, NotificationBatches, NotificationsReader, SplitFilter, TermConfig, TermOptions,
-    notifications,
+    DbError, Factory, FactoryConfig, NotificationBatches, NotificationsReader, TermConfig,
+    TermOptions, notifications,
 };
 
 pub use self::fixtures::*;
 pub use self::golden::decode_key;
 pub use self::golden::{GO_BATCH_FEATURES, go_batches};
 pub use self::harness::{CapturedLogs, OnDisk, logged, logged_test, output};
-pub use self::stores::{Write, assert_writes, count_read_failures, keys, new_kv, put_records};
+pub use self::requests::*;
+pub use self::stores::keys;
+pub(crate) use self::stores::{Write, assert_writes, count_read_failures, new_kv, put_records};
 pub use crate::sec_indexes::tests as sec_indexes;

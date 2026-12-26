@@ -17,7 +17,7 @@ use std::ops::Bound;
 use oxia_checksum::Checksum;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::compare::Encoder;
-use roble::{FileFs, Fs, IndexedBatch};
+use roble::{Fs, IndexedBatch};
 
 use super::iterators::KeyIter;
 use super::kv::{IteratorOpts, Kv, bound};
@@ -27,7 +27,7 @@ use crate::kvstore::Comparison;
 /// A batch of writes to a store, which reads the store through them, and
 /// applies them all at once when it commits. Dropping it discards it.
 #[derive(Debug)]
-pub struct WriteBatch<'a, F: Fs = FileFs> {
+pub(crate) struct WriteBatch<'a, F: Fs> {
     /// The store, whose metrics it records.
     pub(super) kv: &'a Kv<F>,
     pub(super) batch: IndexedBatch<'a, F>,
@@ -42,7 +42,7 @@ pub struct WriteBatch<'a, F: Fs = FileFs> {
 
 impl<F: Fs> WriteBatch<'_, F> {
     /// Puts `value` in `key`.
-    pub fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), DbError> {
+    pub(crate) fn put(&mut self, key: &[u8], value: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         let put = self.batch.put(key, value);
         self.written(put)
@@ -51,7 +51,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// Puts in `key` a value of `len` bytes, which `fill` writes into the
     /// batch: a message is encoded once, into the batch, rather than into a
     /// buffer that is then copied.
-    pub fn put_with(
+    pub(crate) fn put_with(
         &mut self,
         key: &[u8],
         len: usize,
@@ -63,7 +63,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     }
 
     /// Deletes `key`.
-    pub fn delete(&mut self, key: &[u8]) -> Result<(), DbError> {
+    pub(crate) fn delete(&mut self, key: &[u8]) -> Result<(), DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         let deleted = self.batch.delete(key);
         self.written(deleted)
@@ -72,7 +72,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// Deletes the keys from `lower` up to `upper`. Fails unless `lower`
     /// encodes below `upper`: roble refuses the other ranges, which Pebble
     /// takes as nothing to delete (`docs/rust/2-architecture.md` §5).
-    pub fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), DbError> {
+    pub(crate) fn delete_range(&mut self, lower: &[u8], upper: &[u8]) -> Result<(), DbError> {
         let lower = self.encoder.encode(lower, &mut self.key);
         let upper = self.encoder.encode(upper, &mut self.end);
         let deleted = self.batch.delete_range(lower, upper);
@@ -81,7 +81,7 @@ impl<F: Fs> WriteBatch<'_, F> {
 
     /// The value of `key`, with the writes of the batch applied, or `None` if
     /// it has none.
-    pub async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
+    pub(crate) async fn get(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         match self.batch.get(key, Comparison::Equal).await {
             Ok(found) => Ok(found.map(|found| found.value)),
@@ -94,7 +94,7 @@ impl<F: Fs> WriteBatch<'_, F> {
 
     /// The greatest key below `key`, internal keys included, with the writes
     /// of the batch applied, or `None` if there is none.
-    pub async fn find_lower(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
+    pub(crate) async fn find_lower(&mut self, key: &[u8]) -> Result<Option<Vec<u8>>, DbError> {
         let key = self.encoder.encode(key, &mut self.key);
         let Some(found) = self.batch.get(key, Comparison::Lower).await? else {
             return Ok(None);
@@ -107,7 +107,11 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// The keys from `lower` up to `upper`, internal keys included, with their
     /// values, and with the writes of the batch as they are now, positioned on
     /// the first. An upper bound that encodes to the empty key is no bound.
-    pub async fn range_scan(&mut self, lower: &[u8], upper: &[u8]) -> Result<KeyIter<F>, DbError> {
+    pub(crate) async fn range_scan(
+        &mut self,
+        lower: &[u8],
+        upper: &[u8],
+    ) -> Result<KeyIter<F>, DbError> {
         let (lower, upper) = scan_bounds(self.encoder, lower, upper, &mut self.key, &mut self.end);
         let scan = self.batch.range((Bound::Included(lower), bound(upper)))?;
         let mut it = KeyIter::new(scan, self.encoder, IteratorOpts::SHOW_INTERNAL_KEYS);
@@ -119,7 +123,7 @@ impl<F: Fs> WriteBatch<'_, F> {
     /// [`range_scan`](Self::range_scan) reads them, can hold internal keys,
     /// and regular keys. It answers from the bounds alone, not from the keys
     /// stored.
-    pub fn range_overlaps(&mut self, lower: &[u8], upper: &[u8]) -> (bool, bool) {
+    pub(crate) fn range_overlaps(&mut self, lower: &[u8], upper: &[u8]) -> (bool, bool) {
         let (lower, upper) = scan_bounds(self.encoder, lower, upper, &mut self.key, &mut self.end);
         if upper.is_some_and(|upper| lower >= upper) {
             return (false, false);
@@ -139,26 +143,23 @@ impl<F: Fs> WriteBatch<'_, F> {
     }
 
     /// How many writes it holds.
-    #[must_use]
-    pub fn count(&self) -> u32 {
+    pub(crate) fn count(&self) -> u32 {
         self.batch.count()
     }
 
     /// The size of the writes it holds, in bytes.
-    #[must_use]
-    pub fn size(&self) -> usize {
+    pub(crate) fn size(&self) -> usize {
         self.batch.len()
     }
 
     /// `init` updated with the bytes of the batch, which are the ones that Go
     /// builds for the same writes.
-    #[must_use]
-    pub fn checksum(&self, init: Checksum) -> Checksum {
+    pub(crate) fn checksum(&self, init: Checksum) -> Checksum {
         init.update(self.batch.as_bytes())
     }
 
     /// Applies the writes to the store.
-    pub async fn commit(self) -> Result<(), DbError> {
+    pub(crate) async fn commit(self) -> Result<(), DbError> {
         let kv = self.kv;
         let (count, size) = (u64::from(self.count()), self.size() as u64);
         kv.write_count.add(count);

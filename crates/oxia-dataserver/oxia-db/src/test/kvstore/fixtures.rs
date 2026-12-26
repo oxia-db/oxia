@@ -38,44 +38,43 @@ use roble::sim::SimFs;
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
 use super::super::*;
-use crate::DbError;
 use crate::kvstore::Comparison::Equal;
-use crate::kvstore::SnapshotChunk;
-use crate::kvstore::{Comparison, Snapshot};
 use crate::tests::OnDisk;
+use crate::{DbError, Factory, FactoryConfig};
 
 /// The namespace of the stores of the tests.
-pub const NAMESPACE: &str = "default";
+pub(crate) const NAMESPACE: &str = "default";
 
-pub const NO_INTERNAL_KEYS: IteratorOpts = IteratorOpts::NO_INTERNAL_KEYS;
-pub const SHOW_INTERNAL_KEYS: IteratorOpts = IteratorOpts::SHOW_INTERNAL_KEYS;
+pub(crate) const NO_INTERNAL_KEYS: IteratorOpts = IteratorOpts::NO_INTERNAL_KEYS;
+pub(crate) const SHOW_INTERNAL_KEYS: IteratorOpts = IteratorOpts::SHOW_INTERNAL_KEYS;
 
-pub const ENCODERS: [Encoder; 2] = [Encoder::Natural, Encoder::Hierarchical];
+pub(crate) const ENCODERS: [Encoder; 2] = [Encoder::Natural, Encoder::Hierarchical];
 
 /// With the natural encoding, a regular key is stored as it is: a key whose
 /// bytes sort after the encoded internal prefix, `ff ff "oxia/"`, is stored
 /// after the internal keys, which a scan has to seek over rather than leave
 /// out with its upper bound.
-pub const KEY_BEFORE_INTERNAL_REGION: &[u8] = b"\xff\xffa";
-pub const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
+pub(crate) const KEY_BEFORE_INTERNAL_REGION: &[u8] = b"\xff\xffa";
+pub(crate) const KEY_AFTER_INTERNAL_REGION: &[u8] = b"\xff\xffz";
 
 /// Runs `test` in a simulation, with a factory of stores on a simulated
 /// filesystem, with the options of Go's `NewFactoryOptionsForTest`.
-pub fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
+pub(crate) fn simulate<T>(test: impl AsyncFnOnce(Factory<SimFs>, SimFs) -> T) -> T {
     simulate_on(SimFs::new(), test)
 }
 
 /// As [`simulate`], on `fs`.
-pub fn simulate_on<F: Fs + 'static, T>(fs: F, test: impl AsyncFnOnce(Factory<F>, F) -> T) -> T {
+pub(crate) fn simulate_on<F: Fs + 'static, T>(
+    fs: F,
+    test: impl AsyncFnOnce(Factory<F>, F) -> T,
+) -> T {
     crate::tests::logged(|| {
         Runtime::block_on_compio(async move |runtime| {
-            let options = FactoryOptions {
-                data_dir: PathBuf::from("data"),
+            let config = FactoryConfig {
                 cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
+                ..FactoryConfig::default()
             };
-            let factory = Factory::new(StoreEnv::new(fs.clone(), runtime), options);
+            let factory = Factory::new(fs.clone(), runtime, config);
             test(factory, fs).await
         })
         .expect("compio starts")
@@ -83,12 +82,12 @@ pub fn simulate_on<F: Fs + 'static, T>(fs: F, test: impl AsyncFnOnce(Factory<F>,
 }
 
 /// The store of shard 1, with `encoder`.
-pub async fn new_kv<F: Fs>(factory: &Factory<F>, encoder: Encoder) -> Kv<F> {
+pub(crate) async fn new_kv<F: Fs>(factory: &Factory<F>, encoder: Encoder) -> Kv<F> {
     factory.new_kv(NAMESPACE, 1, Some(encoder)).await.unwrap()
 }
 
 /// Puts each key with the value "v-" followed by the key, in one batch.
-pub async fn put_all<F: Fs>(kv: &Kv<F>, keys: &[&[u8]]) {
+pub(crate) async fn put_all<F: Fs>(kv: &Kv<F>, keys: &[&[u8]]) {
     let mut batch = kv.write_batch();
     for key in keys {
         batch.put(key, &[b"v-", *key].concat()).unwrap();
@@ -98,7 +97,7 @@ pub async fn put_all<F: Fs>(kv: &Kv<F>, keys: &[&[u8]]) {
 
 /// The files of a closed store of `count` keys, with the natural encoding, as
 /// the chunks of a snapshot name them.
-pub async fn snapshot_files<F: Fs>(
+pub(crate) async fn snapshot_files<F: Fs>(
     factory: &Factory<F>,
     fs: &F,
     count: usize,
@@ -111,7 +110,7 @@ pub async fn snapshot_files<F: Fs>(
     let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
     put_all(&kv, &keys).await;
     kv.close().await.unwrap();
-    let dir = factory.database_dir(NAMESPACE, 99);
+    let dir = factory.dir(NAMESPACE, 99);
     let mut files = Vec::new();
     for entry in fs.list(&dir).await.unwrap() {
         if entry.name == Path::new("LOCK") {
@@ -137,7 +136,7 @@ pub async fn snapshot_files<F: Fs>(
 }
 
 /// Checks that the store holds the `count` keys of [`put_keys`].
-pub async fn assert_keys<F: Fs>(kv: &Kv<F>, count: usize) {
+pub(crate) async fn assert_keys<F: Fs>(kv: &Kv<F>, count: usize) {
     let mut buf = GetBuf::new();
     for i in 0..count {
         let key = format!("key-{i}");
@@ -156,24 +155,23 @@ pub async fn assert_keys<F: Fs>(kv: &Kv<F>, count: usize) {
 }
 
 /// Puts the keys `key-0` to `key-<count - 1>`, which [`assert_keys`] checks.
-pub async fn put_keys<F: Fs>(kv: &Kv<F>, count: usize) {
+pub(crate) async fn put_keys<F: Fs>(kv: &Kv<F>, count: usize) {
     let keys: Vec<_> = (0..count).map(|i| format!("key-{i}")).collect();
     let keys: Vec<_> = keys.iter().map(String::as_bytes).collect();
     put_all(kv, &keys).await;
 }
 
 /// Reads every chunk of `snapshot`, in order.
-pub async fn read_snapshot<F: Fs>(snapshot: &mut Snapshot<F>) -> Vec<SnapshotChunk> {
+pub(crate) async fn read_snapshot<F: Fs>(snapshot: &mut Snapshot<F>) -> Vec<SnapshotChunk> {
     let mut chunks = Vec::new();
-    while snapshot.valid() {
-        chunks.push(snapshot.chunk().await.unwrap());
-        snapshot.next();
+    while let Some(chunk) = snapshot.next().await.unwrap() {
+        chunks.push(chunk);
     }
     chunks
 }
 
 /// Puts `entry`, encoded into the batch.
-pub fn put_message(batch: &mut WriteBatch<'_, SimFs>, key: &[u8], entry: &StorageEntry) {
+pub(crate) fn put_message(batch: &mut WriteBatch<'_, SimFs>, key: &[u8], entry: &StorageEntry) {
     batch
         .put_with(key, entry.encoded_len() as usize, |mut buf| {
             entry.encode(&mut buf)
@@ -182,7 +180,11 @@ pub fn put_message(batch: &mut WriteBatch<'_, SimFs>, key: &[u8], entry: &Storag
 }
 
 /// The key and the value that `comparison` finds from `key`, as text.
-pub async fn get(kv: &Kv<SimFs>, key: &[u8], comparison: Comparison) -> Option<(String, String)> {
+pub(crate) async fn get(
+    kv: &Kv<SimFs>,
+    key: &[u8],
+    comparison: Comparison,
+) -> Option<(String, String)> {
     let mut buf = GetBuf::new();
     let found = kv
         .get(key, comparison, NO_INTERNAL_KEYS, &mut buf)
@@ -192,7 +194,7 @@ pub async fn get(kv: &Kv<SimFs>, key: &[u8], comparison: Comparison) -> Option<(
 }
 
 /// The key that `comparison` finds from `key`, as text.
-pub async fn get_key(
+pub(crate) async fn get_key(
     kv: &Kv<SimFs>,
     key: &[u8],
     comparison: Comparison,
@@ -203,27 +205,37 @@ pub async fn get_key(
     found.then(|| text(buf.key()))
 }
 
-pub fn found(key: &str, value: &str) -> Option<(String, String)> {
+pub(crate) fn found(key: &str, value: &str) -> Option<(String, String)> {
     Some((key.to_owned(), value.to_owned()))
 }
 
 /// The store of `shard`, with the natural encoding and `keys`, closed and
 /// opened again by a factory whose caches are empty: its reads wait on the
 /// disk.
-pub async fn new_cold_kv(factory: &Factory<SimFs>, shard: i64, keys: &[&[u8]]) -> Kv<SimFs> {
+pub(crate) async fn new_cold_kv(factory: &Factory<SimFs>, shard: i64, keys: &[&[u8]]) -> Kv<SimFs> {
     let kv = factory
         .new_kv(NAMESPACE, shard, Some(Encoder::Natural))
         .await
         .unwrap();
     put_all(&kv, keys).await;
     kv.close().await.unwrap();
-    let cold = Factory::new(factory.env.clone(), factory.options.clone());
+    let cold = cold(factory);
     cold.new_kv(NAMESPACE, shard, None).await.unwrap()
+}
+
+/// A factory of its own over the same files, whose caches are empty: the reads of its stores wait
+/// on the disk, and fail when it fails.
+pub(crate) fn cold<F: Fs>(factory: &Factory<F>) -> Factory<F> {
+    let (fs, runtime) = (factory.env.fs.clone(), factory.env.runtime.clone());
+    Factory {
+        wal: factory.wal,
+        ..Factory::new(fs, runtime, factory.config.clone())
+    }
 }
 
 /// Puts `put`, with the value "v-" followed by the key, and deletes `delete`,
 /// in one batch.
-pub async fn put_and_delete(kv: &Kv<SimFs>, put: &[u8], delete: &[u8]) {
+pub(crate) async fn put_and_delete(kv: &Kv<SimFs>, put: &[u8], delete: &[u8]) {
     let mut batch = kv.write_batch();
     batch.put(put, &[b"v-", put].concat()).unwrap();
     batch.delete(delete).unwrap();
@@ -233,7 +245,7 @@ pub async fn put_and_delete(kv: &Kv<SimFs>, put: &[u8], delete: &[u8]) {
 /// Runs `future` to its end, with each of its operations of the filesystem
 /// waiting once on the disk, and runs `wait` while it waits, with the number of
 /// the wait, from 1. Returns its output, and how many times it waited.
-pub async fn run_with_disk_waits<T>(
+pub(crate) async fn run_with_disk_waits<T>(
     fs: &SimFs,
     future: impl Future<Output = T>,
     mut wait: impl AsyncFnMut(usize),
@@ -255,7 +267,7 @@ pub async fn run_with_disk_waits<T>(
 }
 
 /// The keys from the iterator's key on.
-pub async fn keys_of<F: Fs>(it: &mut KeyIter<F>) -> Vec<Vec<u8>> {
+pub(crate) async fn keys_of<F: Fs>(it: &mut KeyIter<F>) -> Vec<Vec<u8>> {
     let mut keys = Vec::new();
     while it.is_valid() {
         keys.push(it.key().to_vec());
@@ -265,7 +277,7 @@ pub async fn keys_of<F: Fs>(it: &mut KeyIter<F>) -> Vec<Vec<u8>> {
 }
 
 /// The keys from the iterator's key back.
-pub async fn keys_back(it: &mut KeyIter<SimFs>) -> Vec<Vec<u8>> {
+pub(crate) async fn keys_back(it: &mut KeyIter<SimFs>) -> Vec<Vec<u8>> {
     let mut keys = Vec::new();
     while it.is_valid() {
         keys.push(it.key().to_vec());
@@ -275,7 +287,7 @@ pub async fn keys_back(it: &mut KeyIter<SimFs>) -> Vec<Vec<u8>> {
 }
 
 /// The keys and the values from the iterator's key on, as "key=value".
-pub async fn entries_of(it: &mut KeyIter<SimFs>) -> Vec<String> {
+pub(crate) async fn entries_of(it: &mut KeyIter<SimFs>) -> Vec<String> {
     let mut entries = Vec::new();
     while it.is_valid() {
         entries.push(format!("{}={}", text(it.key()), text(it.value())));
@@ -284,14 +296,14 @@ pub async fn entries_of(it: &mut KeyIter<SimFs>) -> Vec<String> {
     entries
 }
 
-pub async fn scan_all_keys<F: Fs>(kv: &Kv<F>, opts: IteratorOpts) -> Vec<Vec<u8>> {
+pub(crate) async fn scan_all_keys<F: Fs>(kv: &Kv<F>, opts: IteratorOpts) -> Vec<Vec<u8>> {
     keys_of(&mut kv.range_scan(b"", b"", opts).await.unwrap()).await
 }
 
 /// The keys of Go's seek and scan tests. With the hierarchical encoding, a key
 /// with a 0xff byte decodes to a key with a separator instead, which encodes
 /// to another level: only its stored key keeps its position.
-pub fn seek_scan_keys(encoder: Encoder) -> Vec<Vec<u8>> {
+pub(crate) fn seek_scan_keys(encoder: Encoder) -> Vec<Vec<u8>> {
     let keys: &[&[u8]] = match encoder {
         Encoder::Natural => &[
             b"",
@@ -310,7 +322,7 @@ pub fn seek_scan_keys(encoder: Encoder) -> Vec<Vec<u8>> {
 
 /// The store of `shard` with the keys of Go's seek and scan tests, and two
 /// internal keys.
-pub async fn new_seek_scan_kv(
+pub(crate) async fn new_seek_scan_kv(
     factory: &Factory<SimFs>,
     shard: usize,
     encoder: Encoder,
@@ -326,7 +338,7 @@ pub async fn new_seek_scan_kv(
 
 /// The keys in the order of the store, as the store returns them: decoded from
 /// their stored keys.
-pub fn stored_order<K: AsRef<[u8]>>(encoder: Encoder, keys: &[K]) -> Vec<Vec<u8>> {
+pub(crate) fn stored_order<K: AsRef<[u8]>>(encoder: Encoder, keys: &[K]) -> Vec<Vec<u8>> {
     let mut stored: Vec<Vec<u8>> = keys
         .iter()
         .map(|key| encoded(encoder, key.as_ref()))
@@ -339,7 +351,7 @@ pub fn stored_order<K: AsRef<[u8]>>(encoder: Encoder, keys: &[K]) -> Vec<Vec<u8>
 }
 
 /// The keys as the store returns them, as text, in their order.
-pub fn stored_texts<K: AsRef<[u8]>>(encoder: Encoder, keys: &[K]) -> Vec<String> {
+pub(crate) fn stored_texts<K: AsRef<[u8]>>(encoder: Encoder, keys: &[K]) -> Vec<String> {
     let decoded: Vec<Vec<u8>> = keys
         .iter()
         .map(|key| {
@@ -353,7 +365,7 @@ pub fn stored_texts<K: AsRef<[u8]>>(encoder: Encoder, keys: &[K]) -> Vec<String>
 
 /// A store whose key "b" is in a table, and "c" and "d" in another, as Go's
 /// `newKVWithUnreadableSST`, closed.
-pub async fn new_kv_with_two_tables(factory: &Factory<SimFs>) {
+pub(crate) async fn new_kv_with_two_tables(factory: &Factory<SimFs>) {
     let kv = new_kv(factory, Encoder::Natural).await;
     let tables: [&[&[u8]]; 2] = [&[b"b"], &[b"c", b"d"]];
     for keys in tables {
@@ -367,13 +379,13 @@ pub async fn new_kv_with_two_tables(factory: &Factory<SimFs>) {
 /// caches are empty, once with each operation of the filesystem that the read
 /// does failing in turn. The read fails, or returns what it returns when
 /// nothing fails.
-pub async fn assert_read_failures<T: PartialEq + Debug>(
+pub(crate) async fn assert_read_failures<T: PartialEq + Debug>(
     factory: &Factory<SimFs>,
     fs: &SimFs,
     read: impl AsyncFn(&Kv<SimFs>) -> Result<T, DbError>,
 ) {
     let open = async || {
-        let cold = Factory::new(factory.env.clone(), factory.options.clone());
+        let cold = cold(factory);
         cold.new_kv(NAMESPACE, 1, None).await.unwrap()
     };
     let kv = open().await;
@@ -408,7 +420,7 @@ pub async fn assert_read_failures<T: PartialEq + Debug>(
 
 /// Asserts that the iterator is on the key `i` of `keys`, or on none if there
 /// is no such key.
-pub fn assert_iterator_at(
+pub(crate) fn assert_iterator_at(
     it: &PrefixIter<SimFs>,
     keys: &[&Vec<u8>],
     i: Option<usize>,
@@ -426,7 +438,7 @@ pub fn assert_iterator_at(
 /// What the points of the metric `name` that carry `attributes` add up to, at
 /// a collection of `reader`: the values of a counter or an up-down counter, or
 /// the counts of a histogram.
-pub fn collected(reader: &Reader, name: &str, attributes: &[KeyValue]) -> i64 {
+pub(crate) fn collected(reader: &Reader, name: &str, attributes: &[KeyValue]) -> i64 {
     let mut metrics = ResourceMetrics::default();
     reader.collect(&mut metrics).unwrap();
     let mut points: Vec<(Vec<KeyValue>, i64)> = Vec::new();
@@ -464,24 +476,24 @@ pub fn collected(reader: &Reader, name: &str, attributes: &[KeyValue]) -> i64 {
 }
 
 /// How the two keys compare in the order of the store.
-pub fn compare(kv: &Kv<SimFs>, a: &[u8], b: &[u8]) -> Ordering {
-    kv.compare_keys(a, b, &mut Vec::new(), &mut Vec::new())
+pub(crate) fn compare(kv: &Kv<SimFs>, a: &[u8], b: &[u8]) -> Ordering {
+    encoded(kv.encoder(), a).cmp(&encoded(kv.encoder(), b))
 }
 
-pub fn encoded(encoder: Encoder, key: &[u8]) -> Vec<u8> {
+pub(crate) fn encoded(encoder: Encoder, key: &[u8]) -> Vec<u8> {
     encoder.encode(key, &mut Vec::new()).to_vec()
 }
 
-pub fn slices(keys: &[Vec<u8>]) -> Vec<&[u8]> {
+pub(crate) fn slices(keys: &[Vec<u8>]) -> Vec<&[u8]> {
     keys.iter().map(Vec::as_slice).collect()
 }
 
 /// A key, or a value, as text: its ASCII, and its other bytes escaped.
-pub fn text(bytes: &[u8]) -> String {
+pub(crate) fn text(bytes: &[u8]) -> String {
     bytes.escape_ascii().to_string()
 }
 
-pub fn texts<K: AsRef<[u8]>>(keys: &[K]) -> Vec<String> {
+pub(crate) fn texts<K: AsRef<[u8]>>(keys: &[K]) -> Vec<String> {
     keys.iter().map(|key| text(key.as_ref())).collect()
 }
 
@@ -529,18 +541,17 @@ impl MetricReader for Reader {
 /// filesystem on disk, in a directory of its own, with the options of Go's
 /// `NewFactoryOptionsForTest`. A conversion renames directories, which the
 /// simulated filesystem doesn't.
-pub fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Factory<FaultFs>, FaultFs) -> T) -> T {
+pub(crate) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Factory<FaultFs>, FaultFs) -> T) -> T {
     let dir = TempDir::new(name);
     crate::tests::logged(|| {
         Runtime::block_on_compio(async |runtime| {
             let fs = FaultFs::default();
-            let options = FactoryOptions {
+            let config = FactoryConfig {
                 data_dir: dir.0.join("data"),
                 cache_size_mb: 1,
-                use_wal: false,
-                sync_data: false,
+                ..FactoryConfig::default()
             };
-            let factory = Factory::new(StoreEnv::new(fs.clone(), runtime), options);
+            let factory = Factory::new(fs.clone(), runtime, config);
             test(factory, fs).await
         })
         .unwrap()

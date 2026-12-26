@@ -16,7 +16,6 @@
 //! that follow their records, the reads of the clients and their iterators, the records that it
 //! keeps for itself, its features and its term, and its checkpoints.
 
-pub(crate) mod checkpoint;
 mod cursors;
 mod db;
 pub mod feature;

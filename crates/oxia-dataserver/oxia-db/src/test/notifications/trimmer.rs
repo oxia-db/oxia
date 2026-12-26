@@ -21,9 +21,10 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::Factory;
 use crate::notifications::tests::cache_notifications;
 use crate::tests::{
-    Logs, NAMESPACE, Stores, batch_key, first_notification, offsets, put, put_raw, puts,
+    Logs, NAMESPACE, Stores, batch_key, first_notification, offsets, open, put, put_raw, puts,
     read_notifications, simulate, stored_value, write, write_at,
 };
 
@@ -45,10 +46,8 @@ fn test_notifications_trimmer_trims_every_tenth_of_the_retention() {
     );
     for cached in [false, true] {
         simulate(async move |stores| {
-            let factory = stores.cold_factory().notifications_retention(retention);
-            let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
-                .await
-                .unwrap();
+            let factory = keeping(&stores, retention);
+            let db = open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await;
             let start = millis(SystemTime::now());
             if cached {
                 cache_notifications(&db);
@@ -113,12 +112,8 @@ fn test_notifications_trimmer_run_keeps_trimming_after_failure() {
     };
     tracing::subscriber::with_default(subscriber, || {
         simulate(async move |stores| {
-            let factory = stores
-                .cold_factory()
-                .notifications_retention(Duration::from_millis(1));
-            let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
-                .await
-                .unwrap();
+            let factory = keeping(&stores, Duration::from_millis(1));
+            let db = open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await;
             put_raw(&db, &batch_key(0), &[0xff]).await;
             put_batch(&db, 1, 0).await;
 
@@ -396,7 +391,7 @@ fn test_notifications_trimmer_trim_notifications_fails_when_storage_fails() {
             db.close().await.unwrap();
 
             let factory = stores.cold_factory();
-            let db = Db::open(&factory, NAMESPACE, 1, None).await.unwrap();
+            let db = open(&factory, NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let trimmed = db.trim_notifications(at(IDLE_NOW), IDLE_RETENTION).await;
@@ -533,6 +528,13 @@ fn test_notifications_trimmer_trims_batches_of_any_size() {
 /// The time `millis` milliseconds after the epoch.
 fn at(millis: u64) -> SystemTime {
     UNIX_EPOCH + Duration::from_millis(millis)
+}
+
+/// The factory of `stores`, whose databases keep their notifications for `retention`.
+fn keeping(stores: &Stores, retention: Duration) -> Factory<SimFs> {
+    let mut factory = stores.cold_factory();
+    factory.config.notifications_retention = retention;
+    factory
 }
 
 /// Applies at `offset`, at the time `timestamp`, a put of the key

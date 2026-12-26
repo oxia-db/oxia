@@ -34,9 +34,9 @@ use super::*;
 use crate::split::deferred_filter::DeferredSplitFilter;
 use crate::split::filter::SplitFilter;
 use crate::tests::{
-    NAMESPACE, apply, control_entry, delete, feature_enable, get, get_value, key_exists, poll_now,
-    process_write, put, put_raw, put_statuses, puts, read_notifications, simulate, status_of, view,
-    write_entry,
+    NAMESPACE, apply, control_entry, delete, feature_enable, get, get_value, key_exists, open,
+    poll_now, process_write, put, put_raw, put_statuses, puts, read_notifications, simulate,
+    status_of, view, write_entry,
 };
 use crate::{DbError, INVALID_OFFSET};
 
@@ -162,9 +162,7 @@ fn test_apply_log_entry_rejected_write() {
             ("follower", None),
             ("child", Some(whole())),
         ] {
-            let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
-                .await
-                .unwrap();
+            let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
             dbs.push((namespace, db, range, WriteResponse::default()));
         }
         // Fewer deltas than the parts of the sequence, the second time
@@ -522,9 +520,7 @@ fn test_apply_proposal_write_multiple_keys() {
 fn test_apply_proposal_then_apply_log_entry() {
     simulate(async move |stores| {
         let leader = stores.open(Encoder::Natural).await;
-        let follower = Db::open(&stores.factory, NAMESPACE, 2, Some(Encoder::Natural))
-            .await
-            .unwrap();
+        let follower = open(&stores.factory, NAMESPACE, 2, Some(Encoder::Natural)).await;
         let entry = write_entry(0, puts(vec![put("sync-key", "sync-val")]));
         answered(&leader, &entry).await;
         apply(&follower, &entry, None).await.unwrap();
@@ -607,9 +603,7 @@ fn test_apply_log_entry_allocations() {
     simulate(async move |stores| {
         let mut dbs = Vec::new();
         for namespace in ["entry", "raw"] {
-            let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
-                .await
-                .unwrap();
+            let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
             dbs.push(db);
         }
         let [db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();

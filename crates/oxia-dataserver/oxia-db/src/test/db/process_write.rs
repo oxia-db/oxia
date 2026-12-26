@@ -136,9 +136,7 @@ fn test_db_process_write_delete_range_fails_when_storage_fails() {
         };
         let mut failures = 0;
         for n in 1.. {
-            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                .await
-                .unwrap();
+            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let written = write(&db, &request, 0).await;
@@ -221,11 +219,8 @@ fn test_db_process_write_reuses_response() {
         puts(vec![put("c", "v")]),
     ];
     simulate(async move |stores| {
-        let open = async |namespace| {
-            Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
-                .await
-                .unwrap()
-        };
+        let open =
+            async |namespace| open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
         let (fresh, reused) = (open("fresh").await, open("reused").await);
         for db in [&fresh, &reused] {
             put_raw(db, &session_of(5), b"").await;
@@ -319,9 +314,7 @@ fn test_db_process_write_allocations() {
         let mut response = WriteResponse::default();
         let mut dbs = Vec::new();
         for namespace in ["db", "raw"] {
-            let db = Db::open(&stores.factory, namespace, 1, Some(Encoder::Natural))
-                .await
-                .unwrap();
+            let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
             enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
                 .await
                 .unwrap();

@@ -382,7 +382,7 @@ fn test_kv_get_floor_exact_match_does_not_read_lower_keys() {
     simulate(async |factory, fs| {
         new_kv_with_two_tables(&factory).await;
         // Opened by a factory whose caches are empty
-        let cold = Factory::new(factory.env.clone(), factory.options.clone());
+        let cold = cold(&factory);
         let kv = cold.new_kv(NAMESPACE, 1, None).await.unwrap();
         put_all(&kv, &[b"e"]).await;
         let ops = fs.ops();
@@ -680,7 +680,7 @@ fn test_kv_delete() {
         kv.flush().await.unwrap();
         assert!(kv.disk_usage().await.unwrap() > 0);
         kv.delete().await.unwrap();
-        let dir = factory.database_dir(NAMESPACE, 1);
+        let dir = factory.dir(NAMESPACE, 1);
         assert!(fs.list(&dir).await.unwrap().is_empty());
 
         let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();

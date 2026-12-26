@@ -16,15 +16,13 @@
 //! that a read runs, failed in turn, fails the read, which the store answers
 //! again once the filesystem works.
 
-use std::path::PathBuf;
-
 use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
 use super::super::*;
 use super::fixtures::*;
-use crate::DbError;
 use crate::kvstore::Comparison::{Equal, Higher};
+use crate::{DbError, Factory};
 
 /// Keys on both sides of the internal ones, which the natural encoding sorts
 /// between them, each with a value larger than the block cache: each read of a
@@ -65,12 +63,6 @@ async fn read_all(kv: &Kv<SimFs>) -> Result<Vec<Vec<u8>>, DbError> {
         found.push(it.key().to_vec());
         it.prev().await?;
     }
-    let mut it = kv.range_scan(b"", b"", NO_INTERNAL_KEYS).await?;
-    it.seek_ge(b"a1").await?;
-    found.push(it.key().to_vec());
-    it.seek_lt(b"a1").await?;
-    found.push(it.key().to_vec());
-
     let mut it = kv.key_prefix_iterator(b"a", b"")?;
     it.seek_ge(b"a").await?;
     found.push(it.key().to_vec());
@@ -88,8 +80,8 @@ async fn read_all(kv: &Kv<SimFs>) -> Result<Vec<Vec<u8>>, DbError> {
 
 #[test]
 fn test_kv_reads_fail_with_the_filesystem() {
-    let expected = simulate(async |factory, fs| {
-        let (kv, _cold) = cold_store(&factory, &fs).await;
+    let expected = simulate(async |factory, _| {
+        let (kv, _cold) = cold_store(&factory).await;
         let found = read_all(&kv).await.unwrap();
         kv.close().await.unwrap();
         found
@@ -97,7 +89,7 @@ fn test_kv_reads_fail_with_the_filesystem() {
     let mut failures = 0;
     for n in 1.. {
         let (failed, errored) = simulate(async |factory, fs| {
-            let (kv, _cold) = cold_store(&factory, &fs).await;
+            let (kv, _cold) = cold_store(&factory).await;
             let ops = fs.ops();
             fs.fail_at(n);
             let found = read_all(&kv).await;
@@ -132,9 +124,8 @@ fn test_kv_reads_fail_with_the_filesystem() {
 /// A store with [`KEYS`], reopened by another factory on the same files: its
 /// keys are in its files, and neither its tables nor their blocks are in the
 /// caches of that factory, which it returns too.
-async fn cold_store(factory: &Factory<SimFs>, fs: &SimFs) -> (Kv<SimFs>, Factory<SimFs>) {
+async fn cold_store(factory: &Factory<SimFs>) -> (Kv<SimFs>, Factory<SimFs>) {
     let kv = new_kv(factory, Encoder::Natural).await;
-    let runtime = factory.runtime().clone();
     let value = vec![b'v'; 2 << 20];
     let mut batch = kv.write_batch();
     for key in KEYS {
@@ -142,12 +133,6 @@ async fn cold_store(factory: &Factory<SimFs>, fs: &SimFs) -> (Kv<SimFs>, Factory
     }
     batch.commit().await.unwrap();
     kv.close().await.unwrap();
-    let options = FactoryOptions {
-        data_dir: PathBuf::from("data"),
-        cache_size_mb: 1,
-        use_wal: false,
-        sync_data: false,
-    };
-    let factory = Factory::new(StoreEnv::new(fs.clone(), runtime), options);
+    let factory = cold(factory);
     (new_kv(&factory, Encoder::Natural).await, factory)
 }

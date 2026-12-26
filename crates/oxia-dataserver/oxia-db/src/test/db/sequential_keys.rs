@@ -88,9 +88,7 @@ fn test_db_sequential_keys_read_failure() {
         let request = puts(vec![sequential("a", &[1])]);
         let (mut next, mut failures) = (3, 0);
         for n in 1.. {
-            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                .await
-                .unwrap();
+            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let written = write(&db, &request, 0).await;
@@ -461,9 +459,7 @@ fn test_db_get_sequence_updates_read_failure() {
 
         let mut failures = 0;
         for n in 1.. {
-            let db = Db::open(&stores.cold_factory(), NAMESPACE, 1, None)
-                .await
-                .unwrap();
+            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let waiter = db.get_sequence_updates(b"a").await;

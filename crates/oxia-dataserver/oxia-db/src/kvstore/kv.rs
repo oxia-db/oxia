@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
-use std::cmp::Ordering;
 use std::collections::HashMap;
 use std::ops::Bound;
 use std::path::PathBuf;
@@ -21,34 +20,34 @@ use std::rc::Rc;
 
 use oxia_key::compare::Encoder;
 use oxia_metrics::{Counter, Histogram, LatencyHistogram};
-use roble::{Db, FileFs, Fs, Scan};
+use roble::{Db, Fs, Scan};
 
-use super::factory::database_replaced;
 use super::iterators::{KeyIter, PrefixIter};
+use super::open::database_replaced;
 use super::write_batch::WriteBatch;
 use crate::DbError;
 use crate::kvstore::{Comparison, Snapshot, snapshot};
 
 /// Which keys a read returns.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct IteratorOpts {
+pub(crate) struct IteratorOpts {
     /// Whether the internal keys are returned, the keys that Oxia keeps for
     /// itself.
-    pub include_internal_keys: bool,
+    pub(crate) include_internal_keys: bool,
     /// Whether a range scan returns the key of its upper bound. An empty upper
     /// bound is then the empty key, rather than no bound.
-    pub include_upper_bound: bool,
+    pub(crate) include_upper_bound: bool,
 }
 
 impl IteratorOpts {
     /// The regular keys only.
-    pub const NO_INTERNAL_KEYS: IteratorOpts = IteratorOpts {
+    pub(crate) const NO_INTERNAL_KEYS: IteratorOpts = IteratorOpts {
         include_internal_keys: false,
         include_upper_bound: false,
     };
 
     /// The internal keys too.
-    pub const SHOW_INTERNAL_KEYS: IteratorOpts = IteratorOpts {
+    pub(crate) const SHOW_INTERNAL_KEYS: IteratorOpts = IteratorOpts {
         include_internal_keys: true,
         include_upper_bound: false,
     };
@@ -59,7 +58,7 @@ impl IteratorOpts {
 /// read allocates nothing (D39), unless it reads past the internal keys on a
 /// snapshot, which allocates to make the snapshot.
 #[derive(Debug, Default)]
-pub struct GetBuf {
+pub(crate) struct GetBuf {
     /// The read of the store, or of the snapshot that reads past the internal
     /// keys.
     pub(super) read: roble::GetBuf,
@@ -71,27 +70,24 @@ pub struct GetBuf {
 
 impl GetBuf {
     /// Working space that hasn't been used yet.
-    #[must_use]
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self::default()
     }
 
     /// The key that the last read found.
-    #[must_use]
-    pub fn key(&self) -> &[u8] {
+    pub(crate) fn key(&self) -> &[u8] {
         &self.key
     }
 
     /// Its value.
-    #[must_use]
-    pub fn value(&self) -> &[u8] {
+    pub(crate) fn value(&self) -> &[u8] {
         self.read.value()
     }
 }
 
 /// The store of a shard, open.
 #[derive(Debug)]
-pub struct Kv<F: Fs = FileFs> {
+pub(crate) struct Kv<F: Fs> {
     pub(super) db: Db<F>,
     pub(super) encoder: Encoder,
     pub(super) fs: F,
@@ -114,12 +110,12 @@ pub struct Kv<F: Fs = FileFs> {
 
 impl<F: Fs> Kv<F> {
     /// The encoding of the keys in the store.
-    pub fn encoder(&self) -> Encoder {
+    pub(crate) fn encoder(&self) -> Encoder {
         self.encoder
     }
 
     /// A batch of writes to the store.
-    pub fn write_batch(&self) -> WriteBatch<'_, F> {
+    pub(crate) fn write_batch(&self) -> WriteBatch<'_, F> {
         WriteBatch {
             kv: self,
             batch: self.db.indexed_batch(),
@@ -142,7 +138,7 @@ impl<F: Fs> Kv<F> {
     /// made again on a snapshot, which jumps over them at one point in time
     /// too: it reads into `buf` as well, and allocates only to make the
     /// snapshot.
-    pub async fn get(
+    pub(crate) async fn get(
         &self,
         key: &[u8],
         comparison: Comparison,
@@ -252,7 +248,7 @@ impl<F: Fs> Kv<F> {
     /// The keys from `lower` up to `upper`, with their values, positioned on
     /// the first. An empty bound is no bound, except for an upper bound that
     /// `opts` includes, which can be the empty key.
-    pub async fn range_scan(
+    pub(crate) async fn range_scan(
         &self,
         lower: &[u8],
         upper: &[u8],
@@ -284,7 +280,7 @@ impl<F: Fs> Kv<F> {
 
     /// The keys from `lower` up to `upper`, with their values, positioned on
     /// the last. An empty bound is no bound.
-    pub async fn key_range_scan_reverse(
+    pub(crate) async fn key_range_scan_reverse(
         &self,
         lower: &[u8],
         upper: &[u8],
@@ -311,7 +307,11 @@ impl<F: Fs> Kv<F> {
     /// them if `end` is empty, internal keys included, as the store holds them
     /// now: the iterator is positioned with `seek_ge` or `seek_lt`, and its
     /// lookups read the other keys at the same point in time.
-    pub fn key_prefix_iterator(&self, prefix: &[u8], end: &[u8]) -> Result<PrefixIter<F>, DbError> {
+    pub(crate) fn key_prefix_iterator(
+        &self,
+        prefix: &[u8],
+        end: &[u8],
+    ) -> Result<PrefixIter<F>, DbError> {
         let ranges = self.encoder.prefix_ranges(prefix);
         let mut buf = Vec::new();
         let (lower, mut upper) = ranges.bounds();
@@ -341,7 +341,11 @@ impl<F: Fs> Kv<F> {
     /// `comparison`, which can't be `Equal`, moving away from `key`: with
     /// `next` for `Ceiling` and `Higher`, and with `prev` for `Floor` and
     /// `Lower`.
-    pub async fn seek(&self, key: &[u8], comparison: Comparison) -> Result<KeyIter<F>, DbError> {
+    pub(crate) async fn seek(
+        &self,
+        key: &[u8],
+        comparison: Comparison,
+    ) -> Result<KeyIter<F>, DbError> {
         self.read_count.inc();
         let mut buf = Vec::new();
         let k = self.encoder.encode(key, &mut buf);
@@ -377,7 +381,7 @@ impl<F: Fs> Kv<F> {
     /// to start the next scan from, right after the last key visited, or
     /// `None` if that was the last key. A stored key keeps its position, which
     /// the key decoded from it can lose (see [`Encoder::decode`]).
-    pub async fn scan<E: From<DbError>>(
+    pub(crate) async fn scan<E: From<DbError>>(
         &self,
         start: &[u8],
         mut visit: impl FnMut(&[u8], &[u8]) -> Result<bool, E>,
@@ -398,28 +402,14 @@ impl<F: Fs> Kv<F> {
         Ok(None)
     }
 
-    /// Compares two keys in the order of the store, which their encodings
-    /// give, encoding them into the two buffers.
-    pub fn compare_keys(
-        &self,
-        a: &[u8],
-        b: &[u8],
-        a_buf: &mut Vec<u8>,
-        b_buf: &mut Vec<u8>,
-    ) -> Ordering {
-        self.encoder
-            .encode(a, a_buf)
-            .cmp(self.encoder.encode(b, b_buf))
-    }
-
     /// Writes what the memtable holds to a table.
-    pub async fn flush(&self) -> Result<(), DbError> {
+    pub(crate) async fn flush(&self) -> Result<(), DbError> {
         self.db.flush().await?;
         Ok(())
     }
 
     /// Flushes the store, then closes it, even when the flush fails.
-    pub async fn close(self) -> Result<(), DbError> {
+    pub(crate) async fn close(self) -> Result<(), DbError> {
         let flushed = self.db.flush().await;
         self.db.close().await?;
         flushed?;
@@ -428,14 +418,14 @@ impl<F: Fs> Kv<F> {
 
     /// Closes the store and removes its files. Its directory is left behind,
     /// empty: roble's filesystem doesn't remove one.
-    pub async fn delete(self) -> Result<(), DbError> {
+    pub(crate) async fn delete(self) -> Result<(), DbError> {
         database_replaced(&self.generations, &self.generation_key);
         self.db.destroy().await?;
         Ok(())
     }
 
     /// The bytes that the files of the store take.
-    pub async fn disk_usage(&self) -> Result<u64, DbError> {
+    pub(crate) async fn disk_usage(&self) -> Result<u64, DbError> {
         Ok(self.db.disk_usage().await?)
     }
 
@@ -452,7 +442,7 @@ impl<F: Fs> Kv<F> {
     /// - [`DbError::Store`]: the flush, the checkpoint or the filesystem
     ///   failed, which can leave a part of the snapshot behind, as Go does,
     ///   until the server starts again.
-    pub async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
+    pub(crate) async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
         snapshot::new_snapshot(self).await
     }
 

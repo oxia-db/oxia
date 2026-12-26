@@ -476,9 +476,7 @@ fn test_db_delete_range_notification_records_checksum() {
         simulate(async move |stores| {
             let mut replicas = Vec::new();
             for namespace in ["replica-0", "replica-1"] {
-                let db = Db::open(&stores.factory, namespace, 1, Some(encoder))
-                    .await
-                    .unwrap();
+                let db = open(&stores.factory, namespace, 1, Some(encoder)).await;
                 db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
                 db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                 replicas.push(db);

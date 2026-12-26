@@ -18,13 +18,14 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 use oxia_key::compare::Encoder;
-use roble::{Db, FileFs, Fs, Options};
+use roble::{Db, Fs, Options};
 
-use super::{Comparison, DbError, GetBuf, StoreEnv, formats};
+use super::{Comparison, GetBuf, StoreEnv, formats};
+use crate::DbError;
 
 /// The files of a snapshot, opened read-only, as Go's `SnapshotReader`: the
 /// values are exactly those that the files hold.
-pub struct SnapshotReader<F: Fs = FileFs> {
+pub(crate) struct SnapshotReader<F: Fs> {
     db: Db<F>,
     encoder: Encoder,
 }
@@ -46,7 +47,7 @@ impl<F: Fs> fmt::Debug for SnapshotReader<F> {
 /// - [`DbError::SnapshotKeyEncoding`]: the marker can't be read, or names no
 ///   encoding.
 /// - [`DbError::OpenSnapshot`]: the files hold no store that opens.
-pub async fn open_snapshot_reader<F: Fs>(
+pub(crate) async fn open_snapshot_reader<F: Fs>(
     env: &StoreEnv<F>,
     path: &Path,
 ) -> Result<SnapshotReader<F>, DbError> {
@@ -74,7 +75,7 @@ impl<F: Fs> SnapshotReader<F> {
     ///
     /// - [`DbError::PointReadsOnly`]: `comparison` isn't `Equal`.
     /// - [`DbError::Store`]: the read failed.
-    pub async fn get(
+    pub(crate) async fn get(
         &self,
         key: &[u8],
         comparison: Comparison,
@@ -102,7 +103,7 @@ impl<F: Fs> SnapshotReader<F> {
     /// # Errors
     ///
     /// [`DbError::Store`]: the store failed to close.
-    pub async fn close(self) -> Result<(), DbError> {
+    pub(crate) async fn close(self) -> Result<(), DbError> {
         self.db.close().await?;
         Ok(())
     }

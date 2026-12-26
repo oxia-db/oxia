@@ -23,9 +23,9 @@ use roble::{Disk, FileFs, Fs, WriteBuf};
 use super::super::*;
 use super::dir_fs::DirFs;
 use super::fixtures::*;
-use crate::DbError;
 use crate::kvstore::Comparison::Equal;
 use crate::kvstore::formats::make_db_backup_path;
+use crate::{DbError, Factory, FactoryConfig};
 
 /// A snapshot of a store replaces the store of another, as Go's
 /// `TestPebbleSnapshot_Loader`, with the files of a closed store for the
@@ -39,7 +39,7 @@ fn test_snapshot_loader() {
         put_all(&kv, &[b"my-key-2"]).await;
         kv.close().await.unwrap();
 
-        let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         for (name, content) in &chunks {
             loader.add_chunk(name, 0, 1, content).await.unwrap();
         }
@@ -76,7 +76,7 @@ fn test_snapshot_loader_survives_machine_crash() {
                 .close()
                 .await
                 .unwrap();
-            let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+            let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
             for (name, content) in &chunks {
                 let half = content.len() / 2;
                 loader
@@ -157,7 +157,7 @@ fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"old"]).await;
         kv.close().await.unwrap();
-        let dir = factory.database_dir(NAMESPACE, 1);
+        let dir = factory.dir(NAMESPACE, 1);
         let backup = make_db_backup_path(&dir);
         match found {
             Found::Store => {}
@@ -187,7 +187,7 @@ fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
             fs.crash();
         }
 
-        let restart = || Factory::new(factory.env.clone(), factory.options.clone());
+        let restart = || cold(&factory);
         let new = holds_snapshot(&restart()).await;
         assert!(fs.list(&backup).await.unwrap().is_empty());
         fs.crash();
@@ -202,7 +202,7 @@ fn stop_installation(found: Found, stop: Stop, n: u64) -> (bool, bool) {
 /// Installs `files`, those of [`snapshot_files`], as the store of shard 1, as a
 /// follower does.
 async fn install<F: Fs>(factory: &Factory<F>, files: &[(String, Vec<u8>)]) -> Result<(), DbError> {
-    let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await?;
+    let mut loader = factory.load_snapshot(NAMESPACE, 1).await?;
     let installed = async {
         for (name, content) in files {
             let (first, last) = content.split_at(content.len() / 2);
@@ -240,7 +240,7 @@ fn test_snapshot_loader_syncs_each_step_before_the_next() {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"old"]).await;
         kv.close().await.unwrap();
-        let dir = factory.database_dir(NAMESPACE, 1);
+        let dir = factory.dir(NAMESPACE, 1);
         let backup = make_db_backup_path(&dir);
         std::fs::create_dir(&backup).unwrap();
         std::fs::write(backup.join("MANIFEST-000001"), b"stale").unwrap();
@@ -299,14 +299,14 @@ fn test_snapshot_loader_starts_from_no_file() {
         put_all(&kv, &[b"old"]).await;
         let mut checkpoint = kv.snapshot().await.unwrap();
         kv.close().await.unwrap();
-        let mut dead = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let mut dead = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         dead.add_chunk("000099.sst", 0, 1, b"stray").await.unwrap();
         drop(dead);
 
         install(&factory, &files).await.unwrap();
         let mut installed: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
         installed.sort_unstable();
-        let dir = factory.database_dir(NAMESPACE, 1);
+        let dir = factory.dir(NAMESPACE, 1);
         let found = fs.list(&dir).await.unwrap();
         let found: Vec<_> = found
             .iter()
@@ -326,7 +326,7 @@ fn test_snapshot_loader_complete_rejects_unfinished_file() {
         let kv = new_kv(&factory, Encoder::Natural).await;
         put_all(&kv, &[b"old"]).await;
         kv.close().await.unwrap();
-        let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         loader.add_chunk("a", 0, 2, b"first").await.unwrap();
         let err = loader.complete().await.unwrap_err();
         assert!(err.to_string().contains("last file not finished"), "{err}");
@@ -341,7 +341,7 @@ fn test_snapshot_loader_complete_rejects_unfinished_file() {
 #[test]
 fn test_snapshot_loader_rejects_path_traversal() {
     simulate(async |factory, _| {
-        let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         for name in [
             "",
             ".",
@@ -372,7 +372,7 @@ fn test_snapshot_loader_rejects_path_traversal() {
 #[test]
 fn test_factory_new_snapshot_loader_rejects_empty_namespace() {
     simulate(async |factory, _| {
-        let err = factory.new_snapshot_loader("", 1).await.unwrap_err();
+        let err = factory.load_snapshot("", 1).await.unwrap_err();
         assert!(
             err.to_string().contains("namespace must not be empty"),
             "{err}"
@@ -385,7 +385,7 @@ fn test_factory_new_snapshot_loader_rejects_empty_namespace() {
 #[test]
 fn test_snapshot_loader_add_chunk_rejects_unfinished_file() {
     simulate(async |factory, _| {
-        let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         let err = loader.add_chunk("b", 1, 2, b"other").await.unwrap_err();
         assert_eq!(err.to_string(), "Inconsistent snapshot: chunk of no file");
         loader.add_chunk("a", 0, 2, b"first").await.unwrap();
@@ -411,7 +411,7 @@ fn test_snapshot_loader_fails_on_filesystem_errors() {
             fs.create(&staged.join("stray")).await.unwrap();
             let end = fs.ops() + n;
             fs.fail_at(n);
-            let Ok(mut loader) = factory.new_snapshot_loader(NAMESPACE, 1).await else {
+            let Ok(mut loader) = factory.load_snapshot(NAMESPACE, 1).await else {
                 assert!(fs.ops() >= end, "fails before {n}");
                 return Some("new_snapshot_loader");
             };
@@ -443,19 +443,18 @@ fn test_snapshot_loader_fails_on_filesystem_errors() {
 fn test_snapshot_loader_on_files() {
     let dir = std::env::temp_dir().join(format!("oxia-snapshot-loader-{}", std::process::id()));
     Runtime::block_on_compio(async |runtime| {
-        let options = FactoryOptions {
+        let config = FactoryConfig {
             data_dir: dir.clone(),
             cache_size_mb: 1,
-            use_wal: false,
-            sync_data: false,
+            ..FactoryConfig::default()
         };
-        let factory = Factory::new(StoreEnv::new(FileFs, runtime), options);
-        let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let factory = Factory::new(FileFs, runtime, config);
+        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         loader.add_chunk("a", 0, 2, b"first").await.unwrap();
         loader.close().await.unwrap();
-        let store = factory.database_dir(NAMESPACE, 1);
+        let store = factory.dir(NAMESPACE, 1);
         assert!(!store.exists());
-        let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         loader.add_chunk("b", 0, 1, b"content").await.unwrap();
         loader.complete().await.unwrap();
         loader.close().await.unwrap();
@@ -464,7 +463,7 @@ fn test_snapshot_loader_on_files() {
 
         let snapshots = dir.join("snapshots");
         std::fs::write(snapshots.join("shard-2"), b"a file").unwrap();
-        factory.new_snapshot_loader(NAMESPACE, 2).await.unwrap_err();
+        factory.load_snapshot(NAMESPACE, 2).await.unwrap_err();
     })
     .unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
@@ -484,14 +483,12 @@ fn test_kv_snapshot() {
             Path::new("data/snapshots/shard-1/snapshot-1")
         );
 
-        let copy = Factory::new(
-            StoreEnv::new(fs.clone(), factory.env.runtime.clone()),
-            FactoryOptions {
-                data_dir: PathBuf::from("copy"),
-                ..factory.options.clone()
-            },
-        );
-        let copy_dir = copy.database_dir(NAMESPACE, 1);
+        let config = FactoryConfig {
+            data_dir: PathBuf::from("copy"),
+            ..factory.config.clone()
+        };
+        let copy = Factory::new(fs.clone(), factory.env.runtime.clone(), config);
+        let copy_dir = copy.dir(NAMESPACE, 1);
         let mut offsets = std::collections::HashMap::new();
         for chunk in read_snapshot(&mut snapshot).await {
             let path = copy_dir.join(chunk.name());
@@ -532,7 +529,7 @@ fn test_kv_snapshot_installs_through_the_loader() {
             .unwrap();
         put_keys(&kv, 100).await;
         let mut snapshot = kv.snapshot().await.unwrap();
-        let mut loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let mut loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         for chunk in read_snapshot(&mut snapshot).await {
             loader
                 .add_chunk(

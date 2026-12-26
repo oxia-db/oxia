@@ -21,13 +21,14 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::DbError;
 use crate::split::filter::filter_db_for_split;
 use crate::tests::{
     NAMESPACE, Stores, Write, apply, assert_writes, compute, count_read_failures, get, get_value,
-    index, index_key_of, keys, new_kv, notification_batch, notification_keys, put, put_records,
-    put_statuses, puts, session_of, shadow_of, simulate, stored_value, text, write, write_entry,
+    index, index_key_of, keys, new_kv, notification_batch, notification_keys, open, put,
+    put_records, put_statuses, puts, session_of, shadow_of, simulate, stored_value, text, write,
+    write_entry,
 };
-use crate::{Db, DbError};
 
 /// The session of the tests.
 const SESSION_ID: i64 = 12345;
@@ -114,7 +115,7 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
             }
             write(&db, &request, session_id).await.unwrap();
 
-            filter_db_for_split(db.raw_kv(), &child).await.unwrap();
+            filter_db_for_split(&db.kv, &child).await.unwrap();
 
             let owner = (child.min..=child.max).contains(&xxh332(partition_key.as_bytes()));
             for record in &records {
@@ -556,7 +557,7 @@ fn test_session_delete_shadow_keys_read_failure() {
         let mut failures = 0;
         for n in 1.. {
             let factory = stores.cold_factory();
-            let db = Db::open(&factory, NAMESPACE, 1, None).await.unwrap();
+            let db = open(&factory, NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
             let written = write(&db, &request, 0).await;

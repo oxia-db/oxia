@@ -12,73 +12,27 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+#![cfg_attr(target_env = "msvc", allow(dead_code, unused_imports))]
+
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::Arc;
 use std::task::Poll;
 
 use opentelemetry::KeyValue;
 use opentelemetry_sdk::metrics::{ManualReader, SdkMeterProvider};
-use oxia_key::compare::Encoder;
-use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
-use roble::{FileFs, Wal};
 
-use super::super::*;
-use super::fixtures::*;
+use super::*;
 use crate::kvstore::Comparison::{Ceiling, Equal, Floor, Higher, Lower};
+use crate::kvstore::tests::{
+    NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, collected, found, get, new_kv,
+    put_all, simulate,
+};
+use crate::kvstore::{GetBuf, KeyIter};
 use crate::tests::poll_now;
-
-#[test]
-fn test_factory_options_ensure_defaults_fills_missing_fields() {
-    let mut options = FactoryOptions {
-        data_dir: PathBuf::new(),
-        cache_size_mb: 0,
-        use_wal: false,
-        sync_data: false,
-    };
-    options.ensure_defaults();
-    assert_eq!(options.data_dir, Path::new("data"));
-    assert_eq!(options.cache_size_mb, 100);
-}
-
-#[test]
-fn test_factory_options_ensure_defaults_keeps_set_fields() {
-    let mut options = FactoryOptions {
-        data_dir: PathBuf::from("/my/data"),
-        cache_size_mb: 7,
-        use_wal: false,
-        sync_data: false,
-    };
-    let set = options.clone();
-    options.ensure_defaults();
-    assert_eq!(options, set);
-}
-
-/// A store keeps a log of its writes with `use_wal`, which a commit syncs with
-/// `sync_data`. Not in the Go tests.
-#[test]
-fn test_factory_options_wal() {
-    for (use_wal, sync_data, wal) in [
-        (false, false, Wal::Off),
-        (false, true, Wal::Off),
-        (true, false, Wal::Buffered),
-        (true, true, Wal::Synced),
-    ] {
-        let options = FactoryOptions {
-            use_wal,
-            sync_data,
-            ..FactoryOptions::default()
-        };
-        assert_eq!(
-            options.wal(),
-            wal,
-            "use_wal {use_wal}, sync_data {sync_data}"
-        );
-    }
-}
 
 /// The options that are not set take their defaults, which put the stores in
 /// `data`. From `TestNewPebbleKVFactoryUsesDefaultOptions`, without the removal
@@ -86,15 +40,16 @@ fn test_factory_options_wal() {
 #[test]
 fn test_factory_uses_default_options() {
     simulate(async |factory, fs| {
-        let options = FactoryOptions {
+        let config = FactoryConfig {
             data_dir: PathBuf::new(),
             cache_size_mb: 0,
-            use_wal: true,
-            sync_data: true,
+            ..FactoryConfig::default()
         };
-        let factory = Factory::new(factory.env.clone(), options);
-        assert_eq!(factory.options, FactoryOptions::default());
-        let dir = factory.database_dir(NAMESPACE, 1);
+        let factory = Factory::new(fs.clone(), factory.env.runtime.clone(), config);
+        assert_eq!(factory.config.cache_size_mb, 100);
+        // The log of the shard holds the writes
+        assert_eq!(factory.wal, Wal::Off);
+        let dir = factory.dir(NAMESPACE, 1);
         assert_eq!(dir, Path::new("data/default/shard-1"));
 
         let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
@@ -126,9 +81,13 @@ fn test_factory_meter_provider_exports_roble_metrics() {
     let provider = SdkMeterProvider::builder()
         .with_reader(reader.clone())
         .build();
-    simulate(async |factory, _| {
+    simulate(async |factory, fs| {
         assert!(format!("{factory:?}").contains("metered: false"));
-        let factory = factory.meter_provider(Arc::new(provider));
+        let config = FactoryConfig {
+            meter_provider: Some(Arc::new(provider)),
+            ..factory.config.clone()
+        };
+        let factory = Factory::new(fs, factory.env.runtime.clone(), config);
         assert!(format!("{factory:?}").contains("metered: true"));
         let kv = new_kv(&factory, Encoder::Hierarchical).await;
         put_all(&kv, &[b"a", b"b", b"c"]).await;
@@ -150,10 +109,8 @@ fn test_factory_meter_provider_exports_roble_metrics() {
         // Warm: the blocks in the cache, and the buffers of the iterator grown,
         // which takes it two rounds, as in test_key_iter_allocations
         let moves = async |it: &mut KeyIter<SimFs>| {
-            it.seek_ge(b"a").await?;
             it.next().await?;
-            it.prev().await?;
-            it.seek_lt(b"c").await
+            it.prev().await
         };
         let comparisons = [Equal, Floor, Ceiling, Lower, Higher];
         let mut buf = GetBuf::new();
@@ -204,10 +161,7 @@ fn test_factory_rejects_invalid_namespace() {
             err.to_string().contains("invalid path traversal sequence"),
             "{err}"
         );
-        let err = factory
-            .new_snapshot_loader("../escaped-ns", 7)
-            .await
-            .unwrap_err();
+        let err = factory.load_snapshot("../escaped-ns", 7).await.unwrap_err();
         assert!(
             err.to_string().contains("invalid path traversal sequence"),
             "{err}"
@@ -299,7 +253,7 @@ fn test_factory_new_kv_fails_on_filesystem_errors() {
 #[test]
 fn test_factory_mem_tables_leave_the_block_cache() {
     simulate(async |factory, _| {
-        let cache_size = factory.options.cache_size_mb << 20;
+        let cache_size = factory.config.cache_size_mb << 20;
         // The memtables of the two stores hold four times the size of the cache
         let value = vec![b'v'; 1024];
         let mut kvs = Vec::new();
@@ -343,17 +297,17 @@ fn test_factory_mem_tables_leave_the_block_cache() {
 fn test_database_generation_counts_replacements_and_deletions() {
     simulate(async |factory, _| {
         let kv = new_kv(&factory, Encoder::Natural).await;
-        assert_eq!(factory.database_generation(NAMESPACE, 1), 0);
+        assert_eq!(factory.generation(NAMESPACE, 1), 0);
         kv.close().await.unwrap();
 
-        let loader = factory.new_snapshot_loader(NAMESPACE, 1).await.unwrap();
+        let loader = factory.load_snapshot(NAMESPACE, 1).await.unwrap();
         assert_eq!(
-            factory.database_generation(NAMESPACE, 1),
+            factory.generation(NAMESPACE, 1),
             1,
             "a snapshot loader replaces the database from its creation"
         );
         assert_eq!(
-            factory.database_generation(NAMESPACE, 2),
+            factory.generation(NAMESPACE, 2),
             0,
             "other shards are not affected"
         );
@@ -361,12 +315,12 @@ fn test_database_generation_counts_replacements_and_deletions() {
 
         let kv = new_kv(&factory, Encoder::Natural).await;
         assert_eq!(
-            factory.database_generation(NAMESPACE, 1),
+            factory.generation(NAMESPACE, 1),
             1,
             "reopening keeps the database"
         );
         kv.delete().await.unwrap();
-        assert_eq!(factory.database_generation(NAMESPACE, 1), 2);
+        assert_eq!(factory.generation(NAMESPACE, 1), 2);
     });
 }
 
@@ -383,7 +337,7 @@ fn test_cleanup_snapshots() {
     std::fs::create_dir_all(snapshots.join("shard-2")).unwrap();
     std::fs::write(snapshots.join("shard-2").join("b"), b"b").unwrap();
 
-    let cleanup = || Runtime::block_on_compio(|runtime| cleanup_snapshots(runtime, &dir)).unwrap();
+    let cleanup = || Runtime::block_on_compio(|runtime| remove_snapshots(runtime, &dir)).unwrap();
     cleanup().unwrap();
     assert!(
         !snapshots
@@ -411,25 +365,26 @@ fn test_cleanup_snapshots_fails_when_snapshots_cannot_be_removed() {
     std::fs::write(shard.join("file"), b"").unwrap();
     std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o500)).unwrap();
 
-    let removed = Runtime::block_on_compio(|runtime| cleanup_snapshots(runtime, &dir)).unwrap();
+    let removed = Runtime::block_on_compio(|runtime| remove_snapshots(runtime, &dir)).unwrap();
     std::fs::set_permissions(&shard, std::fs::Permissions::from_mode(0o700)).unwrap();
     std::fs::remove_dir_all(&dir).unwrap();
     if rustix::process::geteuid().is_root() {
         return;
     }
-    let Err(roble::Error::Io(error)) = removed else {
+    let Err(DbError::Store(roble::Error::Io(error))) = removed else {
         panic!("{removed:?}");
     };
     assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
 }
 
 /// Removes the snapshots of shard 1, as the shard does before it opens its
-/// store in `dir`.
-async fn cleanup_snapshots(runtime: Runtime, dir: &Path) -> roble::Result<()> {
-    let options = FactoryOptions {
+/// database in `dir`.
+async fn remove_snapshots(runtime: Runtime, dir: &Path) -> Result<(), DbError> {
+    let config = FactoryConfig {
         data_dir: dir.to_owned(),
-        ..FactoryOptions::default()
+        ..FactoryConfig::default()
     };
-    let factory = Factory::new(StoreEnv::new(FileFs, runtime), options);
-    factory.cleanup_snapshots(1).await
+    Factory::new(FileFs, runtime, config)
+        .remove_snapshots(1)
+        .await
 }

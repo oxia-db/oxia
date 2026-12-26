@@ -48,7 +48,7 @@ const SPLIT_FILTER_MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 /// child applies after it. It is recorded in JSON, with Go's field names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct SplitFilter {
+pub(crate) struct SplitFilter {
     /// The first hash of the child's range.
     pub min_hash: u32,
     /// The last hash of the child's range, included.
@@ -60,8 +60,7 @@ pub struct SplitFilter {
 
 impl SplitFilter {
     /// The child's hash range.
-    #[must_use]
-    pub fn hash_range(&self) -> HashRange {
+    pub(crate) fn hash_range(&self) -> HashRange {
         HashRange {
             min: self.min_hash,
             max: self.max_hash,
@@ -89,7 +88,10 @@ impl SplitFilter {
 ///
 /// Those of the store, and [`DbError::CorruptedRecord`] for a notification
 /// batch that doesn't decode. A failure leaves the chunks committed before it.
-pub async fn filter_db_for_split<F: Fs>(kv: &Kv<F>, hash_range: &HashRange) -> Result<(), DbError> {
+pub(crate) async fn filter_db_for_split<F: Fs>(
+    kv: &Kv<F>,
+    hash_range: &HashRange,
+) -> Result<(), DbError> {
     filter_in_chunks(
         kv,
         hash_range,

@@ -31,13 +31,12 @@ use roble::roble_format::record::RecordReader;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::Db;
 use crate::feature::SUPPORTED;
 use crate::kvstore::{IteratorOpts, Kv};
 use crate::tests::{
     GO_BATCH_FEATURES, NAMESPACE, Stores, Write, assert_writes, compute, control_entry,
-    feature_enable, go_batches, index, index_key_of, keys, new_kv, poll_now, put, put_records,
-    puts, session_of, shadow_of, simulate, text, write,
+    feature_enable, go_batches, index, index_key_of, keys, new_kv, open, poll_now, put,
+    put_records, puts, session_of, shadow_of, simulate, text, write,
 };
 
 /// The session of the tests.
@@ -500,9 +499,7 @@ async fn index_entries(kv: &Kv<SimFs>) -> Vec<String> {
 fn apply_golden_entries(encoder: Encoder, entries: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let entries = entries.to_vec();
     compute(true, async move |stores| {
-        let db = Db::open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder))
-            .await
-            .unwrap();
+        let db = open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder)).await;
         let mut response = WriteResponse::default();
         for entry in &entries {
             let entry = LogEntryView::decode_view(entry).unwrap();
@@ -518,7 +515,7 @@ fn apply_golden_entries(encoder: Encoder, entries: &[Vec<u8>]) -> Vec<Vec<u8>> {
 /// The batches that the store of `shard` committed, in their order, as its
 /// log holds them, with their sequence number set to 0.
 async fn logged_batches(stores: &Stores, shard: i64) -> Vec<Vec<u8>> {
-    let dir = stores.factory.database_dir(NAMESPACE, shard);
+    let dir = stores.factory.dir(NAMESPACE, shard);
     let mut logs: Vec<(u64, PathBuf)> = Vec::new();
     for entry in stores.fs.list(&dir).await.unwrap() {
         let name = entry.name.to_str().unwrap();

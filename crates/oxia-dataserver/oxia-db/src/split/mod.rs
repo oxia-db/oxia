@@ -24,3 +24,6 @@
 pub(crate) mod deferred_filter;
 pub(crate) mod filter;
 pub(crate) mod notifications;
+mod split;
+
+pub use self::split::SplitRange;

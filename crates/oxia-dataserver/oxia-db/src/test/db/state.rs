@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::split::filter::SplitFilter;
 
 #[test]
 fn test_new_db_fails_on_invalid_namespace() {
@@ -134,7 +135,7 @@ fn test_new_db_fails_on_corrupted_internal_record() {
 fn test_db_set_split_filter() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.split_filter(), None);
+        assert_eq!(db.split_filter.get(), None);
 
         let filter = SplitFilter {
             min_hash: 100,
@@ -142,11 +143,11 @@ fn test_db_set_split_filter() {
             parent_term: 3,
         };
         db.set_split_filter(filter, 0).await.unwrap();
-        assert_eq!(db.split_filter(), Some(filter));
+        assert_eq!(db.split_filter.get(), Some(filter));
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.split_filter(), Some(filter));
+        assert_eq!(db.split_filter.get(), Some(filter));
         db.close().await.unwrap();
     });
 }
@@ -437,9 +438,7 @@ fn test_db_stats() {
 #[test]
 fn test_db_stats_without_the_size_of_the_files() {
     on_disk("db-stats", async |factory, fs| {
-        let db = Db::open(&factory, NAMESPACE, 1, Some(Encoder::Natural))
-            .await
-            .unwrap();
+        let db = open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await;
         let request = WriteRequest {
             puts: vec![put("a", "0")],
             ..Default::default()

@@ -28,7 +28,7 @@ use tokio::sync::Mutex;
 use super::internal_keys::InternalKeys;
 use super::records::{put_internal, read_features, read_number, read_split_filter};
 use crate::feature::Features;
-use crate::kvstore::{Factory, GetBuf, Kv};
+use crate::kvstore::{GetBuf, Kv};
 use crate::notifications::{
     Notifications, NotificationsTrimmer, TRIMMED_NOTIFICATIONS_KEY, Tracker,
 };
@@ -36,7 +36,7 @@ use crate::sequences::waiters::{SequenceUpdates, SequenceWaiters};
 use crate::split::deferred_filter::{self, DeferredSplitFilter};
 use crate::split::filter::{SPLIT_FILTER_KEY, SplitFilter};
 use crate::split::notifications::InheritedNotifications;
-use crate::{DbError, notifications};
+use crate::{DbError, Factory, notifications};
 
 /// The statistics of a shard's database, which [`Db::stats`] gives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -181,7 +181,7 @@ impl<F: Fs> Db<F> {
     /// Fails if the database has enabled a feature that this binary doesn't
     /// support, if it is the database of a split child that filters the entries
     /// of its parent, or if a record of a deferred split filter doesn't parse.
-    pub async fn open(
+    pub(crate) async fn open(
         factory: &Factory<F>,
         namespace: &str,
         shard: i64,
@@ -220,13 +220,13 @@ impl<F: Fs> Db<F> {
             &labels,
         ));
         let notifications_trimmer = NotificationsTrimmer::start(
-            factory.runtime(),
+            &factory.env.runtime,
             namespace,
             shard,
             &kv,
             &scratch,
             &notifications_tracker,
-            factory.notifications_retention,
+            factory.config.notifications_retention,
         );
         Ok(Db {
             kv,
@@ -349,11 +349,6 @@ impl<F: Fs> Db<F> {
         self.features.get()
     }
 
-    /// The store, for [`filter_db_for_split`](crate::filter_db_for_split), as Go's `RawKV`.
-    pub fn raw_kv(&self) -> &Kv<F> {
-        &self.kv
-    }
-
     /// Enables `feature`, for the writes from now on, without recording it.
     pub fn enable_feature(&self, feature: Feature) {
         let mut features = self.features.get();
@@ -377,7 +372,7 @@ impl<F: Fs> Db<F> {
     /// survive a crash. The child applies the parent's entries with it, of the
     /// terms up to its parent's, however it applies them, as when it replays
     /// them after a restart.
-    pub async fn set_split_filter(
+    pub(crate) async fn set_split_filter(
         &self,
         filter: SplitFilter,
         timestamp: u64,
@@ -397,15 +392,10 @@ impl<F: Fs> Db<F> {
         Ok(())
     }
 
-    /// The filter recorded by [`Db::set_split_filter`], if any.
-    pub fn split_filter(&self) -> Option<SplitFilter> {
-        self.split_filter.get()
-    }
-
     /// Forgets the checksum of the batches committed, as Go's `ResetChecksum`,
-    /// once [`filter_db_for_split`](crate::filter_db_for_split) deleted its
+    /// once [`filter_db_for_split`](crate::split::filter::filter_db_for_split) deleted its
     /// record. The features stay.
-    pub fn reset_checksum(&self) {
+    pub(crate) fn reset_checksum(&self) {
         self.committed_checksum.set(Checksum(0));
     }
 }

@@ -35,6 +35,10 @@
 
 mod db;
 mod error;
+mod factory;
+#[cfg(not(any(test, feature = "test-util")))]
+mod kvstore;
+#[cfg(any(test, feature = "test-util"))]
 pub mod kvstore;
 mod notifications;
 mod sec_indexes;
@@ -42,16 +46,16 @@ mod sequences;
 mod session;
 mod split;
 
-pub use self::db::checkpoint::{Checkpoint, read_checkpoint};
 pub use self::db::feature;
 pub use self::db::term::{INVALID_TERM, TermConfig, TermOptions};
 pub use self::db::{Db, Gets, INVALID_OFFSET, Keys, Records, Rejection, Stats, Written};
 pub use self::error::DbError;
+pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
+pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
 pub use self::notifications::{NotificationBatches, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
 pub use self::session::{StoredSession, StoredSessions, session_key};
-pub use self::split::deferred_filter::DeferredSplitFilter;
-pub use self::split::filter::{SplitFilter, filter_db_for_split};
+pub use self::split::SplitRange;
 
 // The tests of `db`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]

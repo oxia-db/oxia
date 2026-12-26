@@ -62,7 +62,7 @@ pub(super) const PARTITION_KEY_FIELD: u32 = 8;
 /// JSON, with Go's field names, and the cursor in base64, as Go encodes bytes.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct DeferredSplitFilter {
+pub(crate) struct DeferredSplitFilter {
     /// The first hash of the child's range.
     pub min_hash: u32,
     /// The last hash of the child's range, included.
@@ -94,8 +94,7 @@ impl DeferredSplitFilter {
     /// Go's `keeps`: the hash of its partition key places it, if it has one, or
     /// the hash of its key. An internal key, such as the key of a session, is
     /// no record, and is kept.
-    #[must_use]
-    pub fn keeps(&self, key: &[u8], entry: &StorageEntryView<'_>) -> bool {
+    pub(crate) fn keeps(&self, key: &[u8], entry: &StorageEntryView<'_>) -> bool {
         if key.starts_with(INTERNAL_KEY_PREFIX) {
             return true;
         }
@@ -114,8 +113,7 @@ impl DeferredSplitFilter {
     }
 
     /// The child's hash range.
-    #[must_use]
-    pub fn hash_range(&self) -> HashRange {
+    pub(crate) fn hash_range(&self) -> HashRange {
         HashRange {
             min: self.min_hash,
             max: self.max_hash,
@@ -156,7 +154,7 @@ impl<F: Fs> Db<F> {
     /// The child also records the notifications that it delivers of the
     /// batches it inherits, with the range of the parent, `parent_hash_range`,
     /// if known.
-    pub async fn set_deferred_split_filter(
+    pub(crate) async fn set_deferred_split_filter(
         &self,
         filter: DeferredSplitFilter,
         parent_hash_range: Option<&HashRange>,
@@ -179,7 +177,7 @@ impl<F: Fs> Db<F> {
 
     /// The deferred filter of a split child that still holds records outside
     /// its hash range, if any, as Go's `DeferredSplitFilter`.
-    pub fn deferred_split_filter(&self) -> Option<Rc<DeferredSplitFilter>> {
+    pub(crate) fn deferred_split_filter(&self) -> Option<Rc<DeferredSplitFilter>> {
         self.deferred_split_filter.borrow().clone()
     }
 

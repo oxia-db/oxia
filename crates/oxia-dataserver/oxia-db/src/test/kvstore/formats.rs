@@ -20,8 +20,9 @@ use roble::FileFs;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::kvstore::tests::{FaultFs, NAMESPACE, Op, on_disk, put_all, simulate};
-use crate::kvstore::{Factory, IteratorOpts, Kv};
+use crate::Factory;
+use crate::kvstore::tests::{FaultFs, NAMESPACE, Op, cold, on_disk, put_all, simulate};
+use crate::kvstore::{IteratorOpts, Kv};
 
 /// The keys of Go's `TestPebbleDbConversion`, in the hierarchical order.
 const KEYS: [&str; 14] = [
@@ -229,7 +230,7 @@ fn test_kv_db_conversion_read_failure() {
         fs.fail_when(move |op, path| op == Op::Read && path == second);
 
         // A factory of its own, whose cache holds none of the tables
-        let faulty = Factory::new(factory.env.clone(), factory.options.clone());
+        let faulty = cold(&factory);
         let err = faulty
             .new_kv(NAMESPACE, 0, Some(Encoder::Hierarchical))
             .await
@@ -304,7 +305,7 @@ fn test_create_marker_leaves_up_to_date_marker_alone() {
 #[test]
 fn test_kv_db_conversion_skips_unknown_marker() {
     simulate(async |factory, fs| {
-        let dir = factory.database_dir(NAMESPACE, 0);
+        let dir = factory.dir(NAMESPACE, 0);
         write_marker(&fs, &dir, b"unknown-format").await;
 
         let kv = factory
@@ -323,7 +324,7 @@ fn test_kv_db_conversion_skips_unknown_marker() {
 #[test]
 fn test_kv_db_conversion_fails_when_marker_is_unreadable() {
     simulate(async |factory, fs| {
-        write_marker(&fs, &factory.database_dir(NAMESPACE, 0), b"natural").await;
+        write_marker(&fs, &factory.dir(NAMESPACE, 0), b"natural").await;
         // After the looks for the store and the backup, and the marker's open
         fs.fail_at(5);
         let err = factory
@@ -560,7 +561,7 @@ fn test_kv_db_conversion_recovers_from_failure_at_each_operation() {
                 let keys = scan_all_keys(&kv).await;
                 kv.close().await.unwrap();
                 assert_eq!(keys, sorted(wanted), "operation {n}, from {encoder:?}");
-                let dir = factory.database_dir(NAMESPACE, shard);
+                let dir = factory.dir(NAMESPACE, shard);
                 assert!(!holds_files(&fs, &make_db_backup_path(&dir)).await.unwrap());
                 if !failed {
                     break;
@@ -576,7 +577,7 @@ fn test_kv_db_conversion_recovers_from_failure_at_each_operation() {
 #[test]
 fn test_get_key_encoder_fails_when_marker_is_unreadable() {
     simulate(async |factory, fs| {
-        write_marker(&fs, &factory.database_dir(NAMESPACE, 0), b"natural").await;
+        write_marker(&fs, &factory.dir(NAMESPACE, 0), b"natural").await;
         // After the look for the store
         fs.fail_at(2);
         let err = factory.new_kv(NAMESPACE, 0, None).await.unwrap_err();
@@ -588,7 +589,7 @@ fn test_get_key_encoder_fails_when_marker_is_unreadable() {
 #[test]
 fn test_get_key_encoder_fails_on_unknown_marker() {
     simulate(async |factory, fs| {
-        write_marker(&fs, &factory.database_dir(NAMESPACE, 0), b"unknown-format").await;
+        write_marker(&fs, &factory.dir(NAMESPACE, 0), b"unknown-format").await;
         let err = factory.new_kv(NAMESPACE, 0, None).await.unwrap_err();
         assert!(matches!(err, DbError::UnknownKeyEncoding { .. }), "{err}");
         assert_eq!(
@@ -628,7 +629,7 @@ fn test_create_marker_fails_when_path_is_under_file() {
 #[test]
 fn test_check_convert_db_refuses_legacy_encoding() {
     simulate(async |factory, fs| {
-        let dir = factory.database_dir(NAMESPACE, 0);
+        let dir = factory.dir(NAMESPACE, 0);
         fs.mkdir_all(&dir).await.unwrap();
         fs.create(&dir.join("000001.sst")).await.unwrap();
         for key_sorting in [None, Some(Encoder::Natural)] {
@@ -659,9 +660,7 @@ fn test_get_key_encoder_takes_the_marker_encoding() {
         let kv = factory.new_kv(NAMESPACE, 1, None).await.unwrap();
         assert_eq!(kv.encoder(), Encoder::Hierarchical);
         kv.close().await.unwrap();
-        let marker = read_marker(&fs, &factory.database_dir(NAMESPACE, 1))
-            .await
-            .unwrap();
+        let marker = read_marker(&fs, &factory.dir(NAMESPACE, 1)).await.unwrap();
         assert_eq!(marker.as_deref(), Some("hierarchical"));
     });
 }
@@ -707,7 +706,7 @@ async fn write_marker(fs: &SimFs, dir: &Path, name: &[u8]) {
 }
 
 fn db_path(factory: &Factory<FaultFs>) -> PathBuf {
-    factory.database_dir(NAMESPACE, 0)
+    factory.dir(NAMESPACE, 0)
 }
 
 /// Creates the store of shard 0 with the natural encoding, holding "/key/a",
