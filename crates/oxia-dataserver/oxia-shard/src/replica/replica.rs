@@ -31,8 +31,8 @@ pub(crate) struct Replica<F: Fs, R> {
 }
 
 impl<F: Fs + 'static, R: 'static> Replica<F, R> {
-    /// The copy of the shard that `applying` applies the entries of, which goes on with them
-    /// in the context `ctx`.
+    /// The copy that `applying` works on, which goes on to apply the entries as they are
+    /// committed, in the context `ctx`.
     pub(crate) fn new(ctx: CancellationToken, applying: Applying<F, R>) -> Self {
         let storage = applying.storage().clone();
         let tasks = Tasks::new(storage.env.config.runtime.clone(), ctx);
@@ -45,7 +45,7 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         &self.storage
     }
 
-    /// Applies no more entries, once the one that it applies, if any, is: gives back the log
+    /// Ends the task, after the entry that it applies, if it applies one, and gives back the log
     /// and the database, for the next role.
     pub(crate) async fn close(self) -> Storage<F, R> {
         self.tasks.close().await;
