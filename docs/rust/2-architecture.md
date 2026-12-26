@@ -188,9 +188,9 @@ and the mutexes go, because between two points where a task waits nothing else r
 
 | In Go | Here |
 |---|---|
-| `proposeMu` | Nothing. Taking the next offset and putting the entry in the log is one stretch of code with no wait in it. |
-| The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. One task of the shard takes what is durable, in the order of the offsets. |
-| The tracker's mutex and condition | Plain fields, the last entry that each member holds. They move the quorum commit offset, a watch of fanwal's that who waits subscribes to. |
+| `proposeMu` | One task, the loop of the quorum (§3.3), which alone appends. It takes a proposal after another, gives it the next offset, and puts its entry in the log. |
+| The sync goroutine and its queue | fanwal's writer: one sync covers every entry appended before it started. The loop that appends takes what is durable, in the order of the offsets. |
+| The tracker's mutex and condition | Plain fields of the same loop, the last entry that each member holds. It moves the quorum commit offset, a watch of fanwal's that who waits subscribes to. |
 | The goroutine that applies and answers | One task, the only one that applies entries to the database. It waits for the quorum commit offset to reach the next one, applies it, and answers whoever waits for it: the callbacks that Go queues in the tracker are its own. |
 | The goroutine that trims the old notifications | The task that applies, between two entries. |
 | A goroutine per stream, per follower, per subscription | A task each. |
@@ -243,8 +243,9 @@ passes the call of a client on to them, and the call then goes on without the sh
 change doesn't wait for a long read, nor for a write that no majority holds yet. A leader
 publishes itself last as it starts, and withdraws first as it stops: a client that comes
 while the shard changes hears at once that it doesn't lead, where Go's waits, and tries
-again. While the leader attaches a follower, or freezes the writes, its clients go on,
-and a change that is refused never interrupts them.
+again. While the leader attaches a follower, its clients go on, and a change that is
+refused never interrupts them. A leader that freezes its writes, for a split, publishes
+that too: it refuses them at once, and the reads go on.
 
 The status of a shard that changes is the one from before the change, as Go's follower
 gives it. Only a leader that ends says so at once. A coordinator that takes over gives each
@@ -361,13 +362,36 @@ closes (§5).
 **A proposal, then an entry.** What a leader wants to change is a `Proposal`: a write of
 a client, a new session, or a request of the leader itself. One kind is empty: the first
 entry of a leader whose log has entries of earlier terms, which it commits. The quorum
-gives a proposal its offset and encodes its entry, so that nothing else decides what the
+gives a proposal its offset and appends its entry, so that nothing else decides what the
 log holds. A proposal can still fail: the log can drop its entry, and a term that ends
 leaves it to the next leader. Once a majority holds the entry, it is decided, and each
 member applies it to its database (§5): a replica whose database fails to take it tries
 again until it does, or until its state ends. The two are apart because they are two
 stages (D52): a proposal may never be applied, and a committed entry always is, by every
 member.
+
+**The quorum is an actor** (D53). One task alone has the log, the entries in flight, the
+votes of the members, and the downstreams, as plain fields. Its loop waits for the end of
+its context, a call of the leader, the oldest entry in flight, the ack of a follower, or a
+proposal. It looks for them in this order, as the clients can make many proposals at once,
+and handles each without a wait, for the disk or for a member:
+
+- A proposal gets the next offset, and its entry goes to the log.
+- An entry that is durable is the leader's vote, and its answer goes to the replica, which
+  gives it once it has applied the entry.
+- An ack is the vote of a follower. The quorum commit offset moves to the last entry that
+  a majority holds, if it is one of the term.
+
+What takes a while stays out of the loop. The caller that attaches a follower first finds
+out with it where their logs match, and has it truncate its own. What waits for the disk,
+as the freeze of the writes does, stands behind the entries in flight.
+
+A proposal goes to the loop through a channel, which has room for 1024: whoever makes one
+more waits for room. So as the term ends, one that the loop didn't take is in no log, and
+whoever made it hears that the shard doesn't lead. The loop then ends its downstreams,
+waits until the entries in flight are durable, or dropped, counts the last acks, and gives
+the log back. The replica ends after it: whoever waits for an entry that it didn't apply
+hears so, with its offset.
 
 **The upstream is an actor too** (D53). One task alone has the log, the entries in flight,
 and the stream of the leader, as plain fields. Its loop waits for the end of its context,
@@ -488,7 +512,7 @@ truncates nothing that is committed.
 
 - **Appending.** A proposal or a replicated entry is appended without waiting: fanwal
   writes the entries appended meanwhile together, and each append resolves once its
-  entry is durable, in the order of the offsets. A task of the shard awaits them in
+  entry is durable, in the order of the offsets. The loop of the owner awaits them in
   order: a durable entry is the leader's vote for it, or what a follower acks. Every
   write waits for the disk; `storage.wal.sync` is ignored, with a warning.
 - **A failed append.** An entry holds its own offset, and is appended there: the log

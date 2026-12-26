@@ -118,7 +118,8 @@ oxia-shard        ShardDirector, Shard, ShardWriter, ShardReader, ShardError, an
   follower          Follower, its Upstream, and the install of a snapshot
   leader            Leader: how a member becomes it, the reads of the clients, and what it
                     does on its own
-    quorum          the proposals of the term, and the votes of its members
+    quorum          the Quorum of the term, a handle; its actor, which has the log; the
+                    proposals; and the votes of the members
       downstream    what the leader sends another member
     session         the Sessions of the clients, a handle; their actor; and the live ones
   files             the log and the replica, which go from one state to the next: how
