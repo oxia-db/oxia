@@ -14,21 +14,26 @@
 
 //! The tests of the writes.
 
+use crate::leader::session::MIN_SESSION_TIMEOUT;
 use crate::{Role, Shard, ShardWriter};
 use buffa::Message;
 use oxia_proto::io::oxia::proto::v1::{GetRequest, KeyComparisonType, Status};
 use oxia_proto::proto::__buffa::oneof::{control_request, log_entry_value};
 use std::time::Duration;
 
+use crate::leader::session::tests::{close_session, create_session};
 use oxia_db::tests::{commit_offset, get_value, put, puts, write_entry};
 use oxia_db::{DatabaseReader, Rejection};
 
 use super::fixtures::simulate;
-use super::requests::{become_leader, entries, head, new_term, read_all, write};
+use super::requests::{
+    become_leader, entries, freeze, head, new_term, read_all, read_value, write,
+};
 use crate::error::ShardError;
 use buffa::EnumValue;
 use oxia_proto::proto::LogEntryValue;
 use oxia_proto::replication::Feature;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
 #[test]
@@ -280,6 +285,140 @@ fn test_leader_controller_new_term_fails_the_entries_not_applied() {
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
         lc.close().await.unwrap();
     });
+}
+
+#[test]
+fn test_leader_controller_concurrent_proposals_and_state_changes() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let done = Rc::new(Cell::new(false));
+        let acked = Rc::new(RefCell::new(Vec::new()));
+        let mut tasks = Vec::new();
+        for writer in 0..8 {
+            let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
+            tasks.push(env.runtime.spawn(async move {
+                for i in 0.. {
+                    if done.get() {
+                        break;
+                    }
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                    let key = format!("{writer}-{i:07}");
+                    match lc.write_and_wait(puts(vec![put(&key, &key)])).await {
+                        Ok(response) => {
+                            assert_eq!(response.puts[0].status, Status::OK);
+                            acked.borrow_mut().push(key);
+                        }
+                        Err(err) => assert_proposal_error(&err),
+                    }
+                }
+            }));
+        }
+        tasks.push(env.runtime.spawn({
+            let (lc, done) = (Rc::clone(&lc), Rc::clone(&done));
+            async move {
+                while !done.get() {
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                    let timeout = MIN_SESSION_TIMEOUT.as_millis() as u32;
+                    match create_session(&lc, timeout).await {
+                        Ok(session) => {
+                            if let Err(err) = close_session(&lc, session).await
+                                && !matches!(err, ShardError::SessionNotFound)
+                            {
+                                assert_proposal_error(&err);
+                            }
+                        }
+                        Err(err) => assert_proposal_error(&err),
+                    }
+                }
+            }
+        }));
+        for reader in 0..4 {
+            let (lc, done, acked) = (Rc::clone(&lc), Rc::clone(&done), Rc::clone(&acked));
+            tasks.push(env.runtime.spawn(async move {
+                for i in reader.. {
+                    if done.get() {
+                        break;
+                    }
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                    let key = {
+                        let acked = acked.borrow();
+                        if acked.is_empty() {
+                            continue;
+                        }
+                        acked[i * 7919 % acked.len()].clone()
+                    };
+                    let get = GetRequest {
+                        key: key.as_bytes().to_vec(),
+                        include_value: true,
+                        ..GetRequest::default()
+                    };
+                    match read_all(&lc, vec![get]).await {
+                        Ok(results) => {
+                            assert_eq!(results.len(), 1);
+                            assert_eq!(results[0].status, Status::OK, "{key}");
+                            assert_eq!(results[0].value.as_deref(), Some(key.as_bytes()));
+                        }
+                        Err(err) => assert!(matches!(err, ShardError::NotLeader { .. }), "{err}"),
+                    }
+                }
+            }));
+        }
+        tasks.push(env.runtime.spawn({
+            let (lc, done) = (Rc::clone(&lc), Rc::clone(&done));
+            async move {
+                while !done.get() {
+                    lc.get_status().await.unwrap();
+                    oxia_rt::sleep(Duration::from_millis(1)).await;
+                }
+            }
+        }));
+
+        let mut heads = Vec::new();
+        let mut term = 1;
+        for round in 0..50 {
+            oxia_rt::sleep(Duration::from_millis(round % 7 * 3)).await;
+            if round % 2 == 0 {
+                let frozen = freeze(&lc, term, true).await.unwrap();
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+                assert_eq!(lc.get_status().await.unwrap().head_offset, frozen);
+                freeze(&lc, term, false).await.unwrap();
+            }
+            term += 1;
+            let response = new_term(&lc, term).await.unwrap();
+            heads.push((term, head(&response)));
+            become_leader(&lc, term, 1, &[]).await.unwrap();
+        }
+        done.set(true);
+        for task in tasks {
+            task.await;
+        }
+
+        let acked = acked.borrow().clone();
+        assert!(!acked.is_empty());
+        for key in &acked {
+            assert_eq!(read_value(&lc, key).await, Some(key.as_bytes().to_vec()));
+        }
+        let entries = entries(&lc).await;
+        for (term, (_, head_offset)) in heads {
+            for entry in entries.iter().filter(|entry| entry.offset > head_offset) {
+                assert!(
+                    entry.term >= term,
+                    "{entry:?} after the head of term {term}"
+                );
+            }
+        }
+        lc.close().await.unwrap();
+    });
+}
+
+fn assert_proposal_error(err: &ShardError) {
+    assert!(
+        matches!(
+            err,
+            ShardError::NotLeader { .. } | ShardError::NotApplied { .. }
+        ),
+        "{err}"
+    );
 }
 
 /// The writes that the log fails to append fail with its error, as when the

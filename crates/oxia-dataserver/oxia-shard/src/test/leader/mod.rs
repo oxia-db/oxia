@@ -25,12 +25,16 @@ mod observers;
 mod read;
 mod recovery;
 mod requests;
+mod secondary_index_get;
+mod secondary_index_scan;
 mod status;
 mod term;
 mod write;
 
 pub(crate) use self::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};
+pub(super) use self::requests::entries;
 pub(crate) use self::requests::{
     add_follower, add_observer, become_leader, become_leader_request, become_leader_with,
-    capture_logs, capture_logs_at, freeze, new_term, read_all, write,
+    capture_logs, capture_logs_at, follower_head, freeze, get, new_term, new_term_with_features,
+    read_all, write,
 };

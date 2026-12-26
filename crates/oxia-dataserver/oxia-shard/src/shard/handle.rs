@@ -315,6 +315,20 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         .await
     }
 
+    async fn create_session(&self, timeout_ms: u32, identity: &[u8]) -> Result<i64, ShardError> {
+        let sessions = self.writable_sessions()?;
+        sessions.create_session(timeout_ms, identity).await
+    }
+
+    async fn keep_alive(&self, session_id: i64) -> Result<(), ShardError> {
+        self.sessions()?.keep_alive(session_id)
+    }
+
+    async fn close_session(&self, session_id: i64) -> Result<(), ShardError> {
+        let sessions = self.writable_sessions()?;
+        sessions.close_session(session_id).await
+    }
+
     async fn while_leading<T>(
         &self,
         stream: impl Future<Output = T>,

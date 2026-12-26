@@ -14,11 +14,12 @@
 
 //! The tests of the recovery of the shard from its log.
 
+use crate::leader::session::tests::create_session;
 use crate::log::tests::append;
 use crate::{Role, Shard};
 use oxia_db::tests::{put, puts, write_entry};
 
-use super::fixtures::{Env, Lc, NAMESPACE, simulate};
+use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{
     become_leader, become_leader_request, become_leader_with, give_up_on, head, new_term,
     read_value, write,
@@ -139,6 +140,39 @@ fn test_leader_controller_wal_recovery_with_corrupted_entry() {
         );
         env.open_db().await.close().await.unwrap();
     });
+}
+
+#[test]
+fn test_leader_controller_become_leader_fails_when_the_database_cant_be_read() {
+    let mut db_errors = 0;
+    for_each_failing_op(|n| {
+        simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            for _ in 0..300 {
+                create_session(&lc, 60_000).await.unwrap();
+            }
+            new_term(&lc, 2).await.unwrap();
+            lc.close().await.unwrap();
+            let env = env.cold();
+            let lc = env.open().await;
+
+            let (led, failed) = env
+                .failing_at(n, async || become_leader(&lc, 2, 1, &[]).await)
+                .await;
+            match led {
+                Ok(()) => assert_eq!(lc.role().await, Role::Leader),
+                Err(ShardError::Db(_)) => db_errors += 1,
+                Err(err) => panic!("{err}"),
+            }
+            if lc.role().await != Role::Leader {
+                assert_released(&env, &lc).await;
+            }
+            let _ = lc.close().await;
+            failed
+        })
+    });
+    assert!(db_errors > 0);
 }
 
 #[test]

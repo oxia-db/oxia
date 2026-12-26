@@ -30,14 +30,14 @@ use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use roble::sim::SimFs;
 
-use super::requests::{become_leader, get, new_term, write};
+use super::requests::{become_leader, become_leader_request, get, new_term, write};
 use crate::error::ShardError;
 use crate::files::Files;
 use crate::log::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
 use crate::rpc::tests::FakeReplicationRpc;
-use crate::shard::ShardEnv;
+use crate::shard::{ShardEnv, ShardRole, ShardState};
 use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector, ShardHandle};
 
 pub(crate) const NAMESPACE: &str = "default";
@@ -79,6 +79,18 @@ impl Env {
         let env = ShardEnv::new(NAMESPACE, SHARD, config, ctx, Rc::default());
         let opened = Files::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
         opened.unwrap()
+    }
+
+    /// The leader of term 1, alone, that no shard runs: a test that ends it does so before any
+    /// other task runs.
+    pub(in crate::leader) async fn lead_files(&self) -> ShardState<SimFs, FakeReplicationRpc> {
+        let state = ShardState::from(self.open_files().await);
+        let (state, fenced) = state.new_term(1, None).await;
+        fenced.unwrap();
+        let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());
+        let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+        led.unwrap();
+        state.unwrap()
     }
 
     pub(crate) async fn open(&self) -> Rc<Lc> {

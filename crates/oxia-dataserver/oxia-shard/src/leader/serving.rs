@@ -19,6 +19,7 @@ use std::rc::Rc;
 use oxia_db::Term;
 use roble::Fs;
 
+use super::session::Sessions;
 use super::{Leader, ReplicaReader};
 use crate::leader::quorum::Quorum;
 use crate::log::LogReader;
@@ -26,10 +27,12 @@ use crate::{Role, ShardStatus};
 
 /// What a leader serves its clients with, which it [publishes](crate::shard::Published) while it
 /// leads. A call takes the handles that it needs, and goes on with them while the shard changes:
-/// the quorum refuses it once the term ends, and the database stays open until the call drops it.
+/// the quorum and the sessions refuse it once the term ends, and the database stays open until the
+/// call drops it.
 pub(crate) struct Serving<F: Fs, R> {
     /// For the writes.
     pub(crate) quorum: Rc<Quorum<F, R>>,
+    pub(crate) sessions: Rc<Sessions>,
     /// For the reads.
     pub(crate) replica: Rc<ReplicaReader<F>>,
     pub(super) log: LogReader,
@@ -44,6 +47,7 @@ impl<F: Fs + 'static, R: 'static> Serving<F, R> {
         let replica = &leader.replica;
         Serving {
             quorum: Rc::clone(&leader.quorum),
+            sessions: Rc::clone(&leader.sessions),
             replica: Rc::new(ReplicaReader::new(replica)),
             log: replica.log().clone(),
             term: replica.term().clone(),

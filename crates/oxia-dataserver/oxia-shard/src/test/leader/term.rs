@@ -21,18 +21,22 @@ use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use oxia_db::tests::{
-    commit_offset, control_entry, feature_enable, get_value, put, puts, write_entry,
+    commit_offset, control_entry, feature_enable, get_value, put, put_raw, puts, write_entry,
 };
+
+use crate::leader::session::tests::{close_session, create_session};
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::PutRequest;
 
 use super::fixtures::{NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{
-    become_leader, become_leader_request, become_leader_with, get, give_up_on, head, new_term,
-    read_all, read_value, write,
+    become_leader, become_leader_request, become_leader_with, capture_logs, get, give_up_on, head,
+    new_term, read_all, read_value, write,
 };
 use crate::error::ShardError;
 use crate::leader::quorum::NO_OP_VALUE;
 use buffa::{EnumValue, MessageView};
-use oxia_db::{DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
+use oxia_db::{Database, DatabaseReader, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{Feature, LogEntryView};
 
 #[test]
@@ -354,6 +358,30 @@ fn test_leader_controller_become_leader_with_a_committed_wal() {
     });
 }
 
+/// A leader seeded from a snapshot has an empty log, and a database at the
+/// offset of the snapshot: its entries continue after it.
+#[test]
+fn test_leader_controller_become_leader_with_empty_wal_after_snapshot() {
+    simulate(async |env| {
+        env.apply(&write_entry(9, puts(vec![put("a", "0")]))).await;
+        let lc = env.open().await;
+        let response = new_term(&lc, 1).await.unwrap();
+        assert_eq!(head(&response), (INVALID_TERM, 9));
+        assert_eq!(response.commit_offset, 9);
+
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        assert_eq!(lc.log().await.last_offset(), INVALID_OFFSET);
+        assert_eq!(lc.log().await.next_offset(), 10);
+        assert_eq!(create_session(&lc, 5_000).await.unwrap(), 10);
+        assert_eq!(commit_offset(&lc.db().await.unwrap()).await, 10);
+
+        let response = new_term(&lc, 2).await.unwrap();
+        assert_eq!(head(&response), (1, 10));
+        assert_eq!(response.commit_offset, 10, "the entry of the term it led");
+        lc.close().await.unwrap();
+    });
+}
+
 #[test]
 fn test_leader_controller_become_leader_fails_when_the_wal_entries_cant_be_applied() {
     simulate(async |env| {
@@ -393,6 +421,27 @@ fn test_leader_controller_become_leader_fails_when_the_last_entry_does_not_decod
             "{err}"
         );
         assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 1));
+        lc.close().await.unwrap();
+    });
+}
+
+/// A session whose record doesn't decode fails the leader, which stays
+/// fenced.
+#[test]
+fn test_leader_controller_become_leader_fails_on_a_session_that_does_not_decode() {
+    simulate(async |env| {
+        let db = env.open_db().await;
+        put_raw(&db, b"__oxia/session/0000000000000001", &[0xff]).await;
+        db.close().await.unwrap();
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+
+        let err = become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::Db(DbError::CorruptedRecord { .. })),
+            "{err}"
+        );
+        assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
     });
 }
@@ -472,6 +521,40 @@ fn test_leader_controller_new_term_fails_when_the_term_cant_be_stored() {
         })
     });
     assert!(not_stored > 0);
+}
+
+/// A batch of deletes of the ephemeral records whose session is gone that
+/// doesn't fit in an entry fails: the leader logs it, and leads all the same.
+/// With the natural key sorting, the end of a session leaves its records.
+#[test]
+fn test_leader_controller_logs_a_failed_delete_of_orphaned_ephemerals() {
+    let logs = capture_logs(|| {
+        simulate(async |env| {
+            let env = env.with_segment_size(64 * 1024);
+            let lc = env.leader_with(Encoder::Natural, &[]).await;
+            let session = create_session(&lc, 60_000).await.unwrap();
+            for batch in 0..11 {
+                let records = (0..100)
+                    .map(|i| PutRequest {
+                        session_id: Some(session),
+                        ..put(format!("{:0100}", batch * 100 + i), "")
+                    })
+                    .collect();
+                lc.write_and_wait(puts(records)).await.unwrap();
+            }
+            close_session(&lc, session).await.unwrap();
+            lc.close().await.unwrap();
+            let lc = env.open_with(Encoder::Natural).await;
+            new_term(&lc, 2).await.unwrap();
+            become_leader(&lc, 2, 1, &[]).await.unwrap();
+            lc.close().await.unwrap();
+        });
+    });
+    assert!(
+        logs.iter().any(|line| line
+            .contains("Failed to delete the ephemeral records of sessions that are gone")),
+        "{logs:#?}"
+    );
 }
 
 /// A member that fails to become the leader once its log is committed ends all that it

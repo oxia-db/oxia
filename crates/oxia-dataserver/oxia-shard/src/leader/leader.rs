@@ -22,6 +22,7 @@ use oxia_db::{DatabaseReader, INVALID_TERM, feature};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
+use super::session::Sessions;
 use crate::error::ShardError;
 use crate::fenced::{Fenced, check_new_term, fence};
 use crate::files::Files;
@@ -40,6 +41,9 @@ pub(crate) struct Leader<F: Fs, R> {
     pub(super) quorum: Rc<Quorum<F, R>>,
     /// The log, which the quorum gives back as it ends.
     pub(super) log: Promise<Log>,
+    pub(super) sessions: Rc<Sessions>,
+    /// The context of the leader, the parent of those of the others.
+    pub(super) ctx: CancellationToken,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
@@ -142,10 +146,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
             mut replica,
             quorum,
             log,
+            sessions,
+            ctx,
         } = self;
         replica.publish(Role::Fenced);
+        ctx.cancel();
         let log = quorum.close(log).await;
         replica.stop().await;
+        // The proposals of the sessions are answered: they end
+        sessions.close().await;
         Files { log, replica }
     }
 

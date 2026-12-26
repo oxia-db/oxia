@@ -16,9 +16,9 @@
 //! fenced shard [becomes it](become_leader()).
 //!
 //! It serves the clients, who take what they need of what it [publishes](Serving): it proposes their
-//! writes to the [`quorum`] of the term, which has what a majority of its members holds, and has
-//! them read its replica ([`ReplicaReader`]). For the coordinator, it attaches the followers and
-//! the observers, and freezes the writes.
+//! writes to the [`quorum`] of the term, which has what a majority of its members holds, keeps their
+//! sessions ([`session`]), and has them read its replica ([`ReplicaReader`]). For the coordinator,
+//! it attaches the followers and the observers, and freezes the writes.
 
 mod become_leader;
 mod leader;
