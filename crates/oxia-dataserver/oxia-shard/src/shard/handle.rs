@@ -20,7 +20,7 @@ use std::path::Path;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
-use oxia_db::{Checkpoint, DatabaseReader, DbReader};
+use oxia_db::{Checkpoint, DatabaseReader, DbReader, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 use tokio::sync::mpsc;
@@ -96,9 +96,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardHandle<F, R> {
     }
 
     /// Has the actor make the change that `change` makes with what gives its answer, which this
-    /// returns.
-    async fn change<T>(&self, change: impl FnOnce(Answer<T>) -> Change) -> Result<T, ShardError> {
-        let (answer, answered) = promise();
+    /// returns. It is for `call`, as the server names it, of `term`.
+    async fn change<T>(
+        &self,
+        call: &'static str,
+        term: i64,
+        change: impl FnOnce(Answer<T>) -> Change,
+    ) -> Result<T, ShardError> {
+        let (answer, answered) = Answer::new(call, self.id, term);
         self.answer_to(Call::Change(Box::new(change(answer))), answered)
             .await
     }
@@ -187,7 +192,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         term: i64,
         config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        self.change(|answer| Change::NewTerm {
+        self.change("NewTerm", term, |answer| Change::NewTerm {
             namespace: namespace.to_owned(),
             term,
             config,
@@ -201,18 +206,22 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         namespace: &str,
         leadership: Leadership,
     ) -> Result<(), ShardError> {
-        self.change(|answer| Change::BecomeLeader {
-            namespace: namespace.to_owned(),
-            leadership,
-            answer,
+        self.change("BecomeLeader", leadership.term, |answer| {
+            Change::BecomeLeader {
+                namespace: namespace.to_owned(),
+                leadership,
+                answer,
+            }
         })
         .await
     }
 
     async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
-        self.change(|answer| Change::AddFollower {
-            new_follower,
-            answer,
+        self.change("AddFollower", new_follower.term, |answer| {
+            Change::AddFollower {
+                new_follower,
+                answer,
+            }
         })
         .await
     }
@@ -223,7 +232,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        self.change(|answer| Change::RemoveObserver {
+        self.change("RemoveObserver", term, |answer| Change::RemoveObserver {
             term,
             follower: follower.to_owned(),
             target_shard,
@@ -233,7 +242,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
     }
 
     async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        self.change(|answer| Change::Freeze {
+        self.change("FreezeShard", term, |answer| Change::Freeze {
             term,
             frozen,
             answer,
@@ -257,7 +266,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
     }
 
     async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
-        self.change(|answer| Change::Delete {
+        self.change("DeleteShard", term, |answer| Change::Delete {
             namespace: namespace.to_owned(),
             term,
             answer,
@@ -271,7 +280,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         term: i64,
         head_offset: i64,
     ) -> Result<i64, ShardError> {
-        self.change(|answer| Change::Truncate {
+        self.change("Truncate", term, |answer| Change::Truncate {
             namespace: namespace.to_owned(),
             term,
             head_offset,
@@ -288,7 +297,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let replicated = self.change(|answer| Change::Replicate {
+        let replicated = self.change("Replicate", term, |answer| Change::Replicate {
             namespace: namespace.to_owned(),
             term,
             split,
@@ -308,7 +317,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        self.change(|answer| Change::InstallSnapshot {
+        self.change("SendSnapshot", term, |answer| Change::InstallSnapshot {
             namespace: namespace.to_owned(),
             term,
             split,
@@ -340,7 +349,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
     }
 
     async fn open(&self, namespace: &str, key_sorting: Option<Encoder>) -> Result<i64, ShardError> {
-        self.change(|answer| Change::Open {
+        self.change("Open", INVALID_TERM, |answer| Change::Open {
             namespace: namespace.to_owned(),
             key_sorting,
             answer,
@@ -355,12 +364,21 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard for ShardHandle<F, R> {
 
     async fn checkpoint(&self) -> Result<Checkpoint<F>, ShardError> {
         let (env, db) = self.database().await?;
-        let snapshot = db.snapshot().await?;
-        let generation = env.config.databases.generation(&env.namespace, env.shard);
-        Ok(Checkpoint {
-            snapshot,
-            generation,
-        })
+        let (resolver, taken) = promise();
+        // In a task of the shard, as a snapshot runs to its end, though its caller goes away
+        self.actor.spawn(async move {
+            let taken = db.snapshot().await;
+            let generation = env.config.databases.generation(&env.namespace, env.shard);
+            let taken = taken.map(|snapshot| Checkpoint {
+                snapshot,
+                generation,
+            });
+            if let Err(Ok(left)) = resolver.try_resolve(taken) {
+                let _ = left.snapshot.close().await;
+            }
+        });
+        let taken = taken.await.map_err(|_broken| ShardError::Closed)?;
+        Ok(taken?)
     }
 
     async fn with_database<T>(

@@ -16,7 +16,7 @@
 
 use std::rc::Rc;
 
-use oxia_async::{CancellationToken, Promise, Resolver};
+use oxia_async::{CancellationToken, Promise, Resolver, promise};
 use oxia_db::{INVALID_TERM, feature};
 use oxia_key::compare::Encoder;
 use roble::Fs;
@@ -38,9 +38,46 @@ pub(super) enum Call<F: Fs + 'static, R: ReplicationRpc + 'static> {
     Change(Box<Change>),
 }
 
-/// What gives the answer of a change. Dropped without one, it tells the caller that the shard is
-/// closed.
-pub(super) type Answer<T> = Resolver<Result<T, ShardError>>;
+/// What gives the answer of a change to its caller. Dropped without one, it tells them that the
+/// shard is closed.
+pub(super) struct Answer<T> {
+    /// The call, as the server names it, with its shard and its term.
+    call: &'static str,
+    shard: i64,
+    term: i64,
+    resolver: Resolver<Result<T, ShardError>>,
+}
+
+impl<T> Answer<T> {
+    /// What gives the answer of `call`, for `shard` in `term`, and the promise of it.
+    pub(super) fn new(
+        call: &'static str,
+        shard: i64,
+        term: i64,
+    ) -> (Self, Promise<Result<T, ShardError>>) {
+        let (resolver, answered) = promise();
+        let answer = Answer {
+            call,
+            shard,
+            term,
+            resolver,
+        };
+        (answer, answered)
+    }
+
+    /// Gives `result` to the caller, who logs a failure. This logs it if they are gone: the change
+    /// went on without them, and nobody else would hear of it.
+    fn resolve(self, result: Result<T, ShardError>) {
+        if let Err(Err(error)) = self.resolver.try_resolve(result) {
+            tracing::warn!(shard = self.shard, term = self.term, %error, "{} failed", self.call);
+        }
+    }
+
+    /// Waits until the caller is gone.
+    async fn abandoned(&mut self) {
+        self.resolver.abandoned().await;
+    }
+}
 
 /// A change that a caller asks for: the method of the [`ShardHandle`](super::ShardHandle) that has
 /// its name, with its arguments, and what gives its answer.

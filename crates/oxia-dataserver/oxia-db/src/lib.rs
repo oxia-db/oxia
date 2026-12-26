@@ -91,6 +91,10 @@ oxia_rt::test_global_allocator!();
 /// left. Two members that applied the same entries hold the same records, which their checksums
 /// tell.
 ///
+/// Each of them must run to its end, and so must a [snapshot](DatabaseReader::snapshot) and a
+/// [flush](DatabaseReader::flush): the store may flush in any of them, and a flush that is dropped
+/// halfway can leave files that never open again.
+///
 /// Everyone else reads it, with a clone of its [`reader`](Self::reader).
 #[allow(
     async_fn_in_trait,
@@ -119,9 +123,8 @@ pub trait Database {
     ///
     /// # Errors
     ///
-    /// An entry that fails changes no record, as a leader appends one request in each. Nor does one
-    /// whose call is dropped before it ends. The database takes it again, unless its store failed
-    /// for good.
+    /// An entry that fails changes no record, as a leader appends one request in each. The database
+    /// takes it again, unless its store failed for good.
     /// - [`DbError::OutOfOrder`]: the entry isn't the one after the last applied.
     /// - [`DbError::InvalidEntry`], [`DbError::UnknownEntryType`],
     ///   [`DbError::UnsupportedControlRequest`]: the entry holds no request that this version knows.
@@ -145,8 +148,7 @@ pub trait Database {
     /// # Errors
     ///
     /// - [`DbError::InvalidTerm`]: the term is before the one recorded, which stays.
-    /// - Those of the store: the term is recorded, or not, as when the call is dropped before it
-    ///   ends. The same one can be recorded again.
+    /// - Those of the store: the term is recorded, or not. The same one can be recorded again.
     async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError>;
 
     /// Makes the database the one of the split child of `range`, once the snapshot of its parent is
@@ -161,7 +163,7 @@ pub trait Database {
     /// # Errors
     ///
     /// Those of the store, and a notification batch that is damaged. Some of the other records are
-    /// left then, as when the call is dropped before it ends: the same call deletes them.
+    /// left then: the same call deletes them.
     async fn split(&mut self, range: &SplitRange, timestamp: u64) -> Result<(), DbError>;
 
     /// Deletes the notifications that are past their retention `now`, which the configuration of
@@ -172,8 +174,7 @@ pub trait Database {
     ///
     /// # Errors
     ///
-    /// Those of the store, and a batch that is damaged. It deletes none then, nor when the call is
-    /// dropped before it ends: the next pass does.
+    /// Those of the store, and a batch that is damaged. It deletes none then: the next pass does.
     async fn trim_notifications(&mut self, now: SystemTime) -> Result<(), DbError>;
 
     /// When the next pass over the notifications is due: a tenth of their retention after the last
@@ -287,7 +288,8 @@ pub trait DatabaseReader: Clone {
     async fn sessions(&self) -> Result<StoredSessions, DbError>;
 
     /// A snapshot of the files, for a member that starts from them, or for a backup. It holds every
-    /// change made before it, and the database takes others meanwhile.
+    /// change made before it, and the database takes others meanwhile. It must run to its end, as a
+    /// change of the [`Database`].
     ///
     /// # Errors
     ///
@@ -296,7 +298,8 @@ pub trait DatabaseReader: Clone {
     ///   the server starts again.
     async fn snapshot(&self) -> Result<Snapshot<Self::Fs>, DbError>;
 
-    /// Makes durable what was applied: the log trims an entry only after that.
+    /// Makes durable what was applied: the log trims an entry only after that. It must run to its
+    /// end, as a change of the [`Database`].
     ///
     /// # Errors
     ///

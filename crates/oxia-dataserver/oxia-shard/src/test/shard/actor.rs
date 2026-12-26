@@ -16,11 +16,13 @@
 
 use std::cell::{Cell, RefCell};
 use std::future::poll_fn;
+use std::path::Path;
+use std::pin::pin;
 use std::task::Poll;
 use std::time::Duration;
 
 use buffa::EnumValue;
-use oxia_db::tests::{get_value, poll_now, put, puts};
+use oxia_db::tests::{CapturedLogs, get_value, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_rt::{JoinHandle, Runtime};
 
@@ -420,6 +422,31 @@ fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
     });
 }
 
+/// The caller of a change logs its failure. Once they are gone nobody hears of it, so the shard logs
+/// it, as they would.
+#[test]
+fn the_failure_of_a_change_whose_caller_is_gone_is_logged() {
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        env.rpc.manual_acks.set(true);
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        {
+            let mut electing = pin!(become_leader_with(&lc, &leadership));
+            assert!(poll_now(electing.as_mut()).is_pending());
+            env.rpc.append("f1", 1).await;
+        }
+        // It ends without its caller, and before the next one
+        become_leader(&lc, 1, 1, &[]).await.unwrap_err();
+        assert_eq!(lc.role().await, Role::Fenced);
+        lc.close().await.unwrap();
+    });
+    let logged = logs.lines("BecomeLeader failed");
+    assert_eq!(logged.len(), 1, "{logged:?}");
+    let failure = format!("shard={SHARD} term=2 error=context canceled");
+    assert!(logged[0].contains(&failure), "{logged:?}");
+}
+
 /// A shard that no call opened refuses the calls that only its leader takes, and doesn't open for
 /// them.
 #[test]
@@ -548,6 +575,48 @@ fn a_change_that_panics_does_not_hold_up_the_close() {
         let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
         closed.expect("it waits for the change").unwrap();
     });
+}
+
+/// A checkpoint goes on without its caller, wherever that waits as they go away: it flushes the
+/// database, which may never open again if a flush is cut. Its files go then, as nobody has them.
+#[test]
+fn a_checkpoint_ends_without_its_caller() {
+    for n in 1.. {
+        let has_ended = simulate(async |env| {
+            let lc = env.leader(1).await;
+            write(&lc, "a").await.unwrap();
+            let pauses_at = env.fs.ops() + n;
+            env.fs.pause_at(n);
+            let taken = {
+                let mut taking = pin!(lc.checkpoint());
+                loop {
+                    match poll_now(taking.as_mut()) {
+                        Poll::Ready(taken) => break Some(taken.unwrap()),
+                        Poll::Pending if env.fs.ops() + 1 == pauses_at => break None,
+                        Poll::Pending => yield_now().await,
+                    }
+                }
+            };
+            let has_ended = taken.is_some();
+            if let Some(taken) = taken {
+                taken.snapshot.close().await.unwrap();
+            }
+
+            write(&lc, "b").await.unwrap();
+            lc.close().await.unwrap();
+            let files = format!("data/snapshots/shard-{SHARD}/snapshot-1");
+            let left = env.fs.list(Path::new(&files)).await.unwrap();
+            assert!(left.is_empty(), "{n}: {left:?}");
+            let lc = env.cold().open().await;
+            assert_eq!(lc.applied_offset().await, 1, "{n}");
+            lc.close().await.unwrap();
+            has_ended
+        });
+        if has_ended {
+            assert!(n > 1, "it never waits");
+            break;
+        }
+    }
 }
 
 /// Every shard of a server has the future of its actor, all the time: those of the changes, that of

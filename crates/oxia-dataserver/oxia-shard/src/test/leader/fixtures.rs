@@ -408,7 +408,7 @@ impl Env {
         }
     }
 
-    pub(in crate::leader) fn cold(&self) -> Env {
+    pub(crate) fn cold(&self) -> Env {
         Env {
             databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
             fs: self.fs.clone(),

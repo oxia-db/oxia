@@ -49,7 +49,16 @@ pub fn promise<T>() -> (Resolver<T>, Promise<T>) {
 impl<T> Resolver<T> {
     /// Keeps the promise with `value`, unless whoever waited for it is gone.
     pub fn resolve(self, value: T) {
-        let _ = self.0.send(value);
+        let _ = self.try_resolve(value);
+    }
+
+    /// Keeps the promise with `value`.
+    ///
+    /// # Errors
+    ///
+    /// Gives `value` back if whoever waited for it is gone.
+    pub fn try_resolve(self, value: T) -> Result<(), T> {
+        self.0.send(value)
     }
 
     /// Waits until whoever waited for the promise is gone: it dropped it. What makes the value can

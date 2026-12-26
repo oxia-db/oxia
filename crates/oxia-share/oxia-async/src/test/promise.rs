@@ -65,7 +65,17 @@ fn a_resolver_hears_that_its_promise_is_dropped() {
 
 #[test]
 fn a_promise_that_no_one_waits_for_is_kept_all_the_same() {
-    let (resolver, promise) = promise();
-    drop(promise);
+    let (resolver, abandoned) = promise();
+    drop(abandoned);
     resolver.resolve(7);
+}
+
+#[test]
+fn a_promise_that_no_one_waits_for_gives_its_value_back() {
+    let (resolver, abandoned) = promise();
+    drop(abandoned);
+    assert_eq!(resolver.try_resolve(7), Err(7));
+
+    let (resolver, _promise) = promise();
+    assert_eq!(resolver.try_resolve(7), Ok(()));
 }
