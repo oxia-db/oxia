@@ -24,7 +24,6 @@ use oxia_metrics::{Counter, Histogram, LatencyHistogram};
 use roble::{Db, FileFs, Fs, Scan};
 
 use super::factory::database_replaced;
-use super::get_buf::GetBuf;
 use super::iterators::{KeyIter, PrefixIter};
 use super::write_batch::WriteBatch;
 use crate::DbError;
@@ -55,15 +54,50 @@ impl IteratorOpts {
     };
 }
 
+/// The working space of [`Kv::get`], which the caller keeps from one read to
+/// the next: once its buffers have grown to the size of the keys and values, a
+/// read allocates nothing (D39), unless it reads past the internal keys on a
+/// snapshot, which allocates to make the snapshot.
+#[derive(Debug, Default)]
+pub struct GetBuf {
+    /// The read of the store, or of the snapshot that reads past the internal
+    /// keys.
+    pub(super) read: roble::GetBuf,
+    /// The key read, encoded, then the key found, decoded, when the decoding
+    /// is not the key itself.
+    pub(super) encoded: Vec<u8>,
+    pub(super) key: Vec<u8>,
+}
+
+impl GetBuf {
+    /// Working space that hasn't been used yet.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The key that the last read found.
+    #[must_use]
+    pub fn key(&self) -> &[u8] {
+        &self.key
+    }
+
+    /// Its value.
+    #[must_use]
+    pub fn value(&self) -> &[u8] {
+        self.read.value()
+    }
+}
+
 /// The store of a shard, open.
 #[derive(Debug)]
 pub struct Kv<F: Fs = FileFs> {
-    pub(in crate::kvstore) db: Db<F>,
+    pub(super) db: Db<F>,
     pub(super) encoder: Encoder,
-    pub(in crate::kvstore) fs: F,
-    pub(in crate::kvstore) dir: PathBuf,
-    pub(in crate::kvstore) snapshots_dir: PathBuf,
-    pub(in crate::kvstore) snapshot_counter: Rc<Cell<i64>>,
+    pub(super) fs: F,
+    pub(super) dir: PathBuf,
+    pub(super) snapshots_dir: PathBuf,
+    pub(super) snapshot_counter: Rc<Cell<i64>>,
     pub(super) generations: Rc<RefCell<HashMap<String, u64>>>,
     pub(super) generation_key: String,
     pub(super) batch_commit_latency: LatencyHistogram,

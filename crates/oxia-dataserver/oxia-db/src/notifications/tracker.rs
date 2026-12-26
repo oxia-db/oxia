@@ -21,13 +21,13 @@ use oxia_metrics::{Counter, KeyValue, Unit, new_counter};
 use roble::Fs;
 
 use super::batches::NotificationBatches;
+use super::cache::Cache;
 use super::notifications::{
     LAST_NOTIFICATION_KEY, MAX_READ_BATCHES, Notifications, notification_key,
     parse_notification_batch,
 };
 use crate::DbError;
 use crate::kvstore::{IteratorOpts, Kv};
-use crate::notifications::cache::Cache;
 
 /// The target of the logs here: that of the module before it moved into a
 /// file of its own, so that the filters on it still apply.
@@ -186,7 +186,7 @@ impl Tracker {
     }
 
     /// Reads into `batches` the next batches of `reader`, from `kv` when the
-    /// cache doesn't hold them (see [`super::super::Db::read_next_notifications`]).
+    /// cache doesn't hold them (see [`crate::Db::read_next_notifications`]).
     pub(crate) async fn read_next<F: Fs>(
         &self,
         kv: &Kv<F>,

@@ -12,10 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The errors of the database.
+//! What a split child holds of the data of its parent.
+//!
+//! It filters the snapshot of its parent, and the parent's entries, to its hash
+//! range ([`filter`]), or holds all the records of its parent until the split
+//! completes, with a deferred filter that its reads and its own writes apply,
+//! and that it deletes the other records with, in steps ([`deferred_filter`]).
+//! It delivers, of the notifications that it inherits, those of its side of the
+//! split ([`notifications`]).
 
-mod db;
-mod sequences;
-
-pub use self::db::{DbError, Rejection};
-pub(crate) use self::sequences::SequenceError;
+pub mod deferred_filter;
+pub mod filter;
+pub mod notifications;

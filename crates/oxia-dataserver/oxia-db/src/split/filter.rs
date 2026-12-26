@@ -24,15 +24,15 @@ use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 use serde::{Deserialize, Serialize};
 
-use super::kvstore::{IteratorOpts, Kv, WriteBatch};
-use super::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};
-use super::term::{TERM_KEY, TERM_OPTIONS_KEY};
-use super::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY};
-use crate::index_keys::delete_entries;
-use crate::session_keys::delete_shadow_key;
+use crate::db::term::{TERM_KEY, TERM_OPTIONS_KEY};
+use crate::indexes::keys::delete_entries;
+use crate::kvstore::{IteratorOpts, Kv, WriteBatch};
+use crate::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};
+use crate::sessions::keys::delete_shadow_key;
+use crate::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY};
 
 /// The key of the record of the [`SplitFilter`] of a split child.
-pub(super) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
+pub(crate) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
 
 /// The filter commits its deletions in chunks of at most this many operations,
 /// or bytes: about half of the shard goes, which in one batch would grow to
@@ -315,5 +315,5 @@ pub fn filter_write_request_for_split<'a>(
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/split_filter.rs"]
+#[path = "../test/split/filter.rs"]
 pub mod tests;

@@ -23,10 +23,11 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::db::{FEATURE_FLAG_PREFIX, INVALID_OFFSET};
+use crate::SplitFilter;
 use crate::error::{DbError, Rejection};
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, SnapshotReader, WriteBatch};
 use crate::notifications::NOTIFICATIONS_PREFIX;
-use crate::{SplitFilter, split_filter};
+use crate::split::filter::SPLIT_FILTER_KEY;
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
 /// the version of the entry, its value if `include_value`, and the `key` and
@@ -168,10 +169,10 @@ pub(super) async fn read_split_filter<F: Fs>(
     kv: &Kv<F>,
     buf: &mut GetBuf,
 ) -> Result<Option<SplitFilter>, DbError> {
-    if !kv.get_equal(split_filter::SPLIT_FILTER_KEY, buf).await? {
+    if !kv.get_equal(SPLIT_FILTER_KEY, buf).await? {
         return Ok(None);
     }
-    let entry = decode_entry(split_filter::SPLIT_FILTER_KEY, buf.value())?;
+    let entry = decode_entry(SPLIT_FILTER_KEY, buf.value())?;
     serde_json::from_slice(entry.value)
         .map(Some)
         .map_err(DbError::InvalidSplitFilter)

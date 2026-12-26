@@ -36,23 +36,43 @@
 //! A store records Oxia's own metrics, `oxia_server_kv_*`, next to roble's
 //! (D21), which a factory exports when it is given a meter provider.
 
+mod factory;
 mod formats;
-mod kvstore;
+mod iterators;
+mod kv;
 mod snapshot;
+mod snapshot_loader;
 mod snapshot_reader;
+mod write_batch;
 
-pub use self::kvstore::{
-    DEFAULT_NOTIFICATIONS_RETENTION, Factory, FactoryOptions, GetBuf, IteratorOpts, KeyIter, Kv,
-    MAX_SNAPSHOT_CHUNK_SIZE, PrefixIter, SnapshotLoader, StoreEnv, WriteBatch,
-};
 pub use roble::Comparison;
-pub use snapshot::{Snapshot, SnapshotChunk};
-pub use snapshot_reader::{SnapshotReader, open_snapshot_reader};
 
-// What the submodules use of the code of `kvstore`, which was in this file
-use self::kvstore::remove_all;
+pub use self::factory::{
+    DEFAULT_NOTIFICATIONS_RETENTION, Factory, FactoryOptions, MAX_SNAPSHOT_CHUNK_SIZE, StoreEnv,
+};
+pub use self::iterators::{KeyIter, PrefixIter};
+pub use self::kv::{GetBuf, IteratorOpts, Kv};
+pub use self::snapshot::{Snapshot, SnapshotChunk};
+pub use self::snapshot_loader::SnapshotLoader;
+pub use self::snapshot_reader::{SnapshotReader, open_snapshot_reader};
+pub use self::write_batch::WriteBatch;
+
+use self::factory::remove_all;
 use super::DbError;
 
-// The tests of `kvstore`, whose helpers the tests of other modules use
 #[cfg(any(test, feature = "test-util"))]
-pub use self::kvstore::tests;
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "../test/kvstore/mod.rs"]
+pub mod tests;

@@ -31,14 +31,13 @@ use oxia_rt::allocation::allocated_bytes;
 use roble::sim::SimFs;
 
 use super::super::cache;
-use super::notifications::{decode_notification_batch, parse_notification_batch};
 use super::*;
 use crate::tests::{
     Logs, NAMESPACE, WakeCounter, batch_key, delete, delete_range, delete_range_statuses,
     first_notification, notification_keys, offsets, poll_now, put, put_raw, puts,
     read_notifications, simulate, stored_value, write, write_notification, write_with,
 };
-use crate::{Db, DbError, NoOpCallback};
+use crate::{Db, NoOpCallback, NotificationBatches};
 
 /// The bytes of each batch are those that Go encodes, which the versions
 /// before it encoded from a map of the notifications by key: the golden bytes

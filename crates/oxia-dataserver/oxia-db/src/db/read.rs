@@ -27,8 +27,7 @@ use super::records::{add_one, decode_entry, read_number, set_found, set_not_foun
 use crate::error::DbError;
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Snapshot};
 use crate::{
-    KeptRecordsIter, NotificationBatches, NotificationsReader, SequenceWaiter, sequences,
-    split_notifications,
+    KeptRecordsIter, NotificationBatches, NotificationsReader, SequenceWaiter, sequences, split,
 };
 
 impl<F: Fs> Db<F> {
@@ -226,7 +225,7 @@ impl<F: Fs> Db<F> {
             .read_next(&self.kv, reader, batches)
             .await?;
         let inherited = self.inherited_notifications.borrow().clone();
-        split_notifications::filter(&inherited, batches)?;
+        split::notifications::filter(&inherited, batches)?;
         Ok(read)
     }
 

@@ -69,7 +69,7 @@ use crate::kvstore::{
 };
 use crate::notifications::{NOTIFICATIONS_PREFIX, notification_key};
 use crate::sequences::waiters::tests::{receive_now, received, sequences};
-use crate::split_deferred_filter::tests::set_left_child_filter;
+use crate::split::deferred_filter::tests::set_left_child_filter;
 use crate::{
     NotificationBatches, Notifications, NotificationsReader, SplitFilter, TermConfig, TermOptions,
     notifications,

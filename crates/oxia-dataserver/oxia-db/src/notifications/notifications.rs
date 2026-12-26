@@ -34,8 +34,7 @@ pub(crate) const NOTIFICATIONS_PREFIX: &[u8] = b"__oxia/notifications/";
 
 /// The key of the batch at the largest offset, which sorts after the keys of
 /// all the others.
-pub(in crate::notifications) const LAST_NOTIFICATION_KEY: &[u8] =
-    b"__oxia/notifications/7fffffffffffffff";
+pub(super) const LAST_NOTIFICATION_KEY: &[u8] = b"__oxia/notifications/7fffffffffffffff";
 
 /// The key of the offset of the last notification batch that the retention
 /// deleted.
@@ -358,6 +357,23 @@ pub(crate) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Res
 /// and stops at the first character that is not a hex digit, or after 16:
 /// they differ only on keys that the database doesn't write, such as `0z`,
 /// which Go reads as 0.
-pub(in crate::notifications) fn offset_of(digits: &[u8]) -> Option<i64> {
+pub(super) fn offset_of(digits: &[u8]) -> Option<i64> {
     i64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "../test/notifications/notifications.rs"]
+pub mod tests;

@@ -31,10 +31,9 @@ use crate::error::DbError;
 use crate::kvstore::{Factory, GetBuf, Kv};
 use crate::notifications::{NotificationsTrimmer, TRIMMED_NOTIFICATIONS_KEY, Tracker};
 use crate::sequences::waiters::{SequenceUpdates, SequenceWaiters};
-use crate::{
-    DeferredSplitFilter, Notifications, SplitFilter, notifications, split_deferred_filter,
-    split_filter, split_notifications,
-};
+use crate::split::notifications::InheritedNotifications;
+use crate::split::{deferred_filter, filter};
+use crate::{DeferredSplitFilter, Notifications, SplitFilter, notifications};
 
 /// The statistics of a shard's database, which [`Db::stats`] gives.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -137,7 +136,7 @@ pub struct Db<F: Fs = FileFs> {
     /// The notification batches that a split child inherited, or none. Owned
     /// as `deferred_split_filter`, and replaced by the writes that close them;
     /// the readers of the notifications take a copy.
-    pub(crate) inherited_notifications: RefCell<split_notifications::InheritedNotifications>,
+    pub(crate) inherited_notifications: RefCell<InheritedNotifications>,
     pub(super) batch_write_latency_histo: LatencyHistogram,
     pub(super) get_latency_histo: LatencyHistogram,
     /// Shared with the lists and the scans, which record their latency once
@@ -201,9 +200,9 @@ impl<F: Fs> Db<F> {
         }
         let split_filter = read_split_filter(&kv, &mut buf).await?;
         let deferred_split_filter =
-            split_deferred_filter::read_deferred_split_filter(&kv, &mut buf).await?;
+            deferred_filter::read_deferred_split_filter(&kv, &mut buf).await?;
         let inherited_notifications =
-            split_deferred_filter::read_inherited_notifications(&kv, &mut buf).await?;
+            deferred_filter::read_inherited_notifications(&kv, &mut buf).await?;
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
@@ -386,7 +385,7 @@ impl<F: Fs> Db<F> {
         put_internal(
             &mut batch,
             &mut SizeCache::new(),
-            split_filter::SPLIT_FILTER_KEY,
+            filter::SPLIT_FILTER_KEY,
             &value,
             timestamp,
         )?;

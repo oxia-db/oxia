@@ -20,11 +20,11 @@ use oxia_proto::io::oxia::proto::v1::{
     Status, WriteRequest,
 };
 
-use super::super::split_deferred_filter::*;
+use super::super::*;
 use super::fixtures::*;
 use crate::DbError;
-use crate::split_filter::is_hash_in_range;
-use crate::split_filter::tests::{index_entry_key, split_ranges};
+use crate::split::filter::is_hash_in_range;
+use crate::split::filter::tests::{index_entry_key, split_ranges};
 use crate::tests::{
     assert_read_failures, entry_of, get, index, list, put, put_raw, range_scan, simulate, text,
 };

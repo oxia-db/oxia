@@ -21,11 +21,10 @@
 //! the databases that the Go database writes, and to the batches it commits.
 //!
 //! A split child filters the snapshot of its parent, and the parent's entries,
-//! to its hash range (`split_filter`), or holds all the records of its parent
-//! until the split completes, with a deferred filter that its reads and its own
-//! writes apply, and that it deletes the other records with, in steps
-//! (`split_deferred_filter`). It delivers, of the notifications that it
-//! inherits, those of its side of the split (`split_notifications`).
+//! to its hash range, or holds all the records of its parent until the split
+//! completes, with a deferred filter that its reads and its own writes apply,
+//! and that it deletes the other records with, in steps. It delivers, of the
+//! notifications that it inherits, those of its side of the split (`split`).
 //!
 //! Each database runs the trimmer of its notifications from its open to its
 //! close (`notifications::trimmer`).
@@ -34,37 +33,37 @@
 //! applies, of a reader of the notifications that waits, and of a pass of the
 //! trimmer that fails.
 
-mod checkpoint;
 mod db;
 mod error;
-pub mod feature;
-pub mod index_keys;
+mod indexes;
 pub mod kvstore;
 mod notifications;
 mod sequences;
-pub mod session_keys;
-pub mod split_deferred_filter;
-mod split_filter;
-pub mod split_notifications;
-mod term;
+mod sessions;
+mod split;
 
-pub use self::checkpoint::{Checkpoint, read_checkpoint};
+pub use self::db::checkpoint::{Checkpoint, read_checkpoint};
+pub use self::db::feature;
+pub use self::db::term::{INVALID_TERM, TermConfig, TermOptions};
 pub use self::db::{
     DELETE_RANGE_THRESHOLD, Db, INVALID_OFFSET, ListIter, ListPrefixIter, NoOpCallback, PrefixIter,
     RangeScanIter, Stats, UpdateCallback,
 };
 pub use self::db::{decode_entry, decode_record, push_hex16, set_not_found};
 pub use self::error::{DbError, Rejection};
+pub use self::indexes::keys as index_keys;
 pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
 pub use self::sequences::waiters::SequenceWaiter;
-pub use self::split_deferred_filter::{DeferredSplitFilter, KeptRecordsIter};
-pub use self::split_filter::{SplitFilter, filter_db_for_split, filter_write_request_for_split};
-pub use self::term::{INVALID_TERM, TermConfig, TermOptions};
+pub use self::sessions::keys as session_keys;
+pub use self::split::deferred_filter as split_deferred_filter;
+pub use self::split::deferred_filter::{DeferredSplitFilter, KeptRecordsIter};
+pub use self::split::filter::{SplitFilter, filter_db_for_split, filter_write_request_for_split};
+pub use self::split::notifications as split_notifications;
 
-// What the submodules use of the code of `db`, which was in this file
+// What the other modules use of `db`
 use self::db::{
     CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY, Scratch,
-    put_internal, put_number, read_number, set_found,
+    put_internal, put_number, set_found,
 };
 
 // The tests of `db`, whose helpers the tests of other modules use

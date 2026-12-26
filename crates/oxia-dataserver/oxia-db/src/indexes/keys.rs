@@ -108,6 +108,20 @@ pub fn range_bound(prefix: &[u8], key: &[u8]) -> Vec<u8> {
     bound
 }
 
+/// Deletes the entries that the `indexes` of the record at `key` give it.
+pub fn delete_entries<F: Fs>(
+    batch: &mut WriteBatch<'_, F>,
+    key: &[u8],
+    indexes: &[SecondaryIndexView<'_>],
+    buf: &mut Vec<u8>,
+) -> Result<(), DbError> {
+    for index in indexes {
+        index_key(key, index, buf);
+        batch.delete(buf)?;
+    }
+    Ok(())
+}
+
 #[cfg(any(test, feature = "test-util"))]
 #[allow(
     missing_docs,
@@ -122,19 +136,5 @@ pub fn range_bound(prefix: &[u8], key: &[u8]) -> Vec<u8> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/index_keys.rs"]
+#[path = "../test/indexes/keys.rs"]
 pub mod tests;
-
-/// Deletes the entries that the `indexes` of the record at `key` give it.
-pub fn delete_entries<F: Fs>(
-    batch: &mut WriteBatch<'_, F>,
-    key: &[u8],
-    indexes: &[SecondaryIndexView<'_>],
-    buf: &mut Vec<u8>,
-) -> Result<(), DbError> {
-    for index in indexes {
-        index_key(key, index, buf);
-        batch.delete(buf)?;
-    }
-    Ok(())
-}

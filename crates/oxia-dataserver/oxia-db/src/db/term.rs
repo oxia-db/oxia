@@ -22,17 +22,18 @@ use roble::Fs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::kvstore::{Comparison, GetBuf, IteratorOpts};
-use super::{Db, DbError, decode_entry, put_internal, put_number, read_number};
+use super::{Db, decode_entry, put_internal, put_number, read_number};
+use crate::DbError;
+use crate::kvstore::{Comparison, GetBuf, IteratorOpts};
 
 /// The term of a database that never recorded one, as Go's `wal.InvalidTerm`.
 pub const INVALID_TERM: i64 = -1;
 
 /// The key of the term, in ASCII.
-pub(super) const TERM_KEY: &[u8] = b"__oxia/term";
+pub(crate) const TERM_KEY: &[u8] = b"__oxia/term";
 
 /// The key of the options of the term, in JSON.
-pub(super) const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
+pub(crate) const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
 
 /// What the coordinator sets for a new term of the shard, beyond its number:
 /// the options of a `NewTerm` call.
@@ -195,5 +196,5 @@ impl<F: Fs> Db<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/term.rs"]
+#[path = "../test/db/term.rs"]
 pub mod tests;

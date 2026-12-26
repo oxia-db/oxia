@@ -20,18 +20,22 @@
 //!
 //! The tracker records Go's metrics of the notifications read.
 
+mod batches;
 mod cache;
 mod notifications;
+mod tracker;
 mod trimmer;
 
+pub use self::batches::NotificationBatches;
+pub use self::notifications::Notifications;
 pub(super) use self::notifications::{
-    MAX_READ_BATCHES, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker,
-    decode_notification_batch, notification_key, read_last_offset,
+    MAX_READ_BATCHES, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, decode_notification_batch,
+    notification_key, read_last_offset,
 };
-pub use self::notifications::{NotificationBatches, Notifications, NotificationsReader};
+pub use self::tracker::NotificationsReader;
+pub(super) use self::tracker::Tracker;
 pub(super) use self::trimmer::NotificationsTrimmer;
 
-// What the submodules use of the code of `notifications`, which was in this file
 use self::notifications::{LAST_NOTIFICATION_KEY, offset_of};
 
 // The tests of `notifications`, whose helpers the tests of other modules use

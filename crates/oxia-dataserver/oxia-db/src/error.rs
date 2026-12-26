@@ -12,6 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The errors of the database.
+
 use std::fmt;
 use std::path::PathBuf;
 
@@ -247,4 +249,15 @@ pub enum DbError {
         /// The directory of the snapshot.
         dir: PathBuf,
     },
+}
+
+/// Why a sequential put has no key.
+#[derive(Debug)]
+pub(crate) enum SequenceError {
+    /// The put expects a version of its key, which a sequential put can't.
+    BadVersion,
+    /// The put, or the last key of its sequence, gives no key: why.
+    InvalidSequentialKey(&'static str),
+    /// The store failed.
+    Store(DbError),
 }

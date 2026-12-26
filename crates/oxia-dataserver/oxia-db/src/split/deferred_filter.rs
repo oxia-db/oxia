@@ -12,6 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+//! The filter of a split child seeded with all the data of its parent, from
+//! `split_deferred_filter.go`: the child deletes the records outside its hash
+//! range once the split completes, through its log, in steps, and until then
+//! its reads and its own writes skip them.
+
 use std::rc::Rc;
 
 use base64::Engine as _;
@@ -25,11 +30,11 @@ use oxia_proto::proto::{SplitFilterRequestView, StorageEntryView};
 use roble::Fs;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-use crate::index_keys::index_key;
+use crate::indexes::keys::index_key;
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, KeyIter, Kv, WriteBatch};
 use crate::notifications::Notifications;
-use crate::split_filter::SPLIT_FILTER_KEY;
-use crate::split_notifications::{
+use crate::split::filter::SPLIT_FILTER_KEY;
+use crate::split::notifications::{
     INHERITED_NOTIFICATIONS_KEY, put_inherited_notifications, split_notifications_range, with_split,
 };
 use crate::{Db, DbError, UpdateCallback, decode_entry, put_internal, set_found, set_not_found};
@@ -426,7 +431,7 @@ pub(crate) async fn read_deferred_split_filter<F: Fs>(
 pub(crate) async fn read_inherited_notifications<F: Fs>(
     kv: &Kv<F>,
     buf: &mut GetBuf,
-) -> Result<crate::split_notifications::InheritedNotifications, DbError> {
+) -> Result<crate::split::notifications::InheritedNotifications, DbError> {
     let found = kv
         .get(
             INHERITED_NOTIFICATIONS_KEY,
@@ -443,3 +448,21 @@ pub(crate) async fn read_inherited_notifications<F: Fs>(
         .map(Option::unwrap_or_default)
         .map_err(DbError::InvalidInheritedNotifications)
 }
+
+// Its tests, whose helpers the tests of other modules use
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "../test/split/deferred_filter/mod.rs"]
+pub mod tests;

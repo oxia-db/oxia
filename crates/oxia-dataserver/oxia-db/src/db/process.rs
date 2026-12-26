@@ -25,11 +25,11 @@ use roble::Fs;
 
 use super::callback::UpdateCallback;
 use super::db::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, Db, LAST_VERSION_ID_KEY, Scratch};
+use super::operations::Write;
 use super::records::{feature_flag_key, put_number};
-use super::write::Write;
 use crate::error::{DbError, Rejection};
 use crate::kvstore::WriteBatch;
-use crate::{DeferredSplitFilter, split_notifications};
+use crate::{DeferredSplitFilter, split};
 
 impl<F: Fs> Db<F> {
     /// Applies the write request of the log entry at `commit_offset`, in a
@@ -304,13 +304,13 @@ impl<F: Fs> Db<F> {
         offset: i64,
         timestamp: u64,
     ) -> Result<(), DbError> {
-        if !split_notifications::is_open(&self.inherited_notifications.borrow()) {
+        if !split::notifications::is_open(&self.inherited_notifications.borrow()) {
             return Ok(());
         }
         let closed =
-            split_notifications::closed_at(&self.inherited_notifications.borrow(), offset - 1);
+            split::notifications::closed_at(&self.inherited_notifications.borrow(), offset - 1);
         let mut batch = self.kv.write_batch();
-        split_notifications::put_inherited_notifications(&mut batch, &closed, timestamp)?;
+        split::notifications::put_inherited_notifications(&mut batch, &closed, timestamp)?;
         batch.commit().await?;
         self.inherited_notifications.replace(closed);
         Ok(())
@@ -321,13 +321,13 @@ impl<F: Fs> Db<F> {
         batch: &mut WriteBatch<'_, F>,
         offset: i64,
         timestamp: u64,
-    ) -> Result<Option<split_notifications::InheritedNotifications>, DbError> {
+    ) -> Result<Option<split::notifications::InheritedNotifications>, DbError> {
         let inherited = self.inherited_notifications.borrow();
-        if !split_notifications::is_open(&inherited) {
+        if !split::notifications::is_open(&inherited) {
             return Ok(None);
         }
-        let closed = split_notifications::closed_at(&inherited, offset - 1);
-        split_notifications::put_inherited_notifications(batch, &closed, timestamp)?;
+        let closed = split::notifications::closed_at(&inherited, offset - 1);
+        split::notifications::put_inherited_notifications(batch, &closed, timestamp)?;
         Ok(Some(closed))
     }
 }

@@ -12,17 +12,20 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The code of `db`, as Go's `db.go`: the database, what a write does besides
-//! its records, the writes and the reads it applies, the iterators of its
-//! reads, the records it keeps for itself, and its errors.
+//! The database itself, as Go's `db.go`: what a write does besides its records,
+//! the writes and the reads it applies, the iterators of its reads, the records
+//! it keeps for itself, its features and its term, and its checkpoints.
 
 mod callback;
+pub(crate) mod checkpoint;
 mod db;
+pub mod feature;
 mod iter;
+mod operations;
 mod process;
 mod read;
 mod records;
-mod write;
+pub(crate) mod term;
 
 pub use self::callback::{NoOpCallback, UpdateCallback};
 pub(super) use self::db::{

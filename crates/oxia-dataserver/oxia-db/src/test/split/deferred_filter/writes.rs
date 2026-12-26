@@ -20,10 +20,10 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_rt::Runtime;
 
-use super::super::split_deferred_filter::*;
+use super::super::*;
 use super::fixtures::*;
-use crate::split_filter::SPLIT_FILTER_KEY;
-use crate::split_filter::tests::{key_in_range, split_ranges};
+use crate::split::filter::SPLIT_FILTER_KEY;
+use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{
     FAILURE_KEY, FakeCallback, Stores, entry_of, get, key_exists, put, put_raw, simulate,
 };

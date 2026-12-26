@@ -91,23 +91,6 @@ pub fn shadow_keys_range(
     (start, end)
 }
 
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
-#[path = "test/session_keys.rs"]
-pub mod tests;
-
 /// Deletes the shadow key of the record at `key`, whose entry is `entry`, if
 /// it is ephemeral.
 pub fn delete_shadow_key<F: Fs>(
@@ -122,3 +105,20 @@ pub fn delete_shadow_key<F: Fs>(
     }
     Ok(())
 }
+
+#[cfg(any(test, feature = "test-util"))]
+#[allow(
+    missing_docs,
+    missing_debug_implementations,
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::must_use_candidate,
+    clippy::return_self_not_must_use,
+    clippy::new_without_default
+)]
+#[cfg_attr(
+    not(test),
+    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
+)]
+#[path = "../test/sessions/keys.rs"]
+pub mod tests;

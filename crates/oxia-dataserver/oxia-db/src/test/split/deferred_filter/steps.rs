@@ -21,7 +21,7 @@ use oxia_proto::io::oxia::proto::v1::{
 
 use super::fixtures::*;
 use crate::DbError;
-use crate::split_filter::tests::{key_in_range, split_ranges};
+use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{
     FAILURE_KEY, FakeCallback, entry_of, get, key_exists, list, put, put_raw, simulate, text,
 };

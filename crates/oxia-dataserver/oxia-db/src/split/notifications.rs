@@ -24,11 +24,11 @@ use oxia_proto::io::oxia::proto::v1::HashRange;
 use roble::Fs;
 use serde::{Deserialize, Serialize};
 
-use super::kvstore::WriteBatch;
-use super::notifications::{NotificationBatches, decode_notification_batch};
-use super::{DbError, put_internal};
+use crate::kvstore::WriteBatch;
+use crate::notifications::{NotificationBatches, decode_notification_batch};
+use crate::{DbError, put_internal};
 
-pub(super) const INHERITED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/split-notifications";
+pub(crate) const INHERITED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/split-notifications";
 
 /// The `last_offset` of the batches that a split child inherits at a split,
 /// until it writes a batch of its own: every batch it holds until then is
@@ -187,7 +187,7 @@ fn filter_notification_batch(
     filtered.push_encoded(offset, &nb.encode_to_vec())
 }
 
-pub(super) fn put_inherited_notifications<F: Fs>(
+pub(crate) fn put_inherited_notifications<F: Fs>(
     batch: &mut WriteBatch<'_, F>,
     in_: &[InheritedNotificationsSplit],
     timestamp: u64,
@@ -216,5 +216,5 @@ pub(super) fn put_inherited_notifications<F: Fs>(
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/split_notifications.rs"]
+#[path = "../test/split/notifications.rs"]
 pub mod tests;

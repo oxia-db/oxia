@@ -18,9 +18,10 @@ use std::path::Path;
 
 use roble::{FileFs, Fs};
 
-use super::kvstore::{GetBuf, Snapshot, StoreEnv, open_snapshot_reader};
-use super::term::TERM_KEY;
-use super::{COMMIT_OFFSET_KEY, DbError, INVALID_OFFSET, INVALID_TERM, read_number};
+use super::term::{INVALID_TERM, TERM_KEY};
+use super::{COMMIT_OFFSET_KEY, INVALID_OFFSET, read_number};
+use crate::DbError;
+use crate::kvstore::{GetBuf, Snapshot, StoreEnv, open_snapshot_reader};
 
 /// A snapshot of the files of a database, taken by its shard, as Go's
 /// `Checkpoint`. [`Snapshot::close`] removes the files. The commit offset and
@@ -30,7 +31,7 @@ pub struct Checkpoint<F: Fs = FileFs> {
     /// The files.
     pub snapshot: Snapshot<F>,
     /// The generation of the database that the checkpoint was taken from
-    /// ([`Factory::database_generation`](super::kvstore::Factory::database_generation)),
+    /// ([`Factory::database_generation`](crate::kvstore::Factory::database_generation)),
     /// which the `with_database` of the shard compares.
     pub generation: u64,
 }
@@ -88,5 +89,5 @@ pub async fn read_checkpoint<F: Fs>(env: &StoreEnv<F>, path: &Path) -> Result<(i
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/checkpoint.rs"]
+#[path = "../test/db/checkpoint.rs"]
 pub mod tests;

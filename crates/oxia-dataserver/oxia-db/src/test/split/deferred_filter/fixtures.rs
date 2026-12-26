@@ -24,10 +24,10 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::proto::{ControlRequest, SplitFilterRequest};
 use roble::sim::SimFs;
 
-use super::super::split_deferred_filter::*;
+use super::super::*;
 use crate::kvstore::IteratorOpts;
-use crate::split_filter::is_hash_in_range;
-use crate::split_filter::tests::{key_in_range, split_ranges};
+use crate::split::filter::is_hash_in_range;
+use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{put, text};
 use crate::{Db, DbError, NoOpCallback, UpdateCallback};
 

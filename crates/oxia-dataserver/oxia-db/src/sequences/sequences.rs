@@ -20,8 +20,8 @@ use oxia_proto::io::oxia::proto::v1::PutRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::super::kvstore::{IteratorOpts, Kv, WriteBatch};
 use crate::error::{DbError, SequenceError};
+use crate::kvstore::{IteratorOpts, Kv, WriteBatch};
 
 /// Generates into `key` the key of the sequential put `put`: its prefix, then
 /// each value of the last key of the sequence, of 20 digits, plus the put's

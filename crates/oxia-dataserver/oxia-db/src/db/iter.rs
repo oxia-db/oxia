@@ -26,7 +26,8 @@ use super::db::SCANNED_AS_STORED_PREFIX;
 use super::read::{ListTimer, record_list};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::error::DbError;
-use crate::{DeferredSplitFilter, KeptRecordsIter, kvstore, split_deferred_filter};
+use crate::split::deferred_filter;
+use crate::{DeferredSplitFilter, KeptRecordsIter, kvstore};
 
 /// The keys of a list, from [`Db::list`], as Go's `listIterator`: the iterator of
 /// the records kept, which records the latency of the list once dropped.
@@ -188,12 +189,13 @@ impl<F: Fs> PrefixIter<F> {
         index_key: &[u8],
     ) -> Result<bool, DbError> {
         let mut primary_key = Vec::new();
-        let Ok(Some(_)) = crate::index_keys::parse_secondary_index_key(index_key, &mut primary_key)
+        let Ok(Some(_)) =
+            crate::indexes::keys::parse_secondary_index_key(index_key, &mut primary_key)
         else {
             return Ok(true);
         };
         let value = self.it.lookup(&primary_key).await?;
-        Ok(split_deferred_filter::keeps_index_entry(
+        Ok(deferred_filter::keeps_index_entry(
             filter,
             index_key,
             &primary_key,

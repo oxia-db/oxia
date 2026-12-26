@@ -24,10 +24,10 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::split_deferred_filter::tests::{
+use crate::split::deferred_filter::tests::{
     apply_split_filter_step, control, partition_key_in, step_request,
 };
-use crate::split_filter::tests::split_ranges;
+use crate::split::filter::tests::split_ranges;
 use crate::tests::{Stores, put, read_notifications, simulate, text};
 use crate::{Db, DeferredSplitFilter, NoOpCallback};
 

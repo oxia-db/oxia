@@ -62,8 +62,8 @@ pub const DEFAULT_NOTIFICATIONS_RETENTION: Duration = Duration::from_secs(60 * 6
 /// which runs their tasks, such as their flushes and compactions.
 #[derive(Clone, Debug)]
 pub struct StoreEnv<F: Fs = FileFs> {
-    pub(in crate::kvstore) fs: F,
-    pub(in crate::kvstore) runtime: Runtime,
+    pub(super) fs: F,
+    pub(super) runtime: Runtime,
 }
 
 impl<F: Fs> StoreEnv<F> {
@@ -137,8 +137,8 @@ impl FactoryOptions {
 
 /// Opens the stores of the shards of a core, which share one block cache.
 pub struct Factory<F: Fs = FileFs> {
-    pub(in crate::kvstore) env: StoreEnv<F>,
-    pub(in crate::kvstore) options: FactoryOptions,
+    pub(super) env: StoreEnv<F>,
+    pub(super) options: FactoryOptions,
     pub(super) caches: Caches<F>,
     /// What the stores export their metrics through. Without one, they record
     /// none, and read no clock for them.
@@ -399,7 +399,7 @@ pub(super) fn generation_key(namespace: &str, shard: i64) -> String {
 /// Removes the files in `dir` and in the directories under it, as Go's
 /// `RemoveAll` does with the directory: roble's filesystem removes no
 /// directory, and those left are empty.
-pub(in crate::kvstore) fn remove_all<'a, F: Fs>(
+pub(super) fn remove_all<'a, F: Fs>(
     fs: &'a F,
     dir: &'a Path,
 ) -> Pin<Box<dyn Future<Output = roble::Result<()>> + 'a>> {
