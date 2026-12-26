@@ -176,13 +176,15 @@ impl TestServer {
     }
 
     /// What the data slot has logged: the level and the message of each line,
-    /// without the span of its call.
+    /// without the span of its call, or the port of its client.
     pub(super) fn logs(&self) -> Vec<String> {
         let logs = self.logs.text();
         let lines = logs.lines().map(|line| {
             let (level, _) = line.trim_start().split_once(' ').unwrap();
             let (_, message) = line.split_once("}: ").unwrap();
-            format!("{level} {message}")
+            let (before, port) = message.split_once("peer=127.0.0.1:").unwrap();
+            let after = port.trim_start_matches(|c: char| c.is_ascii_digit());
+            format!("{level} {before}peer=127.0.0.1{after}")
         });
         lines.collect()
     }

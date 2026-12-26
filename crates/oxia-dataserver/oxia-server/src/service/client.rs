@@ -45,7 +45,7 @@ use tokio::sync::mpsc;
 
 use super::stream::{Batches, ReplyStream, TaskReplies, stream_apart, stream_replies};
 use crate::error::decode_error;
-use crate::route::CalledAuthority;
+use crate::route::{CalledAuthority, refuse_authority};
 use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
 
 /// The writes of a stream that wait for the shard, besides those that it has appended.
@@ -91,6 +91,7 @@ impl<D: ShardDirector + 'static> ClientService<D> {
     where
         H: AsyncFnOnce(&Handlers<D>, &[u8], &TaskReplies) -> Result<(), Status> + 'static,
     {
+        refuse_authority(&request, request.get_ref())?;
         let (handlers, message) = (Rc::clone(&self.handlers), request.into_inner());
         Ok(Response::new(stream_replies(|replies| async move {
             handler(&handlers, &message, &replies).await
@@ -106,15 +107,13 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         request: Request<Bytes>,
     ) -> Result<Response<ReplyStream>, Status> {
         let assignments = Rc::clone(&self.handlers.assignments);
-        let authority = request.extensions().get::<CalledAuthority>().cloned();
-        let authority = authority.and_then(|CalledAuthority(authority)| authority);
-        let message = request.into_inner();
         Ok(Response::new(stream_replies(|replies| async move {
-            get_shard_assignments(&assignments, authority.as_deref(), &message, &replies).await
+            get_shard_assignments(&assignments, &request, &replies).await
         })))
     }
 
     async fn write(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
+        refuse_authority(&request, request.get_ref())?;
         let written = self.handlers.write(request.get_ref()).await;
         written.map(Response::new)
     }
@@ -126,6 +125,7 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
         request: Request<Streaming<Bytes>>,
     ) -> Result<Response<ReplyStream>, Status> {
         let shard = write_stream_shard(request.metadata().as_ref())?;
+        refuse_authority(&request, &[])?;
         let (handlers, writes) = (Rc::clone(&self.handlers), request.into_inner());
         Ok(Response::new(stream_apart(
             &self.runtime,
@@ -435,20 +435,22 @@ impl<D: ShardDirector + 'static> Handlers<D> {
     }
 }
 
-/// Sends the client that asks with `message`, on `authority`, the `assignments` of its
-/// namespace, then each new version of them, until the server closes.
+/// Sends the client of `request` the `assignments` of the namespace that it asks for, then each
+/// new version of them, until the server closes.
 async fn get_shard_assignments(
     assignments: &ShardAssignmentsDispatcher,
-    authority: Option<&str>,
-    message: &[u8],
+    request: &Request<Bytes>,
     replies: &TaskReplies,
 ) -> Result<(), Status> {
-    let request = ShardAssignmentsRequest::decode_from_slice(message).map_err(decode_error)?;
-    let namespace = &request.namespace;
-    tracing::debug!(namespace = %namespace.escape_ascii(), "Shard assignments requests");
+    let peer = request.remote_addr().map(tracing::field::display);
+    let authority = request.extensions().get();
+    let authority = authority.and_then(|CalledAuthority(authority)| authority.as_deref());
+    let request = ShardAssignmentsRequest::decode_from_slice(request.get_ref());
+    let namespace = &request.map_err(decode_error)?.namespace;
+    tracing::debug!(peer, namespace = %namespace.escape_ascii(), "Shard assignments requests");
     let updates = assignments.register_for_updates(namespace, authority);
     let mut updates = updates.inspect_err(|error| {
-        tracing::warn!(%error, "Failed to add client for shards assignments notifications");
+        tracing::warn!(peer, %error, "Failed to add client for shards assignments notifications");
     })?;
     while let Some(assignments) = updates.next().await {
         replies.send(assignments.encode_to_vec()).await;

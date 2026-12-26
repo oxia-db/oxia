@@ -17,20 +17,14 @@
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_db::feature::SUPPORTED;
 use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::replication::HandshakeRequest;
 
 use super::test_server::run;
 use crate::error::decode_error;
 
-/// The features that the server announces, those of its databases, as their
-/// encoding lists them: their number, then a byte for each.
-fn features() -> Vec<u8> {
-    let bytes = |number: usize| u8::try_from(number).unwrap();
-    let features = SUPPORTED.map(|feature| bytes(feature as usize));
-    [&[bytes(features.len())][..], &features].concat()
-}
+/// The features that the server announces, as their encoding lists them.
+const FEATURES: [u8; 13] = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13];
 
 /// The status of an answer to a handshake, as its encoding has it.
 const BOUND: u8 = 1;
@@ -39,7 +33,7 @@ const MISMATCH: u8 = 3;
 
 /// The answer to a handshake with the `status`, as Go encodes it.
 fn shaken(status: u8) -> Bytes {
-    [&[0x08, status, 0x12][..], &features()].concat().into()
+    [&[0x08, status, 0x12, 13][..], &FEATURES].concat().into()
 }
 
 /// Checks that `answer` is the status `expected`, details included.
@@ -74,7 +68,7 @@ fn test_handshake() {
         let again = server.shake("cluster-a").await;
         assert_eq!(again.unwrap(), shaken(ALREADY_BOUND));
         let logs = server.logs();
-        let expected = "INFO Received Handshake request instance_id=cluster-a";
+        let expected = "INFO Received Handshake request peer=127.0.0.1 instance_id=cluster-a";
         assert_eq!(logs[0], expected);
         assert_eq!(logs.len(), 5, "{logs:?}");
         server.stop().await;
@@ -107,8 +101,8 @@ fn test_handshake_refuses_an_invalid_id() {
         assert_eq!(
             logs,
             [
-                "INFO Received Handshake request instance_id=",
-                r"INFO Received Handshake request instance_id=\xff",
+                "INFO Received Handshake request peer=127.0.0.1 instance_id=",
+                r"INFO Received Handshake request peer=127.0.0.1 instance_id=\xff",
             ]
         );
         assert_eq!(server.shake("cluster-a").await.unwrap(), shaken(BOUND));
@@ -128,7 +122,7 @@ fn test_handshake_fails_to_write_the_manifest() {
         assert!(status.message().starts_with(failed), "{status:?}");
         assert!(status.details().is_empty());
         let logs = server.logs();
-        let logged = format!("WARN Failed to bind instance id error={failed}");
+        let logged = format!("WARN Failed to bind instance id peer=127.0.0.1 error={failed}");
         assert!(logs[1].starts_with(&logged), "{logs:?}");
         assert_eq!(server.shake("cluster-b").await.unwrap(), shaken(BOUND));
         server.stop().await;
@@ -140,9 +134,12 @@ fn test_handshake_fails_to_write_the_manifest() {
 fn test_get_info() {
     run(|server| async move {
         let response = server.call("GetInfo", &b""[..]).await;
-        assert_eq!(response.unwrap(), [&b"\x0a"[..], &features()].concat());
+        assert_eq!(response.unwrap(), [&b"\x0a\x0d"[..], &FEATURES].concat());
         assert_refused(server.call("GetInfo", &b"\xff"[..]).await, &not_decoded());
-        assert_eq!(server.logs(), ["INFO Received GetInfo request"]);
+        assert_eq!(
+            server.logs(),
+            ["INFO Received GetInfo request peer=127.0.0.1"]
+        );
         server.stop().await;
     });
 }
@@ -162,7 +159,7 @@ fn test_push_shard_assignments() {
         assert!(server.wait_for_leader("server3").await.is_empty());
         assert_eq!(
             server.logs(),
-            ["INFO Received shard assignment request from coordinator"]
+            ["INFO Received shard assignment request from coordinator peer=127.0.0.1"]
         );
         server.stop().await;
     });
@@ -182,7 +179,7 @@ fn test_push_shard_assignments_error() {
         assert_refused(push.answer().await, &not_decoded());
         assert!(server.wait_for_leader("server1").await.is_empty());
         let logs = server.logs();
-        let warning = "WARN Failed to provide shards assignments updates error=status Internal \
+        let warning = "WARN Failed to provide shards assignments updates peer=127.0.0.1 error=status Internal \
                        (internal error): error decoding the request message: \
                        unexpected end of buffer";
         assert_eq!(logs[1..], [warning]);

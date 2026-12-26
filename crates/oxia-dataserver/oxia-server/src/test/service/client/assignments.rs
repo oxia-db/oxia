@@ -22,12 +22,14 @@ use std::task::Poll;
 use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
+use grpc_compio::Request;
 use oxia_db::tests::poll_now;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 
 use super::fixtures::next_reply;
 use crate::error::decode_error;
+use crate::route::CalledAuthority;
 use crate::service::client::get_shard_assignments;
 use crate::service::stream::{ReplyStream, stream_replies};
 use crate::service::tests::fixtures::{assignments, leading};
@@ -48,9 +50,12 @@ impl Asking {
 
     fn start_with(dispatcher: &Rc<ShardAssignmentsDispatcher>, message: Bytes) -> Self {
         let dispatcher = Rc::clone(dispatcher);
+        let mut request = Request::new(message);
+        let authority = CalledAuthority(Some("a:1".to_owned()));
+        request.extensions_mut().insert(authority);
         let mut asking = Asking {
             stream: stream_replies(|replies| async move {
-                get_shard_assignments(&dispatcher, Some("a:1"), &message, &replies).await
+                get_shard_assignments(&dispatcher, &request, &replies).await
             }),
             taken: None,
             ended: None,

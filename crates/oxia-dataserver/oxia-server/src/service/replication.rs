@@ -27,11 +27,13 @@ use http::HeaderMap;
 use oxia_proto::replication::{EntryId, TruncateRequestView, TruncateResponse};
 use oxia_proto::services::replication::oxia_log_replication_server::OxiaLogReplication;
 use oxia_rpc::headers::{
-    METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_term,
+    METADATA_NAMESPACE, METADATA_SHARD_ID, read_header, read_header_int64, read_split_hash_range,
+    read_split_parent_hash_range, read_term,
 };
 use oxia_rt::Runtime;
+use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
-use oxia_shard::{Shard, ShardDirector};
+use oxia_shard::{Shard, ShardDirector, SplitRange};
 
 use super::stream::{ReplyStream, stream_apart};
 use crate::error::decode_error;
@@ -127,11 +129,13 @@ async fn truncate(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes
     Ok(response.encode_to_bytes())
 }
 
-/// The shard, the namespace and the term of a stream, from its headers.
+/// The shard, the namespace and the term of a stream, from its headers, and the range of
+/// the split child that it is for, if any.
 struct Head {
     shard: i64,
     namespace: String,
     term: i64,
+    split: Option<SplitRange>,
 }
 
 impl Head {
@@ -139,16 +143,25 @@ impl Head {
         let shard = read_header_int64(headers, METADATA_SHARD_ID)?;
         let namespace = read_header(headers, METADATA_NAMESPACE)?;
         let term = read_term(headers)?;
+        let split = match read_split_hash_range(headers)? {
+            Some(hash_range) => Some(SplitRange {
+                hash_range,
+                parent_hash_range: read_split_parent_hash_range(headers)?,
+            }),
+            None => None,
+        };
         Ok(Head {
             shard,
             namespace: String::from_utf8_lossy(namespace).into_owned(),
             term,
+            split,
         })
     }
 }
 
 /// Serves `Replicate`: the shard appends the entries of `requests`, and
-/// replies with its acknowledgements.
+/// replies with its acknowledgements. The split headers of an observer make
+/// the shard a member of a split child.
 async fn replicate(
     director: &impl ShardDirector,
     headers: &HeaderMap,
@@ -159,15 +172,18 @@ async fn replicate(
         shard,
         namespace,
         term,
+        split,
     } = Head::read(headers)?;
     tracing::info!(%namespace, shard, "Received Replicate request");
     let replicated = async {
         let follower = director.get(shard, None)?;
-        let ended = follower.append_entries(&namespace, term, None, requests, replies);
+        let ended = follower.append_entries(&namespace, term, split, requests, replies);
         ended.await
     };
     replicated.await.map_err(|error| {
-        tracing::warn!(%namespace, shard, %error, "Replicate failed");
+        if !matches!(error, ShardError::StreamEnded) {
+            tracing::warn!(%namespace, shard, %error, "Replicate failed");
+        }
         error.into()
     })
 }
@@ -184,11 +200,12 @@ async fn send_snapshot(
         shard,
         namespace,
         term,
+        split,
     } = Head::read(headers)?;
     tracing::info!(%namespace, shard, term, "Received SendSnapshot request");
     let installed = async {
         let follower = director.get(shard, None)?;
-        let installed = follower.install_snapshot(&namespace, term, None, requests, replies);
+        let installed = follower.install_snapshot(&namespace, term, split, requests, replies);
         installed.await
     };
     installed.await.map_err(|error| {
