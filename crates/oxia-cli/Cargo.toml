@@ -39,10 +39,9 @@ bytes.workspace = true
 clap.workspace = true
 clap_complete.workspace = true
 http.workspace = true
-# The logger, whose level follows the options of --sconfig, and the metrics
-oxia-dataserver.workspace = true
-oxia-dscp.workspace = true
-oxia-dsdp.workspace = true
+# The logger, whose level follows the configuration of --sconfig, and the metrics
+oxia-server.workspace = true
+oxia-ctl.workspace = true
 # The key sorting of --key-sorting, and the messages of the health service
 oxia-proto.workspace = true
 oxia-rt.workspace = true
@@ -53,7 +52,7 @@ serde_json.workspace = true
 # SIGINT and SIGTERM, which shut the data server down
 signal-hook.workspace = true
 tracing.workspace = true
-# The changes of the options of --sconfig, which the data server applies
+# The changes of the configuration of --sconfig, which the data server applies
 tokio = { workspace = true, features = ["sync"] }
 
 # jemalloc as the global allocator wherever it builds, and the system's elsewhere
@@ -65,6 +64,8 @@ tikv-jemallocator = { workspace = true, features = ["background_threads"] }
 
 [dev-dependencies]
 grpc-compio.workspace = true
+# The provider of the server that the tests of `server` make panic
+oxia-shard.workspace = true
 oxia-rpc = { workspace = true, features = ["test-util"] }
 oxia-error.workspace = true
 # The certificates of the TLS tests of `health`
