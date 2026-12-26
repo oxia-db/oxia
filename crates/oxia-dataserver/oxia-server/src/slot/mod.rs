@@ -33,9 +33,6 @@ pub(crate) use self::data::DataSlot;
 pub(crate) use self::data::SlotStatus;
 pub(crate) use self::messages::{ToCtl, ToData};
 
-/// A [`DataSlot`], as what runs on it names it.
-pub(crate) type Data<F, R> = DataSlot<F, R>;
-
 #[cfg(test)]
 #[path = "../test/slot/mod.rs"]
 pub(crate) mod tests;

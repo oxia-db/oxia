@@ -31,7 +31,7 @@ use oxia_shard::rpc::ReplicationRpc;
 use roble::Fs;
 
 use super::route::{ShardIn, ShardMethod, find_method};
-use crate::slot::{Data, DataSlot, ShardAssignmentsDispatcher};
+use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
 
 /// The authority that a call was sent to, if it names one, which the request of
 /// a `GetShardAssignments` carries: no other service needs it.
@@ -137,7 +137,7 @@ fn check_authority(
 #[derive(Debug)]
 pub(crate) struct InstanceCheck<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// The data slot of the port, which knows the instance.
-    pub(crate) slot_ctx: SlotContext<Data<F, R>>,
+    pub(crate) slot_ctx: SlotContext<DataSlot<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Layer for InstanceCheck<F, R> {

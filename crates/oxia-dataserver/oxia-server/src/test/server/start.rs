@@ -46,7 +46,7 @@ use super::fixtures::{
 use crate::error::DataServerError;
 use crate::option::Options;
 use crate::server::server::wait_started;
-use crate::slot::{CtlSlot, Data};
+use crate::slot::{CtlSlot, DataSlot};
 use crate::{DataServer, Server, ServerConfig, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
@@ -453,7 +453,7 @@ fn test_server_start_fails_when_a_slot_panics() {
 /// for: here neither slot is ever ready.
 #[test]
 fn test_server_start_fails_when_a_task_panics() {
-    type TestData = Data<FileFs, FakeReplicationRpc>;
+    type TestData = DataSlot<FileFs, FakeReplicationRpc>;
     type TestCtl = CtlSlot<FileFs, FakeReplicationRpc>;
     run(async |_| {
         let bridge = SlotBridge::<TestCtl, TestData>::new();

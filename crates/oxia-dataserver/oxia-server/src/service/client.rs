@@ -50,7 +50,7 @@ use super::stream::{
 };
 use crate::error::decode_error;
 use crate::route::{CalledAuthority, refuse_authority};
-use crate::slot::{Data, ShardAssignmentsDispatcher};
+use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
 
 /// The writes of a stream that wait for the shard, besides those that it has appended.
 const WRITES_AHEAD: usize = 64;
@@ -74,7 +74,7 @@ pub(crate) struct ClientService<F: Fs + 'static, R: ReplicationRpc + 'static> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ClientService<F, R> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub(crate) fn new(slot_ctx: &SlotContext<Data<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<F, R>>) -> Self {
         let slot = slot_ctx.local();
         ClientService {
             runtime: slot.runtime().clone(),

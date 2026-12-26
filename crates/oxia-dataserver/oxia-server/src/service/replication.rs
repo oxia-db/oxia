@@ -18,7 +18,6 @@
 
 use std::rc::Rc;
 
-use crate::slot::Data;
 use buffa::{Message, MessageView};
 use bytes::Bytes;
 use grpc_compio::codec::Streaming;
@@ -40,6 +39,7 @@ use roble::Fs;
 
 use super::stream::{ReplyStream, change, stream_apart};
 use crate::error::decode_error;
+use crate::slot::DataSlot;
 
 /// The entries of a leader that wait for the log, besides the one that it
 /// appends.
@@ -56,7 +56,7 @@ pub(crate) struct ReplicationService<F: Fs + 'static, R: ReplicationRpc + 'stati
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> ReplicationService<F, R> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub(crate) fn new(slot_ctx: &SlotContext<Data<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: &SlotContext<DataSlot<F, R>>) -> Self {
         let slot = slot_ctx.local();
         ReplicationService {
             runtime: slot.runtime().clone(),

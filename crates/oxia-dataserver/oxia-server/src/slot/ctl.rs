@@ -26,7 +26,7 @@ use oxia_shard::rpc::ReplicationRpc;
 use roble::Fs;
 
 use super::standalone::lead_standalone;
-use super::{Data, ToCtl, ToData};
+use super::{DataSlot, ToCtl, ToData};
 
 #[cfg(test)]
 #[path = "../test/slot/ctl.rs"]
@@ -111,5 +111,5 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Mailbox for CtlSlot<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Bridged for CtlSlot<F, R> {
-    type Peer = Data<F, R>;
+    type Peer = DataSlot<F, R>;
 }

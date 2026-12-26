@@ -54,18 +54,18 @@ use roble::Fs;
 
 use super::stream::{change, run_to_end, run_to_end_with};
 use crate::error::decode_error;
-use crate::slot::{Data, DataSlot, ToCtl};
+use crate::slot::{DataSlot, ToCtl};
 
 /// The service of the coordinator on a data slot.
 #[derive(Debug)]
 pub(crate) struct CoordinationService<F: Fs + 'static, R: ReplicationRpc + 'static> {
-    slot_ctx: SlotContext<Data<F, R>>,
+    slot_ctx: SlotContext<DataSlot<F, R>>,
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> CoordinationService<F, R> {
     /// The service of the calls that the slot of `slot_ctx` runs.
     #[must_use]
-    pub(crate) fn new(slot_ctx: SlotContext<Data<F, R>>) -> Self {
+    pub(crate) fn new(slot_ctx: SlotContext<DataSlot<F, R>>) -> Self {
         CoordinationService { slot_ctx }
     }
 

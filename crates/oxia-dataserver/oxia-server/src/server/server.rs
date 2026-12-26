@@ -38,14 +38,14 @@ use crate::error::DataServerError;
 use crate::option::Options;
 use crate::port::{Port, resolve};
 use crate::route::{internal_router, public_router};
-use crate::slot::{CtlSlot, Data, DataSlot, SlotConfig, ToCtl};
+use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
 
 /// A data server, as Go's `Server`, or its `Standalone`: its data slots, its ctl slot, and the
 /// server of the metrics.
 #[derive(Debug)]
 pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = ReplicationRpcProvider> {
     /// The data slots, until they end.
-    data: Option<SlotsHandle<Data<F, R>>>,
+    data: Option<SlotsHandle<DataSlot<F, R>>>,
     /// The ctl slot, until it ends.
     pub(super) ctl: Option<SlotHandle<CtlSlot<F, R>>>,
     /// The first panic of a task of each data slot.
@@ -94,7 +94,7 @@ where
         let data_slots = options.server.cores().get();
 
         let (panicked, mut panics) = unbounded_channel();
-        let bridge = SlotBridge::<CtlSlot<F, R>, Data<F, R>>::new();
+        let bridge = SlotBridge::<CtlSlot<F, R>, DataSlot<F, R>>::new();
         let (assignments, latest) = oxia_async::watch();
         let slot_config = SlotConfig::new(options, fs, new_rpc, latest);
         let mut data = Slots::new("data", data_slots)
@@ -270,7 +270,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Server<F, R> {
 /// Waits until every slot serves, and the `standalone` shards lead, if there
 /// are any, or until a slot fails, or one of its tasks.
 pub(super) async fn wait_started<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    data: &SlotsHandle<Data<F, R>>,
+    data: &SlotsHandle<DataSlot<F, R>>,
     ctl: &SlotHandle<CtlSlot<F, R>>,
     panics: &mut UnboundedReceiver<DataServerError>,
     standalone: Option<StandaloneShards>,
@@ -309,7 +309,7 @@ async fn lead_standalone<F: Fs + 'static, R: ReplicationRpc + 'static>(
 /// Waits until every slot serves, or one fails: either set may fail while
 /// the other waits for it.
 async fn wait_ready<F: Fs + 'static, R: ReplicationRpc + 'static>(
-    data: &SlotsHandle<Data<F, R>>,
+    data: &SlotsHandle<DataSlot<F, R>>,
     ctl: &SlotHandle<CtlSlot<F, R>>,
 ) -> Result<(), transport::Error> {
     let (mut data, mut ctl) = (pin!(data.ready()), pin!(ctl.ready()));
