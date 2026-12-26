@@ -12,11 +12,13 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The error of the data server.
+//! The error of the data server, and the answer to a request that doesn't decode.
 
 use std::io;
 use std::path::PathBuf;
 
+use buffa::DecodeError;
+use oxia_error::{Code, Status};
 use oxia_yaml::CodecError;
 
 /// Why the data server doesn't start.
@@ -64,4 +66,13 @@ pub enum DataServerError {
         /// Why.
         source: io::Error,
     },
+}
+
+/// The status of a request message that doesn't decode, as grpc-go answers it.
+#[must_use]
+pub(crate) fn decode_error(error: DecodeError) -> Status {
+    Status::new(
+        Code::Internal,
+        format!("error decoding the request message: {error}"),
+    )
 }
