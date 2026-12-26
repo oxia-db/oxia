@@ -20,9 +20,11 @@
 //! [`DatabaseReader`]: a [`Db`], which a [`Factory`] opens, and its [`DbReader`]s. A write is a
 //! batch of its own.
 //!
-//! A write also keeps the notifications of its records (`notifications`).
+//! A write also keeps the notifications of its records (`notifications`), which the owner trims
+//! once past their retention.
 //!
-//! Not ported yet: Go's log of an open that finds no notification.
+//! Not ported yet: Go's logs of an open that finds no notification, and of a pass of the trimmer that
+//! doesn't fail.
 
 mod db;
 mod error;
@@ -42,6 +44,8 @@ mod kvstore;
 )]
 pub mod kvstore;
 mod notifications;
+
+use std::time::{Instant, SystemTime};
 
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ReadRequestView, WriteResponse};
@@ -68,10 +72,10 @@ oxia_rt::test_global_allocator!();
 /// applied, as Go's `DB`.
 ///
 /// The owner alone changes it, with a method for each kind of change: it [applies](Self::apply) the
-/// entries of the log, and records the [term](Self::set_term) of the shard. A change has the
-/// database until it ends, so there is never another beside it: each builds on the records and the
-/// version ids that the one before left. Two members that applied the same entries hold the same
-/// records.
+/// entries of the log, records the [term](Self::set_term) of the shard, and
+/// [trims](Self::trim_notifications) the old notifications. A change has the database until it
+/// ends, so there is never another beside it: each builds on the records and the version ids that
+/// the one before left. Two members that applied the same entries hold the same records.
 ///
 /// Each of them must run to its end, and so must a [snapshot](DatabaseReader::snapshot) and a
 /// [flush](DatabaseReader::flush): the store may flush in any of them, and a flush that is dropped
@@ -121,6 +125,20 @@ pub trait Database {
     /// - [`DbError::InvalidTerm`]: the term is before the one recorded, which stays.
     /// - Those of the store: the term is recorded, or not. The same one can be recorded again.
     async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError>;
+
+    /// Deletes the notifications that are past their retention `now`, which the configuration of
+    /// the database sets. The members trim theirs apart, each by its own clock.
+    ///
+    /// The owner runs a pass once it is [due](Self::next_trim), between two entries.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, and a batch that is damaged. It deletes none then: the next pass does.
+    async fn trim_notifications(&mut self, now: SystemTime) -> Result<(), DbError>;
+
+    /// When the next pass over the notifications is due: a tenth of their retention after the last
+    /// one, whether it failed or not, or after the open, within 500 ms and 5 minutes.
+    fn next_trim(&self) -> Instant;
 
     /// Closes the database, which flushes it, once every reader is dropped, with the reads in
     /// progress, which have one each. Those of the clients have a
@@ -179,6 +197,9 @@ pub trait DatabaseReader: Clone {
 
     /// The notifications of the entries after the offset `after`.
     fn notifications(&self, after: i64) -> NotificationsReader<Self::Fs>;
+
+    /// The offset of the last notifications that the retention deleted, or [`INVALID_OFFSET`].
+    fn trimmed_notifications_offset(&self) -> i64;
 
     /// A snapshot of the files, for a member that starts from them, or for a backup. It holds every
     /// change made before it, and the database takes others meanwhile. It must run to its end, as a

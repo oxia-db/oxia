@@ -18,20 +18,27 @@
 //! - A write stores its [`Notifications`] with its records, as the batch of its log entry;
 //! - the [`Tracker`] tells the readers which batches are committed, caches the latest ones, and
 //!   records Go's metrics of those read;
-//! - a [`NotificationsReader`] gives them to a subscriber.
+//! - a [`NotificationsReader`] gives them to a subscriber;
+//! - the [trimmer](trimming_interval) deletes those past their retention.
 
 mod batches;
 mod cache;
 mod notifications;
 mod reader;
 mod tracker;
+mod trimmer;
 
 pub use self::batches::NotificationBatches;
-pub(super) use self::notifications::{MAX_READ_BATCHES, Notifications, read_last_offset};
+pub(super) use self::notifications::{
+    MAX_READ_BATCHES, NOTIFICATIONS_PREFIX, Notifications, TRIMMED_NOTIFICATIONS_KEY,
+    notification_key, read_last_offset,
+};
 pub use self::reader::NotificationsReader;
 pub(super) use self::tracker::{Cursor, Tracker};
+pub(super) use self::trimmer::trimming_interval;
 
-// What the tests of `db` read of the batches
-#[cfg(any(test, feature = "test-util"))]
-pub(super) use self::notifications::notification_key;
+use self::notifications::{LAST_NOTIFICATION_KEY, offset_of};
+
 // The tests of `notifications`, whose helpers the tests of other modules use
+#[cfg(any(test, feature = "test-util"))]
+pub use self::notifications::tests;

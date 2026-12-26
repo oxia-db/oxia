@@ -141,6 +141,18 @@ pub enum DbError {
     /// A reader of the notifications waits while they are disabled.
     #[error("notifications disabled")]
     NotificationsDisabled,
+    /// The retention deleted the notification batches up to offset
+    /// `trimmed`, some of which a read from offset `start` would skip.
+    #[error(
+        "the retention deleted the notifications up to offset {trimmed}, reading from \
+         offset {start}"
+    )]
+    NotificationsTrimmed {
+        /// The offset of the last batch that the retention deleted.
+        trimmed: i64,
+        /// The offset that the read starts from.
+        start: i64,
+    },
     /// The database is closed: its readers of the notifications end.
     #[error("the database is closed")]
     Closed,

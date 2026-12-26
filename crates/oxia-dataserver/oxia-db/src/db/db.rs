@@ -17,6 +17,7 @@
 use std::cell::{Cell, RefCell};
 use std::fmt;
 use std::rc::Rc;
+use std::time::{Duration, Instant, SystemTime};
 
 use buffa::SizeCache;
 use oxia_key::compare::Encoder;
@@ -30,7 +31,9 @@ use super::inner::{COMMIT_OFFSET_KEY, INVALID_OFFSET, Inner, LAST_VERSION_ID_KEY
 use super::records::read_number;
 use super::term::{Term, read_term};
 use crate::kvstore::{GetBuf, Kv};
-use crate::notifications::{self, Notifications, Tracker};
+use crate::notifications::{
+    self, Notifications, TRIMMED_NOTIFICATIONS_KEY, Tracker, trimming_interval,
+};
 use crate::{Database, DbError, Factory};
 
 /// The [`Database`] of a shard, on roble. A [`Factory`] opens it.
@@ -41,6 +44,10 @@ pub struct Db<F: Fs = FileFs> {
     pub(crate) reader: DbReader<F>,
     /// The version id of the last put committed: the next put has the one after it.
     pub(super) version_id: i64,
+    /// How long it keeps its notifications.
+    pub(crate) notifications_retention: Duration,
+    /// When the next pass over the notifications is due.
+    pub(crate) next_trim: Instant,
     /// What the changes work with. It is boxed for the database to be small, as it moves from one
     /// owner to the next.
     pub(crate) scratch: Box<Scratch>,
@@ -77,9 +84,16 @@ impl<F: Fs> Db<F> {
             .await?
             .unwrap_or(INVALID_OFFSET);
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
+        let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
+            .await?
+            .unwrap_or(INVALID_OFFSET);
         let term = read_term(&kv, &mut buf).await?;
         let labels = labels_for_shard(namespace, shard);
-        let notifications_tracker = Tracker::new(last_notification_offset, &labels);
+        let notifications_tracker = Tracker::new(
+            last_notification_offset,
+            trimmed_notifications_offset,
+            &labels,
+        );
         notifications_tracker.set_enabled(term.config.notifications_enabled);
         let inner = Inner {
             kv,
@@ -90,9 +104,12 @@ impl<F: Fs> Db<F> {
             in_progress: Rc::default(),
             close_grace: factory.config.close_grace,
         };
+        let retention = factory.config.notifications_retention;
         Ok(Db {
             reader: DbReader::new(inner),
             version_id,
+            notifications_retention: retention,
+            next_trim: Instant::now() + trimming_interval(retention),
             scratch: Box::default(),
         })
     }
@@ -129,6 +146,16 @@ impl<F: Fs> Database for Db<F> {
 
     async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError> {
         self.record_term(term, timestamp).await
+    }
+
+    async fn trim_notifications(&mut self, now: SystemTime) -> Result<(), DbError> {
+        let trimmed = self.trim_expired(now).await;
+        self.next_trim = Instant::now() + trimming_interval(self.notifications_retention);
+        trimmed
+    }
+
+    fn next_trim(&self) -> Instant {
+        self.next_trim
     }
 
     async fn close(self) -> Result<(), DbError> {

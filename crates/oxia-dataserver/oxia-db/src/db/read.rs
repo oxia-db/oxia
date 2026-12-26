@@ -75,9 +75,12 @@ impl<F: Fs> Inner<F> {
     /// `ReadNextNotifications` reads once it waited.
     ///
     /// Returns `false`, without any batch, when the database retains none from
-    /// there on, after moving the cursor past the last batch committed: the
-    /// reader waits for the next one, rather than reading again at once,
-    /// busy-spinning.
+    /// there on, e.g. as the retention deleted them, after moving the cursor
+    /// past the last batch committed: the reader waits for the next one,
+    /// rather than reading again at once, busy-spinning.
+    ///
+    /// Fails with [`DbError::NotificationsTrimmed`] if the retention deleted
+    /// batches from there on that the read would skip.
     pub(crate) async fn read_next_notifications(
         &self,
         cursor: &mut Cursor,

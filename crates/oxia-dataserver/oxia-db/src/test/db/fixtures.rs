@@ -124,6 +124,13 @@ impl Stores {
         open(&self.factory, NAMESPACE, 1, Some(encoder)).await
     }
 
+    /// Opens the database of shard 1, which keeps its notifications for `retention`.
+    pub async fn open_keeping(&self, retention: Duration) -> Db<SimFs> {
+        let mut factory = self.cold_factory();
+        factory.config.notifications_retention = retention;
+        open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await
+    }
+
     /// A factory of its own over the same files, whose caches are empty: the
     /// reads of its stores wait on the disk, and fail when it fails.
     pub fn cold_factory(&self) -> Factory<SimFs> {
@@ -307,6 +314,19 @@ pub async fn notification_batch<F: Fs>(
 ) -> Option<NotificationBatch> {
     let batch = stored_value(db, &batch_key(offset)).await?;
     Some(NotificationBatch::decode_from_slice(&batch).unwrap())
+}
+
+/// The offset of the first notification batch retained, or -1 if none is, as
+/// Go's `firstNotification`: it reads from the batch after the last one that
+/// the retention deleted, which waits once every batch is deleted.
+pub async fn first_notification(db: &Db<SimFs>) -> i64 {
+    let mut reader = db
+        .reader()
+        .notifications(db.reader().trimmed_notifications_offset());
+    match read_notifications(&mut reader).await.unwrap() {
+        Some(batches) => batches[0].offset,
+        None => -1,
+    }
 }
 
 /// Reads the next batches of `reader` as Go's `ReadNextNotifications` does,

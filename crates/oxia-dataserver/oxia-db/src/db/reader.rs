@@ -147,6 +147,10 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
         NotificationsReader::new(self.downgrade(), cursor)
     }
 
+    fn trimmed_notifications_offset(&self) -> i64 {
+        self.inner.notifications_tracker.trimmed_offset()
+    }
+
     async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
         self.inner.kv.snapshot().await
     }

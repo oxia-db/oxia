@@ -16,6 +16,7 @@
 
 use std::pin::pin;
 use std::task::Poll;
+use std::time::{Duration, SystemTime};
 
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{PutRequest, Status};
@@ -101,6 +102,38 @@ fn a_read_beside_an_entry_sees_the_database_before_it() {
         }
         assert_eq!(reader.applied_offset(), 1);
         assert_eq!(version_of("a").await, ("1".to_owned(), 1));
+        drop(reader);
+        db.close().await.unwrap();
+    });
+}
+
+/// A pass of the trimmer of the notifications is a change as any other, between two entries: the
+/// entries go on after it from where they were. Whoever reads while its commit waits on the disk
+/// doesn't see it yet.
+#[test]
+fn a_pass_of_the_trimmer_comes_between_two_entries() {
+    simulate_with_wal(async |stores| {
+        let mut db = stores.open_keeping(Duration::from_millis(10)).await;
+        let reader = db.reader().clone();
+        for offset in 0..10 {
+            follow(&mut db, &overwrite(offset, "v")).await.unwrap();
+        }
+        let mut before = INVALID_OFFSET;
+        for (now, trimmed, next) in [(14, 4, 10), (20, 10, 11)] {
+            stores.fs.pause_at(1);
+            {
+                let now = SystemTime::UNIX_EPOCH + Duration::from_millis(now);
+                let mut pass = pin!(db.trim_notifications(now));
+                assert!(poll_now(pass.as_mut()).is_pending());
+                assert_eq!(reader.trimmed_notifications_offset(), before);
+                pass.await.unwrap();
+            }
+            assert_eq!(reader.trimmed_notifications_offset(), trimmed);
+            assert_eq!(reader.applied_offset(), next - 1);
+            follow(&mut db, &overwrite(next, "v")).await.unwrap();
+            assert_eq!(reader.applied_offset(), next);
+            before = trimmed;
+        }
         drop(reader);
         db.close().await.unwrap();
     });

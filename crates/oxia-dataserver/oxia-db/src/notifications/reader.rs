@@ -40,11 +40,13 @@ impl<F: Fs> NotificationsReader<F> {
         }
     }
 
-    /// The next batches, at most 100, one at least. It waits until the database commits one.
+    /// The next batches, at most 100, one at least. It waits until the database commits one, as it
+    /// does again if the retention deleted those that it waited for.
     ///
     /// # Errors
     ///
     /// - [`DbError::NotificationsDisabled`]: the term has no notifications.
+    /// - [`DbError::NotificationsTrimmed`]: the retention deleted batches that it would skip.
     /// - [`DbError::Closed`]: the database is closed.
     /// - Those of the store, and a batch that is damaged.
     pub async fn next(&mut self) -> Result<&NotificationBatches, DbError> {

@@ -38,6 +38,10 @@ pub(crate) const NOTIFICATIONS_PREFIX: &[u8] = b"__oxia/notifications/";
 /// all the others.
 pub(super) const LAST_NOTIFICATION_KEY: &[u8] = b"__oxia/notifications/7fffffffffffffff";
 
+/// The key of the offset of the last notification batch that the retention
+/// deleted.
+pub(crate) const TRIMMED_NOTIFICATIONS_KEY: &[u8] = b"__oxia/trimmed-notifications";
+
 /// The most batches that a read returns.
 pub(crate) const MAX_READ_BATCHES: usize = 100;
 
@@ -305,7 +309,7 @@ pub(crate) async fn read_last_offset<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Res
 /// and stops at the first character that is not a hex digit, or after 16:
 /// they differ only on keys that the database doesn't write, such as `0z`,
 /// which Go reads as 0.
-fn offset_of(digits: &[u8]) -> Option<i64> {
+pub(super) fn offset_of(digits: &[u8]) -> Option<i64> {
     i64::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
 }
 

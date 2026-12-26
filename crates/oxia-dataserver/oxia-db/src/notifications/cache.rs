@@ -101,6 +101,18 @@ impl Cache {
         true
     }
 
+    /// Drops the batches up to `offset`, included, as the retention deleted
+    /// them.
+    pub(super) fn drop_up_to(&mut self, offset: i64) {
+        while self
+            .batches
+            .front()
+            .is_some_and(|oldest| oldest.offset <= offset)
+        {
+            self.drop_oldest();
+        }
+    }
+
     /// Reads into `out` the cached batches from offset `start` on, at most
     /// [`MAX_READ_BATCHES`], and returns whether the cache goes back to
     /// `start`: if it doesn't, it reads none.
