@@ -18,7 +18,7 @@ use std::future::ready;
 
 use crate::Role;
 use crate::leader::session::tests::create_session;
-use crate::replica::storage::tests::append;
+use crate::replica::tests::append;
 use oxia_db::tests::{put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};

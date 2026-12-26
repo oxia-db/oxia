@@ -199,5 +199,5 @@ impl<F: Fs> Hooks for ShardHooks<F> {
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "../../test/replica/storage/log.rs"]
+#[path = "../test/replica/log.rs"]
 pub mod tests;

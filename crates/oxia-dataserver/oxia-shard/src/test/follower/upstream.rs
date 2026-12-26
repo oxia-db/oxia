@@ -26,8 +26,8 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::replica::storage::open_in;
-use crate::replica::storage::tests::{TempDir, append_all, entry_at};
+use crate::replica::open_in;
+use crate::replica::tests::{TempDir, append_all, entry_at};
 use crate::rpc::tests::FakeReplicationRpc;
 
 #[test]

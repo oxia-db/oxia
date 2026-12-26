@@ -34,7 +34,7 @@ use super::downstream::Target;
 use super::snapshot_metrics::SnapshotMetrics;
 use crate::error::ShardError;
 use crate::replica::Storage;
-use crate::replica::storage::to_offset;
+use crate::replica::to_offset;
 use crate::rpc::{ReplicateClient, ReplicateStreamProvider, SendSnapshotClient};
 
 /// The state of a [`Downstream`](super::Downstream).

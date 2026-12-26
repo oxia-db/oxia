@@ -256,5 +256,5 @@ impl<F: Fs, R> Storage<F, R> {
 }
 
 #[cfg(test)]
-#[path = "../../test/replica/storage/storage.rs"]
+#[path = "../test/replica/storage.rs"]
 pub(crate) mod tests;

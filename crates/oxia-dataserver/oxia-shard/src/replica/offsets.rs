@@ -103,5 +103,5 @@ pub(crate) fn to_offset(offset: u64) -> i64 {
 }
 
 #[cfg(test)]
-#[path = "../../test/replica/storage/offsets.rs"]
+#[path = "../test/replica/offsets.rs"]
 mod tests;

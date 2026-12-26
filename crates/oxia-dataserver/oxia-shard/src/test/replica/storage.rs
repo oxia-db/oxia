@@ -22,7 +22,7 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::replica::storage::tests::{
+use crate::replica::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, copy_go_wal, databases, entry, log_buffer,
     log_config_with, run, shard_dir,
 };

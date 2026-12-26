@@ -31,7 +31,7 @@ use roble::sim::SimFs;
 
 use super::requests::{become_leader, get, new_term, write};
 use crate::error::ShardError;
-use crate::replica::storage::tests::{
+use crate::replica::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_watched,
 };
 use crate::rpc::tests::FakeReplicationRpc;

@@ -26,7 +26,7 @@ use super::Follower;
 use crate::SplitRange;
 use crate::error::ShardError;
 use crate::replica::Storage;
-use crate::replica::storage::delete_log;
+use crate::replica::delete_log;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 

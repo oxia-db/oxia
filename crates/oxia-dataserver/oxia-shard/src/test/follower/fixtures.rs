@@ -31,7 +31,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::replica::storage::tests::{
+use crate::replica::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_watched,
 };
 use crate::rpc::tests::FakeReplicationRpc;

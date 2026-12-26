@@ -15,8 +15,8 @@
 use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::leader::quorum::votes::{Votes, tests::votes};
 use crate::replica::Storage;
-use crate::replica::storage::open_storage;
-use crate::replica::storage::tests::{TempDir, append_all, log_config_with};
+use crate::replica::open_storage;
+use crate::replica::tests::{TempDir, append_all, log_config_with};
 use fanwal::Log;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
@@ -39,7 +39,7 @@ use crate::rpc::tests::{FakeReplicationRpc, SnapshotEvent};
 use oxia_db::Db;
 use oxia_db::kvstore::tests::metric;
 
-pub(super) use crate::replica::storage::tests::NAMESPACE;
+pub(super) use crate::replica::tests::NAMESPACE;
 
 pub(super) const SHARD: i64 = 2;
 

@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use oxia_rt::Runtime;
 
 use super::*;
-use crate::replica::storage::tests::{append_all, entry, run};
-use crate::replica::storage::{entry_id, open_in};
+use crate::replica::tests::{append_all, entry, run};
+use crate::replica::{entry_id, open_in};
 
 /// The highest entry of a term is found by a binary search on the terms,
 /// which never go down.
