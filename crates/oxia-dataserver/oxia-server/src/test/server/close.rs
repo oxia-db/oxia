@@ -21,7 +21,7 @@ use std::task::{Context, Wake, Waker};
 use buffa::Message;
 use grpc_compio::server::MailboxRef;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::tests::Logs;
+use oxia_db::tests::CapturedLogs;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
 use oxia_shard::rpc::tests::FakeReplicationRpc;
@@ -203,29 +203,19 @@ fn test_server_actor_fails_when_its_slots_stop_by_themselves() {
 /// once, and the server logs why, though it was to close them.
 #[test]
 fn test_server_actor_hears_a_failure_before_its_context() {
-    let logs = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_ansi(false)
-        .with_writer({
-            let logs = logs.clone();
-            move || logs.clone()
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        run(async |_| {
-            let (panicked, panics) = unbounded_channel();
-            panicked.send(panicked_task()).unwrap();
-            let (data, ctl) = pending_slots(());
-            let ctx = CancellationToken::new();
-            ctx.cancel();
-            let actor = actor(&ctx, ServerSlots::new(data, ctl, panics));
-            let error = actor.run().await.unwrap_err();
-            assert_eq!(error.to_string(), "data-0 panicked: a bug");
-        });
+    let logs = CapturedLogs::new(tracing::Level::ERROR);
+    run(async |_| {
+        let (panicked, panics) = unbounded_channel();
+        panicked.send(panicked_task()).unwrap();
+        let (data, ctl) = pending_slots(());
+        let ctx = CancellationToken::new();
+        ctx.cancel();
+        let actor = actor(&ctx, ServerSlots::new(data, ctl, panics));
+        let error = actor.run().await.unwrap_err();
+        assert_eq!(error.to_string(), "data-0 panicked: a bug");
     });
-    let logs = logs.text();
-    let logged = "The data server stopped error=data-0 panicked: a bug";
-    assert!(logs.contains(logged), "{logs}");
+    let logged = logs.lines("The data server stopped error=data-0 panicked: a bug");
+    assert_eq!(logged.len(), 1, "{logged:?}");
 }
 
 /// A task of a slot that panics in the middle of the close doesn't cut it, and the

@@ -16,7 +16,7 @@
 
 use std::path::Path;
 
-use oxia_db::tests::{Logs, put, puts};
+use oxia_db::tests::{CapturedLogs, put, puts};
 
 use crate::director::tests::{NAMESPACE, follow_with_entry, lead, simulate, simulate_once};
 use crate::error::ShardError;
@@ -105,25 +105,16 @@ fn test_shards_director_close_when_the_database_fails_to_close() {
 /// closed all the same.
 #[test]
 fn test_shards_director_close_logs_the_shard_that_fails_to_close() {
-    let captured = Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_writer({
-            let captured = captured.clone();
-            move || captured.clone()
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        simulate_once(async |env| {
-            let sd = env.shard(1);
-            follow_with_entry(&env, &sd).await;
-            sd.close_log().await;
+    let logs = CapturedLogs::new(tracing::Level::ERROR);
+    simulate_once(async |env| {
+        let sd = env.shard(1);
+        follow_with_entry(&env, &sd).await;
+        sd.close_log().await;
 
-            sd.close().await.unwrap_err();
-            let err = sd.get_status().await.unwrap_err();
-            assert!(matches!(err, ShardError::Closed), "{err}");
-        });
+        sd.close().await.unwrap_err();
+        let err = sd.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
     });
-    let logs = captured.text();
-    assert!(logs.contains("Closed the shard with error"), "{logs}");
+    let logged = logs.lines("Closed the shard with error");
+    assert_eq!(logged.len(), 1, "{logged:?}");
 }

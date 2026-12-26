@@ -19,6 +19,7 @@ use std::process::{Command, Output};
 use std::{env, fs, iter};
 
 use oxia_config::{LogOptions, MetricOptions};
+use oxia_db::tests::CapturedLogs;
 use oxia_yaml::CodecError;
 
 use super::*;
@@ -657,26 +658,17 @@ impl Drop for TempDir {
 /// disk, and a log trims a segment once it is applied. Not in Go.
 #[test]
 fn test_wal_config_warn_ignored() {
-    let captured = oxia_db::tests::Logs::default();
-    let subscriber = tracing_subscriber::fmt()
-        .without_time()
-        .with_writer({
-            let captured = captured.clone();
-            move || captured.clone()
-        })
-        .finish();
-    tracing::subscriber::with_default(subscriber, || {
-        let mut wal = WalConfig::default();
-        wal.warn_ignored();
-        wal.sync = Some(true);
-        wal.retention = Duration::from_secs(60 * 60);
-        wal.warn_ignored();
-        wal.sync = Some(false);
-        wal.retention = Duration::from_secs(60);
-        wal.warn_ignored();
-    });
-    let text = captured.text();
-    assert!(text.contains("storage.wal.sync is ignored"), "{text}");
-    assert!(text.contains("storage.wal.retention is ignored"), "{text}");
-    assert_eq!(text.matches("is ignored").count(), 2, "{text}");
+    let logs = CapturedLogs::new(tracing::Level::WARN);
+    let mut wal = WalConfig::default();
+    wal.warn_ignored();
+    wal.sync = Some(true);
+    wal.retention = Duration::from_secs(60 * 60);
+    wal.warn_ignored();
+    assert!(logs.lines("is ignored").is_empty());
+    wal.sync = Some(false);
+    wal.retention = Duration::from_secs(60);
+    wal.warn_ignored();
+    assert_eq!(logs.lines("storage.wal.sync is ignored").len(), 1);
+    assert_eq!(logs.lines("storage.wal.retention is ignored").len(), 1);
+    assert_eq!(logs.lines("is ignored").len(), 2);
 }
