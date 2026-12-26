@@ -19,13 +19,17 @@
 #![cfg(compio_sim)]
 
 use oxia_shard::DEFAULT_SEGMENT_SIZE;
+use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 use std::future::Future;
 use std::num::NonZeroUsize;
 use std::pin::Pin;
 use std::time::Duration;
 
-use compio_sim::fs::{DiskOp, OpFilter};
+use compio_sim::fs::{Disk, DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
+use compio_sim::rand::{below, chance};
+use oxia_error::ProtocolError;
 use oxia_integration::{
     Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
     counter, join, join_all, scenario, wait_caught_up,
@@ -364,6 +368,144 @@ fn test_wal_goes_on_after_a_write_error() {
         failures.extend(check_history(&client, &history, leader).await);
         failures
     });
+}
+
+/// The clients that write at once, each a key of its own at a time.
+const WRITERS: usize = 4;
+
+/// The elections under their writes.
+const ELECTIONS: usize = 3;
+
+/// What the values of the clients start with, which finds them in the files of a
+/// log.
+const MARK: &[u8] = b"value-of-";
+
+/// The size of the values of the clients.
+const MARKED: usize = 20;
+
+/// Clients write while the disk of the leader fails appends and new terms fence
+/// it, and go on for a while with the server that led: it answers that it doesn't
+/// lead. That promises that no leader took the write, and the client makes it again
+/// on the next one: no such write is ever read, or in the log of a member. Every
+/// acknowledged write is read.
+#[test]
+fn test_write_refused_by_a_server_that_does_not_lead_is_in_no_log() {
+    scenario(
+        "test_write_refused_by_a_server_that_does_not_lead_is_in_no_log",
+        |_| async move {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let history = RefCell::new(History::new());
+            cluster.start_all().await.expect("the servers start");
+            let leader = Cell::new(coordinator.elect_and_add_followers().await);
+            let over = Cell::new(false);
+
+            let writes = (0..WRITERS).map(|writer| -> Pin<Box<dyn Future<Output = _>>> {
+                let (client, history, leader, over) = (&client, &history, &leader, &over);
+                Box::pin(async move {
+                    for n in 0.. {
+                        if over.get() {
+                            break;
+                        }
+                        let key = format!("{writer}-{n}");
+                        let value = marked(&key);
+                        let written = client.write(leader.get(), &key, &value).await;
+                        let failed = written.is_err();
+                        history.borrow_mut().record(&key, &value, &written);
+                        if failed {
+                            oxia_rt::sleep(Duration::from_millis(5)).await;
+                        }
+                    }
+                })
+            });
+            let faults = async {
+                for _ in 0..ELECTIONS {
+                    oxia_rt::sleep(Duration::from_millis(10 + below(20))).await;
+                    let disk = cluster.disk(leader.get());
+                    if chance(0.5) {
+                        let appends = [DiskOp::Write, DiskOp::DataSync, DiskOp::Sync];
+                        let appends = OpFilter::any().under(WAL_DIR).kinds(appends);
+                        disk.fail_at(1 + below(4), libc::EIO, appends);
+                        oxia_rt::sleep(Duration::from_millis(below(10))).await;
+                    }
+                    if chance(0.5) {
+                        // It records the term too late to be elected again
+                        let records = OpFilter::any().under(DATABASE_DIR);
+                        disk.pause_at(1, Duration::from_secs(1), records);
+                    }
+                    let elected = coordinator.elect_with_retries().await;
+                    for i in (0..cluster.len()).filter(|i| *i != elected) {
+                        // The one that led may stay out until the next term, as with
+                        // Go's coordinator: the new leader refuses it if its last entry
+                        // is of a later term than the last one that the new leader had
+                        if let Err(status) = coordinator.add_follower_with_retries(i).await {
+                            let refused = ProtocolError::from_status(&status);
+                            assert_eq!(refused, Some(ProtocolError::InvalidTerm), "{status}");
+                        }
+                    }
+                    oxia_rt::sleep(Duration::from_millis(below(20))).await;
+                    leader.set(elected);
+                }
+                over.set(true);
+            };
+            join(join_all(writes.collect()), faults).await;
+
+            for i in 0..cluster.len() {
+                cluster.disk(i).stop_failing();
+            }
+            let leader = coordinator.elect_and_add_followers().await;
+            let mut failures = Vec::new();
+            if let Err(caught_up) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                failures.extend(caught_up);
+            }
+            let history = history.into_inner();
+            failures.extend(check_history(&client, &history, leader).await);
+            let refused: Vec<_> = history.refused().collect();
+            if refused.is_empty() {
+                failures.push("no server refused a write as it doesn't lead".to_owned());
+            }
+            for i in 0..cluster.len() {
+                let logged = marked_values(cluster.disk(i));
+                if logged.is_empty() {
+                    failures.push(format!("the log of server {i} has no write"));
+                }
+                let refused = refused.iter().filter(|(_, value)| logged.contains(*value));
+                failures.extend(
+                    refused.map(|(key, _)| format!("the log of server {i} has {key}, refused")),
+                );
+            }
+            failures
+        },
+    );
+}
+
+/// The value of `key`, which [`marked_values`] finds in a log.
+fn marked(key: &str) -> Vec<u8> {
+    let mut value = [MARK, key.as_bytes()].concat();
+    value.resize(MARKED, b' ');
+    value
+}
+
+/// The values of the clients that the files of the log on `disk` hold, whether
+/// their entries are still in it or not.
+fn marked_values(disk: Disk) -> BTreeSet<Vec<u8>> {
+    let image = disk.image();
+    let mut values = BTreeSet::new();
+    for path in image.list().iter().filter(|path| path.starts_with(WAL_DIR)) {
+        // A segment is a file of its full size, zeros past the entries
+        let written: Vec<_> = image
+            .read(path)
+            .unwrap_or_default()
+            .chunks(4096)
+            .filter(|chunk| *chunk != &[0; 4096][..chunk.len()])
+            .flatten()
+            .copied()
+            .collect();
+        let found = written.windows(MARKED).filter(|w| w.starts_with(MARK));
+        values.extend(found.map(<[u8]>::to_vec));
+    }
+    values
 }
 
 const TRIMS: &str = "fanwal_trims_total";

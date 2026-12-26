@@ -278,6 +278,7 @@ the real compio. It appears in no test of theirs.
   |---|---|---|
   | A leader crashes, whose followers have committed entries left to apply | The next leader applies them before it serves: its clients miss no write and no session | `tests/races.rs` |
   | A follower's acks are held back, with a long backlog | The leader reads the acks while it sends, and goes on once the connection died | `tests/races.rs` |
+  | Clients write while a leader is fenced and its appends fail | A write that heard `NotLeader` is never read, and in no member's log | `tests/fault_wal_io.rs` |
 
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
