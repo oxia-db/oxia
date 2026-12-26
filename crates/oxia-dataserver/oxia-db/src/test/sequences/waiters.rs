@@ -91,7 +91,7 @@ fn test_sequence_waiters_end_in_order() {
             woken: Arc::clone(&woken),
         }));
         let mut cx = Context::from_waker(&waker);
-        let poll = pin!(waiter.receive(&mut Vec::new())).poll(&mut cx);
+        let poll = pin!(waiter.next()).poll(&mut cx);
         assert_eq!(poll, Poll::Pending);
         held.push(waiter);
     }
@@ -113,15 +113,11 @@ fn test_sequence_waiter_receives_the_last_key() {
         waiters.updated(b"a", b"a-2");
         assert_eq!(receive_now(&mut waiter), received(b"a-2"));
 
-        let task = runtime.spawn(async move {
-            let mut key = Vec::new();
-            assert!(waiter.receive(&mut key).await);
-            key
-        });
+        let task = runtime.spawn(async move { waiter.next().await.map(<[u8]>::to_vec) });
         // The task waits for the key
         oxia_rt::sleep(Duration::from_millis(1)).await;
         waiters.updated(b"a", b"a-5");
-        assert_eq!(task.await, b"a-5");
+        assert_eq!(task.await.as_deref(), Some(&b"a-5"[..]));
     })
     .expect("compio starts");
 }
@@ -146,10 +142,10 @@ fn test_sequence_waiter_wakes_its_task_when_ended() {
     Runtime::block_on_compio(|runtime| async move {
         let waiters = SequenceWaiters::default();
         let mut waiter = waiters.register(b"a");
-        let task = runtime.spawn(async move { waiter.receive(&mut Vec::new()).await });
+        let task = runtime.spawn(async move { waiter.next().await.is_none() });
         oxia_rt::sleep(Duration::from_millis(1)).await;
         drop(waiters);
-        assert!(!task.await);
+        assert!(task.await);
     })
     .expect("compio starts");
 }
@@ -176,7 +172,7 @@ fn test_sequences_wait_tracker_add_sequence_waiter_keeps_newer_key() {
 /// makes a slice for each write.
 #[test]
 fn test_sequence_updates() {
-    let mut updates = SequenceUpdates::default();
+    let mut updates = GeneratedKeys::default();
     updates.push(b"stale", b"stale-1");
     updates.clear();
     updates.push(b"a", b"a-1");
@@ -195,9 +191,8 @@ fn test_sequence_updates() {
 
 /// Receives the key that `waiter` has, without waiting: `None` once the
 /// database has ended it.
-pub fn receive_now(waiter: &mut SequenceWaiter) -> Poll<Option<Vec<u8>>> {
-    let mut key = Vec::new();
-    poll_now(waiter.receive(&mut key)).map(|received| received.then_some(key))
+pub fn receive_now(waiter: &mut SequenceUpdates) -> Poll<Option<Vec<u8>>> {
+    poll_now(waiter.next()).map(|key| key.map(<[u8]>::to_vec))
 }
 
 /// What [`receive_now`] gives for `key`.

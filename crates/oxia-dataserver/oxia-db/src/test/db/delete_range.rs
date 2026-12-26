@@ -44,7 +44,7 @@ fn test_db_delete_range_error_closes_iterator() {
         write(&db, &puts(vec![put("a", "a"), put("b", "b")]), 0)
             .await
             .unwrap();
-        db.kv.flush().await.unwrap();
+        db.inner.kv.flush().await.unwrap();
 
         // Without an end, the range reaches the internal keys, and the
         // notification batch is not a storage entry
@@ -160,9 +160,10 @@ fn test_db_delete_range_without_end() {
                         notifications_enabled: true,
                         ..TermOptions::default()
                     };
-                    db.update_term(1, &options, 0).await.unwrap();
+                    record_term(&db, 1, &options, 0).await.unwrap();
                     if enabled {
-                        db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+                        db.inner
+                            .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                     }
                     // A key before the range, and the keys in it, up to a key
                     // with a "/", which the hierarchical encoding places after
@@ -202,9 +203,9 @@ fn test_db_delete_range_without_end() {
                     }
                     // The internal keys are left: the term, the notification
                     // batches, and the commit offset, at the range deletion
-                    assert_eq!(db.read_term().await.unwrap().0, 1, "{name}");
+                    assert_eq!(db.term().await.unwrap().number, 1, "{name}");
                     assert_eq!(first_notification(&db).await, 0, "{name}");
-                    assert_eq!(db.read_commit_offset().await.unwrap(), 1, "{name}");
+                    assert_eq!(commit_offset(&db).await, 1, "{name}");
                     db.close().await.unwrap();
                 });
             }
@@ -223,7 +224,7 @@ fn test_db_delete_range_without_end() {
 fn test_db_delete_range_without_end_past_threshold() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.enable_notifications(false);
+        enable_notifications(&db, false);
         let keys = (0..=DELETE_RANGE_THRESHOLD).map(|i| put(format!("b{i:04}"), "v"));
         write(&db, &puts(keys.collect()), 0).await.unwrap();
 
@@ -238,7 +239,7 @@ fn test_db_delete_range_without_end_past_threshold() {
             matches!(err, DbError::Store(_)) && err.to_string().contains("is not below its end");
         assert!(refused, "{err}");
         assert!(std::error::Error::source(&err).is_some());
-        assert_eq!(db.read_commit_offset().await.unwrap(), 0);
+        assert_eq!(commit_offset(&db).await, 0);
         db.close().await.unwrap();
     });
 }

@@ -64,7 +64,7 @@ fn test_db_secondary_index_name_validation() {
         for key in ["legacy", "valid"] {
             assert_eq!(status_of(&db, key).await, Status::OK, "{key}");
         }
-        assert_eq!(db.read_commit_offset().await.unwrap(), 2);
+        assert_eq!(commit_offset(&db).await, 2);
         db.close().await.unwrap();
     });
 }
@@ -127,7 +127,7 @@ fn test_db_rejected_write() {
             let stores = Stores::new(runtime.clone(), false);
             let open = async |namespace| {
                 let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
-                db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+                db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
                 db
             };
             let mut rejecting = open("rejecting").await;
@@ -143,7 +143,7 @@ fn test_db_rejected_write() {
                 "{name}: {err}"
             );
             assert_eq!(err.to_string(), message, "{name}");
-            assert_eq!(rejecting.read_commit_offset().await.unwrap(), 1, "{name}");
+            assert_eq!(commit_offset(&rejecting).await, 1, "{name}");
             assert_eq!(rejecting.checksum(), checksum, "{name}");
 
             for db in [&mut rejecting, &mut dropping] {
@@ -221,7 +221,7 @@ fn test_db_failed_write_is_not_rejected() {
                 ) if *key == failed_key),
                 "{name}: {err}"
             );
-            assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{name}");
+            assert_eq!(commit_offset(&db).await, 0, "{name}");
             db.close().await.unwrap();
         }
     })

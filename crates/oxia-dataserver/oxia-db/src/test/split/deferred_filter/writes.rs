@@ -20,13 +20,13 @@ use oxia_rt::Runtime;
 
 use super::super::*;
 use super::fixtures::*;
-use crate::DbError;
 use crate::split::filter::SPLIT_FILTER_KEY;
 use crate::split::filter::tests::{key_in_range, split_ranges};
 use crate::tests::{
     Stores, WriteFailure, delete_statuses, entry_of, get, index_key_of, key_exists, open, put,
     put_raw, shadow_of, simulate, text, write, write_of_parent,
 };
+use crate::{Database, DbError};
 
 #[test]
 fn test_deferred_split_filter_child_write_keeps_internal_keys() {
@@ -34,7 +34,8 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
         let db = stores.open(Encoder::Natural).await;
         let key = "__oxia/internal";
         put_raw(&db, key.as_bytes(), &entry_of("v")).await;
-        db.set_deferred_split_filter(filter_excluding(key), None, 0)
+        db.inner
+            .set_deferred_split_filter(filter_excluding(key), None, 0)
             .await
             .unwrap();
         let request = WriteRequest {
@@ -55,7 +56,7 @@ fn test_deferred_split_filter_child_write_keeps_internal_keys() {
 fn test_deferred_split_filter_recovery() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        assert!(db.deferred_split_filter().is_none());
+        assert!(db.inner.deferred_split_filter().is_none());
 
         put_raw(&db, SPLIT_FILTER_KEY, &entry_of("{}")).await;
         let filter = DeferredSplitFilter {
@@ -64,14 +65,15 @@ fn test_deferred_split_filter_recovery() {
             parent_term: 5,
             cursor: Vec::new(),
         };
-        db.set_deferred_split_filter(filter.clone(), None, 0)
+        db.inner
+            .set_deferred_split_filter(filter.clone(), None, 0)
             .await
             .unwrap();
-        assert_eq!(db.deferred_split_filter().as_deref(), Some(&filter));
+        assert_eq!(db.inner.deferred_split_filter().as_deref(), Some(&filter));
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.deferred_split_filter().as_deref(), Some(&filter));
+        assert_eq!(db.inner.deferred_split_filter().as_deref(), Some(&filter));
         db.close().await.unwrap();
     });
 }
@@ -263,10 +265,10 @@ fn test_db_set_deferred_split_filter_fails_when_write_fails() {
                 ..DeferredSplitFilter::default()
             };
             stores.fs.fail_at(n);
-            let result = db.set_deferred_split_filter(filter, None, 0).await;
+            let result = db.inner.set_deferred_split_filter(filter, None, 0).await;
             stores.fs.stop_failing();
             if result.is_err() {
-                assert!(db.deferred_split_filter().is_none());
+                assert!(db.inner.deferred_split_filter().is_none());
             }
             let _ = db.close().await;
             failures += usize::from(result.is_err());

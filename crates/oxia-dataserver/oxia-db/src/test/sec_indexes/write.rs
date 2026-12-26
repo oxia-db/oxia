@@ -17,6 +17,7 @@ use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRe
 use oxia_proto::replication::Feature;
 use oxia_rt::Runtime;
 
+use crate::Database;
 use crate::sec_indexes::tests::*;
 use crate::tests::{
     Stores, index, index_key_of, keys, put, put_statuses, puts, session_of, text, write,
@@ -58,7 +59,8 @@ fn test_secondary_index_name_validation() {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             if enabled {
-                db.enable_feature(Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION);
+                db.inner
+                    .enable_feature(Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION);
             }
             let request = PutRequest {
                 secondary_indexes,
@@ -105,7 +107,7 @@ fn test_secondary_indices_session_end() {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Hierarchical).await;
             for &feature in &features {
-                db.enable_feature(feature);
+                db.inner.enable_feature(feature);
             }
             let session = session_of(SESSION_ID);
             let setup = puts(vec![put(&session, "")]);

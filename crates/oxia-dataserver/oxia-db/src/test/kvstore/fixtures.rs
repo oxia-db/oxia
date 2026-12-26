@@ -537,7 +537,7 @@ impl MetricReader for Reader {
     }
 }
 
-/// Runs `test` on the runtime of a core, with a factory of stores on a
+/// Runs `test` on the runtime of a slot, with a factory of stores on a
 /// filesystem on disk, in a directory of its own, with the options of Go's
 /// `NewFactoryOptionsForTest`. A conversion renames directories, which the
 /// simulated filesystem doesn't.

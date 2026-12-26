@@ -21,12 +21,12 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use oxia_rt::Runtime;
 
-use crate::DbError;
 use crate::sec_indexes::tests::*;
 use crate::tests::{
     Stores, index, list, new_kv, put, put_records, put_statuses, puts, range_scan, session_of,
     simulate, text, write,
 };
+use crate::{Database, DbError};
 
 /// A list through an index returns the keys of the records whose secondary
 /// key is in its range, until they are deleted, one by one or by a range.
@@ -430,6 +430,7 @@ fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
         let db = open_cold(&stores).await;
         let ops = stores.fs.ops();
         let mut it = db
+            .inner
             .key_prefix_iterator(b"__oxia/idx/idx/", b"__oxia/idx/idx/a//\x02")
             .unwrap();
         it.seek_ge(b"__oxia/idx/idx/a//").await.unwrap();

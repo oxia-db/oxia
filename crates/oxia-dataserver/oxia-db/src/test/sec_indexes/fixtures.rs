@@ -84,7 +84,7 @@ pub(crate) async fn try_list_index(
 ) -> Result<Vec<String>, (FailedAt, DbError)> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
-    let mut it = secondary_index_list(db, &view)
+    let mut it = secondary_index_list(&db.inner, &view)
         .await
         .map_err(|err| (FailedAt::Start, err))?;
     let mut keys = Vec::new();
@@ -111,7 +111,7 @@ pub(crate) async fn try_scan_index(
 ) -> Result<Vec<GetResponse>, (FailedAt, DbError)> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-    let mut it = secondary_index_range_scan(db, &view)
+    let mut it = secondary_index_range_scan(&db.inner, &view)
         .await
         .map_err(|err| (FailedAt::Start, err))?;
     let mut records = Vec::new();
@@ -210,7 +210,7 @@ pub(crate) async fn get_into(
 ) -> Result<(), DbError> {
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
-    secondary_index_get(db, &view, buf, response).await
+    secondary_index_get(&db.inner, &view, buf, response).await
 }
 
 /// The record that `request` gets through its index.

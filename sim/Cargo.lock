@@ -2409,6 +2409,7 @@ dependencies = [
  "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
+ "oxia-async",
  "oxia-checksum",
  "oxia-key",
  "oxia-metrics",
@@ -2420,6 +2421,7 @@ dependencies = [
  "serde_json",
  "thiserror",
  "tokio",
+ "tokio-util",
  "tracing",
  "tracing-subscriber",
 ]

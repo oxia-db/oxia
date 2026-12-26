@@ -106,15 +106,10 @@ fn test_db_records_its_metrics() {
         get(&db, &get_value("b")).await.unwrap();
         list(&db, &list_range("a", "z")).await;
         range_scan(&db, &RangeScanRequest::default()).await;
-        drop(db.list_prefix(b"x", b"").unwrap());
-        db.get_sequence_updates(b"seq").await.unwrap();
-        let mut reader = db.notifications_reader(0);
-        let mut batches = NotificationBatches::default();
-        assert!(
-            db.read_next_notifications(&mut reader, &mut batches)
-                .await
-                .unwrap()
-        );
+        drop(db.inner.list_prefix(b"x", b"").unwrap());
+        db.sequence_updates(b"seq").await.unwrap();
+        let mut reader = db.notifications(-1);
+        assert!(reader.read().await.unwrap());
 
         let value = |name| kv_metric(name, "db-metrics");
         for (name, expected) in [
@@ -131,7 +126,7 @@ fn test_db_records_its_metrics() {
             ("oxia_server_notifications_read_batches_count_total", 1.0),
             (
                 "oxia_server_notifications_read_count_total",
-                batches.notifications() as f64,
+                reader.batches.notifications() as f64,
             ),
         ] {
             assert_eq!(value(name), Some(expected), "{name}");
@@ -298,7 +293,7 @@ fn test_db_random_writes_match_a_model() {
                     .collect();
                 assert_eq!(found, expected_found, "offset {offset}");
                 match random.below(50) {
-                    0 => db.kv.flush().await.unwrap(),
+                    0 => db.inner.kv.flush().await.unwrap(),
                     1 => {
                         db.close().await.unwrap();
                         db = stores.open(encoder).await;
@@ -371,7 +366,7 @@ fn test_db_concurrent_writes() {
         };
         assert_eq!(put_results(&results[0]), [(Status::OK, Some((0, 0)))]);
         assert_eq!(put_results(&results[1]), [(Status::OK, Some((1, 1)))]);
-        assert_eq!(db.read_commit_offset().await.unwrap(), 1);
+        assert_eq!(commit_offset(&db).await, 1);
         db.close().await.unwrap();
     });
 }
@@ -389,7 +384,7 @@ fn test_db_get_while_write_waits() {
             assert!(poll_now(waiting.as_mut()).is_pending());
 
             assert_eq!(value_of(&get(&db, &get_value("a")).await.unwrap()), "0");
-            assert_eq!(db.read_commit_offset().await.unwrap(), 0);
+            assert_eq!(commit_offset(&db).await, 0);
             assert_eq!(db.checksum(), checksum);
 
             waiting.await.unwrap()
@@ -530,7 +525,7 @@ fn test_db_ordered_writes() {
         simulate(async move |stores| {
             let db = stores.open(Encoder::Natural).await;
             if enabled {
-                db.enable_feature(Feature::FEATURE_ORDERED_WRITES);
+                db.inner.enable_feature(Feature::FEATURE_ORDERED_WRITES);
             }
             let response = write(&db, &request(with_op_index), 0).await.unwrap();
             assert_eq!(put_statuses(&response), expected_statuses, "{name}");

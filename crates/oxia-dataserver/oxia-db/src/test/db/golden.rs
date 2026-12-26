@@ -174,7 +174,7 @@ fn test_db_golden() {
                         }
                     }
                     if flush {
-                        db.kv.flush().await.unwrap();
+                        db.inner.kv.flush().await.unwrap();
                     }
                     if reopen {
                         db.close().await.unwrap();
@@ -182,14 +182,17 @@ fn test_db_golden() {
                     }
                 }
                 let options = golden_term_options(encoder);
-                db.update_term(1, &options, GOLDEN_TIMESTAMP).await.unwrap();
+                record_term(&db, 1, &options, GOLDEN_TIMESTAMP)
+                    .await
+                    .unwrap();
                 if reopen {
                     db.close().await.unwrap();
                     db = open().await;
                 }
 
                 let context = format!("shard {shard}, reopen {reopen}");
-                assert_eq!(db.read_term().await.unwrap(), (1, options), "{context}");
+                let term = Term { number: 1, options };
+                assert_eq!(db.term().await.unwrap(), term, "{context}");
                 let records = dump(&db).await;
                 let go_records = go_records(shard);
                 assert_eq!(records.len(), go_records.len(), "{context}");

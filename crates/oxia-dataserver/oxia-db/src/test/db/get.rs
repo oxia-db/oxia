@@ -59,7 +59,8 @@ fn test_db_get_leaves_out_an_empty_value() {
         assert_eq!(response.value.as_deref(), Some(&b"v"[..]));
         let bytes = get_value("empty").encode_to_vec();
         let view = GetRequestView::decode_view(&bytes).unwrap();
-        db.get(&view, &mut GetBuf::new(), &mut response)
+        db.inner
+            .get(&view, &mut GetBuf::new(), &mut response)
             .await
             .unwrap();
         assert_eq!(response.value, None);
@@ -186,7 +187,7 @@ fn test_db_get_reuses_response() {
         for request in &requests {
             let bytes = request.encode_to_vec();
             let view = GetRequestView::decode_view(&bytes).unwrap();
-            db.get(&view, &mut buf, &mut response).await.unwrap();
+            db.inner.get(&view, &mut buf, &mut response).await.unwrap();
             assert_eq!(response, get(&db, request).await.unwrap(), "{request:?}");
         }
         db.close().await.unwrap();

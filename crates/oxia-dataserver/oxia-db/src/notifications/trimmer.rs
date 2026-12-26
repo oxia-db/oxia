@@ -16,22 +16,20 @@
 //! task of the database runs a pass every tenth of the retention, within
 //! 500 ms and 5 minutes, which deletes the notification batches past it.
 
-use std::rc::Rc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::DecodeOptions;
+use oxia_async::CancellationToken;
 use oxia_proto::io::oxia::proto::v1::NotificationBatchView;
-use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
-use tokio::sync::{Mutex, Notify};
 
 use super::{
-    LAST_NOTIFICATION_KEY, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, Tracker,
-    notification_key, offset_of,
+    LAST_NOTIFICATION_KEY, NOTIFICATIONS_PREFIX, TRIMMED_NOTIFICATIONS_KEY, notification_key,
+    offset_of,
 };
-use crate::db::{Scratch, put_number};
+use crate::db::{Inner, put_number};
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv};
-use crate::{Db, DbError};
+use crate::{DbError, WeakDb};
 
 const MIN_NOTIFICATION_TRIMMING_INTERVAL: Duration = Duration::from_millis(500);
 const MAX_NOTIFICATION_TRIMMING_INTERVAL: Duration = Duration::from_secs(5 * 60);
@@ -40,109 +38,28 @@ const MAX_NOTIFICATION_TRIMMING_INTERVAL: Duration = Duration::from_secs(5 * 60)
 /// others.
 const FIRST_NOTIFICATION_KEY: &[u8] = b"__oxia/notifications/0000000000000000";
 
-impl<F: Fs> Db<F> {
-    /// Deletes the notification batches past their retention, as a pass of
-    /// Go's trimmer: from the first batch up to the last one of a time at
-    /// least `retention` before `now`, which a binary search over their
-    /// offsets finds, as their times grow with them. It records the offset of
-    /// that batch, from which on a read that would skip a deleted batch fails,
-    /// and drops the batches from the cache.
-    ///
-    /// It commits a batch of its own, which the checksum doesn't chain: each
-    /// replica deletes its batches at its own pace, by its own clock. It holds
-    /// the writes, as a write does, so that no write comes between its reads
-    /// and its commit.
-    ///
-    /// Fails if the store fails, or on a batch that doesn't decode, or whose
-    /// key holds no offset: it deletes nothing then.
-    pub async fn trim_notifications(
-        &self,
-        now: SystemTime,
-        retention: Duration,
-    ) -> Result<(), DbError> {
-        trim_notifications(
-            &self.kv,
-            &self.scratch,
-            &self.notifications_tracker,
-            now,
-            retention,
-        )
-        .await
-    }
-}
-
-/// The task that trims the notification batches of a database, as Go's
-/// `notificationsTrimmer`, from the open of the database to its close. It
-/// holds the database only through a pass: when the database drops during
-/// one, the store closes once it ends.
-#[derive(Debug)]
-pub(crate) struct NotificationsTrimmer {
-    stop: Rc<Notify>,
-    task: Option<JoinHandle<()>>,
-}
-
-impl NotificationsTrimmer {
-    /// Starts trimming the batches of `kv` past `retention`, in a task of
-    /// `runtime`, every tenth of it, within 500 ms and 5 minutes.
-    pub(crate) fn start<F: Fs>(
-        runtime: &Runtime,
-        namespace: &str,
-        shard: i64,
-        kv: &Rc<Kv<F>>,
-        scratch: &Rc<Mutex<Scratch>>,
-        tracker: &Rc<Tracker>,
-        retention: Duration,
-    ) -> Self {
-        let interval = trimming_interval(retention);
-        let stop = Rc::new(Notify::new());
-        let namespace = namespace.to_owned();
-        let kv = Rc::downgrade(kv);
-        let scratch = Rc::downgrade(scratch);
-        let tracker = Rc::downgrade(tracker);
-        let task = runtime.spawn({
-            let stop = Rc::clone(&stop);
-            async move {
-                while oxia_rt::timeout(interval, stop.notified()).await.is_err() {
-                    let (Some(kv), Some(scratch), Some(tracker)) =
-                        (kv.upgrade(), scratch.upgrade(), tracker.upgrade())
-                    else {
-                        return;
-                    };
-                    let now = SystemTime::now();
-                    if let Err(error) =
-                        trim_notifications(&kv, &scratch, &tracker, now, retention).await
-                    {
-                        tracing::warn!(
-                            namespace,
-                            shard,
-                            %error,
-                            "Failed to trim notifications"
-                        );
-                    }
-                }
-            }
-        });
-        NotificationsTrimmer {
-            stop,
-            task: Some(task),
-        }
-    }
-
-    /// Stops the trimming, and waits for the pass in progress to end.
-    pub(crate) async fn close(mut self) {
-        self.stop.notify_one();
-        let task = self.task.take().expect("the task runs until the close");
-        task.await;
-    }
-}
-
-impl Drop for NotificationsTrimmer {
-    /// Stops the trimming: the pass in progress, if any, runs to its end
-    /// rather than stopping halfway.
-    fn drop(&mut self) {
-        self.stop.notify_one();
-        if let Some(task) = self.task.take() {
-            task.detach();
+/// Trims the notifications of the database past `retention`, every tenth of it, within 500 ms and
+/// 5 minutes, until `ctx` is cancelled, as Go's `notificationsTrimmer`: the task of a database, from
+/// its open to its close. It keeps the database open through a pass only, which runs to its end.
+pub(crate) async fn trim_periodically<F: Fs>(
+    db: WeakDb<F>,
+    ctx: CancellationToken,
+    retention: Duration,
+) {
+    let interval = trimming_interval(retention);
+    let due = async || {
+        let waited = ctx.run_until_cancelled(oxia_rt::sleep(interval)).await;
+        waited.and_then(|()| db.upgrade())
+    };
+    while let Some(db) = due().await {
+        let trimmed = db.inner.trim_notifications(SystemTime::now(), retention);
+        if let Err(error) = trimmed.await {
+            tracing::warn!(
+                namespace = db.inner.namespace,
+                shard = db.inner.shard,
+                %error,
+                "Failed to trim notifications"
+            );
         }
     }
 }
@@ -156,43 +73,56 @@ fn trimming_interval(retention: Duration) -> Duration {
     )
 }
 
-/// A pass of [`Db::trim_notifications`] over `kv`, with `scratch` as the
-/// buffers of its write, which gives `tracker` the batches it deletes.
-async fn trim_notifications<F: Fs>(
-    kv: &Kv<F>,
-    scratch: &Mutex<Scratch>,
-    tracker: &Tracker,
-    now: SystemTime,
-    retention: Duration,
-) -> Result<(), DbError> {
-    let mut scratch = scratch.lock().await;
-    let Some((first, last, first_timestamp)) = first_and_last(kv).await? else {
-        return Ok(());
-    };
-    let cutoff = now - retention;
-    if retained(cutoff, first_timestamp) {
-        return Ok(());
+impl<F: Fs> Inner<F> {
+    /// Deletes the notification batches past their retention, as a pass of
+    /// Go's trimmer: from the first batch up to the last one of a time at
+    /// least `retention` before `now`, which a binary search over their
+    /// offsets finds, as their times grow with them. It records the offset of
+    /// that batch, from which on a read that would skip a deleted batch fails,
+    /// and drops the batches from the cache.
+    ///
+    /// It commits a batch of its own, which the checksum doesn't chain: each
+    /// replica deletes its batches at its own pace, by its own clock. It holds
+    /// the changes of the database, as each of them does, so that none comes
+    /// between its reads and its commit.
+    ///
+    /// Fails if the store fails, or on a batch that doesn't decode, or whose
+    /// key holds no offset: it deletes nothing then.
+    pub(crate) async fn trim_notifications(
+        &self,
+        now: SystemTime,
+        retention: Duration,
+    ) -> Result<(), DbError> {
+        let mut scratch = self.scratch.lock().await;
+        let kv = &self.kv;
+        let Some((first, last, first_timestamp)) = first_and_last(kv).await? else {
+            return Ok(());
+        };
+        let cutoff = now - retention;
+        if retained(cutoff, first_timestamp) {
+            return Ok(());
+        }
+        let trimmed = last_expired(kv, first, last, cutoff).await?;
+        let mut lower = Vec::new();
+        notification_key(first, &mut lower);
+        let mut upper = Vec::new();
+        notification_key(trimmed + 1, &mut upper);
+        let mut batch = kv.write_batch();
+        batch.delete_range(&lower, &upper)?;
+        let timestamp = now
+            .duration_since(UNIX_EPOCH)
+            .expect("now is past the time of the first batch");
+        put_number(
+            &mut batch,
+            &mut scratch.sizes,
+            TRIMMED_NOTIFICATIONS_KEY,
+            trimmed,
+            timestamp.as_millis() as u64,
+        )?;
+        batch.commit().await?;
+        self.notifications_tracker.trimmed(trimmed);
+        Ok(())
     }
-    let trimmed = last_expired(kv, first, last, cutoff).await?;
-    let mut lower = Vec::new();
-    notification_key(first, &mut lower);
-    let mut upper = Vec::new();
-    notification_key(trimmed + 1, &mut upper);
-    let mut batch = kv.write_batch();
-    batch.delete_range(&lower, &upper)?;
-    let timestamp = now
-        .duration_since(UNIX_EPOCH)
-        .expect("now is past the time of the first batch");
-    put_number(
-        &mut batch,
-        &mut scratch.sizes,
-        TRIMMED_NOTIFICATIONS_KEY,
-        trimmed,
-        timestamp.as_millis() as u64,
-    )?;
-    batch.commit().await?;
-    tracker.trimmed(trimmed);
-    Ok(())
 }
 
 /// The offsets of the first and the last batches that `kv` stores, and the

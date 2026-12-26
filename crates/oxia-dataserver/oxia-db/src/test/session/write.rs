@@ -21,7 +21,6 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::DbError;
 use crate::split::filter::filter_db_for_split;
 use crate::tests::{
     NAMESPACE, Stores, Write, apply, assert_writes, compute, count_read_failures, get, get_value,
@@ -29,6 +28,7 @@ use crate::tests::{
     put_records, put_statuses, puts, session_of, shadow_of, simulate, stored_value, text, write,
     write_entry,
 };
+use crate::{Database, DbError};
 
 /// The session of the tests.
 const SESSION_ID: i64 = 12345;
@@ -115,7 +115,7 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
             }
             write(&db, &request, session_id).await.unwrap();
 
-            filter_db_for_split(&db.kv, &child).await.unwrap();
+            filter_db_for_split(&db.inner.kv, &child).await.unwrap();
 
             let owner = (child.min..=child.max).contains(&xxh332(partition_key.as_bytes()));
             for record in &records {
@@ -305,9 +305,10 @@ fn test_session_shadow_skip_same_session_checksum() {
     let checksums = |enabled: bool| {
         compute(false, async move |stores| {
             let db = stores.open(Encoder::Hierarchical).await;
-            db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+            db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if enabled {
-                db.enable_feature(Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION);
+                db.inner
+                    .enable_feature(Feature::FEATURE_SESSION_SHADOW_SKIP_SAME_SESSION);
             }
             let ephemeral = |value| PutRequest {
                 session_id: Some(1),
@@ -394,7 +395,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             for &feature in &features {
-                db.enable_feature(feature);
+                db.inner.enable_feature(feature);
             }
             let ephemeral = |key: &str, id| PutRequest {
                 session_id: Some(id),

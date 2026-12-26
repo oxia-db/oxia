@@ -25,16 +25,16 @@ use oxia_proto::proto::ControlRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::db::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, Db, LAST_VERSION_ID_KEY, Scratch};
+use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, Inner, LAST_VERSION_ID_KEY, Scratch};
 use super::operations::Operations;
 use super::records::{feature_flag_key, put_number};
-use super::{Rejection, Written};
+use super::write::{Rejection, Written};
 use crate::kvstore::WriteBatch;
 use crate::notifications::NOTIFICATIONS_PREFIX;
 use crate::split::deferred_filter::DeferredSplitFilter;
 use crate::{DbError, feature, split};
 
-impl<F: Fs> Db<F> {
+impl<F: Fs> Inner<F> {
     /// Applies the write request of the log entry at `offset`, in a batch of its own, and writes
     /// what it did to `response`.
     ///
@@ -57,11 +57,12 @@ impl<F: Fs> Db<F> {
             self.close_inherited_notifications(offset, timestamp)
                 .await?;
         }
-        self.put_counter.add(request.puts.len() as u64);
-        self.delete_counter.add(request.deletes.len() as u64);
-        self.delete_ranges_counter
+        self.metrics.puts.add(request.puts.len() as u64);
+        self.metrics.deletes.add(request.deletes.len() as u64);
+        self.metrics
+            .delete_ranges
             .add(request.delete_ranges.len() as u64);
-        let _timer = self.batch_write_latency_histo.timer();
+        let _timer = self.metrics.batch_write_latency.timer();
         let written = self
             .apply_write(request, offset, timestamp, split_filter, scratch, response)
             .await;
@@ -73,7 +74,7 @@ impl<F: Fs> Db<F> {
         written
     }
 
-    /// Applies the write of [`Db::process_write`]. Unless it is done, `response` still says what
+    /// Applies the write of [`Inner::process_write`]. Unless it is done, `response` still says what
     /// the operations before the failure did.
     async fn apply_write(
         &self,
@@ -94,7 +95,7 @@ impl<F: Fs> Db<F> {
         scratch
             .notifications
             .set_split_filter(split_filter.cloned());
-        scratch.sequence_updates.clear();
+        scratch.generated_keys.clear();
         let mut operations = Operations {
             batch: &mut batch,
             scratch,
@@ -152,7 +153,7 @@ impl<F: Fs> Db<F> {
         self.notifications_tracker.committed(&scratch.notifications);
         // Only once committed, as in Go: a waiter must never get a key that
         // no record has, e.g. of a write that failed after its sequential put
-        for (sequence, key) in scratch.sequence_updates.iter() {
+        for (sequence, key) in scratch.generated_keys.iter() {
             self.sequence_waiters.updated(sequence, key);
         }
         Ok(Written::Done)

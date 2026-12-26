@@ -18,13 +18,14 @@ use oxia_proto::io::oxia::proto::v1::{GetResponse, RangeScanRequestView, Status}
 use roble::Fs;
 
 use super::list::IndexListIter;
-use crate::{Db, DbError};
+use crate::DbError;
+use crate::db::Inner;
 
 /// Scans the records whose entry in the index of `request` has a secondary
 /// key in the range of the request, positioned on the first, as Go's
 /// `newSecondaryIndexRangeScanIterator`.
 pub(crate) async fn secondary_index_range_scan<'a, F: Fs>(
-    db: &'a Db<F>,
+    db: &'a Inner<F>,
     request: &RangeScanRequestView<'_>,
 ) -> Result<IndexRangeScanIter<'a, F>, DbError> {
     let list = IndexListIter::new(

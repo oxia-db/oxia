@@ -19,13 +19,14 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::Fs;
 
-use super::db::{COMMIT_OFFSET_KEY, Db, INVALID_OFFSET};
+use super::inner::Inner;
 use super::iter::{ListIter, ListTimer, PrefixIter, RangeScanIter, skip_records};
-use super::records::{add_one, decode_entry, read_number, set_found, set_not_found};
-use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Snapshot};
-use crate::{DbError, NotificationBatches, NotificationsReader, SequenceWaiter, sequences, split};
+use super::records::{add_one, decode_entry, set_found, set_not_found};
+use crate::kvstore::{Comparison, GetBuf, IteratorOpts};
+use crate::notifications::Cursor;
+use crate::{DbError, NotificationBatches, SequenceUpdates, sequences, split};
 
-impl<F: Fs> Db<F> {
+impl<F: Fs> Inner<F> {
     /// Reads the record that `request` asks for, and writes it to `response`:
     /// its version, its value if the request asks for it, and its key unless
     /// the comparison is EQUAL. The read leaves out the internal keys, but for
@@ -39,8 +40,8 @@ impl<F: Fs> Db<F> {
         buf: &mut GetBuf,
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
-        let _timer = self.get_latency_histo.timer();
-        self.get_counter.inc();
+        let _timer = self.metrics.get_latency.timer();
+        self.metrics.gets.inc();
         add_one(&self.read_ops_total);
         self.get_record(request, buf, response).await
     }
@@ -89,7 +90,7 @@ impl<F: Fs> Db<F> {
         &self,
         request: &ListRequestView<'_>,
     ) -> Result<ListIter<'_, F>, DbError> {
-        self.list_counter.inc();
+        self.metrics.lists.inc();
         let (start, end) = (request.start_inclusive, request.end_exclusive);
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
@@ -104,7 +105,7 @@ impl<F: Fs> Db<F> {
         &self,
         request: &RangeScanRequestView<'_>,
     ) -> Result<RangeScanIter<'_, F>, DbError> {
-        self.range_scan_counter.inc();
+        self.metrics.range_scans.inc();
         let (start, end) = (request.start_inclusive, request.end_exclusive);
         let opts = IteratorOpts {
             include_internal_keys: request.include_internal_keys,
@@ -159,90 +160,58 @@ impl<F: Fs> Db<F> {
         prefix: &[u8],
         end: &[u8],
     ) -> Result<PrefixIter<'_, F>, DbError> {
-        self.list_counter.inc();
+        self.metrics.lists.inc();
         add_one(&self.read_ops_total);
         let mut it = self.key_prefix_iterator(prefix, end)?;
         it._timer = Some(self.list_timer());
         Ok(it)
     }
 
-    /// Takes a snapshot of the database's files, which a leader sends to a
-    /// follower, as Go's `Snapshot`: see [`Kv::snapshot`].
-    ///
-    /// # Errors
-    ///
-    /// Those of [`Kv::snapshot`].
-    ///
-    /// [`Kv::snapshot`]: crate::kvstore::Kv::snapshot
-    pub async fn snapshot(&self) -> Result<Snapshot<F>, DbError> {
-        self.kv.snapshot().await
-    }
-
-    /// The offset of the last log entry that the database applied, or
-    /// [`INVALID_OFFSET`] if it applied none.
-    pub async fn read_commit_offset(&self) -> Result<i64, DbError> {
-        let offset = read_number(&*self.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await?;
-        Ok(offset.unwrap_or(INVALID_OFFSET))
-    }
-
-    /// A waiter of the last key of `sequence`, as Go's `GetSequenceUpdates`:
-    /// it gets the last key that the database holds, if any, then the key of
-    /// every write that commits one.
-    pub async fn get_sequence_updates(&self, sequence: &[u8]) -> Result<SequenceWaiter, DbError> {
-        self.get_sequence_updates_counter.inc();
+    /// The last key of `sequence`, as Go's `GetSequenceUpdates`: the one that the database holds,
+    /// if any, then the key of every write that commits one.
+    pub(super) async fn sequence_updates(
+        &self,
+        sequence: &[u8],
+    ) -> Result<SequenceUpdates, DbError> {
+        self.metrics.sequence_updates.inc();
         // Registered before the read, as in Go: a write that commits during
-        // the read gives the waiter its key, which the read's doesn't override
-        let waiter = self.sequence_waiters.register(sequence);
+        // the read gives its key, which the read's doesn't override
+        let updates = self.sequence_waiters.register(sequence);
         let mut key = Vec::new();
         if sequences::read_last_key(&self.kv, sequence, &mut key).await? {
-            waiter.offer_read(&key);
+            updates.offer_read(&key);
         }
-        Ok(waiter)
+        Ok(updates)
     }
 
-    /// A reader of the notification batches from offset `start` on, which
-    /// waits for them apart from the database, and reads them with
-    /// [`Db::read_next_notifications`]. A negative offset reads from the first
-    /// batch retained, like 0. The first reader makes the writes cache their
-    /// batches for the readers, as Go's first read does.
-    pub fn notifications_reader(&self, start: i64) -> NotificationsReader {
-        self.notifications_tracker.reader(start)
-    }
-
-    /// Reads into `batches` the next batches of `reader`, at most 100, and
+    /// Reads into `batches` the next batches of `cursor`, at most 100, and
     /// moves it past them, once it waited for the first one, as Go's
     /// `ReadNextNotifications` reads once it waited.
     ///
     /// Returns `false`, without any batch, when the database retains none from
-    /// there on, e.g. as the retention deleted them, after moving the reader
+    /// there on, e.g. as the retention deleted them, after moving the cursor
     /// past the last batch committed: the reader waits for the next one,
     /// rather than reading again at once, busy-spinning.
     ///
     /// Fails with [`DbError::NotificationsTrimmed`] if the retention deleted
     /// batches from there on that the read would skip.
-    pub async fn read_next_notifications(
+    pub(crate) async fn read_next_notifications(
         &self,
-        reader: &mut NotificationsReader,
+        cursor: &mut Cursor,
         batches: &mut NotificationBatches,
     ) -> Result<bool, DbError> {
         let read = self
             .notifications_tracker
-            .read_next(&self.kv, reader, batches)
+            .read_next(&self.kv, cursor, batches)
             .await?;
         let inherited = self.inherited_notifications.borrow().clone();
         split::notifications::filter(&inherited, batches)?;
         Ok(read)
     }
 
-    /// The offset of the last notification batch that the retention deleted,
-    /// or -1.
-    pub fn trimmed_notifications_offset(&self) -> i64 {
-        self.notifications_tracker.trimmed_offset()
-    }
-
     fn list_timer(&self) -> ListTimer<'_> {
         ListTimer {
-            histogram: &self.list_latency_histo,
+            histogram: &self.metrics.list_latency,
             start: Instant::now(),
         }
     }

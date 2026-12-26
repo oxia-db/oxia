@@ -21,15 +21,15 @@ use roble::Fs;
 use super::keys::{
     ENTRIES_END, INDEX_KEY_PREFIX, SEPARATOR, parse_secondary_index_key, range_bound,
 };
-use crate::db::PrefixIter;
-use crate::{Db, DbError};
+use crate::DbError;
+use crate::db::{Inner, PrefixIter};
 
 /// Lists the keys of the records whose entry in the index of `request` has a
 /// secondary key in the range of the request, positioned on the first, as
 /// Go's `newSecondaryIndexListIterator`: in the order of the secondary keys,
 /// and a record once for each of its entries in the range.
 pub(crate) async fn secondary_index_list<'a, F: Fs>(
-    db: &'a Db<F>,
+    db: &'a Inner<F>,
     request: &ListRequestView<'_>,
 ) -> Result<IndexListIter<'a, F>, DbError> {
     IndexListIter::new(
@@ -78,13 +78,13 @@ impl<'a, F: Fs> IndexListIter<'a, F> {
     /// `end`), followed, if `end_inclusive` and `start` is not after `end`, by
     /// the entries of `end`, positioned on the first.
     pub(super) async fn new(
-        db: &'a Db<F>,
+        db: &'a Inner<F>,
         name: &[u8],
         start: &[u8],
         end: &[u8],
         end_inclusive: bool,
     ) -> Result<Self, DbError> {
-        let encoder = db.encoder();
+        let encoder = db.kv.encoder();
         let (mut a, mut b) = (Vec::new(), Vec::new());
         // The iterator only visits the entries of the index. With the
         // hierarchical key sorting, they are not contiguous: they are grouped

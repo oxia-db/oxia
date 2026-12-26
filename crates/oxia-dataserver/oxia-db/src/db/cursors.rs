@@ -22,7 +22,8 @@ use oxia_proto::io::oxia::proto::v1::{
 };
 use roble::{FileFs, Fs};
 
-use super::{Db, ListIter, RangeScanIter};
+use super::inner::Inner;
+use super::iter::{ListIter, RangeScanIter};
 use crate::DbError;
 use crate::kvstore::GetBuf;
 use crate::sec_indexes::{
@@ -30,11 +31,9 @@ use crate::sec_indexes::{
     secondary_index_range_scan,
 };
 
-impl<F: Fs> Db<F> {
-    /// The records of the gets of `request`, in their order, each through its index if it names
-    /// one.
-    #[must_use]
-    pub fn read<'a>(&'a self, request: &'a ReadRequestView<'a>) -> Gets<'a, F> {
+impl<F: Fs> Inner<F> {
+    /// The records of the gets of `request`: see [`Database::read`](crate::Database::read).
+    pub(super) fn read<'a>(&'a self, request: &'a ReadRequestView<'a>) -> Gets<'a, F> {
         Gets {
             db: self,
             requests: request.gets.iter(),
@@ -44,12 +43,8 @@ impl<F: Fs> Db<F> {
         }
     }
 
-    /// The keys in the range of `request`, through its index if it names one.
-    ///
-    /// # Errors
-    ///
-    /// Those of the store.
-    pub async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<'_, F>, DbError> {
+    /// The keys in the range of `request`: see [`Database::list`](crate::Database::list).
+    pub(super) async fn list(&self, request: &ListRequestView<'_>) -> Result<Keys<'_, F>, DbError> {
         let it = if request.secondary_index_name.is_some() {
             KeyIter::Index(secondary_index_list(self, request).await?)
         } else {
@@ -58,12 +53,9 @@ impl<F: Fs> Db<F> {
         Ok(Keys { it, given: false })
     }
 
-    /// The records in the range of `request`, through its index if it names one.
-    ///
-    /// # Errors
-    ///
-    /// Those of the store.
-    pub async fn range_scan(
+    /// The records in the range of `request`: see
+    /// [`Database::range_scan`](crate::Database::range_scan).
+    pub(super) async fn range_scan(
         &self,
         request: &RangeScanRequestView<'_>,
     ) -> Result<Records<'_, F>, DbError> {
@@ -79,7 +71,7 @@ impl<F: Fs> Db<F> {
 /// The records of the gets of a read, in the order of the gets.
 #[derive(Debug)]
 pub struct Gets<'a, F: Fs = FileFs> {
-    db: &'a Db<F>,
+    db: &'a Inner<F>,
     requests: slice::Iter<'a, GetRequestView<'a>>,
     buf: GetBuf,
     index_buf: IndexGetBuf,

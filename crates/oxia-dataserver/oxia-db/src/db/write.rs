@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The writes of a database: the entries of the log, applied one at a time.
+//! The write: what changes a database, what a change did, and their order.
 
-use std::fmt;
+use std::{fmt, mem};
 
 use buffa::{Message, MessageView};
 use oxia_checksum::Checksum;
@@ -24,19 +24,65 @@ use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
-use super::Db;
-use crate::DbError;
+use super::TermOptions;
+use super::inner::{Inner, Scratch};
 use crate::split::filter::filter_write_request_for_split;
+use crate::{DbError, SplitRange};
 
-/// What a write did.
+/// What changes a database.
+#[derive(Debug)]
+pub enum Change<'a> {
+    /// A committed entry of the log: the one after the last applied. It applies the same on every
+    /// member, whether it leads or not.
+    Entry {
+        /// The entry.
+        entry: &'a LogEntryView<'a>,
+        /// The hash range that the stream of the leader gives a split child, which observes its
+        /// parent: the child applies the entry filtered to it. A child filters the entries of its
+        /// parent all the same without one, as when it replays its log, by the range that its
+        /// [split](Change::Split) recorded; and while it still holds the records of the other
+        /// child, it applies them whole, as the parent did.
+        range: Option<&'a HashRange>,
+        /// Where the response of the write goes, for a client that waits for it: an empty one,
+        /// which stays so if the write is rejected, or fails, or if the entry holds none.
+        response: Option<&'a mut WriteResponse>,
+    },
+    /// The term that the shard is fenced in, which isn't in the log. It is durable once written,
+    /// and the entries applied from then on record notifications if its options say so. After an
+    /// error, it is recorded, or not.
+    Term {
+        /// The term, which is not before the one recorded.
+        term: i64,
+        /// Its options.
+        options: &'a TermOptions,
+        /// When it was fenced, in milliseconds since the epoch.
+        timestamp: u64,
+    },
+    /// The split of the shard, once the snapshot of the parent is its database: the child keeps
+    /// the records of its range. It is durable once written.
+    ///
+    /// If the term of the parent, which the snapshot records, pins
+    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records until its leader proposes
+    /// the steps that delete them ([`is_split_pending`](crate::Database::is_split_pending)). Without
+    /// it, this deletes them: after an error, some are left, and the same change deletes them.
+    Split {
+        /// The range of the child.
+        range: &'a SplitRange,
+        /// When it is written, in milliseconds since the epoch.
+        timestamp: u64,
+    },
+}
+
+/// What a change did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Written {
-    /// The writes of the entry, answered in the response.
+    /// It is made: the writes of the entry, answered in the response; or the term, or the split,
+    /// which answer nothing.
     Done,
     /// The write of the entry was rejected, with no effect, by every member alike: the entry is
     /// applied.
     Rejected(Rejection),
-    /// A request of the leader: the checksum of the database before it.
+    /// The entry holds a request of the leader: the checksum of the database before it.
     Control(Checksum),
 }
 
@@ -77,35 +123,78 @@ impl fmt::Display for Rejection {
     }
 }
 
-impl<F: Fs> Db<F> {
-    /// Applies the requests of `entry`, each in a batch of its own, as Go's `ApplyLogEntry`,
-    /// and returns what the last one did: a leader appends one per entry. Its response goes to
-    /// `response`, which is empty when there is none to give.
-    ///
-    /// A split child applies the entries of its parent filtered to its hash range, which its
-    /// database recorded, or `range`, which the stream of the leader gives, or as the parent
-    /// applied them while it still holds the records of the other child.
-    ///
-    /// # Errors
-    ///
-    /// Those of the store, and of an entry that doesn't decode, or that enables a feature that
-    /// this binary doesn't support. The writes before the one that failed stay.
-    pub async fn apply(
+impl<F: Fs> Inner<F> {
+    /// Makes `change`: see [`Database::write`](crate::Database::write).
+    pub(super) async fn write(&self, change: Change<'_>) -> Result<Written, DbError> {
+        // The lock is given in the order that it is asked for: so are the changes made
+        let scratch = &mut *self.scratch.lock().await;
+        match change {
+            Change::Entry {
+                entry,
+                range,
+                response,
+            } => self.write_entry(entry, range, response, scratch).await,
+            Change::Term {
+                term,
+                options,
+                timestamp,
+            } => {
+                self.record_term(term, options, timestamp, scratch).await?;
+                Ok(Written::Done)
+            }
+            Change::Split { range, timestamp } => {
+                self.split(range, timestamp).await?;
+                Ok(Written::Done)
+            }
+        }
+    }
+
+    async fn write_entry(
         &self,
         entry: &LogEntryView<'_>,
         range: Option<&HashRange>,
+        response: Option<&mut WriteResponse>,
+        scratch: &mut Scratch,
+    ) -> Result<Written, DbError> {
+        let expected = self.applied_offset.get() + 1;
+        if entry.offset != expected {
+            return Err(DbError::OutOfOrder {
+                expected,
+                actual: entry.offset,
+            });
+        }
+        let written = if let Some(response) = response {
+            self.apply(entry, range, scratch, response).await
+        } else {
+            let mut response = mem::take(&mut scratch.response);
+            let written = self.apply(entry, range, scratch, &mut response).await;
+            scratch.response = response;
+            written
+        };
+        let written = written?;
+        self.applied_offset.set(expected);
+        Ok(written)
+    }
+
+    /// Applies the requests of `entry`, whatever its offset, each in a batch of its own, as Go's
+    /// `ApplyLogEntry`, and returns what the last one did: a leader appends one per entry. The
+    /// writes before one that failed stay.
+    pub(crate) async fn apply(
+        &self,
+        entry: &LogEntryView<'_>,
+        range: Option<&HashRange>,
+        scratch: &mut Scratch,
         response: &mut WriteResponse,
     ) -> Result<Written, DbError> {
         let (offset, timestamp) = (entry.offset, entry.timestamp);
         let value = LogEntryValueView::decode_view(entry.value);
         let value = value.map_err(|source| DbError::InvalidEntry { offset, source })?;
-        let mut scratch = self.scratch.lock().await;
         let requests = match value.value {
             Some(log_entry_value::Value::Requests(requests)) => requests,
             Some(log_entry_value::Value::ControlRequest(request)) => {
                 response.clear();
                 let checksum = self
-                    .process_control_request(*request, offset, timestamp, &mut scratch)
+                    .process_control_request(*request, offset, timestamp, scratch)
                     .await?;
                 return Ok(Written::Control(checksum));
             }
@@ -126,7 +215,7 @@ impl<F: Fs> Db<F> {
             }
             let deferred = deferred.as_deref();
             written = Some(
-                self.process_write(write, offset, timestamp, deferred, &mut scratch, response)
+                self.process_write(write, offset, timestamp, deferred, scratch, response)
                     .await?,
             );
         }
@@ -142,19 +231,6 @@ impl<F: Fs> Db<F> {
     }
 }
 
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
-#[path = "../test/db/write.rs"]
-pub mod tests;
+#[cfg(test)]
+#[path = "../test/db/write/mod.rs"]
+mod tests;

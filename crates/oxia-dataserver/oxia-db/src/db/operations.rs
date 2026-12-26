@@ -22,9 +22,9 @@ use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::Rejection;
-use super::db::{DELETE_RANGE_THRESHOLD, LOG_TARGET, Scratch};
+use super::inner::{DELETE_RANGE_THRESHOLD, LOG_TARGET, Scratch};
 use super::records::{decode_entry, put_entry, set_bytes};
+use super::write::Rejection;
 use crate::DbError;
 use crate::feature::Features;
 use crate::kvstore::WriteBatch;
@@ -242,7 +242,7 @@ impl<F: Fs> Operations<'_, '_, F> {
         set_bytes(&mut version.client_identity, put.client_identity);
         set_bytes(&mut response.key, sequential.then_some(key));
         if sequential {
-            self.scratch.sequence_updates.push(put.key, key);
+            self.scratch.generated_keys.push(put.key, key);
         }
         tracing::debug!(
             target: LOG_TARGET,

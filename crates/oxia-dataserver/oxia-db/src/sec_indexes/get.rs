@@ -20,8 +20,8 @@ use roble::Fs;
 
 use super::find_entry::find_entry;
 use super::keys::{ENTRIES_END, INDEX_KEY_PREFIX, NUL, SEPARATOR};
-use crate::db::{PrefixIter, set_not_found};
-use crate::{Db, DbError};
+use crate::DbError;
+use crate::db::{Inner, PrefixIter, set_not_found};
 
 /// Writes to `response` the record whose entry in the index of `request` the
 /// comparison of the request finds from its key, as Go's `secondaryIndexGet`:
@@ -32,7 +32,7 @@ use crate::{Db, DbError};
 /// the store. Fails on an entry whose key of a record doesn't unescape, and, as
 /// Go's does, with an unknown comparison once it is on an entry.
 pub(crate) async fn secondary_index_get<F: Fs>(
-    db: &Db<F>,
+    db: &Inner<F>,
     request: &GetRequestView<'_>,
     buf: &mut IndexGetBuf,
     response: &mut GetResponse,
@@ -46,7 +46,7 @@ pub(crate) async fn secondary_index_get<F: Fs>(
         let end = secondary_get_skip_end(&buf.prefix, request);
         it.keep_index_entries(split_filter, &end);
     }
-    get_from(&mut it, db.encoder(), request, buf, response).await
+    get_from(&mut it, db.kv.encoder(), request, buf, response).await
 }
 
 /// Where the get of `request` stops skipping the entries that a split child doesn't keep, or an

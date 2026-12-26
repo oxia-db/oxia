@@ -22,9 +22,9 @@ use oxia_proto::io::oxia::proto::v1::{
 use roble::sim::SimFs;
 
 use super::*;
-use crate::Db;
 use crate::sec_indexes::tests::*;
 use crate::tests::{index, put, puts, session_of, simulate, status, text, write};
+use crate::{Database, Db};
 
 /// A range scan through an index returns the records whose secondary key is
 /// in its range, in the order of their secondary keys, with them, until the
@@ -115,7 +115,7 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
 
         let bytes = scan_request(Some("my-idx"), "0", "9", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
+        let mut it = secondary_index_range_scan(&db.inner, &view).await.unwrap();
         // Once the scan started
         let request = WriteRequest {
             puts: vec![PutRequest {
@@ -190,7 +190,7 @@ fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
 
         let bytes = scan_request(Some("idx"), "a", "z", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_range_scan(&db, &view).await.unwrap();
+        let mut it = secondary_index_range_scan(&db.inner, &view).await.unwrap();
         assert!(it.is_valid());
         assert_eq!(it.record().key.as_deref(), Some(&b"/a"[..]));
         assert!(!it.next().await.unwrap());

@@ -22,9 +22,10 @@ use roble::Fs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::{Db, decode_entry, put_internal, put_number, read_number};
+use super::inner::{Inner, Scratch};
+use super::records::{PointReader, decode_entry, put_internal, put_number, read_number};
 use crate::DbError;
-use crate::kvstore::{Comparison, GetBuf, IteratorOpts};
+use crate::kvstore::{GetBuf, Kv};
 
 /// The term of a database that never recorded one, as Go's `wal.InvalidTerm`.
 pub const INVALID_TERM: i64 = -1;
@@ -34,6 +35,25 @@ pub(crate) const TERM_KEY: &[u8] = b"__oxia/term";
 
 /// The key of the options of the term, in JSON.
 pub(crate) const TERM_OPTIONS_KEY: &[u8] = b"__oxia/term-options";
+
+/// A term of the shard, with its options.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Term {
+    /// Its number, or [`INVALID_TERM`] for the term of a database that never recorded one, whose
+    /// options are the default ones.
+    pub number: i64,
+    /// Its options.
+    pub options: TermOptions,
+}
+
+impl Default for Term {
+    fn default() -> Self {
+        Term {
+            number: INVALID_TERM,
+            options: TermOptions::default(),
+        }
+    }
+}
 
 /// What the coordinator sets for a new term of the shard, beyond its number:
 /// the options of a `NewTerm` call.
@@ -131,55 +151,56 @@ struct Json {
     features: Option<Vec<i32>>,
 }
 
-impl<F: Fs> Db<F> {
+impl<F: Fs> Inner<F> {
+    /// The term that the database recorded, with its options.
+    pub(crate) async fn term(&self) -> Result<Term, DbError> {
+        read_term(&self.kv, &mut GetBuf::new()).await
+    }
+
     /// Records `term`, with its `options`, created at `timestamp`, and flushes
     /// the store: a new term isn't an entry of the log, which would apply it
-    /// again after a crash.
+    /// again after a crash. The notifications are enabled as it says from then on.
     ///
     /// After an error, the term may be recorded, with its options, or not, and
     /// durably or not. The store may also record nothing more until the
     /// database opens again: a store whose MANIFEST failed refuses the next
     /// commits, where Go panics.
-    pub async fn update_term(
+    pub(super) async fn record_term(
         &self,
         term: i64,
         options: &TermOptions,
         timestamp: u64,
+        scratch: &mut Scratch,
     ) -> Result<(), DbError> {
-        let mut scratch = self.scratch.lock().await;
+        let recorded = read_number(&self.kv, TERM_KEY, &mut GetBuf::new()).await?;
+        if let Some(recorded) = recorded.filter(|&recorded| term < recorded) {
+            return Err(DbError::InvalidTerm { term, recorded });
+        }
         let sizes = &mut scratch.sizes;
         let mut batch = self.kv.write_batch();
         put_number(&mut batch, sizes, TERM_KEY, term, timestamp)?;
         let json = options.to_json();
         put_internal(&mut batch, sizes, TERM_OPTIONS_KEY, &json, timestamp)?;
         batch.commit().await?;
-        self.kv.flush().await
+        self.kv.flush().await?;
+        self.notifications_tracker
+            .set_enabled(options.notifications_enabled);
+        Ok(())
     }
+}
 
-    /// The term that the database recorded, with its options, or
-    /// [`INVALID_TERM`] if it recorded none. A term recorded without options,
-    /// as the releases before them left it, has the default ones.
-    pub async fn read_term(&self) -> Result<(i64, TermOptions), DbError> {
-        let mut buf = GetBuf::new();
-        let Some(term) = read_number(&*self.kv, TERM_KEY, &mut buf).await? else {
-            return Ok((INVALID_TERM, TermOptions::default()));
-        };
-        let found = self
-            .kv
-            .get(
-                TERM_OPTIONS_KEY,
-                Comparison::Equal,
-                IteratorOpts::NO_INTERNAL_KEYS,
-                &mut buf,
-            )
-            .await?;
-        if !found {
-            return Ok((term, TermOptions::default()));
-        }
+/// The term that `kv` holds, with its options. A term recorded without options,
+/// as the releases before them left it, has the default ones.
+pub(super) async fn read_term<F: Fs>(kv: &Kv<F>, buf: &mut GetBuf) -> Result<Term, DbError> {
+    let Some(number) = read_number(kv, TERM_KEY, buf).await? else {
+        return Ok(Term::default());
+    };
+    let mut options = TermOptions::default();
+    if kv.get_equal(TERM_OPTIONS_KEY, buf).await? {
         let entry = decode_entry(TERM_OPTIONS_KEY, buf.value())?;
-        let options = TermOptions::from_json(entry.value).map_err(DbError::InvalidTermOptions)?;
-        Ok((term, options))
+        options = TermOptions::from_json(entry.value).map_err(DbError::InvalidTermOptions)?;
     }
+    Ok(Term { number, options })
 }
 
 #[cfg(any(test, feature = "test-util"))]

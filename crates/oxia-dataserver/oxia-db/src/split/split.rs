@@ -18,7 +18,8 @@ use roble::Fs;
 
 use super::deferred_filter::DeferredSplitFilter;
 use super::filter::{SplitFilter, filter_db_for_split};
-use crate::{Db, DbError};
+use crate::DbError;
+use crate::db::{Inner, Term};
 
 /// The hash range of a split child, whose member observes the parent for it, as the
 /// streams of the parent say: the member keeps only its records of the parent's.
@@ -31,16 +32,19 @@ pub struct SplitRange {
     pub parent_hash_range: Option<HashRange>,
 }
 
-impl<F: Fs> Db<F> {
+impl<F: Fs> Inner<F> {
     /// Makes the database, which holds a snapshot of the parent, the one of the child of `range`,
-    /// and flushes it.
+    /// and flushes it: see [`Change::Split`](crate::Change::Split).
     ///
-    /// With `FEATURE_SPLIT_DEFERRED_FILTER`, which the term of the parent pins, it only records
+    /// With the deferred filter, it only records
     /// the filter: the child deletes the other records once the split completes, through its log,
     /// in steps. Otherwise it deletes them, and records the filter of the entries of the parent
     /// that the child still gets: the checksum no longer holds then, and starts over.
-    pub async fn split(&self, range: &SplitRange, timestamp: u64) -> Result<(), DbError> {
-        let (parent_term, options) = self.read_term().await?;
+    pub(crate) async fn split(&self, range: &SplitRange, timestamp: u64) -> Result<(), DbError> {
+        let Term {
+            number: parent_term,
+            options,
+        } = self.term().await?;
         let (min_hash, max_hash) = (range.hash_range.min, range.hash_range.max);
         let deferred = Some(Feature::FEATURE_SPLIT_DEFERRED_FILTER);
         if options.features.iter().any(|f| f.as_known() == deferred) {

@@ -38,10 +38,10 @@ const LOG_TARGET: &str = "oxia_db::notifications";
 /// ones for them.
 ///
 /// The database owns it: its writes give it the batches that they commit, and
-/// it ends the readers when the database closes or drops. Each
-/// [`NotificationsReader`], held by the task that reads, borrows what the
+/// it ends the readers when the database closes or drops. The [`Cursor`] of each
+/// reader borrows what the
 /// tracker shares with it to wait for the batches, and to leave. The tasks of
-/// a shard run one at a time, on its core, and none of them holds a borrow
+/// a shard run one at a time, in its slot, and none of them holds a borrow
 /// across a wait: they need no lock.
 #[derive(Debug)]
 pub(crate) struct Tracker {
@@ -135,17 +135,18 @@ impl Tracker {
         self.trimmed_offset.get()
     }
 
-    /// A reader of the batches from offset `start` on. The first one creates
+    /// A cursor over the batches from offset `start` on: a negative one reads from the first batch
+    /// retained, like 0. The first cursor creates
     /// the cache, as Go's first read does: from then on, the writes cache
     /// their batches.
-    pub(crate) fn reader(&self, start: i64) -> NotificationsReader {
+    pub(crate) fn cursor(&self, start: i64) -> Cursor {
         let from = self.shared.last_offset.get() + 1;
         self.cache
             .borrow_mut()
             .get_or_insert_with(|| Cache::new(from));
         let slot = Rc::default();
         self.shared.readers.borrow_mut().push(Rc::clone(&slot));
-        NotificationsReader {
+        Cursor {
             shared: Rc::clone(&self.shared),
             slot,
             next: start,
@@ -185,16 +186,16 @@ impl Tracker {
         }
     }
 
-    /// Reads into `batches` the next batches of `reader`, from `kv` when the
-    /// cache doesn't hold them (see [`crate::Db::read_next_notifications`]).
+    /// Reads into `batches` the next batches of `cursor`, from `kv` when the
+    /// cache doesn't hold them (see `read_next_notifications` of the database).
     pub(crate) async fn read_next<F: Fs>(
         &self,
         kv: &Kv<F>,
-        reader: &mut NotificationsReader,
+        cursor: &mut Cursor,
         batches: &mut NotificationBatches,
     ) -> Result<bool, DbError> {
         batches.clear();
-        let start = reader.next;
+        let start = cursor.next;
         // Loaded before the scan: a write gives the tracker its batch once
         // committed, so the scan sees every batch up to it not yet trimmed
         let last_offset = self.shared.last_offset.get();
@@ -204,7 +205,7 @@ impl Tracker {
             .as_ref()
             .is_some_and(|cache| cache.read(start, batches));
         if !cached {
-            scan(kv, start, &mut reader.key, batches).await?;
+            scan(kv, start, &mut cursor.key, batches).await?;
             // Loaded after the scan, which skips the batches it finds trimmed:
             // the cache holds every batch from where it starts
             let trimmed = self.trimmed_offset.get();
@@ -218,11 +219,11 @@ impl Tracker {
                 self.read_batch_counter.add(batches.len() as u64);
                 self.read_bytes_counter.add(batches.bytes.len() as u64);
                 self.read_counter.add(batches.notifications as u64);
-                reader.next = last + 1;
+                cursor.next = last + 1;
                 Ok(true)
             }
             None => {
-                reader.next = start.max(last_offset + 1);
+                cursor.next = start.max(last_offset + 1);
                 Ok(false)
             }
         }
@@ -263,17 +264,12 @@ async fn scan<F: Fs>(
     Ok(())
 }
 
-/// A reader of the notification batches, from an offset on, as a subscriber
-/// reads them with Go's `ReadNextNotifications`: it waits with
-/// [`NotificationsReader::wait`] until the database has committed the batch
-/// that it reads next, then reads that batch and the ones after it with
-/// [`Db::read_next_notifications`](crate::Db::read_next_notifications), which
-/// moves it past them.
-///
-/// It waits apart from the database, which a write takes mutably, while a read
-/// borrows it. Dropping it removes it from the readers that the commits wake.
+/// Where a reader is in the notification batches: it waits with
+/// [`wait`](Self::wait) until the database has committed the batch
+/// that it reads next, and each read moves it past the batches that it gives.
+/// Dropping it removes it from the readers that the commits wake.
 #[derive(Debug)]
-pub struct NotificationsReader {
+pub(crate) struct Cursor {
     shared: Rc<Shared>,
     /// The task that waits, while it does.
     slot: Rc<RefCell<Option<Waker>>>,
@@ -283,13 +279,13 @@ pub struct NotificationsReader {
     key: Vec<u8>,
 }
 
-impl NotificationsReader {
+impl Cursor {
     /// Waits until the database has committed the batch that the reader reads
     /// next.
     ///
     /// Fails if the notifications are disabled, or once the database is
     /// closed.
-    pub async fn wait(&mut self) -> Result<(), DbError> {
+    pub(crate) async fn wait(&mut self) -> Result<(), DbError> {
         if !self.shared.enabled.get() {
             return Err(DbError::NotificationsDisabled);
         }
@@ -318,7 +314,7 @@ impl NotificationsReader {
     }
 }
 
-impl Drop for NotificationsReader {
+impl Drop for Cursor {
     fn drop(&mut self) {
         self.shared
             .readers

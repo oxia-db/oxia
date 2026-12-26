@@ -15,15 +15,17 @@
 use oxia_key::compare::Encoder;
 
 use super::*;
-use crate::TermOptions;
-use crate::tests::{put, puts, simulate, write};
+use crate::tests::{put, puts, record_term, simulate, write};
+use crate::{Database, TermOptions};
 
 /// As Go's `TestReadCheckpointReturnsTheCommitOffsetAndTermOfTheFiles`.
 #[test]
 fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.update_term(3, &TermOptions::default(), 0).await.unwrap();
+        record_term(&db, 3, &TermOptions::default(), 0)
+            .await
+            .unwrap();
         for offset in 0..5 {
             write(&db, &puts(vec![put("k", "v")]), offset)
                 .await

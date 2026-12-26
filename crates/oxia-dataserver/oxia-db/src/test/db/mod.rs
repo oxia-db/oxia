@@ -61,7 +61,7 @@ use roble::roble_format::key::Kind;
 use roble::sim::SimFs;
 use roble::{DefaultEnv, Fs, Options, Wal};
 
-use super::db::DELETE_RANGE_THRESHOLD;
+use super::inner::DELETE_RANGE_THRESHOLD;
 use super::records::feature_flag_key;
 use super::*;
 use crate::feature::{self, Features};
@@ -71,8 +71,8 @@ use crate::notifications::{NOTIFICATIONS_PREFIX, notification_key};
 use crate::sequences::waiters::tests::{receive_now, received, sequences};
 use crate::split::deferred_filter::tests::set_left_child_filter;
 use crate::{
-    DbError, Factory, FactoryConfig, NotificationBatches, NotificationsReader, TermConfig,
-    TermOptions, notifications,
+    Database, DbError, Factory, FactoryConfig, NotificationsReader, TermConfig, TermOptions,
+    notifications,
 };
 
 pub use self::fixtures::*;

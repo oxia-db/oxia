@@ -144,6 +144,23 @@ pub enum DbError {
         /// The key of the entry.
         key: Vec<u8>,
     },
+    /// An entry isn't the one after the last applied: the log has another at the place of that one.
+    #[error("the entry of offset {actual} was appended at offset {expected}")]
+    OutOfOrder {
+        /// The offset after the one of the last entry applied.
+        expected: i64,
+        /// The offset of the entry.
+        actual: i64,
+    },
+    /// A term before the one that the database recorded.
+    // Go's message
+    #[error("oxia: invalid term")]
+    InvalidTerm {
+        /// The term.
+        term: i64,
+        /// The term recorded.
+        recorded: i64,
+    },
     /// The value of an entry of the log doesn't decode.
     #[error("the entry at offset {offset} of the log doesn't decode: {source}")]
     InvalidEntry {

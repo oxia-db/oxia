@@ -28,14 +28,55 @@ pub struct Stores {
     pub runtime: Runtime,
 }
 
-/// Opens the database of `shard` of `namespace`, with `encoder`, or with its own without one.
+/// Opens the database of `shard` of `namespace`, with `encoder`, or with its own without one, and
+/// with the notifications enabled, whatever its term, as Go's `NewDB`.
 pub async fn open<F: Fs>(
     factory: &Factory<F>,
     namespace: &str,
     shard: i64,
     encoder: Option<Encoder>,
 ) -> Db<F> {
-    factory.open(namespace, shard, encoder).await.unwrap()
+    let db = factory.open(namespace, shard, encoder).await.unwrap();
+    enable_notifications(&db, true);
+    db
+}
+
+impl<F: Fs> Db<F> {
+    /// The checksum of the writes, once an entry enabled `FEATURE_DB_CHECKSUM`, or zero.
+    pub fn checksum(&self) -> Checksum {
+        self.inner.committed_checksum.get()
+    }
+}
+
+/// Enables the notifications of the writes of `db` from now on, or disables them, as a term does.
+pub fn enable_notifications<F: Fs>(db: &Db<F>, enabled: bool) {
+    db.inner.notifications_tracker.set_enabled(enabled);
+}
+
+/// Enables `feature`, for the writes of `db` from now on, without an entry that enables it.
+pub fn enable_feature<F: Fs>(db: &Db<F>, feature: Feature) {
+    db.inner.enable_feature(feature);
+}
+
+/// Records `term`, with its `options`, at the time `timestamp`.
+pub async fn record_term<F: Fs>(
+    db: &Db<F>,
+    term: i64,
+    options: &TermOptions,
+    timestamp: u64,
+) -> Result<Written, DbError> {
+    let change = Change::Term {
+        term,
+        options,
+        timestamp,
+    };
+    db.write(change).await
+}
+
+/// The offset of the last entry applied, as the store of `db` records it.
+pub async fn commit_offset<F: Fs>(db: &Db<F>) -> i64 {
+    let offset = read_number(&db.inner.kv, COMMIT_OFFSET_KEY, &mut GetBuf::new()).await;
+    offset.unwrap().unwrap_or(INVALID_OFFSET)
 }
 
 pub async fn assert_read_failures<T: PartialEq + std::fmt::Debug>(
@@ -154,10 +195,11 @@ pub async fn process_write<F: Fs>(
     timestamp: u64,
     response: &mut WriteResponse,
 ) -> Result<Written, DbError> {
-    let filter = db.deferred_split_filter();
-    let mut scratch = db.scratch.lock().await;
+    let filter = db.inner.deferred_split_filter();
+    let mut scratch = db.inner.scratch.lock().await;
     let filter = filter.as_deref();
-    db.process_write(request, offset, timestamp, filter, &mut scratch, response)
+    db.inner
+        .process_write(request, offset, timestamp, filter, &mut scratch, response)
         .await
 }
 
@@ -198,20 +240,45 @@ pub async fn write_of_parent<F: Fs>(
     let bytes = request.encode_to_vec();
     let view = WriteRequestView::decode_view(&bytes).unwrap();
     let mut response = WriteResponse::default();
-    let mut scratch = db.scratch.lock().await;
-    let written = db.process_write(view, offset, 0, None, &mut scratch, &mut response);
+    let mut scratch = db.inner.scratch.lock().await;
+    let written = db
+        .inner
+        .process_write(view, offset, 0, None, &mut scratch, &mut response);
     assert_eq!(written.await.unwrap(), Written::Done);
     response
 }
 
+/// Writes `entry`, the one after the last applied, as a follower does.
+pub async fn follow<F: Fs>(db: &Db<F>, entry: &LogEntry) -> Result<Written, DbError> {
+    let change = Change::Entry {
+        entry: &view(entry),
+        range: None,
+        response: None,
+    };
+    db.write(change).await
+}
+
 /// Applies `entry`, as a follower does, with the hash range `range` that the stream of its
-/// leader gives, if any.
+/// leader gives, if any. Its offset can be any, as in the tests ported from Go.
 pub async fn apply<F: Fs>(
     db: &Db<F>,
     entry: &LogEntry,
     range: Option<&HashRange>,
 ) -> Result<Written, DbError> {
-    db.apply(&view(entry), range, &mut WriteResponse::default())
+    apply_answered(db, entry, range, &mut WriteResponse::default()).await
+}
+
+/// Applies `entry` as [`apply`], and writes the response of its write to `response`, as a leader
+/// does.
+pub async fn apply_answered<F: Fs>(
+    db: &Db<F>,
+    entry: &LogEntry,
+    range: Option<&HashRange>,
+    response: &mut WriteResponse,
+) -> Result<Written, DbError> {
+    let mut scratch = db.inner.scratch.lock().await;
+    db.inner
+        .apply(&view(entry), range, &mut scratch, response)
         .await
 }
 
@@ -224,8 +291,9 @@ pub async fn control_at(
 ) -> Result<Checksum, DbError> {
     let bytes = request.encode_to_vec();
     let view = ControlRequestView::decode_view(&bytes).unwrap();
-    let mut scratch = db.scratch.lock().await;
-    db.process_control_request(view, offset, timestamp, &mut scratch)
+    let mut scratch = db.inner.scratch.lock().await;
+    db.inner
+        .process_control_request(view, offset, timestamp, &mut scratch)
         .await
 }
 
@@ -243,7 +311,9 @@ pub async fn get<F: Fs>(db: &Db<F>, request: &GetRequest) -> Result<GetResponse,
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
     let mut response = GetResponse::default();
-    db.get(&view, &mut GetBuf::new(), &mut response).await?;
+    db.inner
+        .get(&view, &mut GetBuf::new(), &mut response)
+        .await?;
     Ok(response)
 }
 
@@ -259,7 +329,7 @@ pub async fn status_of(db: &Db<SimFs>, key: &str) -> Status {
 pub async fn list<F: Fs>(db: &Db<F>, request: &ListRequest) -> Vec<String> {
     let bytes = request.encode_to_vec();
     let view = ListRequestView::decode_view(&bytes).unwrap();
-    let mut it = db.list_records(&view).await.unwrap();
+    let mut it = db.inner.list_records(&view).await.unwrap();
     let mut keys = Vec::new();
     while it.is_valid() {
         keys.push(text(it.key()));
@@ -278,7 +348,7 @@ pub async fn list_all(db: &Db<SimFs>) -> Vec<String> {
 pub async fn range_scan(db: &Db<SimFs>, request: &RangeScanRequest) -> Vec<GetResponse> {
     let bytes = request.encode_to_vec();
     let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-    let mut it = db.scan_records(&view).await.unwrap();
+    let mut it = db.inner.scan_records(&view).await.unwrap();
     let mut records = Vec::new();
     while it.is_valid() {
         let mut record = GetResponse::default();
@@ -295,7 +365,7 @@ pub async fn scan_keys(
     db: &Db<SimFs>,
     request: &RangeScanRequestView<'_>,
 ) -> Result<Vec<String>, DbError> {
-    let mut it = db.scan_records(request).await?;
+    let mut it = db.inner.scan_records(request).await?;
     let mut record = GetResponse::default();
     let mut keys = Vec::new();
     while it.is_valid() {
@@ -334,7 +404,7 @@ pub fn key_or_empty(key: Result<String, Rejection>) -> String {
 
 /// Puts `value` in `key` as it is, past the database, as Go's `putRawKey`.
 pub async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
-    let mut batch = db.kv.write_batch();
+    let mut batch = db.inner.kv.write_batch();
     batch.put(key, value).unwrap();
     batch.commit().await.unwrap();
 }
@@ -343,6 +413,7 @@ pub async fn put_raw(db: &Db<SimFs>, key: &[u8], value: &[u8]) {
 /// is stored, in the order of the store.
 pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
     let mut it = db
+        .inner
         .kv
         .range_scan(b"", b"", IteratorOpts::SHOW_INTERNAL_KEYS)
         .await
@@ -360,7 +431,7 @@ pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// rather than a block of those records, which stay out of its cache.
 pub async fn flush_notification_batch(db: &Db<SimFs>) {
     write(db, &WriteRequest::default(), 0).await.unwrap();
-    db.kv.flush().await.unwrap();
+    db.inner.kv.flush().await.unwrap();
 }
 
 /// Whether the store holds `key`, as Go's `keyExists`.
@@ -374,6 +445,7 @@ pub async fn stored_value(db: &Db<SimFs>, key: &[u8]) -> Option<Vec<u8>> {
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     let mut buf = GetBuf::new();
     let found = db
+        .inner
         .kv
         .get(key, Comparison::Equal, opts, &mut buf)
         .await
@@ -394,6 +466,7 @@ pub async fn notification_batch<F: Fs>(db: &Db<F>, offset: i64) -> Option<Notifi
     let opts = IteratorOpts::SHOW_INTERNAL_KEYS;
     let key = batch_key(offset);
     let found = db
+        .inner
         .kv
         .get(&key, Comparison::Equal, opts, &mut buf)
         .await
@@ -405,8 +478,8 @@ pub async fn notification_batch<F: Fs>(db: &Db<F>, offset: i64) -> Option<Notifi
 /// Go's `firstNotification`: it reads from the batch after the last one that
 /// the retention deleted, which waits once every batch is deleted.
 pub async fn first_notification(db: &Db<SimFs>) -> i64 {
-    let mut reader = db.notifications_reader(db.trimmed_notifications_offset() + 1);
-    match read_notifications(db, &mut reader).await.unwrap() {
+    let mut reader = db.notifications(db.trimmed_notifications_offset());
+    match read_notifications(&mut reader).await.unwrap() {
         Some(batches) => batches[0].offset,
         None => -1,
     }
@@ -416,20 +489,19 @@ pub async fn first_notification(db: &Db<SimFs>) -> i64 {
 /// and decodes them as the clients get them, as Go's `readNotifications`, or
 /// returns `None` where that read waits, rather than wait.
 pub async fn read_notifications<F: Fs>(
-    db: &Db<F>,
-    reader: &mut NotificationsReader,
+    reader: &mut NotificationsReader<F>,
 ) -> Result<Option<Vec<NotificationBatch>>, DbError> {
-    let mut batches = NotificationBatches::default();
     loop {
         match poll_now(reader.wait()) {
             Poll::Pending => return Ok(None),
             Poll::Ready(waited) => waited?,
         }
-        if db.read_next_notifications(reader, &mut batches).await? {
+        if reader.read().await? {
             break;
         }
     }
-    let decoded = batches
+    let decoded = reader
+        .batches
         .iter()
         .map(|(offset, bytes)| {
             let batch = NotificationBatch::decode_from_slice(bytes).unwrap();

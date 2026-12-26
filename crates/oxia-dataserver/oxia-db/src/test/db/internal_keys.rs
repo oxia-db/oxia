@@ -20,9 +20,9 @@ use std::task::Poll;
 use buffa::{Message, MessageView};
 use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{PutRequest, WriteResponse};
+use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::proto::StorageEntry;
-use oxia_proto::replication::{LogEntry, LogEntryView};
+use oxia_proto::replication::LogEntry;
 use oxia_rt::Runtime;
 #[cfg(not(target_env = "msvc"))]
 use oxia_rt::allocation::allocated_bytes;
@@ -31,10 +31,11 @@ use roble::roble_format::record::RecordReader;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::Database;
 use crate::feature::SUPPORTED;
 use crate::kvstore::{IteratorOpts, Kv};
 use crate::tests::{
-    GO_BATCH_FEATURES, NAMESPACE, Stores, Write, assert_writes, compute, control_entry,
+    GO_BATCH_FEATURES, NAMESPACE, Stores, Write, apply, assert_writes, compute, control_entry,
     feature_enable, go_batches, index, index_key_of, keys, new_kv, open, poll_now, put,
     put_records, puts, session_of, shadow_of, simulate, text, write,
 };
@@ -500,10 +501,9 @@ fn apply_golden_entries(encoder: Encoder, entries: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let entries = entries.to_vec();
     compute(true, async move |stores| {
         let db = open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder)).await;
-        let mut response = WriteResponse::default();
         for entry in &entries {
-            let entry = LogEntryView::decode_view(entry).unwrap();
-            db.apply(&entry, None, &mut response).await.unwrap();
+            let entry = LogEntry::decode_from_slice(entry).unwrap();
+            apply(&db, &entry, None).await.unwrap();
         }
         // Before the close, whose flush lets the store drop its log
         let batches = logged_batches(&stores, GOLDEN_SHARD).await;

@@ -22,13 +22,13 @@ use oxia_proto::io::oxia::proto::v1::{
 
 use super::super::*;
 use super::fixtures::*;
-use crate::DbError;
 use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::{index_entry_key, split_ranges};
 use crate::tests::{
     assert_read_failures, entry_of, get, index, list, put, put_raw, range_scan, simulate, text,
     write,
 };
+use crate::{Database, DbError};
 
 #[test]
 fn test_deferred_split_filter_reads() {
@@ -161,7 +161,7 @@ fn test_prefix_iterator_keeps_index_entry() {
             max_hash: u32::MAX,
             ..DeferredSplitFilter::default()
         };
-        let mut it = db.key_prefix_iterator(b"__oxia/idx/", b"").unwrap();
+        let mut it = db.inner.key_prefix_iterator(b"__oxia/idx/", b"").unwrap();
         for (name, key, kept) in [
             ("entry-of-record", index_entry_key("idx", b"x", "a"), true),
             ("not-an-index-entry", b"a".to_vec(), true),
@@ -197,7 +197,10 @@ fn test_deferred_split_filter_get_fails_on_corrupted_record() {
             max_hash: u32::MAX,
             ..DeferredSplitFilter::default()
         };
-        db.set_deferred_split_filter(filter, None, 0).await.unwrap();
+        db.inner
+            .set_deferred_split_filter(filter, None, 0)
+            .await
+            .unwrap();
         for comparison in [KeyComparisonType::EQUAL, KeyComparisonType::FLOOR] {
             let err = get(&db, &get_request("a", comparison)).await.unwrap_err();
             assert!(
@@ -271,7 +274,7 @@ fn test_prefix_iterator_keeps_index_entry_fails_when_record_read_fails() {
         };
         let key = index_entry_key("idx", b"x", "k-150a");
         assert_read_failures(&stores, async |db| {
-            let mut it = db.key_prefix_iterator(b"__oxia/idx/", b"").unwrap();
+            let mut it = db.inner.key_prefix_iterator(b"__oxia/idx/", b"").unwrap();
             it.keeps_index_entry(&filter, &key).await
         })
         .await;
@@ -294,13 +297,14 @@ fn test_deferred_split_filter_get_fails_when_read_fails() {
     let probe = keys[150].clone();
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.set_deferred_split_filter(filter_excluding("a"), None, 0)
+        db.inner
+            .set_deferred_split_filter(filter_excluding("a"), None, 0)
             .await
             .unwrap();
         for key in &keys {
             put_raw(&db, key.as_bytes(), &entry_of(&"v".repeat(100))).await;
         }
-        db.kv.flush().await.unwrap();
+        db.inner.kv.flush().await.unwrap();
         db.close().await.unwrap();
 
         for comparison in [
@@ -331,13 +335,13 @@ fn test_kept_records_iterator_fails_when_value_read_fails() {
             )
             .await;
         }
-        db.kv.flush().await.unwrap();
+        db.inner.kv.flush().await.unwrap();
         db.close().await.unwrap();
 
         let bytes = ListRequest::default().encode_to_vec();
         let view = ListRequestView::decode_view(&bytes).unwrap();
         assert_read_failures(&stores, async |db| {
-            let mut it = db.list_records(&view).await?;
+            let mut it = db.inner.list_records(&view).await?;
             let mut keys = Vec::new();
             while it.is_valid() {
                 keys.push(text(it.key()));

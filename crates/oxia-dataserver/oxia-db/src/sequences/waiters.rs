@@ -25,9 +25,9 @@ use std::task::{Poll, Waker};
 /// The waiters of the sequences of a database.
 ///
 /// The database owns them: it gives them the keys that its writes commit, and
-/// ends them when it closes or drops. Each [`SequenceWaiter`], held by the
+/// ends them when it closes or drops. Each [`SequenceUpdates`], held by the
 /// task that waits on it, borrows them to wait for its keys and to leave. The
-/// tasks of a shard run one at a time, on its core, and none of them holds a
+/// tasks of a shard run one at a time, in its slot, and none of them holds a
 /// borrow of the waiters across a wait: they need no lock.
 #[derive(Debug, Default)]
 pub(crate) struct SequenceWaiters {
@@ -68,15 +68,16 @@ impl Slot {
 impl SequenceWaiters {
     /// Registers a waiter of `sequence`, which gets the key of every write
     /// that commits one of the sequence from now on.
-    pub(crate) fn register(&self, sequence: &[u8]) -> SequenceWaiter {
+    pub(crate) fn register(&self, sequence: &[u8]) -> SequenceUpdates {
         let slot = Rc::<RefCell<Slot>>::default();
         let mut waiters = self.waiters.borrow_mut();
         let slots = waiters.entry(sequence.to_vec()).or_default();
         slots.push(Rc::clone(&slot));
-        SequenceWaiter {
+        SequenceUpdates {
             sequence: sequence.to_vec(),
             slot,
             waiters: Rc::clone(&self.waiters),
+            key: Vec::new(),
         }
     }
 
@@ -116,30 +117,31 @@ impl Drop for SequenceWaiters {
     }
 }
 
-/// A waiter of the last key of a sequence, as Go's `sequenceWaiter`. It gets
-/// the last key that the database held when it registered, if any, then the
-/// key of every write that commits one: of those it didn't receive, only the
+/// The last key of a sequence, as Go's `sequenceWaiter`: the one that the
+/// database held at first, if any, then the
+/// key of every write that commits one, of those that it didn't give, only the
 /// last.
 ///
-/// Dropping it removes it from the waiters of the sequence, as Go's `Close`.
+/// Dropping it removes it from the waiters of the sequence, as Go's `Close`. It doesn't keep the
+/// database open.
 #[derive(Debug)]
-pub struct SequenceWaiter {
+pub struct SequenceUpdates {
     sequence: Vec<u8>,
     slot: Rc<RefCell<Slot>>,
     waiters: Rc<RefCell<Waiters>>,
+    /// The key that it gave last, whose buffer the slot takes for the next one (D39).
+    key: Vec<u8>,
 }
 
-impl SequenceWaiter {
-    /// Waits for a key that the waiter didn't receive, and swaps it into
-    /// `key`, whose buffer the waiter keeps for the next one (D39). Returns
-    /// `false`, with `key` as it was, once the database has ended the waiter
-    /// and it has received the last key it was given.
-    pub async fn receive(&mut self, key: &mut Vec<u8>) -> bool {
-        poll_fn(|cx| {
+impl SequenceUpdates {
+    /// Waits for a key that it didn't give, and gives it, or none once the database closed and it
+    /// gave the last one.
+    pub async fn next(&mut self) -> Option<&[u8]> {
+        let given = poll_fn(|cx| {
             let mut slot = self.slot.borrow_mut();
             if slot.pending {
                 slot.pending = false;
-                std::mem::swap(&mut slot.key, key);
+                std::mem::swap(&mut slot.key, &mut self.key);
                 Poll::Ready(true)
             } else if slot.ended {
                 Poll::Ready(false)
@@ -147,8 +149,8 @@ impl SequenceWaiter {
                 slot.waker = Some(cx.waker().clone());
                 Poll::Pending
             }
-        })
-        .await
+        });
+        given.await.then_some(&self.key)
     }
 
     /// Gives the waiter `key`, the last key of its sequence that a read found
@@ -161,7 +163,7 @@ impl SequenceWaiter {
     }
 }
 
-impl Drop for SequenceWaiter {
+impl Drop for SequenceUpdates {
     fn drop(&mut self) {
         let mut waiters = self.waiters.borrow_mut();
         // The database removed them all if it ended them
@@ -178,14 +180,14 @@ impl Drop for SequenceWaiter {
 /// sequences, which the waiters get once the write commits. The database keeps
 /// it from one write to the next (D39).
 #[derive(Debug, Default)]
-pub(crate) struct SequenceUpdates {
+pub(crate) struct GeneratedKeys {
     /// Each sequence, then its key, one after the other.
     bytes: Vec<u8>,
     /// Where each sequence ends, and where its key ends.
     ends: Vec<(usize, usize)>,
 }
 
-impl SequenceUpdates {
+impl GeneratedKeys {
     /// Forgets the keys of the write before.
     pub(crate) fn clear(&mut self) {
         self.bytes.clear();

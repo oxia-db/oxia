@@ -36,15 +36,11 @@ fn test_db_process_control_request_fails_when_write_fails() {
             if let Err(err) = enabled {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
                 assert!(!db.features().contains(checksum), "{n}");
-                assert_eq!(
-                    db.read_commit_offset().await.unwrap(),
-                    INVALID_OFFSET,
-                    "{n}"
-                );
+                assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
                 enable_features(&db, &[checksum], 0).await.unwrap();
             }
             assert!(db.features().contains(checksum), "{n}");
-            assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
+            assert_eq!(commit_offset(&db).await, 0, "{n}");
             db.close().await.unwrap();
             failures += usize::from(errored);
             if !failed {
@@ -97,14 +93,14 @@ fn test_db_process_control_request_rejects_unknown_type() {
         assert!(matches!(err, DbError::UnsupportedControlRequest), "{err}");
         assert_eq!(err.to_string(), "unsupported control request");
         assert!(std::error::Error::source(&err).is_none());
-        assert_eq!(db.read_commit_offset().await.unwrap(), INVALID_OFFSET);
+        assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
         db.close().await.unwrap();
     });
 }
 
 /// A control request that records the checksum returns the checksum of the
 /// writes before it, which it leaves as it is, and records its offset as
-/// applied. Go tests it through the state machine.
+/// applied. Go tests it through the application of an entry.
 #[test]
 fn test_db_process_control_request_records_checksum() {
     simulate(async move |stores| {
@@ -122,7 +118,7 @@ fn test_db_process_control_request_records_checksum() {
         };
         assert_eq!(control_at(&db, &request, 2, 0).await.unwrap(), checksum);
         assert_eq!(db.checksum(), checksum);
-        assert_eq!(db.read_commit_offset().await.unwrap(), 2);
+        assert_eq!(commit_offset(&db).await, 2);
         db.close().await.unwrap();
     });
 }

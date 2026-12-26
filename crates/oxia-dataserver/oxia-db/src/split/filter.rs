@@ -16,7 +16,8 @@
 //! the filtering of the parent's snapshot, and of the write requests of the
 //! parent's log entries, to the child's hash range.
 
-use buffa::{Message, MessageView};
+use buffa::{Message, MessageView, SizeCache};
+use oxia_checksum::Checksum;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteRequestView};
@@ -26,8 +27,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::DbError;
 use crate::db::term::{TERM_KEY, TERM_OPTIONS_KEY};
-use crate::db::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY};
-use crate::kvstore::{IteratorOpts, Kv, WriteBatch};
+use crate::db::{
+    CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, Inner, LAST_VERSION_ID_KEY, PointReader,
+    decode_entry, put_internal,
+};
+use crate::kvstore::{GetBuf, IteratorOpts, Kv, WriteBatch};
 use crate::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};
 use crate::sec_indexes::delete_entries;
 use crate::session::delete_shadow_key;
@@ -66,6 +70,54 @@ impl SplitFilter {
             max: self.max_hash,
             ..HashRange::default()
         }
+    }
+}
+
+/// The filter of a split child that the database recorded, if any.
+pub(crate) async fn read_split_filter<F: Fs>(
+    kv: &Kv<F>,
+    buf: &mut GetBuf,
+) -> Result<Option<SplitFilter>, DbError> {
+    if !kv.get_equal(SPLIT_FILTER_KEY, buf).await? {
+        return Ok(None);
+    }
+    let entry = decode_entry(SPLIT_FILTER_KEY, buf.value())?;
+    serde_json::from_slice(entry.value)
+        .map(Some)
+        .map_err(DbError::InvalidSplitFilter)
+}
+
+impl<F: Fs> Inner<F> {
+    /// Records the filter of a split child, as Go's `SetSplitFilter`, at
+    /// `timestamp`, and flushes the database, which runs without the store's
+    /// log: the filtering of the parent's snapshot before it, and the filter,
+    /// survive a crash. The child applies the parent's entries with it, of the
+    /// terms up to its parent's, however it applies them, as when it replays
+    /// them after a restart.
+    pub(crate) async fn set_split_filter(
+        &self,
+        filter: SplitFilter,
+        timestamp: u64,
+    ) -> Result<(), DbError> {
+        let value = serde_json::to_vec(&filter).expect("integers serialize");
+        let mut batch = self.kv.write_batch();
+        put_internal(
+            &mut batch,
+            &mut SizeCache::new(),
+            SPLIT_FILTER_KEY,
+            &value,
+            timestamp,
+        )?;
+        batch.commit().await?;
+        self.kv.flush().await?;
+        self.split_filter.set(Some(filter));
+        Ok(())
+    }
+
+    /// Forgets the checksum of the batches committed, as Go's `ResetChecksum`,
+    /// once [`filter_db_for_split`] deleted its record. The features stay.
+    pub(crate) fn reset_checksum(&self) {
+        self.committed_checksum.set(Checksum(0));
     }
 }
 

@@ -18,6 +18,7 @@ use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRe
 use oxia_proto::proto::{SessionMetadata, StorageEntry};
 
 use super::*;
+use crate::Database;
 use crate::tests::{
     CapturedLogs, EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, NAMESPACE, open, put,
     put_raw, put_statuses, puts, session_of, shadow_of, simulate, write,

@@ -48,13 +48,13 @@ fn test_db_process_write_fails_when_write_fails() {
             if let Err(err) = written {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
                 assert_eq!(db.checksum(), before, "{n}");
-                assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
+                assert_eq!(commit_offset(&db).await, 0, "{n}");
                 assert!(!key_exists(&db, b"a").await, "{n}");
                 let response = write(&db, &request, 1).await.unwrap();
                 assert_eq!(put_results(&response), [(Status::OK, Some((0, 0)))], "{n}");
             }
             assert_eq!(db.checksum(), applied, "{n}");
-            assert_eq!(db.read_commit_offset().await.unwrap(), 1, "{n}");
+            assert_eq!(commit_offset(&db).await, 1, "{n}");
             db.close().await.unwrap();
             failures += usize::from(errored);
             if !failed {
@@ -94,15 +94,11 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
             let errored = !matches!(err, WriteFailure::Rejected(_));
             if errored {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
-                assert_eq!(
-                    db.read_commit_offset().await.unwrap(),
-                    INVALID_OFFSET,
-                    "{n}"
-                );
+                assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
                 let err = write(&db, &request, 0).await.unwrap_err();
                 assert!(matches!(err, WriteFailure::Rejected(_)), "{n}: {err}");
             }
-            assert_eq!(db.read_commit_offset().await.unwrap(), 0, "{n}");
+            assert_eq!(commit_offset(&db).await, 0, "{n}");
             db.close().await.unwrap();
             failures += usize::from(errored);
             if !failed {
@@ -126,7 +122,7 @@ fn test_db_process_write_delete_range_fails_when_storage_fails() {
         for key in [b"a", b"b"] {
             put_raw(&db, key, &entry_of("")).await;
         }
-        db.kv.flush().await.unwrap();
+        db.inner.kv.flush().await.unwrap();
         flush_notification_batch(&db).await;
         db.close().await.unwrap();
 
@@ -265,7 +261,7 @@ fn test_db_process_write_failure_clears_response() {
             // The put of a record that doesn't decode fails the request
             ("failed", puts(vec![put("c", "v"), put("x", "v")]), 0),
         ];
-        for (name, request, commit_offset) in cases {
+        for (name, request, applied) in cases {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
             put_raw(&db, b"x", &[0x08, 0x01]).await;
@@ -279,11 +275,7 @@ fn test_db_process_write_failure_clears_response() {
             }
             assert_eq!(response, WriteResponse::default(), "{name}");
             assert!(!key_exists(&db, b"c").await, "{name}");
-            assert_eq!(
-                db.read_commit_offset().await.unwrap(),
-                commit_offset,
-                "{name}"
-            );
+            assert_eq!(commit_offset(&db).await, applied, "{name}");
             db.close().await.unwrap();
         }
     })
@@ -327,7 +319,7 @@ fn test_db_process_write_allocations() {
         let [db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
         // A waiter of the sequence, which holds its last key, in a buffer that
         // the write reuses
-        let mut waiter = db.get_sequence_updates(b"s").await.unwrap();
+        let mut waiter = db.sequence_updates(b"s").await.unwrap();
 
         let bytes = request(2).encode_to_vec();
         let view = WriteRequestView::decode_view(&bytes).unwrap();
@@ -356,7 +348,7 @@ fn test_db_process_write_allocations() {
                 let value: &[u8] = &values[i];
                 batch.put_with(keys[i], value.len(), |buf| buf.copy_from_slice(value))
             };
-            let mut batch = raw.kv.write_batch();
+            let mut batch = raw.inner.kv.write_batch();
             batch.get(b"a").await?;
             put(&mut batch, 0)?;
             batch.find_lower(sequence_end.as_bytes()).await?;

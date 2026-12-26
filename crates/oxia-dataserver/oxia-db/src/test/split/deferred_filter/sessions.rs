@@ -15,8 +15,10 @@
 use oxia_proto::io::oxia::proto::v1::{DeleteRequest, NotificationType, PutRequest, WriteRequest};
 
 use super::fixtures::{new_split_child_db, session_put, split_child_records, split_keys_with};
+use crate::Database;
 use crate::tests::{
-    key_exists, notification_batch, put, session_of, simulate, text, write, write_of_parent,
+    enable_notifications, key_exists, notification_batch, put, session_of, simulate, text, write,
+    write_of_parent,
 };
 
 #[test]
@@ -34,7 +36,7 @@ fn test_session_delete_deferred_split_filter_notifications() {
             });
         }
         let db = new_split_child_db(&stores, &records).await;
-        db.enable_notifications(true);
+        enable_notifications(&db, true);
 
         let end_session = |id| WriteRequest {
             deletes: vec![DeleteRequest {

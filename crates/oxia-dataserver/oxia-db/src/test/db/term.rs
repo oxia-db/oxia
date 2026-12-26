@@ -16,10 +16,14 @@ use buffa::Message;
 use oxia_key::compare::Encoder;
 use oxia_proto::proto::StorageEntry;
 use oxia_rt::Runtime;
+use roble::sim::SimFs;
 
 use super::*;
-use crate::INVALID_OFFSET;
-use crate::tests::{NAMESPACE, Stores, dump, entry_of, open, put_raw, simulate};
+use crate::tests::{
+    NAMESPACE, Stores, dump, entry_of, follow, notification_batch, open, put, put_raw, puts,
+    record_term, simulate, write_entry,
+};
+use crate::{Database, Db, INVALID_OFFSET, Written};
 
 /// A database without a term reads none, and reads back the term that it
 /// records, with its options, after it opens again.
@@ -27,19 +31,19 @@ use crate::tests::{NAMESPACE, Stores, dump, entry_of, open, put_raw, simulate};
 fn test_db_update_term() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        let none = (INVALID_TERM, TermOptions::default());
-        assert_eq!(db.read_term().await.unwrap(), none);
+        let none = Term::default();
+        assert_eq!(db.term().await.unwrap(), none);
 
         let options = TermOptions {
             notifications_enabled: true,
             ..TermOptions::default()
         };
-        db.update_term(1, &options, 0).await.unwrap();
-        assert_eq!(db.read_term().await.unwrap(), (1, options.clone()));
+        record_term(&db, 1, &options, 0).await.unwrap();
+        assert_eq!(db.term().await.unwrap(), recorded(1, &options));
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.read_term().await.unwrap(), (1, options));
+        assert_eq!(db.term().await.unwrap(), recorded(1, &options));
         db.close().await.unwrap();
     });
 }
@@ -77,7 +81,7 @@ fn test_db_update_term_records() {
         for (options, json) in cases {
             let stores = Stores::new(runtime.clone(), false);
             let db = stores.open(Encoder::Natural).await;
-            db.update_term(12, &options, 1234).await.unwrap();
+            record_term(&db, 12, &options, 1234).await.unwrap();
             let entry = |value: &[u8]| {
                 StorageEntry {
                     value: value.to_vec(),
@@ -93,7 +97,7 @@ fn test_db_update_term_records() {
                 (b"__oxia/term-options".to_vec(), entry(json.as_bytes())),
             ];
             assert_eq!(dump(&db).await, records, "{json}");
-            assert_eq!(db.read_term().await.unwrap(), (12, options), "{json}");
+            assert_eq!(db.term().await.unwrap(), recorded(12, &options), "{json}");
             db.close().await.unwrap();
         }
     })
@@ -111,15 +115,15 @@ fn test_db_update_term_pinned_features() {
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..TermConfig::default()
         };
-        db.update_term(4, &TermOptions::of_new_term(Some(&config)), 0)
+        record_term(&db, 4, &TermOptions::of_new_term(Some(&config)), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        let (term, restored) = db.read_term().await.unwrap();
-        assert_eq!(term, 4);
-        assert_eq!(restored.features, [Feature::FEATURE_DB_CHECKSUM]);
+        let term = db.term().await.unwrap();
+        assert_eq!(term.number, 4);
+        assert_eq!(term.options.features, [Feature::FEATURE_DB_CHECKSUM]);
         db.close().await.unwrap();
     });
 }
@@ -132,13 +136,13 @@ fn test_db_update_term_survives_crash() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         let options = options(true, 0, &[1]);
-        db.update_term(3, &options, 0).await.unwrap();
+        record_term(&db, 3, &options, 0).await.unwrap();
         // Dropped without closing it, which would flush it
         drop(db);
         stores.fs.crash();
 
         let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-        assert_eq!(db.read_term().await.unwrap(), (3, options));
+        assert_eq!(db.term().await.unwrap(), recorded(3, &options));
         db.close().await.unwrap();
     });
 }
@@ -156,8 +160,8 @@ fn test_db_update_term_survives_crash() {
 fn test_db_update_term_fails_when_write_fails() {
     Runtime::block_on_compio(|runtime| async move {
         let options = options(true, 0, &[]);
-        let none = (INVALID_TERM, TermOptions::default());
-        let recorded = (5, options.clone());
+        let none = Term::default();
+        let recorded = recorded(5, &options);
         for use_wal in [false, true] {
             let mut failures = 0;
             for n in 1.. {
@@ -166,7 +170,7 @@ fn test_db_update_term_fails_when_write_fails() {
                 let mut db = stores.open(Encoder::Natural).await;
                 let ops = stores.fs.ops();
                 stores.fs.fail_at(n);
-                let updated = db.update_term(5, &options, 0).await;
+                let updated = record_term(&db, 5, &options, 0).await;
                 stores.fs.stop_failing();
                 let failed = stores.fs.ops() - ops >= n;
                 let errored = updated.is_err();
@@ -175,22 +179,22 @@ fn test_db_update_term_fails_when_write_fails() {
                         err.to_string().contains("simulated failure"),
                         "{name}: {err}"
                     );
-                    let read = db.read_term().await.unwrap();
+                    let read = db.term().await.unwrap();
                     assert!(read == none || read == recorded, "{name}: {read:?}");
                     drop(db);
                     stores.fs.crash();
 
                     db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-                    let read = db.read_term().await.unwrap();
+                    let read = db.term().await.unwrap();
                     assert!(read == none || read == recorded, "{name}: {read:?}");
-                    db.update_term(5, &options, 0).await.unwrap();
+                    record_term(&db, 5, &options, 0).await.unwrap();
                 }
-                assert_eq!(db.read_term().await.unwrap(), recorded, "{name}");
+                assert_eq!(db.term().await.unwrap(), recorded, "{name}");
                 drop(db);
                 stores.fs.crash();
 
                 let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
-                assert_eq!(db.read_term().await.unwrap(), recorded, "{name}");
+                assert_eq!(db.term().await.unwrap(), recorded, "{name}");
                 db.close().await.unwrap();
                 failures += usize::from(errored);
                 if !failed {
@@ -203,6 +207,67 @@ fn test_db_update_term_fails_when_write_fails() {
     .expect("compio starts");
 }
 
+/// The entries record notifications as the term says: from the change of the term on, and once the
+/// database opens again. Without a term, they record none. Go's shard enables them itself, after
+/// each update of the term, and after each open.
+#[test]
+fn a_term_enables_the_notifications_or_not() {
+    simulate(async move |stores| {
+        let open = async || {
+            let encoder = Some(Encoder::Natural);
+            stores.factory.open(NAMESPACE, 1, encoder).await.unwrap()
+        };
+        let notified = async |db: &Db<SimFs>| {
+            let offset = db.applied_offset() + 1;
+            let entry = write_entry(offset, puts(vec![put("a", "v")]));
+            follow(db, &entry).await.unwrap();
+            notification_batch(db, offset).await.is_some()
+        };
+        let db = open().await;
+        assert!(!notified(&db).await);
+
+        let mut db = db;
+        for (term, enabled) in [(1, true), (2, false), (3, true)] {
+            let written = record_term(&db, term, &options(enabled, 0, &[]), 0).await;
+            assert_eq!(written.unwrap(), Written::Done);
+            assert_eq!(notified(&db).await, enabled, "{term}");
+            db.close().await.unwrap();
+            db = open().await;
+            assert_eq!(notified(&db).await, enabled, "{term}, opened again");
+        }
+        // A term isn't an entry: the next one is the one after the last applied
+        assert_eq!(db.applied_offset(), 6);
+        db.close().await.unwrap();
+    });
+}
+
+/// A shard never goes back to an earlier term: it is refused, and changes nothing. The term that it
+/// is in can be recorded again, with other options.
+#[test]
+fn a_term_before_the_recorded_one_is_refused() {
+    simulate(async move |stores| {
+        let db = stores.open(Encoder::Natural).await;
+        let first = options(true, 0, &[]);
+        record_term(&db, 5, &first, 0).await.unwrap();
+        for term in [4, 0, INVALID_TERM] {
+            let err = record_term(&db, term, &options(false, 0, &[]), 0).await;
+            let err = err.unwrap_err();
+            let refused = matches!(err, DbError::InvalidTerm { term: refused, recorded: 5 }
+                if refused == term);
+            assert!(refused, "{term}: {err}");
+            assert_eq!(err.to_string(), "oxia: invalid term");
+            assert_eq!(db.term().await.unwrap(), recorded(5, &first), "{term}");
+            assert!(db.inner.notifications_tracker.enabled(), "{term}");
+        }
+
+        let second = options(false, 0, &[1]);
+        record_term(&db, 5, &second, 0).await.unwrap();
+        assert_eq!(db.term().await.unwrap(), recorded(5, &second));
+        assert!(!db.inner.notifications_tracker.enabled());
+        db.close().await.unwrap();
+    });
+}
+
 /// A term recorded without options, as the releases before them recorded it,
 /// has the default ones, whatever the records of the store hold: here, a
 /// record before the internal keys, whose value reads as options.
@@ -213,7 +278,10 @@ fn test_db_read_term_without_options() {
         let value = r#"{"NotificationsEnabled":true}"#;
         put_raw(&db, b"a", &entry_of(value)).await;
         put_raw(&db, b"__oxia/term", &entry_of("5")).await;
-        assert_eq!(db.read_term().await.unwrap(), (5, TermOptions::default()));
+        assert_eq!(
+            db.term().await.unwrap(),
+            recorded(5, &TermOptions::default())
+        );
         db.close().await.unwrap();
     });
 }
@@ -236,7 +304,7 @@ fn test_db_read_term_fails_on_corrupted_records() {
             if let Some(options) = &options {
                 put_raw(&db, b"__oxia/term-options", options).await;
             }
-            let err = db.read_term().await.unwrap_err();
+            let err = db.term().await.unwrap_err();
             let message = err.to_string();
             let expected = match &err {
                 DbError::InvalidNumber { key } => name == "term" && *key == b"__oxia/term",
@@ -347,5 +415,13 @@ fn options(notifications_enabled: bool, key_sorting: i32, features: &[i32]) -> T
         notifications_enabled,
         key_sorting,
         features: features.iter().map(|&n| n.into()).collect(),
+    }
+}
+
+/// The term `number`, with its `options`.
+fn recorded(number: i64, options: &TermOptions) -> Term {
+    Term {
+        number,
+        options: options.clone(),
     }
 }

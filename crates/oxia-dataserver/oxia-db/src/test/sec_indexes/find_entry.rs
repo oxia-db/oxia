@@ -17,6 +17,7 @@
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{KeyComparisonType, PutRequest};
 
+use crate::Database;
 use crate::sec_indexes::tests::*;
 use crate::tests::{index, new_kv, put, put_records, puts, simulate, write};
 

@@ -35,10 +35,10 @@ use super::notifications::{
     INHERITED_NOTIFICATIONS_KEY, InheritedNotifications, put_inherited_notifications,
     split_notifications_range, with_split,
 };
-use crate::db::{Scratch, decode_entry, put_internal, set_found, set_not_found};
+use crate::DbError;
+use crate::db::{Inner, Scratch, decode_entry, put_internal, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, WriteBatch};
 use crate::sec_indexes::keys::index_key;
-use crate::{Db, DbError};
 
 pub(crate) const DEFERRED_SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-deferred-filter";
 
@@ -142,7 +142,7 @@ pub(crate) fn entry_partition_key(mut entry: &[u8]) -> Option<&[u8]> {
     partition_key
 }
 
-impl<F: Fs> Db<F> {
+impl<F: Fs> Inner<F> {
     /// Records the deferred filter of a split child seeded with a snapshot of
     /// its parent, at `timestamp`, as Go's `SetDeferredSplitFilter`, and
     /// flushes the database, which runs without the store's log: once the

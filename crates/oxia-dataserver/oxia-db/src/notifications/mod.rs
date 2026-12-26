@@ -23,6 +23,7 @@
 mod batches;
 mod cache;
 mod notifications;
+mod reader;
 mod tracker;
 mod trimmer;
 
@@ -31,9 +32,9 @@ pub(super) use self::notifications::{
     MAX_READ_BATCHES, NOTIFICATIONS_PREFIX, Notifications, TRIMMED_NOTIFICATIONS_KEY,
     decode_notification_batch, notification_key, read_last_offset,
 };
-pub use self::tracker::NotificationsReader;
-pub(super) use self::tracker::Tracker;
-pub(super) use self::trimmer::NotificationsTrimmer;
+pub use self::reader::NotificationsReader;
+pub(super) use self::tracker::{Cursor, Tracker};
+pub(super) use self::trimmer::trim_periodically;
 
 use self::notifications::{LAST_NOTIFICATION_KEY, offset_of};
 

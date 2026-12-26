@@ -21,11 +21,10 @@ use oxia_proto::proto::StorageEntryView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::db::{FEATURE_FLAG_PREFIX, INVALID_OFFSET};
+use super::inner::{FEATURE_FLAG_PREFIX, INVALID_OFFSET};
 use crate::DbError;
 use crate::feature::{self, Features};
 use crate::kvstore::{Comparison, GetBuf, IteratorOpts, Kv, SnapshotReader, WriteBatch};
-use crate::split::filter::{SPLIT_FILTER_KEY, SplitFilter};
 
 /// Writes to `response` that a read found the record whose entry is `entry`:
 /// the version of the entry, its value if `include_value`, and the `key` and
@@ -164,20 +163,6 @@ pub(crate) async fn read_number(
         .ok()
         .and_then(|number| number.parse().ok());
     number.map(Some).ok_or(DbError::InvalidNumber { key })
-}
-
-/// The filter of a split child that the database recorded, if any.
-pub(super) async fn read_split_filter<F: Fs>(
-    kv: &Kv<F>,
-    buf: &mut GetBuf,
-) -> Result<Option<SplitFilter>, DbError> {
-    if !kv.get_equal(SPLIT_FILTER_KEY, buf).await? {
-        return Ok(None);
-    }
-    let entry = decode_entry(SPLIT_FILTER_KEY, buf.value())?;
-    serde_json::from_slice(entry.value)
-        .map(Some)
-        .map_err(DbError::InvalidSplitFilter)
 }
 
 /// The features that the database records as enabled.

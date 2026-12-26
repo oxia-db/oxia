@@ -25,9 +25,9 @@ fn test_db_notifications() {
         let modified = NotificationType::KEY_MODIFIED;
         let version =
             |response: &WriteResponse, i: usize| Some(response.puts[i].version.version_id);
-        let summaries = async |db: &Db<SimFs>, start| {
-            let mut reader = db.notifications_reader(start);
-            let batches = read_notifications(db, &mut reader).await.unwrap();
+        let summaries = async |db: &Db<SimFs>, start: i64| {
+            let mut reader = db.notifications(start - 1);
+            let batches = read_notifications(&mut reader).await.unwrap();
             batches.unwrap().iter().map(summary).collect::<Vec<_>>()
         };
 
@@ -92,7 +92,7 @@ fn test_db_notifications() {
 fn test_db_notifications_type_of_the_notified_version() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.enable_feature(Feature::FEATURE_ORDERED_WRITES);
+        db.inner.enable_feature(Feature::FEATURE_ORDERED_WRITES);
         let created = NotificationType::KEY_CREATED;
         let version =
             |response: &WriteResponse, i: usize| Some(response.puts[i].version.version_id);
@@ -102,8 +102,8 @@ fn test_db_notifications_type_of_the_notified_version() {
         };
         let write = async |offset, request: &WriteRequest| {
             let response = write_at(&db, request, offset, 1000).await.unwrap();
-            let mut reader = db.notifications_reader(offset);
-            let batches = read_notifications(&db, &mut reader).await.unwrap().unwrap();
+            let mut reader = db.notifications(offset - 1);
+            let batches = read_notifications(&mut reader).await.unwrap().unwrap();
             let summaries: Vec<_> = batches.iter().map(summary).collect();
             assert_eq!(summaries.len(), 1, "offset {offset}");
             let (_, _, _, notifications) = summaries.into_iter().next().unwrap();
@@ -190,11 +190,11 @@ fn test_db_notifications_type_of_the_notified_version() {
 fn test_db_notifications_disabled() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        db.enable_notifications(false);
+        enable_notifications(&db, false);
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         assert!(notification_batch(&db, 0).await.is_none());
-        let mut reader = db.notifications_reader(0);
-        let err = read_notifications(&db, &mut reader).await.unwrap_err();
+        let mut reader = db.notifications(-1);
+        let err = read_notifications(&mut reader).await.unwrap_err();
         assert!(matches!(err, DbError::NotificationsDisabled), "{err}");
         assert_eq!(err.to_string(), "notifications disabled");
         db.close().await.unwrap();
@@ -208,14 +208,14 @@ fn test_db_notifications_cancel_wait() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
-        let mut reader = db.notifications_reader(5);
+        let mut reader = db.notifications(4);
         assert!(poll_now(reader.wait()).is_pending());
         assert!(poll_now(reader.wait()).is_pending());
 
         for offset in 1..=5 {
             write_notification(&db, offset).await;
         }
-        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![5]));
         db.close().await.unwrap();
     });
@@ -229,7 +229,7 @@ fn test_db_notifications_commit_before_waiter_parks() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
-        let mut reader = db.notifications_reader(1);
+        let mut reader = db.notifications(0);
         let wakes = Arc::new(WakeCounter::default());
         let waker = Waker::from(Arc::clone(&wakes));
         let mut cx = Context::from_waker(&waker);
@@ -240,7 +240,7 @@ fn test_db_notifications_commit_before_waiter_parks() {
             assert_eq!(wakes.count(), 1);
             assert!(matches!(wait.poll(&mut cx), Poll::Ready(Ok(()))));
         }
-        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![1]));
         db.close().await.unwrap();
     });
@@ -254,8 +254,8 @@ fn test_db_notifications_close_before_waiter_parks() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
         write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
-        let mut waiting = db.notifications_reader(1);
-        let mut committed = db.notifications_reader(0);
+        let mut waiting = db.notifications(0);
+        let mut committed = db.notifications(-1);
         let wakes = Arc::new(WakeCounter::default());
         let waker = Waker::from(Arc::clone(&wakes));
         let mut cx = Context::from_waker(&waker);
@@ -294,12 +294,12 @@ fn test_db_notifications_wait_after_control_only_tail_reopen() {
             db.close().await.unwrap();
 
             let db = stores.open(Encoder::Natural).await;
-            let mut reader = db.notifications_reader(1);
-            let read = read_notifications(&db, &mut reader).await.unwrap();
+            let mut reader = db.notifications(0);
+            let read = read_notifications(&mut reader).await.unwrap();
             assert!(read.is_none(), "{request:?}");
 
             write(&db, &puts(vec![put("b", "1")]), 2).await.unwrap();
-            let batches = read_notifications(&db, &mut reader).await.unwrap();
+            let batches = read_notifications(&mut reader).await.unwrap();
             assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
             db.close().await.unwrap();
         });
@@ -320,11 +320,11 @@ fn test_db_notifications_read_batch_limit() {
                 .unwrap();
         }
 
-        let mut reader = db.notifications_reader(0);
-        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        let mut reader = db.notifications(-1);
+        let batches = read_notifications(&mut reader).await.unwrap();
         let expected: Vec<i64> = (0..limit).collect();
         assert_eq!(batches.as_deref().map(offsets), Some(expected));
-        let rest = read_notifications(&db, &mut reader).await.unwrap();
+        let rest = read_notifications(&mut reader).await.unwrap();
         let expected: Vec<i64> = (limit..total).collect();
         assert_eq!(rest.as_deref().map(offsets), Some(expected));
         db.close().await.unwrap();
@@ -338,45 +338,40 @@ fn test_db_notifications_read_batch_limit() {
 fn test_db_notifications_wait_when_nothing_retained() {
     simulate(async move |stores| {
         let db = stores.open(Encoder::Natural).await;
-        // No batch was ever written. i64::MIN is where the leader reads from
-        // for a start offset, exclusive, of i64::MAX
-        for start in [-5, i64::MIN] {
-            let mut reader = db.notifications_reader(start);
-            let read = read_notifications(&db, &mut reader).await.unwrap();
-            assert!(read.is_none(), "{start}");
+        // No batch was ever written. After i64::MAX, a reader starts from
+        // i64::MIN
+        for after in [-6, i64::MAX] {
+            let mut reader = db.notifications(after);
+            let read = read_notifications(&mut reader).await.unwrap();
+            assert!(read.is_none(), "{after}");
         }
 
         write_notification(&db, 0).await;
         write_notification(&db, 1).await;
         // A negative start offset reads from the first batch retained
-        let mut reader = db.notifications_reader(-5);
-        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        let mut reader = db.notifications(-6);
+        let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![0, 1]));
 
         // Deletes every batch, without a trimmed offset, while the last
         // notification offset stays at 1
-        let mut batch = db.kv.write_batch();
+        let mut batch = db.inner.kv.write_batch();
         batch
             .delete_range(&batch_key(0), &batch_key(i64::MAX))
             .unwrap();
         batch.commit().await.unwrap();
-        db.notifications_tracker.records_deleted();
+        db.inner.notifications_tracker.records_deleted();
         for start in [-5, 0, 1] {
-            let mut reader = db.notifications_reader(start);
-            let read = read_notifications(&db, &mut reader).await.unwrap();
+            let mut reader = db.notifications(start - 1);
+            let read = read_notifications(&mut reader).await.unwrap();
             assert!(read.is_none(), "{start}");
         }
 
         // A reader that waits past the deleted batches gets the next one
-        let mut reader = db.notifications_reader(0);
-        assert!(
-            read_notifications(&db, &mut reader)
-                .await
-                .unwrap()
-                .is_none()
-        );
+        let mut reader = db.notifications(-1);
+        assert!(read_notifications(&mut reader).await.unwrap().is_none());
         write_notification(&db, 2).await;
-        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        let batches = read_notifications(&mut reader).await.unwrap();
         assert_eq!(batches.as_deref().map(offsets), Some(vec![2]));
         db.close().await.unwrap();
     });
@@ -397,8 +392,8 @@ fn test_db_notifications_delete_range() {
             ..Default::default()
         };
         write_at(&db, &request, 1, t1).await.unwrap();
-        let mut reader = db.notifications_reader(1);
-        let batches = read_notifications(&db, &mut reader).await.unwrap();
+        let mut reader = db.notifications(0);
+        let batches = read_notifications(&mut reader).await.unwrap();
         let batches = batches.unwrap();
         let range_deleted = NotificationType::KEY_RANGE_DELETED;
         let notification = ("a".into(), range_deleted, None, Some("c".into()));
@@ -426,7 +421,8 @@ fn test_db_delete_range_notification_records() {
                 let name = format!("{encoder:?}, enabled: {enabled}");
                 let db = stores.open(encoder).await;
                 if enabled {
-                    db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+                    db.inner
+                        .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                 }
                 let keys = ["k0", "k1", "k2"];
                 for (offset, key) in (0..).zip(keys) {
@@ -456,7 +452,7 @@ fn test_db_delete_range_notification_records() {
                 for key in keys {
                     assert_eq!(status_of(&db, key).await, Status::OK, "{name}: {key}");
                 }
-                assert_eq!(db.read_commit_offset().await.unwrap(), 3, "{name}");
+                assert_eq!(commit_offset(&db).await, 3, "{name}");
                 db.close().await.unwrap();
             });
         }
@@ -477,8 +473,9 @@ fn test_db_delete_range_notification_records_checksum() {
             let mut replicas = Vec::new();
             for namespace in ["replica-0", "replica-1"] {
                 let db = open(&stores.factory, namespace, 1, Some(encoder)).await;
-                db.enable_feature(Feature::FEATURE_DB_CHECKSUM);
-                db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+                db.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+                db.inner
+                    .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                 replicas.push(db);
             }
             for offset in 0..5 {
@@ -490,7 +487,7 @@ fn test_db_delete_range_notification_records_checksum() {
 
             // The second replica trims the oldest batches, as its trimmer does,
             // past the checksum
-            let mut batch = replicas[1].kv.write_batch();
+            let mut batch = replicas[1].inner.kv.write_batch();
             batch.delete_range(&batch_key(0), &batch_key(3)).unwrap();
             batch.commit().await.unwrap();
             assert_eq!(
@@ -530,7 +527,8 @@ fn test_db_delete_range_regular_and_internal_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
             let db = stores.open(encoder).await;
-            db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+            db.inner
+                .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
             let indexed = PutRequest {
                 secondary_indexes: vec![index("idx", "s")],
                 ..put("a", "v")
@@ -553,8 +551,8 @@ fn test_db_delete_range_regular_and_internal_keys() {
             }
 
             // No notification of the range
-            let mut reader = db.notifications_reader(0);
-            let batches = read_notifications(&db, &mut reader).await.unwrap();
+            let mut reader = db.notifications(-1);
+            let batches = read_notifications(&mut reader).await.unwrap();
             let batches = batches.unwrap();
             assert_eq!(batches.len(), 2, "{encoder:?}");
             assert!(batches[1].notifications.is_empty(), "{encoder:?}");
@@ -597,7 +595,8 @@ fn test_db_notifications_internal_keys() {
                 let name = format!("{encoder:?}, enabled: {enabled}");
                 let db = stores.open(encoder).await;
                 if enabled {
-                    db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+                    db.inner
+                        .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                 }
                 for (offset, (request, kind)) in (0..).zip(&requests) {
                     write(&db, request, offset).await.unwrap();
@@ -677,14 +676,15 @@ fn test_db_notifications_delete_range_internal_keys() {
                     let name = format!("{name}, enabled: {enabled}, trimmed: {trimmed}");
                     let db = stores.open(encoder).await;
                     if enabled {
-                        db.enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
+                        db.inner
+                            .enable_feature(Feature::FEATURE_DELETE_RANGE_NOTIFICATION_RECORDS);
                     }
                     // "b/c" is on the second level of the hierarchical encoding
                     let request = puts(vec![put("a", "v"), put("b/c", "v")]);
                     write(&db, &request, 0).await.unwrap();
                     if trimmed {
                         // As the trimmer of the replica does, outside of the log
-                        let mut batch = db.kv.write_batch();
+                        let mut batch = db.inner.kv.write_batch();
                         batch
                             .delete_range(&batch_key(0), &batch_key(i64::MAX))
                             .unwrap();
@@ -735,14 +735,14 @@ fn test_db_notifications_read_failure() {
             let keys = (0..3000).map(|i| put(format!("k-{offset}-{i:04}"), "v"));
             write(&db, &puts(keys.collect()), offset).await.unwrap();
         }
-        db.kv.flush().await.unwrap();
+        db.inner.kv.flush().await.unwrap();
         write(&db, &puts(vec![put("a", "0")]), 3).await.unwrap();
-        db.kv.flush().await.unwrap();
+        db.inner.kv.flush().await.unwrap();
         db.close().await.unwrap();
 
         assert_read_failures(&stores, async |db| {
-            let mut reader = db.notifications_reader(0);
-            let batches = read_notifications(db, &mut reader).await?.unwrap();
+            let mut reader = db.notifications(-1);
+            let batches = read_notifications(&mut reader).await?.unwrap();
             Ok(batches.iter().map(|batch| batch.offset).collect::<Vec<_>>())
         })
         .await;

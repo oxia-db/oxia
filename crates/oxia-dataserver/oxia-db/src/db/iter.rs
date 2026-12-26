@@ -23,8 +23,7 @@ use oxia_proto::io::oxia::proto::v1::GetResponse;
 use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 
-use super::Db;
-use super::db::SCANNED_AS_STORED_PREFIX;
+use super::inner::{Inner, SCANNED_AS_STORED_PREFIX};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::DbError;
 use crate::kvstore::{self, KeyIter};
@@ -45,7 +44,7 @@ impl Drop for ListTimer<'_> {
     }
 }
 
-/// The records of a list, from [`Db::list_records`], as Go's `listIterator`. On a split child that
+/// The records of a list, from [`Inner::list_records`], as Go's `listIterator`. On a split child that
 /// still holds records of the other child, it skips those, as Go's `keptRecordsIterator`, but for
 /// the internal keys.
 #[derive(Debug)]
@@ -93,7 +92,7 @@ pub(super) async fn skip_records<F: Fs>(
     Ok(())
 }
 
-/// The records of a range scan, from [`Db::scan_records`].
+/// The records of a range scan, from [`Inner::scan_records`].
 #[derive(Debug)]
 pub(crate) struct RangeScanIter<'a, F: Fs> {
     pub(super) it: ListIter<'a, F>,
@@ -134,13 +133,13 @@ impl<F: Fs> RangeScanIter<'_, F> {
     }
 }
 
-/// The keys that start with a prefix, from [`Db::key_prefix_iterator`], which
+/// The keys that start with a prefix, from [`Inner::key_prefix_iterator`], which
 /// also reads the records as the store held them when the iterator was made:
 /// the reads of an index find the records of its entries at the same point in
 /// time as the entries. A method that moves it returns whether it is on a key.
 #[derive(Debug)]
 pub(crate) struct PrefixIter<'a, F: Fs> {
-    pub(super) db: &'a Db<F>,
+    pub(super) db: &'a Inner<F>,
     pub(super) it: kvstore::PrefixIter<F>,
     /// The filter that the moves apply to the entries of an index, and the encoded key where
     /// they stop applying it, or an empty one.
@@ -165,7 +164,7 @@ impl<F: Fs> PrefixIter<'_, F> {
             let encoded = if end.is_empty() {
                 Vec::new()
             } else {
-                self.db.encoder().encode(end, &mut buf).to_vec()
+                self.db.kv.encoder().encode(end, &mut buf).to_vec()
             };
             (filter, encoded)
         });
@@ -212,7 +211,7 @@ impl<F: Fs> PrefixIter<'_, F> {
         let mut encoded = Vec::new();
         while self.it.is_valid() {
             let key = self.it.key().to_vec();
-            if !end.is_empty() && self.db.encoder().encode(&key, &mut encoded) >= end {
+            if !end.is_empty() && self.db.kv.encoder().encode(&key, &mut encoded) >= end {
                 return Ok(true);
             }
             if self.keeps_index_entry(filter, &key).await? {
@@ -275,7 +274,7 @@ impl<F: Fs> PrefixIter<'_, F> {
         response: &mut GetResponse,
     ) -> Result<(), DbError> {
         add_one(&self.db.read_ops_total);
-        self.db.get_counter.inc();
+        self.db.metrics.gets.inc();
         match self.it.lookup(key).await? {
             Some(value) => {
                 let entry = decode_entry(key, value)?;

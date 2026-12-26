@@ -25,6 +25,7 @@ use crate::tests::{
     assert_read_failures, get_by, get_value, index, list_range, put, put_raw, puts, scan_range,
     simulate, status, text, write,
 };
+use crate::{Database, Db};
 
 /// The records "a" to "d", with the values and the secondary keys "3" to "0".
 fn records() -> WriteRequest {
