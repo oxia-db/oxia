@@ -141,7 +141,7 @@ fn test_leader_controller_propose_record_checksum() {
     });
 }
 
-/// A record that the leader refuses, here while it is frozen, is logged.
+/// A record that the leader refuses, here while it is frozen and once its term has ended, is logged.
 #[test]
 fn test_leader_controller_propose_record_checksum_logs_a_failure() {
     let logs = capture_logs(|| {
@@ -153,6 +153,7 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
             let quorum = lc.quorum().await;
             record(&quorum).await;
             lc.close().await.unwrap();
+            record(&quorum).await;
         });
     });
     let failed: Vec<_> = logs
@@ -161,7 +162,7 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
         .collect();
     let expected = "WARN oxia_shard::leader::checksums: Failed to record checksum shard=1 \
                     term=1 error=oxia: node is not leader";
-    assert_eq!(failed, [expected], "{logs:#?}");
+    assert_eq!(failed, [expected; 2], "{logs:#?}");
 }
 
 /// The leader of term 1 of the shard of `namespace`, whose database has `features`.

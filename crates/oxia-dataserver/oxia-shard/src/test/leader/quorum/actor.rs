@@ -178,6 +178,40 @@ fn the_proposals_that_wait_as_the_term_ends_are_in_no_log() {
     });
 }
 
+/// A member that joins as the term ends gets nothing, however far it got: whoever adds it hears that
+/// the shard doesn't lead.
+#[test]
+fn a_member_that_joins_as_the_term_ends_is_not_attached() {
+    let observer = Observer {
+        target_shard: Some(7),
+        ..Observer::default()
+    };
+    for observer in [None, Some(observer)] {
+        for agrees in [false, true] {
+            simulate(async |env| {
+                let mut term = Term::new(&env, 3).await;
+                let _in_the_log = term.propose();
+                term.run();
+                let quorum = Rc::clone(&term.quorum);
+                let joins = attach(&quorum, &term.replica, "m1", observer.clone());
+                let mut joins = Box::pin(joins);
+                assert!(poll_now(joins.as_mut()).is_pending());
+                if agrees {
+                    // The loop says that it isn't attached, and it finds where the logs match
+                    assert!(poll_now(term.actor.as_mut()).is_pending());
+                    assert!(poll_now(joins.as_mut()).is_pending());
+                }
+                quorum.ctx().cancel();
+                assert!(poll_now(term.actor.as_mut()).is_pending());
+                assert_not_leader(now(joins));
+                assert_not_leader(now(quorum.remove_observer("m1", 7)));
+                term.close().await;
+                assert!(env.rpc.streams.borrow().is_empty());
+            });
+        }
+    }
+}
+
 /// What is on its way as the term ends still counts: the entries that the disk then has, and the
 /// acks that came. The log goes back with nothing on its way.
 #[test]
@@ -568,22 +602,10 @@ impl Term {
         now(self.quorum.write(Proposal::NoOp)).unwrap()
     }
 
-    /// Attaches the member `name`, which has the last entry of the log as the term began: an observer
-    /// if it is one, or else a follower.
+    /// [Attaches](attach) the member `name`.
     async fn attach(&mut self, name: &str, observer: Option<Observer>) -> Result<(), ShardError> {
-        let (quorum, ctx) = (Rc::clone(&self.quorum), CancellationToken::new());
-        let head = FollowerHead {
-            name: name.to_owned(),
-            head_entry_id: quorum.leader_head.clone(),
-            commit_offset: None,
-        };
-        let replica = &self.replica;
-        let mut attached = pin!(async {
-            match observer {
-                Some(observer) => quorum.add_observer(&observer, &head, replica, &ctx).await,
-                None => quorum.add_follower(&head, replica, &ctx).await,
-            }
-        });
+        let quorum = Rc::clone(&self.quorum);
+        let mut attached = pin!(attach(&quorum, &self.replica, name, observer));
         loop {
             if let Poll::Ready(attached) = poll_now(attached.as_mut()) {
                 return attached;
@@ -610,6 +632,26 @@ impl Term {
         // The test may have closed the log
         let _ = Files { log, replica }.close().await;
         self.reader
+    }
+}
+
+/// Has `quorum` attach the member `name`, which has the last entry of the log as the term began: an
+/// observer if it is one, or else a follower.
+async fn attach(
+    quorum: &Quorum<SimFs, Fake>,
+    replica: &Replica<SimFs, Fake>,
+    name: &str,
+    observer: Option<Observer>,
+) -> Result<(), ShardError> {
+    let ctx = CancellationToken::new();
+    let head = FollowerHead {
+        name: name.to_owned(),
+        head_entry_id: quorum.leader_head.clone(),
+        commit_offset: None,
+    };
+    match observer {
+        Some(observer) => quorum.add_observer(&observer, &head, replica, &ctx).await,
+        None => quorum.add_follower(&head, replica, &ctx).await,
     }
 }
 

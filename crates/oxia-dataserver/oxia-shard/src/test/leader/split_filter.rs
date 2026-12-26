@@ -227,7 +227,7 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
             assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
             let stopped = Rc::new(Cell::new(false));
             let deletion = {
-                let stopped = Rc::clone(&stopped);
+                let (quorum, stopped) = (Rc::clone(&quorum), Rc::clone(&stopped));
                 env.runtime.spawn(async move {
                     delete_records(&quorum, &db).await;
                     stopped.set(true);
@@ -239,6 +239,8 @@ fn test_leader_controller_apply_deferred_split_filter_frozen() {
             deletion.await;
 
             assert!(stopped.get());
+            let err = delete_next_records(&quorum).await.unwrap_err();
+            assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
             assert_eq!(
                 lc.log().await.last_offset(),
                 last_offset,
