@@ -250,20 +250,27 @@ Who owns what, which the directories follow (D52):
 ```
 Director          the shards of a data slot, by their id
 └─ Shard          its lock, around its state, which is one of:
-   ├─ NotMember   Storage
+   ├─ NotMember   Replica
    ├─ Fenced      Replica
    ├─ Follower    Replica, Upstream
    └─ Leader      Replica, Quorum (a Downstream for each other member), Sessions
 
-Replica           Storage, and the task that applies the log to the database
-Storage           the log, the database, and their offsets
+Replica           the log, the database, and the task that applies the one to the other
 ```
 
-`Replica` is this member's copy of the shard. Its `Storage` has the files, and its task
-applies the committed entries of the log to the database, one at a time and in their
-order. It is the same in every state with a term, so every member applies an entry in
-the same way; on a leader, it also answers those who wait for the entry. `NotMember` has
-the storage alone, as nothing is committed for it without a term.
+`Replica` is this member's copy of the shard: the log, the database, and the task that
+applies the committed entries of the one to the other, one at a time and in their order.
+The shard has one, which goes from one state to the next (§3.4). The task does the same
+in every state with a term, so every member applies an entry in the same way; on a
+leader, it also answers those who wait for the entry. `NotMember` has none running, as
+nothing is committed for it without a term.
+
+The log stays in the replica in every state, a leader's too: every state applies from
+it, and it outlives the term. Who writes to it, the upstream of a follower or the quorum
+of a leader, never both, gets a handle on it, and none on the database, which neither
+uses. A leader hands the database to who does: each downstream, for the snapshot of a
+member behind the log, and two of its own tasks (below), the record of the checksums and
+the deferred filter of a split child.
 
 What a state has beside its replica:
 
@@ -277,7 +284,8 @@ What a state has beside its replica:
 A part closes in one way: it cancels its context, which ends those of its own parts too,
 then waits for its tasks. A task leaves only where it waits, so nothing cuts an apply
 halfway, and the appends in flight are durable, or dropped by the log, once the state
-has ended.
+has ended. The handles of a task on the database go with it: those left are of the reads
+in progress of the clients, which the close of the database waits for.
 
 **A proposal, then a change.** What a leader wants to change is a `Proposal`: a write of
 a client, a new session, or a request of the leader itself. One kind is empty: the first
@@ -311,10 +319,12 @@ The Go server closes the controller of the old role and builds the other, which 
 and reopens the log and the database: the store is flushed and the log is recovered.
 Here the shard stays on its core (D11), and its log and its database stay open. The
 change consumes the old state, whose parts end, and builds the next one on its
-`Storage`, the only thing that is passed on: the log, which then ends where the member
-says it does, the database, and the offsets, with the highest commit offset that the
-member heard of. So no task of the old role, and no piece of its state, is carried into
-the new one: the certainty that a close and reopen gave before (D16), without its cost.
+`Replica`, the only thing that is passed on: the log, which then ends where the member
+says it does, with its offsets, one of them the highest commit offset that the member
+heard of, and the database. The task that applies has ended too, and the next state
+starts its own, with its own place in the log. So no task of the old role, and no piece
+of its state, is carried into the new one: the certainty that a close and reopen gave
+before (D16), without its cost.
 
 **Becoming the leader.** The coordinator elects the leader, and tells it so. The member,
 fenced in the term, attaches the followers that the call names, once their logs end
@@ -343,12 +353,12 @@ director only looks a shard up, and only the shard concerned waits, on its own l
 
 The format and what is left on disk are in [compatibility](4-compatibility.md) §2.2. The
 log is [fanwal](https://crates.io/crates/fanwal) 0.9, in the Go log's format
-(`Format::V1`). It has no directory in `oxia-shard`, and no layer of Oxia's on top of it
-(D52): `Storage` opens the log, the quorum of a leader or the upstream of a follower
-appends to it, never both, and the replica reads what is committed. The storage adds what fanwal
-can't know: where the log of the shard is, its offsets as Oxia counts them, with -1 for
-none, and what to do when something happens to the log, such as the flush of the
-database before a trim.
+(`Format::V1`). It has no directory in `oxia-shard` (D52): it is a part of the replica
+(§3.3). The quorum of a leader or the upstream of a follower appends to it, never both,
+and the task of the replica reads what is committed. `ShardLog`, the handle that each of
+them has on it, adds what fanwal can't know: where the log of the shard is, its offsets
+as Oxia counts them, with -1 for none, how far it is committed and applied, and what to
+do when something happens to it, such as the flush of the database before a trim.
 
 - **Appending.** A proposal or a replicated entry is appended without waiting: fanwal
   writes the entries appended meanwhile together, and each append resolves once its
@@ -370,12 +380,12 @@ database before a trim.
   cursor too, applies them, then moves the applied offset. fanwal serves the last
   entries from its buffer, so the follower needs no copy of its own (Go's
   `appendedEntries`).
-- **The offsets.** The storage has three, which every part of the shard shares. Two are
-  watches that fanwal reads: the applied offset, which it trims up to, and the commit
-  offset, below which a truncation or a recovery never drops an entry. A follower's
-  commit offset is the leader's, at most what the follower holds. The third is the
-  highest commit offset that the member heard of, which can be past what it holds: a
-  fenced member reports it, so that the next leader truncates nothing that is committed.
+- **The offsets.** The log has three, which every handle on it shares. Two are watches
+  that fanwal reads: the applied offset, which it trims up to, and the commit offset,
+  below which a truncation or a recovery never drops an entry. A follower's commit
+  offset is the leader's, at most what the follower holds. The third is the highest
+  commit offset that the member heard of, which can be past what it holds: a fenced
+  member reports it, so that the next leader truncates nothing that is committed.
 - **Trimming.** fanwal removes a sealed segment once the applied offset passes its
   last entry, after the shard flushes its database (`before_trim`): the database
   keeps no log of its own, so the entries leave the log only once their writes are on

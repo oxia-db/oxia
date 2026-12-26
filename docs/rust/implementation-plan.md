@@ -85,8 +85,8 @@ storage, the server, the binaries).
 
 **The crates of the data server follow the ownership instead** (D52): a directory has
 what one owner has, as the quorum in `leader`, since only a leader has one. What several
-own is in the nearest directory that they share, as the replica of a shard, which each
-state with a term has. So the path of a file says what it is a part of, and a change of
+own is in the nearest directory that they share, as the replica of a shard, which every
+state has in its turn. So the path of a file says what it is a part of, and a change of
 one state of a shard stays in one directory. At the root of a crate are its docs and its
 trait, in `lib.rs`, and its one error, in `error.rs`. The `mod.rs` of a directory says
 what it holds. A configuration is a `Config`, in a file apart from what is made of it,
@@ -118,8 +118,8 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
                     clients, and what it does on its own
     quorum          the proposals of the term, and the votes of its members
       downstream    what the leader sends another member
-  replica           Replica, which applies the log to the database
-    storage         the log, the database and the offsets
+  replica           Replica: the log with its offsets, the database, and what applies
+                    the one to the other
   rpc               the calls to the followers, and the streams that a shard serves
 
 oxia-db           Database, DbError
