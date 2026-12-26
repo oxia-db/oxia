@@ -12,7 +12,15 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use buffa::Message;
+use bytes::Bytes;
 use clap::Parser;
+use http::{HeaderMap, HeaderName};
+use oxia_proto::replication::{BecomeLeaderRequest, EntryId, HandshakeRequest, NewTermRequest};
+use oxia_rpc::client::{Client, build_endpoint};
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
+use oxia_shard::rpc::ReplicationRpcProvider;
+use roble::FileFs;
 
 use super::*;
 
@@ -33,7 +41,7 @@ replication:
   tls: { certFile: "peer-cert", keyFile: "peer-key", minVersion: 0x0303, maxVersion: 0x0304,
     trustedCaFile: "peer-ca", insecureSkipVerify: true, serverName: "peer" }
 storage:
-  wal: { dir: "logs", sync: false, retention: 5m }
+  wal: { dir: "logs", sync: false, retention: 5m, cacheSizeMB: 9 }
   database: { dir: "databases", readCacheSizeMB: 7 }
   notification: { retention: 7m }
 observability:
@@ -48,6 +56,7 @@ const FLAGS: &[&str] = &[
     "--wal-dir=logs",
     "--wal-sync-data=false",
     "--wal-retention-time=5m",
+    "--wal-cache-size-mb=9",
     "--notifications-retention-time=7m",
     "--data-dir=databases",
     "--db-cache-size-mb=7",
@@ -93,9 +102,9 @@ fn parse(args: &[&str]) -> Cmd {
 
 #[test]
 fn test_server_defaults() {
-    let mut defaults = Options::default();
+    let mut defaults = Config::default();
     defaults.fill_defaults();
-    assert_eq!(parse(&[]).options().unwrap(), defaults);
+    assert_eq!(parse(&[]).config().unwrap(), defaults);
 }
 
 #[test]
@@ -106,7 +115,7 @@ fn test_cmd_pre_run_applies_retention_flags() {
         "--notifications-retention-time",
         "7m",
     ]);
-    let storage = cmd.options().unwrap().storage;
+    let storage = cmd.config().unwrap().storage;
     assert_eq!(storage.wal.retention, DurationFlag::from_secs(5 * 60));
     assert_eq!(
         storage.notification.retention,
@@ -114,9 +123,9 @@ fn test_cmd_pre_run_applies_retention_flags() {
     );
 }
 
-/// Each flag sets the option of its key of the configuration file. With both,
-/// as Go's server reads the file over the options of the flags, the file wins,
-/// and the flags give what it leaves out.
+/// Each flag sets the value of its key of the configuration file. With both, as
+/// Go's server reads the file over the values of the flags, the file wins, and
+/// the flags give what it leaves out.
 #[test]
 fn test_server_command_line_flags() {
     let dir = TempDir::new("flags");
@@ -125,17 +134,17 @@ fn test_server_command_line_flags() {
         fs::write(&path, content).unwrap();
         path
     };
-    let config = file("config.yaml", CONFIG);
-    let expected = Options::read(&config).unwrap();
+    let path = file("config.yaml", CONFIG);
+    let expected = Config::read(&path).unwrap();
 
-    assert_eq!(parse(FLAGS).options().unwrap(), expected);
+    assert_eq!(parse(FLAGS).config().unwrap(), expected);
 
     let sconfig = format!("--sconfig={}", file("empty.yaml", "").display());
     let cmd = parse(&[FLAGS, &[&sconfig]].concat());
-    assert_eq!(cmd.options().unwrap(), expected);
+    assert_eq!(cmd.config().unwrap(), expected);
 
     // The flags of other values than those of the file
-    let sconfig = format!("--sconfig={}", config.display());
+    let sconfig = format!("--sconfig={}", path.display());
     let others: Vec<String> = FLAGS
         .iter()
         .map(|flag| match flag.split_once('=') {
@@ -150,7 +159,7 @@ fn test_server_command_line_flags() {
     let others: Vec<&str> = others.iter().map(String::as_str).collect();
     let cmd = parse(&[&others[..], &[&sconfig]].concat());
     assert_ne!(cmd.flags(), expected);
-    assert_eq!(cmd.options().unwrap(), expected);
+    assert_eq!(cmd.config().unwrap(), expected);
 }
 
 #[test]
@@ -160,23 +169,23 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
     let path = dir.join("dataserver.yaml");
     let level = |level: &str| format!("observability:\n  log:\n    level: {level}\n");
     fs::write(&path, level("info")).unwrap();
-    let (publish, mut options) = watch::channel(Options::read(&path).unwrap());
+    let (publish, mut config) = watch::channel(Config::read(&path).unwrap());
     watch_config(path.clone(), publish).unwrap();
 
     replace(&path, "server: [");
     thread::sleep(CONFIG_POLL_INTERVAL * 2);
-    assert!(!options.has_changed().unwrap());
+    assert!(!config.has_changed().unwrap());
     replace(&path, &level("debug"));
     let changed = (0..100).any(|_| {
         thread::sleep(CONFIG_POLL_INTERVAL / 10);
-        options.has_changed().unwrap()
+        config.has_changed().unwrap()
     });
     assert!(changed);
-    let current = options.borrow_and_update().clone();
+    let current = config.borrow_and_update().clone();
     assert_eq!(current.observability.log.level, "debug");
     thread::sleep(CONFIG_POLL_INTERVAL * 2);
-    assert!(!options.has_changed().unwrap());
-    drop(options);
+    assert!(!config.has_changed().unwrap());
+    drop(config);
     fs::remove_dir_all(&dir).unwrap();
 }
 
@@ -184,12 +193,104 @@ fn test_watch_config_publishes_the_changes_of_the_config_file() {
 fn test_catch_signals_keeps_the_signals_caught_during_the_start() {
     use rustix::process::{Signal, getpid, kill_process};
 
-    let signals = catch_signals().unwrap();
+    let mut signals = catch_signals().unwrap();
     for signal in [Signal::TERM, Signal::INT].repeat(50) {
         kill_process(getpid(), signal).unwrap();
-        signals.recv_timeout(Duration::from_secs(10)).unwrap();
+        assert_eq!(signals.blocking_recv(), Some(()));
     }
     assert!(signals.try_recv().is_err());
+}
+
+/// The process ends, with an error, once a task of a slot has panicked, though
+/// no signal comes. It is a process of its own, which must not hang.
+#[test]
+fn test_serve_ends_the_process_when_a_slot_panics() {
+    const CHILD: &str = "OXIA_TEST_CHILD_DIR";
+    if let Some(dir) = std::env::var_os(CHILD) {
+        let error = serve_until_a_panic(&PathBuf::from(dir)).unwrap_err();
+        assert_eq!(error.to_string(), "data-0 panicked: a bug");
+        return;
+    }
+    let dir = TempDir::new("slot-panics");
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "server::tests::test_serve_ends_the_process_when_a_slot_panics",
+            "--exact",
+        ])
+        .env(CHILD, &dir.0)
+        .spawn()
+        .unwrap();
+    for _ in 0..600 {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success(), "{status}");
+            return;
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+    child.kill().unwrap();
+    panic!("the process goes on");
+}
+
+/// Runs a server whose slot panics once the server serves: a leader's task, as it calls its
+/// follower.
+fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
+    let mut config = Config::default();
+    config.server.cores = 1;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
+    config.storage.database.dir = dir.join("db");
+    config.storage.wal.dir = dir.join("wal");
+    Runtime::block_on_compio(|_| async move {
+        let new_rpc = |_| ReplicationRpcProvider::new(None, || panic!("a bug"));
+        let config = ServerConfig::with_rpc(config, FileFs, new_rpc);
+        let ctx = CancellationToken::new();
+        let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
+        lead_with_a_follower(server.internal_port()).await;
+        serve(server, &ctx, "data server", catch_signals()?).await
+    })?
+}
+
+/// Has the shard 0 of the server on `port` lead, with a follower that it then calls.
+async fn lead_with_a_follower(port: u16) {
+    let endpoint = build_endpoint(&format!("127.0.0.1:{port}"), None).unwrap();
+    let client = Client::new(endpoint.connect_lazy());
+    let instance = [(METADATA_INSTANCE_ID, "instance-1")];
+    let instance = instance.map(|(name, id)| (HeaderName::from_static(name), id.parse().unwrap()));
+    let instance = HeaderMap::from_iter(instance);
+    let call = async |method: &str, request: Bytes| {
+        let path = format!("/replication.OxiaCoordination/{method}");
+        client.invoke(&path, request, instance.clone(), None).await
+    };
+    let handshake = HandshakeRequest {
+        instance_id: "instance-1".into(),
+        ..HandshakeRequest::default()
+    };
+    let new_term = NewTermRequest {
+        namespace: "default".into(),
+        term: 1,
+        ..NewTermRequest::default()
+    };
+    let no_entry = EntryId {
+        term: -1,
+        offset: -1,
+        ..EntryId::default()
+    };
+    let become_leader = BecomeLeaderRequest {
+        namespace: "default".into(),
+        term: 1,
+        replication_factor: 2,
+        follower_maps: [("127.0.0.1:1".to_owned(), no_entry)].into_iter().collect(),
+        ..BecomeLeaderRequest::default()
+    };
+    for (method, request) in [
+        ("Handshake", handshake.encode_to_bytes()),
+        ("NewTerm", new_term.encode_to_bytes()),
+    ] {
+        call(method, request).await.unwrap();
+    }
+    // The leader calls its follower meanwhile, whatever this answers
+    let _ = call("BecomeLeader", become_leader.encode_to_bytes()).await;
 }
 
 /// Replaces the file at `path` with `content` at once, as a rename, so that

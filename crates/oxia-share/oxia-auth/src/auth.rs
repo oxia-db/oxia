@@ -14,26 +14,24 @@
 
 use std::future::Future;
 use std::pin::Pin;
+use std::rc::Rc;
 
 use oxia_rt::Runtime;
 use serde::Deserialize;
 
 use oxia_yaml::null_as_default;
 
+use super::oidc::OidcProvider;
 use super::oidc::http::HttpClient;
-use super::oidc::{OidcError, OidcProvider};
+use crate::error::{AuthError, ProviderError};
 
 /// The name of the OIDC provider in [`AuthOptions::provider`]: Go's
 /// `ProviderOIDC`.
 pub const PROVIDER_OIDC: &str = "oidc";
 
-/// A provider that a thread can hand to another, as a server makes those of
-/// its cores before it starts them.
-pub type SendProvider = Box<dyn AuthenticationProvider + Send>;
-
 /// The provider of `options`, as Go's `NewAuthenticationProvider`. The OIDC
 /// provider fetches the discovery document of each issuer that has no static
-/// key file with `client`, on `runtime`.
+/// key file with `client`, and keys in tasks of `runtime`.
 ///
 /// A provider keeps the tokens that it verified and the keys that it fetched
 /// for itself: each core of a server makes its own.
@@ -46,27 +44,14 @@ pub async fn new_authentication_provider(
     runtime: &Runtime,
     client: &HttpClient,
     options: &AuthOptions,
-) -> Result<SendProvider, ProviderError> {
+) -> Result<Rc<dyn AuthenticationProvider>, ProviderError> {
     match options.provider.as_str() {
         PROVIDER_OIDC => {
             let provider = OidcProvider::try_new(runtime, client, &options.provider_params).await?;
-            Ok(Box::new(provider))
+            Ok(Rc::new(provider))
         }
         _ => Err(ProviderError::NotImplemented),
     }
-}
-
-/// Why [`new_authentication_provider`] can't make the provider of the
-/// options.
-#[derive(Debug, thiserror::Error)]
-pub enum ProviderError {
-    /// The options name no provider that Oxia has: Go's `ErrNotImplemented`,
-    /// with its message.
-    #[error("not implemented: authentication provider")]
-    NotImplemented,
-    /// The OIDC provider can't be made of its parameters.
-    #[error(transparent)]
-    Oidc(#[from] OidcError),
 }
 
 #[cfg(test)]
@@ -102,19 +87,6 @@ pub type Authenticated<'a> = Pin<Box<dyn Future<Output = Result<String, AuthErro
 
 /// What checks the token of a call, as Go's `AuthenticationProvider`.
 pub trait AuthenticationProvider {
-    /// The name of the user of `token`, once it's verified. It runs on the
-    /// core of `runtime`, whose clock it reads, and on which it fetches what
-    /// it needs.
-    fn authenticate<'a>(&'a self, runtime: &'a Runtime, token: &'a str) -> Authenticated<'a>;
-}
-
-/// Why a provider refused a token. The messages are Go's.
-#[derive(Debug, thiserror::Error)]
-pub enum AuthError {
-    /// The token is refused: Go's `ErrUnauthenticated`, with its message.
-    #[error("{0}")]
-    Unauthenticated(String),
-    /// The verifier of an issuer refuses the token.
-    #[error("{0}")]
-    Verify(String),
+    /// The name of the user of `token`, once it's verified.
+    fn authenticate<'a>(&'a self, token: &'a str) -> Authenticated<'a>;
 }

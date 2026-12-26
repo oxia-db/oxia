@@ -31,7 +31,7 @@ mod tests;
 pub const ENV_PREFIX: &str = "OXIA_SIM";
 
 /// The calls of the real machine that a server makes as it starts, which a
-/// simulated test lets it make: the validation of its options stats its
+/// simulated test lets it make: the validation of its configuration stats its
 /// directories, as Go's does, through std, which compio-sim doesn't simulate.
 /// Any other call that goes around the simulation fails the seed.
 pub const REAL_CALLS: &[&str] = &["stat"];
@@ -39,10 +39,9 @@ pub const REAL_CALLS: &[&str] = &["stat"];
 const TIME_LIMIT: Duration = Duration::from_secs(24 * 3600);
 
 /// Runs the simulated test `name`, whose body is `body`, once per seed of the
-/// environment ([`ENV_PREFIX`]), on compio-sim, in virtual time from
-/// [`oxia_rt::start_date`], allowing the calls [`REAL_CALLS`]. A seed that
-/// fails prints the command that replays it, `just sim-replay <seed> <name>`,
-/// so `name` is the name of the test function.
+/// environment ([`ENV_PREFIX`]), on compio-sim, in virtual time, allowing the
+/// calls [`REAL_CALLS`]. A seed that fails prints the command that replays it,
+/// `just sim-replay <seed> <name>`, so `name` is the name of the test function.
 ///
 /// The logs of a seed are written to nowhere, at the trace level, so that the
 /// fields of every log of the servers are evaluated, as in a server that logs
@@ -128,7 +127,9 @@ where
     Fut: Future<Output = Vec<String>>,
 {
     run(name, config, |runtime| {
-        let checked = body(runtime);
+        // On the heap: a debug build copies it from frame to frame on its way to the
+        // simulation, and a long scenario then takes the whole stack of its thread
+        let checked = Box::pin(body(runtime));
         async move {
             let failures = checked.await;
             assert!(failures.is_empty(), "{}", report(&failures));
@@ -156,10 +157,7 @@ where
         let escapes = REAL_CALLS
             .iter()
             .fold(Escapes::fail(), |escapes, call| escapes.allow(call));
-        builder
-            .time_limit(TIME_LIMIT)
-            .wall_clock(oxia_rt::start_date())
-            .escapes(escapes);
+        builder.time_limit(TIME_LIMIT).escapes(escapes);
     }
 
     fn run(&self, sim: &mut Sim) -> Result<(), compio_sim::Error> {

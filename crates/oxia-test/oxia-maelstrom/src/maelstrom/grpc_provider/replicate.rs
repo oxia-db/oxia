@@ -21,18 +21,16 @@ use std::rc::Rc;
 use std::task::Poll;
 use std::time::Duration;
 
+use buffa::Message as _;
 use http::{HeaderMap, HeaderValue};
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_rpc::connection::GenericClientStream;
-use oxia_rpc::grpc::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
-use oxia_rpc::grpcmetrics::RpcType;
+use oxia_rpc::headers::{METADATA_NAMESPACE, METADATA_SHARD_ID, METADATA_TERM};
 use oxia_rt::{JoinHandle, Runtime};
 use tokio::sync::{mpsc, oneshot};
 
 use super::grpc_provider::{GrpcProvider, REPLICATE, first, status_text};
-use crate::maelstrom::messages::{
-    BaseMessageBody, Message, MessageError, MsgType, Output, OxiaStreamMessage,
-};
+use crate::error::MessageError;
+use crate::maelstrom::messages::{BaseMessageBody, Message, MsgType, Output, OxiaStreamMessage};
 use crate::proto::replication::{Ack, Append};
 
 #[cfg(test)]
@@ -92,8 +90,8 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
 
     /// Runs the replicate stream of a leader to the data server, as Go's
     /// `runReplicateStream`, until either ends it, and then tears it down:
-    /// its late appends are dropped, and the leader is told, so that its
-    /// follower cursor opens a new one.
+    /// its late appends are dropped, and the leader is told, so that it
+    /// opens a new one.
     async fn run_replicate_stream(
         self: Rc<Self>,
         key: (String, i64),
@@ -115,10 +113,7 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
         stream: &ReplicateServerStream,
         mut requests: mpsc::Receiver<Append>,
     ) -> Result<(), String> {
-        let connection = self
-            .pool
-            .replication_rpc(&self.internal)
-            .map_err(status_text)?;
+        let client = self.pool.connect(&self.internal).map_err(status_text)?;
         let mut headers = HeaderMap::new();
         headers.insert(METADATA_SHARD_ID, HeaderValue::from_static("0"));
         headers.insert(
@@ -126,11 +121,8 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
             HeaderValue::from_static(DEFAULT_NAMESPACE),
         );
         headers.insert(METADATA_TERM, HeaderValue::from(stream.term));
-        let call = connection
-            .new_stream(REPLICATE, RpcType::BidiStream, headers, None)
-            .await
-            .map_err(status_text)?;
-        let call = GenericClientStream::<Append, Ack>::new(call);
+        let call = client.open(REPLICATE, headers, None);
+        let call = call.await.map_err(status_text)?;
         let mut done = stream
             .done
             .borrow_mut()
@@ -145,11 +137,14 @@ impl<W: io::Write + 'static> GrpcProvider<W> {
                 let Some(append) = next.await else {
                     return Ok(());
                 };
-                call.send(&append).await.map_err(status_text)?;
+                call.send_message(append.encode_to_bytes())
+                    .await
+                    .map_err(status_text)?;
             }
         };
         let acks = async {
-            while let Some(ack) = call.recv().await.map_err(status_text)? {
+            while let Some(ack) = call.message().await.map_err(status_text)? {
+                let ack = Ack::decode_from_slice(&ack).map_err(|error| error.to_string())?;
                 stream.send(&self.output, &ack)?;
             }
             Ok(())
@@ -256,7 +251,7 @@ impl ReplicateServerStream {
         if advanced || gap_timer.is_none() {
             let gap = self.next_seq.get();
             let stream = Rc::clone(self);
-            let sleep = runtime.sleep(REPLICATE_STREAM_GAP_TIMEOUT);
+            let sleep = oxia_rt::sleep(REPLICATE_STREAM_GAP_TIMEOUT);
             *gap_timer = Some(runtime.spawn(async move {
                 sleep.await;
                 stream.on_gap_timeout(gap);

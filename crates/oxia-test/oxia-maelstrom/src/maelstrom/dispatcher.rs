@@ -26,33 +26,17 @@ use std::{io, mem};
 use oxia_rt::Runtime;
 use serde::Serialize;
 
+use crate::error::DispatchError;
 use crate::maelstrom::assignments::default_namespace_leader;
 use crate::maelstrom::grpc_provider::GrpcProvider;
 use crate::maelstrom::messages::{
-    BaseMessageBody, Message, MessageError, MsgType, Output, OxiaProto, Parsed, ReadResponse,
+    BaseMessageBody, Message, MsgType, Output, OxiaProto, Parsed, ReadResponse,
 };
 use crate::maelstrom::replication_rpc_provider::ReplicationRpcProvider;
 
 #[cfg(test)]
 #[path = "../test/maelstrom/dispatcher.rs"]
 mod tests;
-
-/// Why the node can't go on with the messages.
-#[derive(Debug, thiserror::Error)]
-pub enum DispatchError {
-    /// An answer to no call of the node.
-    #[error("invalid response id {0}")]
-    InvalidResponseId(i64),
-    /// A message that only the coordinator takes.
-    #[error("unexpected {0} on a data server")]
-    UnexpectedOnDataServer(MsgType),
-    /// A message of a type that the node doesn't know.
-    #[error("unknown message type {0}")]
-    UnknownMessageType(MsgType),
-    /// The acknowledgement of the shard assignments couldn't be sent.
-    #[error(transparent)]
-    Message(#[from] MessageError),
-}
 
 /// The client request that a request proxied to the leader answers.
 #[derive(Debug, Clone)]

@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-rt"
-description = "Each core's clock, random numbers and tasks: on compio in production, simulated on one thread in tests"
+description = "What Oxia adds to compio: the tasks of a thread, whose panics end it, and a timeout that a simulation replays"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -26,16 +26,15 @@ publish.workspace = true
 thiserror.workspace = true
 
 # compio, or under `--cfg compio_sim` the same release with compio-sim's hooks
-# (compio-dst, whose library is still `compio`), and compio-sim, which runs the
-# simulated tests (`sim`). `polling` beside the default io_uring: compio's
-# driver uses io_uring where the kernel allows it, and epoll where it doesn't,
-# as under the default seccomp profile of Docker or of Kubernetes.
+# (compio-dst, whose library is still `compio`). `polling` beside the default
+# io_uring: compio's driver uses io_uring where the kernel allows it, and epoll
+# where it doesn't, as under the default seccomp profile of Docker or of
+# Kubernetes.
 [target.'cfg(not(compio_sim))'.dependencies]
 compio = { workspace = true, features = ["polling", "time"] }
 
 [target.'cfg(compio_sim)'.dependencies]
 compio-dst = { workspace = true, features = ["polling", "time"] }
-compio-sim.workspace = true
 
 [features]
 # The counter of the bytes that a thread allocates, and the allocator that keeps

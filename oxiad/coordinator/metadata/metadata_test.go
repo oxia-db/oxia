@@ -358,6 +358,37 @@ func TestMetadataPatchNamespaceStatusDeletesEmptiedNamespace(t *testing.T) {
 
 // --- Shard status ---
 
+// UpdateShardStatus replaces the whole metadata of a shard: a field that the
+// new metadata leaves unset, here the leader, doesn't keep its old value.
+func TestMetadataUpdateShardStatusReplacesShardMetadata(t *testing.T) {
+	s1 := &commonproto.DataServerIdentity{Public: "s1:6648", Internal: "s1:6649"}
+	s2 := &commonproto.DataServerIdentity{Public: "s2:6648", Internal: "s2:6649"}
+	metadata := newTestMetadata(t, newStatusProvider(), newConfigProvider(), "")
+	require.NoError(t, metadata.CreateNamespaceStatus("default", &commonproto.NamespaceStatus{
+		Shards: map[int64]*commonproto.ShardMetadata{0: {
+			Status:         commonproto.ShardStatusElection,
+			Term:           1,
+			Leader:         s1,
+			Ensemble:       []*commonproto.DataServerIdentity{s1},
+			Int32HashRange: &commonproto.HashRange{Min: 0, Max: 1000},
+		}},
+	}))
+
+	updated := &commonproto.ShardMetadata{
+		Status:                  commonproto.ShardStatusSteadyState,
+		Term:                    999,
+		Ensemble:                []*commonproto.DataServerIdentity{s2},
+		PendingDeleteShardNodes: []*commonproto.DataServerIdentity{s1},
+		Int32HashRange:          &commonproto.HashRange{Min: 2000, Max: 100000},
+	}
+	require.NoError(t, metadata.UpdateShardStatus("default", 0, updated))
+
+	shard, exists, err := metadata.GetShardStatus("default", 0)
+	require.NoError(t, err)
+	require.True(t, exists)
+	require.True(t, gproto.Equal(updated, shard.UnsafeBorrow()))
+}
+
 func TestMetadataStatusUpdatesFailWhenTargetIsGone(t *testing.T) {
 	metadata := newTestMetadata(t, newStatusProvider(), newConfigProvider(), "")
 	require.NoError(t, metadata.CreateNamespaceStatus("default", &commonproto.NamespaceStatus{

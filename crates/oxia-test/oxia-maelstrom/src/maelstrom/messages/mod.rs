@@ -31,4 +31,4 @@ pub use self::messages::{
 };
 pub use self::msg_type::MsgType;
 pub use self::output::Output;
-pub use self::parse::{MessageError, OxiaProto, Parsed, parse_request};
+pub use self::parse::{OxiaProto, Parsed, parse_request};

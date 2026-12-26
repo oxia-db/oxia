@@ -227,8 +227,8 @@ rust-fmt-check:
     cargo fmt --all --check
 
 # lib.rs and mod.rs hold declarations only, and a module with submodules is
-# foo/mod.rs (CLAUDE.md, "Module files"), and the unit tests are in the
-# src/test/ mirror of their module, each declared with its #[path] (CLAUDE.md,
+# foo/mod.rs (the rust-code skill, "Module files"), and the unit tests are in the
+# src/test/ mirror of their module, each declared with its #[path] (the rust-code skill,
 # "Files and tests"): no build needed. It tests the check first, on scratch
 # repositories.
 
@@ -240,7 +240,7 @@ rust-module-files:
 alias module-files := rust-module-files
 
 # A code file has at most 500 lines and a test file at most 800, the tests are
-# in test files, and crates/*/src holds .rs files only (CLAUDE.md, "Files and
+# in test files, and crates/*/src holds .rs files only (the rust-code skill, "Files and
 # tests"): no build needed. --update lowers the numbers of the files that
 # predate the limits, in .github/scripts/rust/file-size-allowlist.txt.
 
@@ -248,13 +248,13 @@ alias module-files := rust-module-files
 rust-source-files *args:
     .github/scripts/rust/source-files.sh {{ args }}
 
-# The data plane, the crates of crates/oxia-dataserver/oxia-dsdp/, sees no message
-# of the coordinator (docs/rust/2-architecture.md §1): oxia-dscp decodes them. No
-# build needed.
+# The shards, oxia-shard and the crates of its storage, see no message of the
+# coordinator (docs/rust/2-architecture.md §1): oxia-server decodes them. No build
+# needed.
 
-# Check that the data plane names no message of the coordinator
-rust-dsdp-boundary:
-    .github/scripts/rust/dsdp-boundary.sh
+# Check that the shards name no message of the coordinator
+rust-shard-boundary:
+    .github/scripts/rust/shard-boundary.sh
 
 # Each Go test of a package that has a table in the tests' ledger,
 # crates/oxia-compat/ledger.toml, has an entry there, or a comment that says
@@ -270,7 +270,7 @@ rust-ledger:
 # keeps both from decaying one allow at a time.
 
 # Run clippy on the Rust workspace, failing on any warning
-rust-lint: rust-module-files rust-source-files rust-dsdp-boundary
+rust-lint: rust-module-files rust-source-files rust-shard-boundary
     cargo clippy --workspace --all-targets --locked -- -D warnings
 
 # Build the docs of the Rust workspace, failing on any rustdoc warning, such
@@ -282,7 +282,7 @@ rust-doc:
 rust-test:
     cargo test --workspace --locked
 
-# The unit tests are under each crate's src/test/ (CLAUDE.md, "Files and
+# The unit tests are under each crate's src/test/ (the rust-code skill, "Files and
 # tests"): test code, which isn't counted. llvm-cov names a test file by the
 # #[path] that declares it, unnormalized, e.g. src/a/../test/a/bar.rs, so the
 # pattern allows any directories between src/ and test/, and a crate may be in a

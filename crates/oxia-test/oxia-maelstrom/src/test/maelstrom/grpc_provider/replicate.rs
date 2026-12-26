@@ -25,9 +25,9 @@ use crate::proto::replication::Ack;
 use crate::proto::replication::{
     BecomeLeaderRequest, GetStatusRequest, NewTermRequest, ServingStatus,
 };
-use oxia_dataserver::manifest::Manifest;
-use oxia_dataserver::option::Options;
-use oxia_dataserver::server::Server;
+use oxia_ctl::manifest::Manifest;
+use oxia_server::config::Config;
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use roble::FileFs;
 
 #[test]
@@ -35,12 +35,12 @@ fn test_maelstrom_grpc_provider_handle_stream_error_closes_stream() {
     run(|env| async move {
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
-        wait_for(&env.runtime, || env.output.lines().len() == 1).await;
+        wait_for(|| env.output.lines().len() == 1).await;
 
         env.provider.handle_stream_error("n3", 5);
         env.provider.handle_stream_error("n3", 6);
 
-        wait_for(&env.runtime, || env.output.lines().len() == 2).await;
+        wait_for(|| env.output.lines().len() == 2).await;
         require_stream_error(&env.output.lines()[1], "n3", 5);
         assert!(env.provider.replicate_streams.borrow().is_empty());
         env.provider
@@ -54,7 +54,7 @@ fn test_maelstrom_replicate_server_stream_send_acks_to_leader() {
     run(|env| async move {
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(10));
-        wait_for(&env.runtime, || env.output.lines().len() == 1).await;
+        wait_for(|| env.output.lines().len() == 1).await;
 
         let (msg_type, msg, proto) = parse_request(&env.output.lines()[0]).unwrap();
         assert_eq!(msg_type, MsgType::Ack);
@@ -80,7 +80,7 @@ fn test_maelstrom_replicate_server_stream_context_carries_shard() {
     run(|env| async move {
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
-        wait_for(&env.runtime, || env.output.lines().len() == 1).await;
+        wait_for(|| env.output.lines().len() == 1).await;
 
         let calls = env.fake.calls.borrow();
         let (method, metadata) = &calls[0];
@@ -100,7 +100,7 @@ fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it() {
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
 
-        wait_for(&env.runtime, || env.output.lines().len() == 1).await;
+        wait_for(|| env.output.lines().len() == 1).await;
         require_stream_error(&env.output.lines()[0], "n3", 5);
     });
 }
@@ -113,7 +113,7 @@ fn test_maelstrom_replicate_server_stream_closes_when_the_server_ends_it_without
         env.provider
             .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
 
-        wait_for(&env.runtime, || env.output.lines().len() == 1).await;
+        wait_for(|| env.output.lines().len() == 1).await;
         require_stream_error(&env.output.lines()[0], "n3", 5);
     });
 }
@@ -131,7 +131,7 @@ fn test_maelstrom_replicate_server_stream_closes_when_the_server_is_unreachable(
 
         provider.handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
 
-        wait_for(&env.runtime, || env.output.lines().len() == 1).await;
+        wait_for(|| env.output.lines().len() == 1).await;
         require_stream_error(&env.output.lines()[0], "n3", 5);
     });
 }
@@ -142,10 +142,7 @@ fn test_maelstrom_replicate_server_stream_closes_when_acks_cant_be_sent() {
         run_with(Closed, |env| async move {
             env.provider
                 .handle_oxia_stream_request(&append_message("n3", 5, 0), entry_append(0));
-            wait_for(&env.runtime, || {
-                env.provider.replicate_streams.borrow().is_empty()
-            })
-            .await;
+            wait_for(|| env.provider.replicate_streams.borrow().is_empty()).await;
         });
     });
 
@@ -161,21 +158,21 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     let _ = std::fs::remove_dir_all(&dir);
     let db = dir.join("db");
     oxia_rt::Runtime::block_on_compio(|_| async {
-        let mut manifest = Manifest::open(FileFs, &db).await.unwrap();
+        let manifest = Manifest::open(FileFs, &db).await.unwrap();
         manifest.set_instance_id("maelstrom").await.unwrap();
     })
     .expect("compio starts");
-    let mut options = Options::default();
-    options.server.cores = 1;
-    options.server.public.bind_address = "127.0.0.1:0".to_owned();
-    options.server.internal.bind_address = "127.0.0.1:0".to_owned();
-    options.storage.database.dir = db;
-    options.storage.wal.dir = dir.join("wal");
-    options.observability.metric.enabled = Some(false);
-    let server = Server::try_new(options).unwrap();
-    let (internal, public) = (server.internal_port(), server.public_port());
-
+    let mut config = Config::default();
+    config.server.cores = 1;
+    config.server.public.bind_address = "127.0.0.1:0".to_owned();
+    config.server.internal.bind_address = "127.0.0.1:0".to_owned();
+    config.storage.database.dir = db;
+    config.storage.wal.dir = dir.join("wal");
+    config.observability.metric.enabled = Some(false);
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
+        let started = Server::bootstrap(ServerConfig::new(config), CancellationToken::new()).await;
+        let server = started.unwrap();
+        let (internal, public) = (server.internal_port(), server.public_port());
         let buffer = Buffer::default();
         let output = Arc::new(Output::new("n2", buffer.clone()));
         let internal = format!("127.0.0.1:{internal}");
@@ -208,7 +205,7 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
         let mut stale = entry_append(0);
         stale.term = 0;
         provider.handle_oxia_stream_request(&append_message("n3", 5, 0), stale);
-        wait_for(&runtime, || {
+        wait_for(|| {
             buffer
                 .lines()
                 .iter()
@@ -231,9 +228,9 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
             (1, ServingStatus::LEADER.into())
         );
         provider.pool.close();
+        server.close().await.unwrap();
     })
     .expect("compio starts");
-    server.close().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[test]
@@ -329,7 +326,7 @@ fn test_replicate_stream_delivers_entries_in_send_order() {
                 .handle_oxia_stream_request(&append_message("n3", 5, seq), entry_append(seq));
         }
 
-        wait_for(&env.runtime, || env.fake.appends.borrow().len() == 5).await;
+        wait_for(|| env.fake.appends.borrow().len() == 5).await;
         let offsets: Vec<_> = env
             .fake
             .appends
@@ -338,7 +335,7 @@ fn test_replicate_stream_delivers_entries_in_send_order() {
             .map(|append| append.entry.offset)
             .collect();
         assert_eq!(offsets, [0, 1, 2, 3, 4]);
-        env.runtime.sleep(REPLICATE_STREAM_GAP_TIMEOUT * 2).await;
+        oxia_rt::sleep(REPLICATE_STREAM_GAP_TIMEOUT * 2).await;
         assert!(
             env.output
                 .lines()
@@ -357,7 +354,7 @@ fn test_replicate_stream_resets_when_appends_are_lost() {
             env.provider
                 .handle_oxia_stream_request(&append_message("n3", 5, 2), entry_append(2));
 
-            wait_for(&env.runtime, || {
+            wait_for(|| {
                 env.output
                     .lines()
                     .iter()

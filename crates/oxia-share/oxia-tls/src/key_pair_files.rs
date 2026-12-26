@@ -24,7 +24,7 @@ use compio_tls::rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use compio_tls::rustls::server::{ClientHello, ResolvesServerCert};
 use compio_tls::rustls::sign::CertifiedKey;
 
-use super::TlsError;
+use crate::error::TlsError;
 
 #[cfg(test)]
 #[path = "test/key_pair_files.rs"]

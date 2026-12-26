@@ -23,19 +23,15 @@ use std::rc::Rc;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use oxia_dataserver::rpc::rpc_provider::{
-    ReplicateClient, ReplicateStreamProvider, ReplicationRpc,
-};
 use oxia_error::{Code, Status};
 use oxia_proto::replication as pb;
-use oxia_rpc::connection::GenericClientStream;
-use oxia_rt::Runtime;
+use oxia_shard::rpc::{ReplicateClient, ReplicateStreamProvider, ReplicationRpc, TypedStream};
 use serde::Serialize;
 use tokio::sync::{mpsc, oneshot};
 
+use crate::error::MessageError;
 use crate::maelstrom::messages::{
-    BaseMessageBody, Message, MessageError, MsgType, Output, OxiaMessage, OxiaProto,
-    OxiaStreamMessage,
+    BaseMessageBody, Message, MsgType, Output, OxiaMessage, OxiaProto, OxiaStreamMessage,
 };
 use crate::proto::replication::{Ack, Append, TruncateRequest};
 
@@ -73,11 +69,10 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
         })
     }
 
-    /// The provider of the leaders of a core, whose calls run on `runtime`.
-    pub fn for_core(self: &Arc<Self>, runtime: &Runtime) -> Rc<CoreReplicationRpc<W>> {
+    /// The provider of the leaders of a core.
+    pub fn for_core(self: &Arc<Self>) -> Rc<CoreReplicationRpc<W>> {
         Rc::new(CoreReplicationRpc {
             provider: Arc::clone(self),
-            runtime: runtime.clone(),
         })
     }
 
@@ -93,7 +88,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     }
 
     /// Fails the replicate stream `stream_id`, which its follower declared
-    /// dead: the leader's follower cursor opens a new one.
+    /// dead: the leader opens a new one.
     pub fn handle_stream_error(&self, stream_id: i64) {
         if let Some(acks) = self.lock_streams().remove(&stream_id) {
             let reset = Status::new(Code::Unavailable, "replicate stream reset by peer");
@@ -114,8 +109,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     }
 
     /// Calls `msg_type` on `dest` with `message`, as Go's `RpcRequest`, and
-    /// waits on `runtime` for the answer, for at most
-    /// [`RPC_REQUEST_TIMEOUT`].
+    /// waits for the answer, for at most [`RPC_REQUEST_TIMEOUT`].
     ///
     /// # Errors
     ///
@@ -123,7 +117,6 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     /// answer comes in time: the text of the error.
     pub async fn rpc_request(
         &self,
-        runtime: &Runtime,
         dest: &str,
         msg_type: MsgType,
         message: &impl Serialize,
@@ -149,7 +142,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
             self.lock_requests().remove(&msg_id);
             return Err(error.to_string());
         }
-        match runtime.timeout(RPC_REQUEST_TIMEOUT, answered).await {
+        match oxia_rt::timeout(RPC_REQUEST_TIMEOUT, answered).await {
             Ok(Ok(response)) => response,
             // The request stays for an answer that comes late, as one to no
             // request stops the node
@@ -172,19 +165,18 @@ impl<W: io::Write + Send + 'static> ReplicationRpcProvider<W> {
     }
 }
 
-/// The provider of the leaders of a core: [`ReplicationRpcProvider`] on the
-/// core's runtime.
+/// The provider of the leaders of a core, over the node's
+/// [`ReplicationRpcProvider`].
 #[derive(Debug)]
 pub struct CoreReplicationRpc<W> {
     provider: Arc<ReplicationRpcProvider<W>>,
-    runtime: Runtime,
 }
 
 impl<W: io::Write + Send + 'static> ReplicateStreamProvider for CoreReplicationRpc<W> {
     type Replicate = MaelstromReplicateClient<W>;
     /// Never opened: Maelstrom's runs keep every entry in the log, so a
     /// follower never needs a snapshot, and Go's provider panics.
-    type Snapshot = GenericClientStream<pb::SnapshotChunk, pb::SnapshotResponse>;
+    type Snapshot = TypedStream<pb::SnapshotChunk, pb::SnapshotResponse>;
 
     async fn get_replicate_stream(
         &self,
@@ -228,9 +220,9 @@ impl<W: io::Write + Send + 'static> ReplicationRpc for CoreReplicationRpc<W> {
         request: &pb::TruncateRequest,
     ) -> Result<pb::TruncateResponse, Status> {
         let request: TruncateRequest = convert(request);
-        let response =
-            self.provider
-                .rpc_request(&self.runtime, follower, MsgType::TruncateRequest, &request);
+        let response = self
+            .provider
+            .rpc_request(follower, MsgType::TruncateRequest, &request);
         match response.await {
             Ok(OxiaProto::TruncateResponse(response)) => Ok(convert(&response)),
             Ok(other) => Err(Status::new(
@@ -245,7 +237,7 @@ impl<W: io::Write + Send + 'static> ReplicationRpc for CoreReplicationRpc<W> {
 }
 
 /// A replicate stream of a leader to `follower`, as Go's
-/// `maelstromReplicateClient`. Dropped, as when the follower cursor ends it,
+/// `maelstromReplicateClient`. Dropped, as when the leader ends it,
 /// it tells the follower, whose side of it would otherwise wait for
 /// appends forever: there is no connection to break.
 #[derive(Debug)]
@@ -287,7 +279,7 @@ impl<W: io::Write + Send + 'static> ReplicateClient for MaelstromReplicateClient
     async fn recv(&self) -> Result<Option<pb::Ack>, Status> {
         let ack = self.acks.lock().await.recv().await;
         let ack =
-            ack.unwrap_or_else(|| Err(Status::new(Code::Canceled, "replicate stream closed")));
+            ack.unwrap_or_else(|| Err(Status::new(Code::Cancelled, "replicate stream closed")));
         ack.map(|ack| Some(convert(&ack)))
     }
 }

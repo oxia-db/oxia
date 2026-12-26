@@ -26,9 +26,8 @@ use crate::Authenticated;
 
 #[test]
 fn test_grpc_authentication_delegator_debug() {
-    Runtime::block_on_compio(|runtime| async move {
-        let delegator =
-            GrpcAuthenticationDelegator::new(runtime, Rc::new(RecordingProvider::default()));
+    Runtime::block_on_compio(|_| async move {
+        let delegator = GrpcAuthenticationDelegator::new(Rc::new(RecordingProvider::default()));
         assert_eq!(
             format!("{delegator:?}"),
             "GrpcAuthenticationDelegator { .. }"
@@ -39,9 +38,9 @@ fn test_grpc_authentication_delegator_debug() {
 
 #[test]
 fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
-    Runtime::block_on_compio(|runtime| async move {
+    Runtime::block_on_compio(|_| async move {
         let provider = Rc::new(RecordingProvider::default());
-        let delegator = GrpcAuthenticationDelegator::new(runtime, provider.clone());
+        let delegator = GrpcAuthenticationDelegator::new(provider.clone());
         let mut request = Request::new(());
         *request.metadata_mut() = bearer("token");
 
@@ -56,19 +55,19 @@ fn test_grpc_authentication_delegator_call_rejects_a_call_without_peer() {
 
 #[test]
 fn test_validate_token_with_context() {
-    Runtime::block_on_compio(|runtime| async move {
+    Runtime::block_on_compio(|_| async move {
         let provider = RecordingProvider::default();
         let mut metadata = bearer_headers("token");
         metadata.insert("host", HeaderValue::from_static("localhost:6648"));
         let metadata = MetadataMap::from_headers(metadata);
-        let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
+        let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
         assert_eq!(validated.await.unwrap(), "user", "token");
         assert_eq!(*provider.token.borrow(), "token", "token");
 
         let mut metadata = HeaderMap::new();
         metadata.insert("host", HeaderValue::from_static("localhost:6648"));
         let metadata = MetadataMap::from_headers(metadata);
-        let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
+        let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
         let error = validated.await.unwrap_err();
         assert!(
             matches!(error, AuthError::Unauthenticated(_)),
@@ -76,7 +75,7 @@ fn test_validate_token_with_context() {
         );
 
         let metadata = MetadataMap::new();
-        let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
+        let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
         let error = validated.await.unwrap_err();
         assert!(
             matches!(error, AuthError::Unauthenticated(_)),
@@ -88,11 +87,11 @@ fn test_validate_token_with_context() {
 
 #[test]
 fn test_validate_token_with_context_rejects_missing_peer() {
-    Runtime::block_on_compio(|runtime| async move {
+    Runtime::block_on_compio(|_| async move {
         let provider = RecordingProvider::default();
 
         let metadata = bearer("token");
-        let validated = validate_token_with_context(&runtime, &metadata, None, &provider);
+        let validated = validate_token_with_context(&metadata, None, &provider);
         let error = validated.await.unwrap_err();
 
         assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
@@ -104,7 +103,7 @@ fn test_validate_token_with_context_rejects_missing_peer() {
 /// A token sent without the prefix is taken whole, as Go's `TrimPrefix` does.
 #[test]
 fn test_validate_token_with_context_takes_a_token_without_prefix() {
-    Runtime::block_on_compio(|runtime| async move {
+    Runtime::block_on_compio(|_| async move {
         let provider = RecordingProvider::default();
         let mut metadata = HeaderMap::new();
         metadata.insert(
@@ -113,7 +112,7 @@ fn test_validate_token_with_context_takes_a_token_without_prefix() {
         );
         let metadata = MetadataMap::from_headers(metadata);
 
-        let validated = validate_token_with_context(&runtime, &metadata, Some(peer()), &provider);
+        let validated = validate_token_with_context(&metadata, Some(peer()), &provider);
         validated.await.unwrap();
 
         assert_eq!(*provider.token.borrow(), "token");
@@ -124,7 +123,7 @@ fn test_validate_token_with_context_takes_a_token_without_prefix() {
 #[test]
 fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
     let _other = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
-    Runtime::block_on_compio(|runtime| async move {
+    Runtime::block_on_compio(|_| async move {
         // The subscriber of the thread that runs the body: a simulation runs
         // it on a thread of its own
         let logs = Logs::default();
@@ -138,15 +137,13 @@ fn test_validate_token_with_context_logs_the_peer_of_a_refused_call() {
             .finish();
         let _logging = tracing::subscriber::set_default(subscriber);
         let token = bearer("secret-token-12345678");
-        let validated =
-            validate_token_with_context(&runtime, &token, Some(peer()), &RefusingProvider);
+        let validated = validate_token_with_context(&token, Some(peer()), &RefusingProvider);
         let error = validated.await.unwrap_err();
 
         assert!(matches!(error, AuthError::Unauthenticated(_)), "{error}");
         assert_eq!(error.to_string(), "refused: unauthenticated");
         let no_token = MetadataMap::new();
-        let validated =
-            validate_token_with_context(&runtime, &no_token, Some(peer()), &RefusingProvider);
+        let validated = validate_token_with_context(&no_token, Some(peer()), &RefusingProvider);
         let error = validated.await.unwrap_err();
         assert_eq!(error.to_string(), "unauthenticated: empty token");
         let logs = String::from_utf8(logs.0.lock().unwrap().clone()).unwrap();
@@ -197,7 +194,7 @@ struct RecordingProvider {
 }
 
 impl AuthenticationProvider for RecordingProvider {
-    fn authenticate<'a>(&'a self, _: &'a Runtime, token: &'a str) -> Authenticated<'a> {
+    fn authenticate<'a>(&'a self, token: &'a str) -> Authenticated<'a> {
         *self.token.borrow_mut() = token.to_owned();
         Box::pin(async { Ok("user".to_owned()) })
     }
@@ -221,7 +218,7 @@ fn peer() -> SocketAddr {
 struct RefusingProvider;
 
 impl AuthenticationProvider for RefusingProvider {
-    fn authenticate<'a>(&'a self, _: &'a Runtime, _: &'a str) -> Authenticated<'a> {
+    fn authenticate<'a>(&'a self, _: &'a str) -> Authenticated<'a> {
         Box::pin(async {
             Err(AuthError::Unauthenticated(
                 "refused: unauthenticated".to_owned(),

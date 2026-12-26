@@ -66,9 +66,11 @@ the system maps IPv4 into IPv6, and a name binds its first IPv4 address. Its bac
 the system's largest. A connection that it accepts has `TCP_NODELAY`, and TCP
 keep-alive: a probe after 15 s without traffic, then every 15 s, and the connection
 fails after 9 go unanswered. A client that hasn't sent HTTP/2's preface within 120 s is
-disconnected. An accept that fails for want of a descriptor, or for another temporary
-error, is retried after 5 ms, then twice as long each time up to a second, as grpc-go
-does; any other error stops the server, which logs it. Where it differs:
+disconnected. A client can open and cancel any number of calls on a connection, as with
+grpc-go: `h2`'s limit of 20 on those that the server hasn't taken up is off. An accept
+that fails for want of a descriptor, or for another temporary error, is retried after
+5 ms, then twice as long each time up to a second, as grpc-go does; any other error
+stops the server, which logs it. Where it differs:
 
 - Go listens with Multipath TCP where the system has it, on Linux, and the Rust server
   with TCP, which an MPTCP client falls back to.
@@ -124,8 +126,7 @@ shares one cache between its goroutines. An OIDC ID token is verified with
   a key id that they don't have, at most once every 30 s; go-oidc fetches them again
   whenever a signature fails, without a limit. A key that can't be parsed is skipped.
 - A user name claim must be a string: go-oidc's `null` as an empty name is refused.
-- The documents are fetched over HTTP/1.1, one connection each, without following
-  redirects, and at most 1 MiB of each is read.
+- The documents are fetched over HTTP/1.1, one connection each.
 - The texts of the errors are `jsonwebtoken`'s, after `oidc:`; a forbidden audience
   keeps Go's text.
 
@@ -143,14 +144,17 @@ and the code of its HTTP status for a response that isn't gRPC's. The texts of t
 statuses are the Rust server's own (D46). A connection makes unary calls and opens
 client, server and bidirectional streams; a message that doesn't decode ends its call
 with `INTERNAL`. As Go's `ClientPool`, a core keeps one connection per target, and a
-call without a deadline gets 30 s. A connection checks its server's health every 10 s,
-with a deadline of 10 s, and leaves the pool once the server answers that it doesn't
-serve, or after three checks in a row that fail; the next call dials again. A server
-that answers `UNIMPLEMENTED` isn't checked again. As the Go data server's pools, the
-Rust ones send no token. The replication's calls carry the `namespace`, `shard-id`,
-`term` and `instance-id` headers, and the split headers that the caller gives; a
-`Truncate` has 30 s. Their errors stay gRPC statuses, read with their `ErrorInfo`
-(§1, errors), where Go converts them with `FromGrpcError`.
+call without a deadline gets 30 s. A channel watches its server's health
+(`Health/Watch`), where Go's pool pings it every 10 s: the calls fail with
+`UNAVAILABLE` while the server says that it doesn't serve, and go again once it does. A
+server that answers `UNIMPLEMENTED` counts as healthy. Once its connection breaks, the
+channel dials again on its own, 100 ms after a dial that failed at first and 1 s at most,
+where gRPC's own backoff grows to 120 s. As the Go data server's pools, the
+Rust ones send no token, nor does the watch, which a port that requires one refuses. The
+replication's calls carry the `namespace`, `shard-id`, `term` and `instance-id` headers,
+and the split headers that the caller gives; a `Truncate` has 30 s. Their errors stay
+gRPC statuses, read with their `ErrorInfo` (§1, errors), where Go converts them with
+`FromGrpcError`.
 
 Three malformed or abnormal responses fail with gRPC C++'s codes, as grpc-compio gives
 them, where grpc-go's differ (D46). No server of Oxia's sends any of them:
@@ -168,7 +172,7 @@ them, where grpc-go's differ (D46). No server of Oxia's sends any of them:
 backoff, with Go's intervals: from 100 ms, or the given first interval, 1.5 times
 longer each time, up to a minute, without end. Its jitter adds up to a whole interval,
 so a wait of interval `d` falls in `[d, 2d)`, where Go's falls in `[d/2, 3d/2]`. The
-random numbers come from the core's runtime, so a simulation replays the same waits.
+random numbers are the system's, which a simulation replays, and the waits with them.
 The accept loops of the metrics endpoint and of a simulated server back off with
 `backon` too, as Go's `http.Server` and grpc-go do: from 5 ms, twice as long each time,
 up to a second, without jitter. `backon` multiplies in `f32` seconds, so a wait below
@@ -196,11 +200,18 @@ the assignments name a leader ([routing](3-routing.md) §7).
 **The checks of a call.** Before a call reaches its shard, it is checked in the order of
 grpc-go and of the Go handlers: the method; the request message, which grpc-go decodes
 first; the instance id, on the internal port; the headers, or the shard of the request;
-then the authority, on the public port. An integer in a header is read as Go's
-`fmt.Sscan` reads one: past spaces, with a sign, a base prefix and underscores, up to
-the first character that isn't a digit of its base. So `shard-id: 0789` is shard 7.
-Where it differs:
+then the authority, on the public port. Where it differs:
 
+- The request message is decoded last, by the handler: a call that also names another
+  instance, or an authority that isn't allowed, gets that refusal, where Go answers
+  `INTERNAL`. But for the calls whose shard Go checks before their authority, `Write`,
+  `Read`, `List` and `RangeScan`, whose shard is optional, and `WriteStream`: the port
+  leaves the refusal of their authority to their service, which answers it once the call
+  names its shard, as Go, so that one that doesn't, or whose message doesn't decode, gets
+  Go's answer.
+- An integer in a header is its decimal digits, as every client and server sends it,
+  and anything else is refused. Go reads it with `fmt.Sscan`, which also takes spaces
+  before it, a base prefix, underscores, and anything after it, and `010` for 8.
 - A `host` header that isn't UTF-8 is refused as an invalid authority,
   `INVALID_ARGUMENT`, where Go refuses it as another server's, `PERMISSION_DENIED`.
 - A message that quotes a header's value quotes it as Rust's `{:?}` does, which is Go's
@@ -220,7 +231,7 @@ Everything a Go data server keeps, under its two directories:
 | Path | What | Written |
 |---|---|---|
 | `<db>/MANIFEST` | JSON, `{"instance_id":"…"}`, or `{}` before a cluster binds the server. | At start, and once by `Handshake`, through a temporary file, a sync, a rename and a sync of the directory. A standalone server has none. |
-| `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. | §2.1. |
+| `<db>/<namespace>/shard-<id>/` | The shard's Pebble store, and the file `oxia-key-encoding-format`. For a moment, as the Rust server installs a snapshot, the empty file `temporary.000000.dbtmp` too. | §2.1, §2.3. |
 | `<db>/<namespace>/shard-<id>-backup/`, `…-tmp-<encoding>/` | A store being converted to another key encoding. The backup is also the store that a snapshot replaces. | §2.1, §2.3. |
 | `<db>/snapshots/shard-<id>/snapshot-<n>/` | A checkpoint being sent to a follower. | §2.3. The files under `snapshots` are removed at start. |
 | `<db>/snapshots/shard-<id>/install/` | A snapshot being installed. | §2.3. The same. |
@@ -244,7 +255,8 @@ where Go reads it as bound, and let a `Handshake` from another cluster bind it.
 
 **The Rust server keeps these files and no others** (D4). Nothing of the design needs a
 file of its own: which core runs a shard is not stored ([routing](3-routing.md) §6), and
-where it does better than the Go server, it does it with the names above (§2.3).
+where it does better than the Go server, it does it with the names above, and with one
+of Pebble's, whose file a Go server removes by itself (§2.3).
 
 ### 2.1 The database
 
@@ -311,7 +323,7 @@ does.
 
 ### 2.2 The log
 
-Oxia's own write-ahead log, which roble has no part in.
+Oxia's write-ahead log, which roble has no part in: [fanwal](https://crates.io/crates/fanwal), in the Go log's format.
 
 **A segment** is a file of 64 MiB plus one byte, sparse, named after the offset of its
 first entry, in decimal. Entries follow each other from the start of the file, and a
@@ -330,77 +342,36 @@ integers are 32 bits, big-endian.
 - **The payload** is a `LogEntry` (term, offset, value, timestamp), encoded by the node
   that appends it. A follower encodes the entry again, it doesn't copy the leader's
   bytes (§3).
-- **Which format.** A new segment is written in the newer format. A segment that exists
-  in the older one is still appended to in the older one. The Rust log reads and writes
-  both.
-- **The index** is written when a segment is closed, without a sync, and is rebuilt
-  from the segment when it is missing or doesn't match.
+- **Which format.** The Rust log is fanwal 0.9 in `Format::V1`, which writes the
+  newer format byte for byte, at Go's segment size. It reads segments in the older
+  format that come before the newer ones, as Go leaves them, until they are trimmed,
+  and writes new segments in the newer format.
+- **The index** is written when a segment is sealed, and is rebuilt from the segment
+  when it is missing or doesn't match.
 - **A segment is full** when the next entry wouldn't fit in 64 MiB. The next segment
   starts at the next offset.
 
-**What the Rust log must leave on disk** is what the Go log leaves, after each of its
-operations:
+**What the Rust log leaves on disk:**
 
 | Operation | On disk |
 |---|---|
-| Opening an empty directory | A segment `0.txnx`. |
-| Recovery | The last segment is scanned from its start. An entry that is cut short or fails its CRC is dropped, with everything after it, when it is above the database's commit offset, and the bytes from there are zeroed. Below the commit offset, the open fails. When the segment before the last one has no entry, the last one is deleted, and recovery goes on from the one before. |
-| Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. |
-| Clearing | The segments are deleted, from the last to the first, so that a killed process leaves no gap in the log. Then the directory is removed and a new `0.txnx` is created. The next append at another offset replaces it with a segment at that offset, whose chain starts from the CRC the leader sent. |
-| Trimming | The segments that end before the trim offset are deleted, index first. The trim offset comes from the entries' timestamps and `storage.wal.retention`, and never passes the commit offset. The database is flushed first. |
+| Opening an empty directory | A segment at the offset after the database's commit offset: `0.txnx` for a new shard. |
+| Recovery | The last segment is scanned. A damaged tail that starts past the committed offset (the database's, when the log opens) is a write that a crash cut short: it is dropped, and its bytes are zeroed. Damage at or below it fails the open. |
+| Truncating to an offset | The segments above it are deleted, and the bytes after that entry are zeroed. A truncation that would drop a committed entry fails. |
+| Installing a snapshot | Once the snapshot is in the place of the store (§2.3), the log's directory is renamed, then removed: a crash leaves the whole log or none. The log then opens again, empty, after the last entry of the snapshot, and starts over at the first entry that the leader sends, chained after the CRC that comes with it. |
+| Starting over at an offset | The new first segment is written as `reset-<offset>.pending`, a name that the Go server doesn't list. The old segments are removed, then it takes its own name: a crash leaves the old log or the new one, empty. |
+| Trimming | Once the database applied the last entry of the oldest sealed segment, the database is flushed, then the segment is deleted. `storage.wal.retention` is ignored, with a warning. |
 
-**Durability** is `storage.wal.sync`, on by default: an entry is acknowledged after it
-is synced, and readers of the log see only what is synced. The Go log maps its segments
-in memory and syncs the mapping. The Rust log doesn't map files, because a page fault
-would stop the shard's event loop: it writes and syncs through the disk seam, and keeps
-the entries its readers need in memory. It gives the Go log's files, the same
-throughput with one shard, and more with many shards on a core, with a lower p99
-([implementation plan](implementation-plan.md) §5).
+**Durability.** Every entry is acknowledged once it is on the disk:
+`storage.wal.sync` is ignored, with a warning. The Go log maps its segments in memory
+and syncs the mapping; fanwal doesn't map files, which would stop the shard's thread
+on a page fault, and writes with direct I/O where the file system supports it.
 
-The Go log never syncs its directory, so a segment it has just created or deleted may
-not survive a crash of the machine. The Rust log syncs the directory at both (D22). It
-changes no file, only when one is certain to be there. It syncs a segment and its
-directory before the first entries it acknowledges after each open of the segment, not
-only after the open that creates it: an earlier open may have created it and closed it
-before any sync, as a shard's controllers do when a new term makes a server a
-follower.
-
-**A crash between a roll-over and the next sync** can leave the segment before the
-last one short: its last entry isn't the one just before the last one's first. The Rust
-log keeps the entries it hasn't synced in memory, so a crash of the process loses them.
-The Go log writes them into its mapping, which only a crash of the machine loses. The
-Go recovery then opens the last segment, and counts the missing entries as the log's. The
-Rust recovery deletes the last segment, as when the one before it has no entry, and
-goes on from that one (D22): the syncs close the segments rolled over in order before
-they acknowledge, so none of the deleted entries was acknowledged. When the index file
-of that segment says it is short, the recovery rebuilds the index from the records
-before it deletes anything: an index file older than the records, as a Go server before
-0.17 leaves beside a segment it reopens for writes, would make a whole segment look
-short.
-
-**A failed sync** is retried by writing the entries again. After a write-back error,
-Linux may mark the pages it couldn't write as clean, so a sync alone can succeed with
-the entries not on the disk. The Go log only syncs its mapping again. The Rust log keeps
-the entries in memory until a sync succeeds, and the next flush writes them, and the
-zeroes of a truncation, again before it syncs. The files are the same either way.
-
-**Without the sync**, the Go log leaves the entries in its mapping, where the kernel
-writes them back. The Rust log writes them to the segment when the log would sync, and
-doesn't sync it, so that a crash of the process loses none: a crash of the machine may
-lose them, in both.
-
-**The recent entries** that the log appended, the last 1,024 or 4 MiB of them, as
-encoded, stay in memory, and reads of them don't go to the segments: the Go leader
-reads them from its mapping, and the Go follower keeps them for its applier
-(`appendedEntries`, which counts the values' bytes). A truncation or a clear drops
-them with the entries. Older entries are read from the segments, as in Go.
-
-**Clearing and deleting** remove the log's files and leave its directory, empty, where
-the Go log removes the directory: roble's filesystem doesn't remove one, as for the
-database. A clear then creates `0.txnx` in it, as in Go. Both logs remove the last
-segment first, as a truncation does, so a process killed halfway leaves the first entries
-of the log. If it left the last ones alone, the entries between the database and the log
-would be missing, and the follower would acknowledge new entries that it never applies.
+**Memory.** The logs cache their entries in `storage.wal.cacheSizeMB`, 256 MiB by
+default, one budget for the process. The key is the Rust server's only: the Go
+server's YAML parser ignores a key it doesn't know, so a file that sets it still
+loads there, but `conf/schema/dataserver.json`, which the Go options generate,
+doesn't list it, and an editor that checks the file against it flags it.
 
 ### 2.3 Snapshots
 
@@ -416,9 +387,16 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
-- **Installed** by clearing the log, closing the store, writing and syncing the files of
-  the new one, and opening it in place of the old one. The answer is the commit offset
-  read from the installed store.
+- **Installed** by writing and syncing the files of the new store beside the old one,
+  then, once all of them are there, closing the log and the old store, moving the new
+  one into its place, and only then removing the log (below). The answer is the commit
+  offset read from the installed store. The Go server clears the log and closes the
+  store at the first chunk.
+- **Filtered** for a member of a split child, to the hash range of the child (§2.1),
+  before the new store takes its place. The Go server filters the store once it is there:
+  a process that dies in between comes back with the commit offset of the snapshot, and
+  the records of the other child too. The split, which waits for that offset, can then
+  complete before the parent has sent its snapshot again, and the child keeps them.
 
 **The installation is made safe against a crash** (D22). In both servers, it keeps one
 whole store on disk at every step, and makes each step durable before the next one
@@ -446,10 +424,45 @@ if the store is there, as after an interrupted conversion (`checkConvertDB` in G
 after a crash at any point, whichever implementation starts next finds the old store or
 the new one, whole.
 
-**An installation that fails** before it replaces the store leaves the follower with the
-old one and an empty log. Its head is then the store's commit offset, of no term, as with
-a snapshot just installed: the leader streams the entries after it if its log still has
-the next one, and sends the snapshot again otherwise.
+**The log goes with the old store, and not before.** It has entries that the member
+acknowledged, and that the old store may not have on disk. Nor may it stay beside the
+new store, which may not know some of its entries. So the rename of step 3 settles both:
+the new files come with a mark, the empty file `temporary.000000.dbtmp`, which says that
+the log beside them isn't theirs. A shard that finds the mark as it opens, at the end of
+the installation or after a crash, removes the log, then the mark. Each is durable
+before the next, and step 3 before both: the process can have died between its rename and
+its syncs, so the shard syncs the two directories again. Only then it opens the store,
+which it may convert to another key encoding, and a new log. So whenever the process dies,
+or the machine loses power, the shard has its old store and its log, or the new store
+without it.
+
+The mark has the name of a temporary file of Pebble's, with a number that Pebble gives
+to none. roble leaves such a file alone, and Pebble removes it, durably, as it opens a
+store. So the mark never has the Rust server remove a log that a Go server wrote to
+since.
+
+A Go server that starts between step 3 and the removal of the log keeps that log beside the
+new store, which it never does itself. It can follow: the member tells the end of its log,
+with the commit offset of the store, and gets the entries after it, or the snapshot again.
+But the entries of its log that the leader doesn't have stay there. And while its log ends
+before the store does, it can't lead: up to 0.17.1 it acknowledges writes that no other
+member holds, and later its writes fail. So a Rust server that was killed, or lost power,
+starts once more before its node goes back to the Go server (§5).
+
+**An installation that ends before the snapshot is in its place**, as its leader is
+gone, as a later term cuts it (D53), or as it fails, leaves the follower all that it
+had: its store, its log, and the commit offset that its leader told it. The next
+election counts on them. A member that answered with less than it acknowledged could
+have the coordinator elect a leader without an entry that is committed: of the Go
+server's members, one whose installation fails has lost its log. A crash loses only the
+commit offset that it heard.
+
+**An installation that fails after that** leaves it the new store, and an empty log. The
+member still tells the commit offset that it heard, below which the leader truncates
+nothing. Its head is the store's commit offset, of no term, as with a snapshot just
+installed: the leader streams the entries after it if its log still has the next one,
+and sends the snapshot again otherwise. While the log can't be removed, the shard
+doesn't open.
 
 **The backup is put back before the key encoding is read.** A shard opened without a
 key sorting, as a follower is by `Replicate` or `Truncate`, takes its encoding from the
@@ -546,7 +559,16 @@ What the ported tests define (D5). The parts that no file or message shows:
   until the first assignments arrive, then serving. A shutdown turns both off, and ends
   the watches with `OK`. A watch of the Go server often ends without that last status.
   The Rust server always sends it first, so the coordinator, which probes and watches
-  the default service, learns at once that the node stops.
+  the default service, learns at once that the node stops. It refuses a watch that comes
+  after that, with `RESOURCE_UNAVAILABLE` and no status. The Go server may send one: a
+  client of gRPC then watches again at once, and so without a pause until the server has
+  closed, where one that got no status waits first.
+- **Clients that stop reading.** In Go, one that takes nothing more of a scan holds up
+  the close of the database, and so the install of a snapshot, a deletion and the stop
+  of the server, for as long as it stays connected. The Rust server gives the reads 5 s
+  to end as the database closes, then ends those left, with `RESOURCE_UNAVAILABLE`: a
+  long scan is cut too, which Go lets end. As it stops, it gives the calls left on each
+  port 5 s more, once its shards are closed ([routing](3-routing.md) §8).
 - **The instance id.** `Handshake` binds a data server to a cluster by writing the id
   to the `MANIFEST`, answers `BOUND`, `ALREADY_BOUND` or `MISMATCH`, and the internal
   port refuses calls with another id. The Rust server refuses an id that isn't UTF-8,
@@ -591,21 +613,21 @@ What the ported tests define (D5). The parts that no file or message shows:
   `otel_scope_schema_url`, which are empty. They are served on
   `observability.metric.bindAddress`, over HTTP or TLS, as Go's `PrometheusMetrics`
   serves them, with a 404 for any other path, and an accept that fails for a while is
-  retried as Go's `http.Server` retries it. Where the endpoint differs, because it is
-  a small HTTP/1.1 server of Oxia's own: it speaks HTTP/1.1 alone, where Go's offers
+  retried as Go's `http.Server` retries it. Where the endpoint differs, because it
+  is grpc-compio's HTTP/1.1 server: it speaks HTTP/1.1 alone, where Go's offers
   HTTP/2 over TLS too; it doesn't compress, where promhttp compresses for a scraper
-  that asks for it; it sends no `Date` header, reads no request body (a request with
-  one is answered, then its connection closed), and refuses a head over 64 KiB, where
-  Go takes 1 MiB; and it gives a request's head no deadline, where Go gives it 1 s.
+  that asks for it; it sends no `Date` header, and refuses a head over 64 KiB, where
+  Go takes 1 MiB; and it gives a request's head 120 s, where Go gives it 1 s, and
+  closes a connection that is idle for as long, which Go keeps.
   These change, with the first release:
   - **The store's metrics are roble's own** (D21), each tagged with its namespace and
     shard, and as coming from Oxia. The twenty or so named after Pebble
     (`oxia_server_kv_pebble_*`) are gone, with what they said of Pebble's internals.
     Three dashboards of `deploy/dashboards` read them and change with it:
     `oxia-nodes`, `oxia-shards` and `oxia-overview`.
-  - **The latencies are in seconds** (D47), nanometer's: the twelve of the data
-    server, as `oxia_server_wal_append_latency_milliseconds`, which becomes
-    `oxia_server_wal_append_latency_seconds`. Their buckets are nanometer's, five
+  - **The latencies are in seconds** (D47), nanometer's: those of the data
+    server, as `oxia_server_db_get_latency_milliseconds`, which becomes
+    `oxia_server_db_get_latency_seconds`. Their buckets are nanometer's, five
     per decade from 100 ns to 63 s, in place of Go's, from 0.1 ms to 50 s. Three
     dashboards of `deploy/dashboards` read them, and their panels' units change with
     the names: `oxia-nodes`, `oxia-shards` and `oxia-overview`.
@@ -661,6 +683,9 @@ any moment, including after a crash:
   the other finishes or discards as the first would (§2.1, §2.3). For a snapshot left
   between its two renames, that needs the Go server to put a backup back before it
   reads the key encoding, which `main` does since PR #1918, and no release yet (§2.3).
+  The mark of a snapshot whose log isn't gone is the Rust server's alone, and Pebble
+  removes it, but the log stays (§2.3): before a downgrade, a Rust server that didn't
+  stop cleanly starts once more, and opens its shards.
 - **A feature in the database.** A node only goes to an implementation that has every
   feature its databases have enabled (§4).
 

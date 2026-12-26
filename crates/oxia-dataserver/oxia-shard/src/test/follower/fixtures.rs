@@ -1,0 +1,597 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+use std::path::Path;
+use std::time::Duration;
+
+use buffa::Message;
+use oxia_proto::replication::{Ack, Append, LogEntry, SnapshotChunk};
+use oxia_rt::JoinHandle;
+use roble::{Access, Disk, ReadBuf};
+
+use std::rc::Rc;
+
+use oxia_async::CancellationToken;
+use oxia_key::compare::Encoder;
+use oxia_proto::io::oxia::proto::v1::HashRange;
+use oxia_proto::replication::SnapshotResponse;
+use oxia_rt::Runtime;
+use roble::Fs;
+
+use crate::error::ShardError;
+use crate::files::Files;
+use crate::log::tests::{
+    TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
+};
+use crate::rpc::tests::FakeReplicationRpc;
+use crate::rpc::{LocalClient, Replies, Requests};
+use crate::shard::{ShardEnv, ShardState};
+use crate::{
+    Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardDirector,
+    ShardHandle, ShardStatus, SplitRange,
+};
+use fanwal::Buffer;
+use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
+pub(super) use oxia_db::tests::logged_test;
+use oxia_db::tests::{CapturedLogs, get, get_value, put, puts, record_term, write_entry};
+use oxia_db::{Database, Db, Factory, INVALID_OFFSET, INVALID_TERM, TermConfig};
+
+pub(super) const NAMESPACE: &str = "default";
+pub(super) const SHARD: i64 = 0;
+
+pub(super) type Fc<F = DirFs> = ShardHandle<F, FakeReplicationRpc>;
+
+/// The messages that wait for either end of a call: those of a test that reads the acks
+/// once it has sent every entry.
+pub(super) const AHEAD: usize = 256;
+
+pub(super) struct Env<F: Fs = DirFs> {
+    pub(super) databases: Rc<Factory<F>>,
+    /// Those of the leader, which its snapshots are of.
+    leader_databases: Rc<Factory<F>>,
+    pub(super) wal: LogConfig,
+    pub(super) log_buffer: Buffer,
+    /// The directory of the logs, on the disk: fanwal writes no other.
+    pub(super) wal_dir: Rc<WalDir>,
+    pub(super) runtime: Runtime,
+    pub(super) fs: F,
+}
+
+impl<F: Fs + 'static> Env<F> {
+    pub(super) fn new(fs: F, runtime: Runtime, base_dir: &Path) -> Self {
+        Self::with_log(fs, runtime, base_dir, Rc::new(WalDir::new("follower")))
+    }
+
+    /// As [`new`](Self::new), with the logs in `wal_dir`.
+    fn with_log(fs: F, runtime: Runtime, base_dir: &Path, wal_dir: Rc<WalDir>) -> Self {
+        let databases_in = |dir| databases(fs.clone(), runtime.clone(), base_dir.join(dir));
+        Env {
+            databases: databases_in("data"),
+            leader_databases: databases_in("leader"),
+            wal: log_config_with(&wal_dir.0, 128 * 1024),
+            log_buffer: log_buffer(),
+            wal_dir,
+            runtime,
+            fs,
+        }
+    }
+
+    pub(super) async fn open(&self) -> Rc<Fc<F>> {
+        self.open_in(NAMESPACE).await
+    }
+
+    pub(super) async fn open_in(&self, namespace: &str) -> Rc<Fc<F>> {
+        let fc = self.shard();
+        fc.open(namespace, None).await.unwrap();
+        fc
+    }
+
+    /// The shard, which no call opened yet.
+    pub(super) fn shard(&self) -> Rc<Fc<F>> {
+        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        Director::new(config).get_or_create(SHARD).unwrap()
+    }
+
+    /// The files of the shard, for a test of a role that no shard runs.
+    pub(super) async fn open_files(&self) -> Files<F, FakeReplicationRpc> {
+        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        let ctx = CancellationToken::new();
+        let env = ShardEnv::new(NAMESPACE, SHARD, Rc::new(config), ctx, Rc::default());
+        Files::open(Rc::new(env), None).await.unwrap()
+    }
+
+    pub(super) async fn open_db(&self) -> Db<F> {
+        open_db(&self.databases).await
+    }
+
+    /// The database of the leader, which its snapshots are of.
+    pub(super) async fn open_leader_db(&self) -> Db<F> {
+        open_db(&self.leader_databases).await
+    }
+
+    pub(super) async fn write_db(&self, term: i64, offsets: std::ops::Range<i64>) {
+        let mut db = self.open_db().await;
+        for offset in offsets {
+            apply(&mut db, &entry(term, offset)).await;
+        }
+        record_term(&mut db, term, &TermConfig::default(), 0)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+    }
+
+    pub(super) async fn replicating_follower(&self) -> Rc<Fc<F>> {
+        let fc = self.open().await;
+        new_term(&fc, 1).await.unwrap();
+        truncate(&fc, 1, INVALID_OFFSET).await.unwrap();
+        fc
+    }
+
+    pub(super) async fn append_uncommitted_entries(&self, fc: &Rc<Fc<F>>, count: i64) {
+        let stream = self.append_entries(fc, 1);
+        for offset in 0..count {
+            stream
+                .add_request(add_request(
+                    1,
+                    offset,
+                    &[("a", &offset.to_string())],
+                    INVALID_OFFSET,
+                ))
+                .await;
+        }
+        for offset in 0..count {
+            assert_eq!(stream.get_response().await, offset);
+        }
+        assert!(matches!(
+            stream.cancel().await,
+            Err(ShardError::StreamEnded)
+        ));
+    }
+
+    /// Writes the entries of `offsets` in the log, before the database holds any.
+    pub(super) async fn write_log(&self, term: i64, offsets: std::ops::Range<i64>) {
+        let opened = open_log(&self.wal, NAMESPACE, SHARD, INVALID_OFFSET).await;
+        let wal = opened.unwrap().wal().clone();
+        append_all(&wal, offsets.map(|offset| entry(term, offset))).await;
+        wal.close().await.unwrap();
+    }
+
+    pub(super) async fn follower_with_records(&self) -> Rc<Fc<F>> {
+        self.write_log(1, 0..2).await;
+        self.write_db(1, 0..2).await;
+        self.open().await
+    }
+
+    pub(super) fn append_entries(&self, fc: &Rc<Fc<F>>, term: i64) -> ReplicateStream {
+        self.append_entries_of(fc, term, None)
+    }
+
+    /// Opens the stream of a leader of `term`, which `split` observes.
+    pub(super) fn append_entries_of(
+        &self,
+        fc: &Rc<Fc<F>>,
+        term: i64,
+        split: Option<SplitRange>,
+    ) -> ReplicateStream {
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
+        let fc = Rc::clone(fc);
+        let handler = self.runtime.spawn(async move {
+            let ended = fc.append_entries(NAMESPACE, term, split, requests, replies);
+            ended.await
+        });
+        ReplicateStream { caller, handler }
+    }
+
+    pub(super) async fn install_snapshot(
+        &self,
+        fc: &Rc<Fc<F>>,
+        chunks: &[SnapshotChunk],
+    ) -> Result<(), ShardError> {
+        self.install_snapshot_of(fc, None, chunks).await
+    }
+
+    /// Installs the snapshot of a leader, which `split` observes.
+    pub(super) async fn install_snapshot_of(
+        &self,
+        fc: &Rc<Fc<F>>,
+        split: Option<SplitRange>,
+        chunks: &[SnapshotChunk],
+    ) -> Result<(), ShardError> {
+        let (caller, (requests, replies), sender) = self.send_snapshot(chunks);
+        let handler = {
+            let fc = Rc::clone(fc);
+            self.runtime
+                .spawn(async move { install(&fc, split, requests, replies).await })
+        };
+        let result = handler.await;
+        drop(sender);
+        while let Some(message) = caller.next().await {
+            let response = SnapshotResponse::decode_from_slice(&message).unwrap();
+            assert_eq!(response.ack_offset, fc.applied_offset().await);
+        }
+        result
+    }
+
+    /// The stream on which a leader sends `chunks`, and the task that sends
+    /// them.
+    pub(super) fn send_snapshot(
+        &self,
+        chunks: &[SnapshotChunk],
+    ) -> (Rc<LocalClient>, (Requests, Replies), JoinHandle<()>) {
+        let (caller, requests, replies) = LocalClient::open(AHEAD);
+        let caller = Rc::new(caller);
+        let sender = {
+            let caller = Rc::clone(&caller);
+            let chunks = chunks.to_vec();
+            self.runtime.spawn(async move {
+                for chunk in chunks {
+                    caller.send(chunk.encode_to_vec()).await;
+                }
+                caller.finish().await;
+            })
+        };
+        (caller, (requests, replies), sender)
+    }
+
+    pub(super) async fn snapshot_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
+        self.snapshot_chunks_up_to(term, 99).await
+    }
+
+    pub(super) async fn snapshot_chunks_up_to(&self, term: i64, last: i64) -> Vec<SnapshotChunk> {
+        let mut db = self.open_leader_db().await;
+        for i in 0..=last {
+            let entry = write_entry(i, puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
+            apply(&mut db, &entry).await;
+        }
+        record_term(&mut db, term, &TermConfig::default(), 0)
+            .await
+            .unwrap();
+        db.close().await.unwrap();
+        self.leader_chunks(term).await
+    }
+
+    pub(super) async fn leader_chunks(&self, term: i64) -> Vec<SnapshotChunk> {
+        let dir = self.leader_databases.dir(NAMESPACE, SHARD);
+        let mut chunks = Vec::new();
+        for entry in self.fs.list(&dir).await.unwrap() {
+            if entry.name == Path::new("LOCK") {
+                continue;
+            }
+            let disk = self
+                .fs
+                .open(&dir.join(&entry.name), Access::ReadOnly)
+                .await
+                .unwrap();
+            let len = disk.len().await.unwrap();
+            let (read, buf) = disk
+                .read(ReadBuf::with_len(len as usize), 0, Default::default())
+                .await;
+            read.unwrap();
+            disk.close().await.unwrap();
+            chunks.push(SnapshotChunk {
+                term,
+                name: entry.name.to_string_lossy().into_owned().into(),
+                content: buf.into_vec(),
+                chunk_index: 0,
+                chunk_count: 1,
+                ..SnapshotChunk::default()
+            });
+        }
+        chunks
+    }
+
+    pub(super) async fn install_split_test_snapshot(
+        &self,
+        fc: &Rc<Fc<F>>,
+        split: Option<SplitRange>,
+        term: i64,
+        config: &TermConfig,
+    ) {
+        let chunks = self.split_test_snapshot_chunks(term, config).await;
+        let installed = self.install_snapshot_of(fc, split, &chunks).await;
+        installed.unwrap();
+    }
+
+    pub(super) async fn split_test_snapshot_chunks(
+        &self,
+        term: i64,
+        config: &TermConfig,
+    ) -> Vec<SnapshotChunk> {
+        let mut db = self.open_leader_db().await;
+        for (offset, key) in SPLIT_TEST_KEYS.iter().enumerate() {
+            let value = format!("snapshot-{key}");
+            apply(
+                &mut db,
+                &write_entry(offset as i64, puts(vec![put(key, value)])),
+            )
+            .await;
+        }
+        record_term(&mut db, term, config, 0).await.unwrap();
+        db.close().await.unwrap();
+        self.leader_chunks(term).await
+    }
+
+    pub(super) async fn eventually(&self, condition: impl AsyncFn() -> bool) {
+        for _ in 0..1000 {
+            if condition().await {
+                return;
+            }
+            oxia_rt::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the condition never held");
+    }
+}
+
+pub(super) struct ReplicateStream {
+    pub(super) caller: LocalClient,
+    pub(super) handler: JoinHandle<Result<(), ShardError>>,
+}
+
+impl ReplicateStream {
+    pub(super) async fn add_request(&self, append: Append) {
+        self.caller.send(append.encode_to_vec()).await;
+    }
+
+    pub(super) async fn get_response(&self) -> i64 {
+        let message = self.caller.next().await.expect("an ack");
+        Ack::decode_from_slice(&message).unwrap().offset
+    }
+
+    pub(super) async fn join(self) -> Result<(), ShardError> {
+        self.handler.await
+    }
+
+    pub(super) async fn end(self) -> Result<(), ShardError> {
+        self.caller.finish().await;
+        self.handler.await
+    }
+
+    pub(super) async fn cancel(self) -> Result<(), ShardError> {
+        drop(self.caller);
+        self.handler.await
+    }
+}
+
+/// Runs `test` on compio, with an environment on [`DirFs`].
+pub(super) fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
+    logged_test(move |runtime| {
+        let test = test.clone();
+        async move { test(Env::sim(runtime)).await }
+    });
+}
+
+pub(super) fn on_disk<T>(name: &str, test: impl AsyncFnOnce(Env<FaultFs>) -> T) -> T {
+    let dir = TempDir::new(name);
+    run_on(FaultFs::default(), &dir.0, test)
+}
+
+/// Runs `test` on a runtime of its own, with an environment in `base_dir` of
+/// `fs`, as one life of the process.
+pub(super) fn run_on<F: Fs + 'static, T>(
+    fs: F,
+    base_dir: &Path,
+    test: impl AsyncFnOnce(Env<F>) -> T,
+) -> T {
+    run_with_log(fs, base_dir, &Rc::new(WalDir::new("follower")), test)
+}
+
+/// As [`run_on`], with the logs in `wal_dir`, where the next life finds them: a crash of `fs` loses
+/// nothing of them.
+pub(super) fn run_with_log<F: Fs + 'static, T>(
+    fs: F,
+    base_dir: &Path,
+    wal_dir: &Rc<WalDir>,
+    test: impl AsyncFnOnce(Env<F>) -> T,
+) -> T {
+    oxia_db::tests::logged(|| {
+        Runtime::block_on_compio(async |runtime| {
+            test(Env::with_log(fs, runtime, base_dir, Rc::clone(wal_dir))).await
+        })
+        .unwrap()
+    })
+}
+
+pub(super) fn entry(term: i64, offset: i64) -> LogEntry {
+    let mut entry = write_entry(offset, puts(vec![put("a", offset.to_string())]));
+    entry.term = term;
+    entry
+}
+
+pub(super) fn add_request(
+    term: i64,
+    offset: i64,
+    kvs: &[(&str, &str)],
+    commit_offset: i64,
+) -> Append {
+    let request = puts(kvs.iter().map(|(k, v)| put(k, v)).collect());
+    let mut entry = write_entry(offset, request);
+    entry.term = term;
+    Append {
+        term,
+        entry: entry.into(),
+        commit_offset,
+        ..Append::default()
+    }
+}
+
+pub(super) fn advertisement(commit_offset: i64) -> Append {
+    Append {
+        term: 1,
+        commit_offset,
+        ..Append::default()
+    }
+}
+
+pub(super) async fn append<F: Fs + 'static>(fc: &Fc<F>, term: i64, offsets: std::ops::Range<i64>) {
+    append_all(&fc.wal().await, offsets.map(|offset| entry(term, offset))).await;
+}
+
+/// Applies `entry` to `db`, at any offset, as a snapshot can bring it.
+pub(super) async fn apply<F: Fs>(db: &mut Db<F>, entry: &LogEntry) {
+    oxia_db::tests::apply(db, entry, None).await.unwrap();
+}
+
+async fn open_db<F: Fs>(databases: &Factory<F>) -> Db<F> {
+    oxia_db::tests::open(databases, NAMESPACE, SHARD, Some(Encoder::Hierarchical)).await
+}
+
+pub(super) async fn new_term<F: Fs + 'static>(
+    fc: &Fc<F>,
+    term: i64,
+) -> Result<FencedHead, ShardError> {
+    fc.new_term(NAMESPACE, term, None).await
+}
+
+pub(super) async fn new_term_with<F: Fs + 'static>(
+    fc: &Fc<F>,
+    term: i64,
+    config: &NewTermConfig,
+) -> Result<FencedHead, ShardError> {
+    fc.new_term(NAMESPACE, term, Some(config.clone())).await
+}
+
+pub(super) async fn truncate<F: Fs + 'static>(
+    fc: &Fc<F>,
+    term: i64,
+    head_offset: i64,
+) -> Result<i64, ShardError> {
+    fc.truncate(NAMESPACE, term, head_offset).await
+}
+
+pub(super) async fn get_status<F: Fs + 'static>(fc: &Fc<F>) -> Result<ShardStatus, ShardError> {
+    fc.get_status().await
+}
+
+/// Whether a stream of the leader is open.
+pub(super) async fn is_streaming<F: Fs + 'static>(fc: &Fc<F>) -> bool {
+    let streaming = fc.ask(|state| matches!(state, ShardState::Follower(f) if f.is_streaming()));
+    streaming.await.unwrap_or(false)
+}
+
+/// Installs the snapshot of `requests`, of a leader that doesn't say its term.
+pub(super) async fn install<F: Fs + 'static>(
+    fc: &Fc<F>,
+    split: Option<SplitRange>,
+    requests: Requests,
+    replies: Replies,
+) -> Result<(), ShardError> {
+    let installed = fc.install_snapshot(NAMESPACE, INVALID_TERM, split, requests, replies);
+    installed.await
+}
+
+pub(super) async fn delete<F: Fs + 'static>(fc: &Fc<F>, term: i64) -> Result<(), ShardError> {
+    fc.delete(NAMESPACE, term).await
+}
+
+pub(super) fn head(response: &FencedHead) -> (i64, i64) {
+    (response.head_entry_id.term, response.head_entry_id.offset)
+}
+
+pub(super) async fn read_value<F: Fs + 'static>(fc: &Fc<F>, key: &str) -> Option<String> {
+    let record = get(&fc.db().await.unwrap(), &get_value(key)).await.unwrap();
+    record.value.map(|value| String::from_utf8(value).unwrap())
+}
+
+pub(super) fn natural() -> NewTermConfig {
+    NewTermConfig {
+        key_sorting: Some(Encoder::Natural),
+        ..NewTermConfig::default()
+    }
+}
+
+pub(super) fn capture_logs() -> CapturedLogs {
+    CapturedLogs::new(tracing::Level::DEBUG)
+}
+
+pub(super) const SPLIT_TEST_KEYS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
+
+pub(super) fn split_test_hash_range() -> HashRange {
+    HashRange {
+        min: 0,
+        max: 0x7fff_ffff,
+        ..HashRange::default()
+    }
+}
+
+pub(super) async fn assert_split_test_keys<F: Fs + 'static>(fc: &Fc<F>, expected: &[(&str, &str)]) {
+    for key in SPLIT_TEST_KEYS {
+        let value = expected.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
+        assert_eq!(read_value(fc, key).await.as_deref(), value, "{key}");
+    }
+}
+
+impl Env<DirFs> {
+    pub(super) fn sim(runtime: Runtime) -> Self {
+        Env::new(DirFs::default(), runtime, Path::new(""))
+    }
+
+    pub(super) fn crash(&self, fc: Rc<Fc>) -> Crashed {
+        self.fs.crash();
+        std::mem::forget(fc);
+        Crashed {
+            databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
+            wal: log_config_with(&self.wal_dir.0, 128 * 1024),
+            log_buffer: log_buffer(),
+            _wal_dir: Rc::clone(&self.wal_dir),
+            runtime: self.runtime.clone(),
+        }
+    }
+}
+
+pub(super) struct Crashed {
+    pub(super) databases: Rc<Factory<DirFs>>,
+    pub(super) wal: LogConfig,
+    pub(super) log_buffer: Buffer,
+    pub(super) _wal_dir: Rc<WalDir>,
+    pub(super) runtime: Runtime,
+}
+
+impl Crashed {
+    pub(super) async fn open(&self) -> Rc<Fc> {
+        let fc = self.shard();
+        fc.open(NAMESPACE, None).await.unwrap();
+        fc
+    }
+
+    /// The shard on what is on disk, which no call opened yet.
+    pub(super) fn shard(&self) -> Rc<Fc> {
+        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        Director::new(config).get_or_create(SHARD).unwrap()
+    }
+}
+
+/// The configuration of the director of the shard.
+fn config<F: Fs + 'static>(
+    runtime: &Runtime,
+    databases: &Rc<Factory<F>>,
+    wal: &LogConfig,
+    log_buffer: &Buffer,
+) -> DirectorConfig<F, FakeReplicationRpc> {
+    DirectorConfig {
+        runtime: runtime.clone(),
+        databases: Rc::clone(databases),
+        log_config: wal.clone(),
+        log_buffer: log_buffer.clone(),
+        rpc: Rc::default(),
+        checksum_interval: None,
+    }
+}
+
+/// The range that the split child keeps of the parent's.
+pub(super) fn split_test_range() -> Option<SplitRange> {
+    Some(SplitRange {
+        hash_range: split_test_hash_range(),
+        parent_hash_range: None,
+    })
+}
