@@ -439,9 +439,15 @@ without it.
 The mark has the name of a temporary file of Pebble's, with a number that Pebble gives
 to none. roble leaves such a file alone, and Pebble removes it, durably, as it opens a
 store. So the mark never has the Rust server remove a log that a Go server wrote to
-since. A Go server that starts between step 3 and the removal of the log keeps that log
-beside the new store: the member tells its head, which is what it acknowledged, and the
-leader sends it the rest, or the snapshot again.
+since.
+
+A Go server that starts between step 3 and the removal of the log keeps that log beside the
+new store, which it never does itself. It can follow: the member tells the end of its log,
+with the commit offset of the store, and gets the entries after it, or the snapshot again.
+But the entries of its log that the leader doesn't have stay there. And while its log ends
+before the store does, it can't lead: up to 0.17.1 it acknowledges writes that no other
+member holds, and later its writes fail. So a Rust server that was killed, or lost power,
+starts once more before its node goes back to the Go server (§5).
 
 **An installation that ends before the snapshot is in its place**, as its leader is
 gone, as a later term cuts it (D53), or as it fails, leaves the follower all that it
@@ -678,7 +684,8 @@ any moment, including after a crash:
   between its two renames, that needs the Go server to put a backup back before it
   reads the key encoding, which `main` does since PR #1918, and no release yet (§2.3).
   The mark of a snapshot whose log isn't gone is the Rust server's alone, and Pebble
-  removes it (§2.3).
+  removes it, but the log stays (§2.3): before a downgrade, a Rust server that didn't
+  stop cleanly starts once more, and opens its shards.
 - **A feature in the database.** A node only goes to an implementation that has every
   feature its databases have enabled (§4).
 
