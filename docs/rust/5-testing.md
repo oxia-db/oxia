@@ -284,6 +284,7 @@ the real compio. It appears in no test of theirs.
   | A shard splits while clients write to it, and the split starts over | The child has the records of its range, all of them and no other one | `tests/split.rs` |
   | An election comes while both followers install a snapshot | No acknowledged write is lost, and the members hold the same records | `tests/split.rs` |
   | A follower dies at one of the steps that put a snapshot in the place of its files, and its leader too | No acknowledged write is lost: it has all that it had, or the snapshot | `tests/split.rs` |
+  | A follower dies before the new place of its snapshot is durable, and its machine loses power as it finishes the install | The same | `tests/split.rs` |
   | Another coordinator takes over while a follower installs a snapshot | The follower tells its term and its role at once | `tests/stalls.rs` |
   | A client stops reading a scan | A new term doesn't wait for it, and a deletion, an install and the shutdown a few seconds at most | `tests/stalls.rs` |
   | The disk holds the flush of a server that closes | Its ports answer until its shards are closed | `tests/close.rs` |

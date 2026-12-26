@@ -316,6 +316,19 @@ fn test_finish_install_fails_as_the_removal_of_the_log_does() {
     });
 }
 
+/// A Go server removes the directory of the snapshots as it starts. One that didn't open the shard
+/// leaves the end of its install to this server.
+#[test]
+fn test_finish_install_without_the_directory_of_the_snapshots() {
+    on_disk("finish-install", async |factory, fs| {
+        let files = snapshot_files(&factory, &fs, 100).await;
+        install(&factory, &files).await.unwrap();
+        std::fs::remove_dir_all(factory.config.data_dir.join("snapshots")).unwrap();
+        assert!(finish_install(&factory).await);
+        assert!(holds_snapshot(&factory).await);
+    });
+}
+
 /// On disk, the installation replaces the store in the steps of
 /// `docs/rust/4-compatibility.md` §2.3, each synced before the next one.
 #[test]
@@ -345,6 +358,9 @@ fn test_snapshot_loader_syncs_each_step_before_the_next() {
             false
         });
         install(&factory, &files).await.unwrap();
+        let installed = steps.take();
+        assert!(finish_install(&factory).await);
+        let finished = steps.take();
         fs.heal();
 
         let namespace = dir.parent().unwrap().to_owned();
@@ -352,7 +368,7 @@ fn test_snapshot_loader_syncs_each_step_before_the_next() {
         let snapshots = data.join("snapshots").join("shard-1");
         let staged = snapshots.join("install");
         assert_eq!(
-            steps.take(),
+            installed,
             [
                 // The namespace may be new
                 (Op::SyncDir, data),
@@ -361,15 +377,25 @@ fn test_snapshot_loader_syncs_each_step_before_the_next() {
                 // store is durable
                 (Op::SyncDir, namespace.clone()),
                 (Op::Remove, backup.clone()),
-                (Op::Rename, dir),
+                (Op::Rename, dir.clone()),
                 (Op::SyncDir, namespace.clone()),
                 (Op::Rename, staged),
-                (Op::SyncDir, namespace),
-                (Op::SyncDir, snapshots),
+                (Op::SyncDir, namespace.clone()),
+                (Op::SyncDir, snapshots.clone()),
                 (Op::Remove, backup),
             ]
         );
-        assert!(finish_install(&factory).await);
+        assert_eq!(
+            finished,
+            [
+                // The process may have died right after the rename
+                (Op::SyncDir, namespace),
+                (Op::SyncDir, snapshots),
+                // The mark, once the log is gone
+                (Op::Remove, dir.clone()),
+                (Op::SyncDir, dir),
+            ]
+        );
         assert!(holds_snapshot(&factory).await);
     });
 }

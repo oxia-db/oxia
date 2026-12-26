@@ -269,10 +269,16 @@ impl<'a, F: Fs> DbConversion<'a, F> {
     }
 }
 
-/// Renames the directory `from` to `to`, and syncs the directories that hold
-/// them, which makes the rename durable before the next step relies on it.
+/// Renames the directory `from` to `to`, and [syncs](sync_rename) that before
+/// the next step relies on it.
 pub(super) async fn rename_durably<F: Fs>(fs: &F, from: &Path, to: &Path) -> roble::Result<()> {
     fs.rename(from, to).await?;
+    sync_rename(fs, from, to).await
+}
+
+/// Syncs the directories that hold `from` and `to`, which makes the rename of the
+/// one to the other durable.
+pub(super) async fn sync_rename<F: Fs>(fs: &F, from: &Path, to: &Path) -> roble::Result<()> {
     fs.sync_dir(parent(to)).await?;
     if parent(from) != parent(to) {
         fs.sync_dir(parent(from)).await?;

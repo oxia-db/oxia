@@ -30,7 +30,7 @@ use roble::{Access, DirEntry, DiskUsage, Fs};
 
 /// roble's simulated filesystem, which renames files only, with the renames of
 /// directories of a filesystem on disk. The rename of a directory is done or
-/// not, and a crash undoes it until the directory that holds its new name is
+/// not, and a crash undoes it until the directories that hold its two names are
 /// synced. It replaces a directory that holds no file, for good: a crash that
 /// keeps the rename brings none of its files back.
 ///
@@ -57,6 +57,8 @@ struct Names {
 struct Rename {
     from: (PathBuf, PathBuf),
     to: (PathBuf, PathBuf),
+    /// Those of the directories that hold its names that aren't synced since.
+    unsynced: Vec<PathBuf>,
 }
 
 impl Names {
@@ -74,9 +76,11 @@ impl Names {
         let missing = PathBuf::from(format!("missing-{}", self.made));
         self.places.insert(from.to_owned(), missing);
         self.places.insert(to.to_owned(), from_place.clone());
+        let holders = [from, to].map(|name| name.parent().unwrap().to_owned());
         self.undurable.push(Rename {
             from: (from.to_owned(), from_place),
             to: (to.to_owned(), to_place),
+            unsynced: holders.into(),
         });
     }
 }
@@ -121,7 +125,7 @@ impl DirFs {
     /// of directories too.
     pub fn crash(&self) {
         let mut names = self.names.borrow_mut();
-        while let Some(Rename { from, to }) = names.undurable.pop() {
+        while let Some(Rename { from, to, .. }) = names.undurable.pop() {
             names.places.extend([from, to]);
         }
         self.sim.crash();
@@ -180,7 +184,10 @@ impl Fs for DirFs {
     async fn sync_dir(&self, dir: &Path) -> roble::Result<()> {
         self.sim.sync_dir(&self.place(dir)).await?;
         let undurable = &mut self.names.borrow_mut().undurable;
-        undurable.retain(|rename| rename.to.0.parent() != Some(dir));
+        undurable.retain_mut(|rename| {
+            rename.unsynced.retain(|holder| holder != dir);
+            !rename.unsynced.is_empty()
+        });
         Ok(())
     }
 
@@ -193,14 +200,14 @@ impl Fs for DirFs {
     }
 }
 
-/// A crash undoes the rename of a directory until the directory of its new name
-/// is synced, and either way loses the names of its files that weren't. The
-/// file removed from the directory that the rename replaced comes back with it
-/// only.
+/// A crash undoes the rename of a directory until the directories of both its
+/// names are synced, and either way loses the names of its files that weren't.
+/// The file removed from the directory that the rename replaced comes back with
+/// it only.
 #[test]
 fn test_dir_fs_crash_undoes_an_unsynced_rename() {
     let (old, new) = (Path::new("a/old"), Path::new("b/new"));
-    for (synced, kept) in [(None, false), (Some("a"), false), (Some("b"), true)] {
+    for synced in [&[][..], &["a"], &["b"], &["a", "b"]] {
         Runtime::block_on_compio(async |_| {
             let fs = DirFs::default();
             for name in ["synced", "unsynced"] {
@@ -215,11 +222,11 @@ fn test_dir_fs_crash_undoes_an_unsynced_rename() {
             fs.rename(old, new).await.unwrap();
             assert_eq!(names(&fs, old).await, [""; 0]);
             assert_eq!(names(&fs, new).await, ["synced", "unsynced"]);
-            if let Some(dir) = synced {
+            for dir in synced {
                 fs.sync_dir(Path::new(dir)).await.unwrap();
             }
             fs.crash();
-            if kept {
+            if synced == ["a", "b"] {
                 assert_eq!(names(&fs, old).await, [""; 0]);
                 assert_eq!(names(&fs, new).await, ["synced"]);
             } else {

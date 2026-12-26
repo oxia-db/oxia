@@ -25,7 +25,9 @@ use oxia_rt::Runtime;
 use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
 
 use super::FactoryConfig;
-use crate::kvstore::{StoreEnv, generation_key, has_install_mark, remove_all, remove_install_mark};
+use crate::kvstore::{
+    StoreEnv, generation_key, has_install_mark, remove_all, remove_install_mark, sync_install,
+};
 use crate::{Db, DbError, SnapshotLoader};
 
 /// Opens the databases of the shards of a data slot, which share one block cache, and has their
@@ -73,7 +75,7 @@ impl<F: Fs> Factory<F> {
     ///
     /// The shard calls this before it [opens](Self::open) the database, and opens its log after it:
     /// a log that has entries of its own is never removed. If it fails, or stops, the next call
-    /// starts over.
+    /// starts over, or finds it done, which the open then makes durable.
     ///
     /// # Errors
     ///
@@ -92,7 +94,7 @@ impl<F: Fs> Factory<F> {
         }
         // The install can have stopped before the snapshot was in its place for good: a crash would
         // bring the former database back, without its log
-        let in_place = fs.sync_dir(&self.config.data_dir.join(namespace)).await;
+        let in_place = sync_install(fs, &self.staged_dir(shard), &dir).await;
         in_place.map_err(DbError::from)?;
         remove_log().await?;
         Ok(remove_install_mark(fs, &dir).await.map_err(DbError::from)?)
@@ -142,7 +144,7 @@ impl<F: Fs> Factory<F> {
             self.env.fs.clone(),
             &self.config.data_dir,
             self.dir(namespace, shard),
-            self.snapshots_dir(shard).join("install"),
+            self.staged_dir(shard),
             Rc::clone(&self.generations),
             generation_key(namespace, shard),
         )
@@ -189,6 +191,12 @@ impl<F: Fs> Factory<F> {
             .data_dir
             .join(KEYWORD_NAMESPACE_SNAPSHOTS)
             .join(format!("shard-{shard}"))
+    }
+
+    /// The directory of the snapshot being installed of a shard, until it takes the place of its
+    /// database.
+    fn staged_dir(&self, shard: i64) -> PathBuf {
+        self.snapshots_dir(shard).join("install")
     }
 }
 

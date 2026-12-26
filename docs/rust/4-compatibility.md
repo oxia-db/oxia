@@ -425,9 +425,11 @@ new store, which may not know some of its entries. So the rename of step 3 settl
 the new files come with a mark, the empty file `temporary.000000.dbtmp`, which says that
 the log beside them isn't theirs. A shard that finds the mark as it opens, at the end of
 the installation or after a crash, removes the log, then the mark. Each is durable
-before the next, step 3 first, which the process can have died in. Only then it opens
-the store, which it may convert to another key encoding, and a new log. So whenever the
-process dies, the shard has its old store and its log, or the new store without it.
+before the next, and step 3 before both: the process can have died between its rename and
+its syncs, so the shard syncs the two directories again. Only then it opens the store,
+which it may convert to another key encoding, and a new log. So whenever the process dies,
+or the machine loses power, the shard has its old store and its log, or the new store
+without it.
 
 The mark has the name of a temporary file of Pebble's, with a number that Pebble gives
 to none. roble leaves such a file alone, and Pebble removes it, durably, as it opens a

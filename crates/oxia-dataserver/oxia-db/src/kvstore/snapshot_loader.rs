@@ -22,7 +22,9 @@ use std::{fmt, io};
 
 use roble::{Access, Disk, FileFs, Fs, WriteBuf};
 
-use super::formats::{holds_files, make_db_backup_path, remove_stale_backup, rename_durably};
+use super::formats::{
+    holds_files, make_db_backup_path, remove_stale_backup, rename_durably, sync_rename,
+};
 use super::{database_replaced, remove_all};
 use crate::DbError;
 
@@ -235,6 +237,20 @@ pub(crate) async fn has_install_mark<F: Fs>(fs: &F, dir: &Path) -> roble::Result
         Ok(mark) => mark.close().await.map(|()| true),
         Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e),
+    }
+}
+
+/// Makes sure that the snapshot in `dir` is there for good: the process that moved it
+/// from `staged_dir` can have died before it was.
+pub(crate) async fn sync_install<F: Fs>(
+    fs: &F,
+    staged_dir: &Path,
+    dir: &Path,
+) -> roble::Result<()> {
+    match sync_rename(fs, staged_dir, dir).await {
+        // A Go server that ran since removed the directory of the snapshots
+        Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+        synced => synced,
     }
 }
 

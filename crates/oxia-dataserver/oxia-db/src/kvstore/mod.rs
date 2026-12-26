@@ -52,7 +52,7 @@ pub(crate) use self::kv::{GetBuf, IteratorConfig, Kv};
 pub(crate) use self::open::{StoreEnv, database_replaced, generation_key, remove_all};
 pub use self::snapshot::{Snapshot, SnapshotChunk};
 pub use self::snapshot_loader::SnapshotLoader;
-pub(crate) use self::snapshot_loader::{has_install_mark, remove_install_mark};
+pub(crate) use self::snapshot_loader::{has_install_mark, remove_install_mark, sync_install};
 pub(crate) use self::snapshot_reader::{SnapshotReader, open_snapshot_reader};
 pub(crate) use self::write_batch::WriteBatch;
 

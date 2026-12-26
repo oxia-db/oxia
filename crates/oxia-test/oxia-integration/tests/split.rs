@@ -27,7 +27,7 @@ use std::ops::RangeInclusive;
 use std::pin::Pin;
 use std::time::Duration;
 
-use compio_sim::fs::{DiskFaults, DiskOp, OpFilter};
+use compio_sim::fs::{CrashPoint, Disk, DiskFaults, DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
 use compio_sim::rand::{below, chance};
 use oxia_error::Code;
@@ -216,34 +216,112 @@ fn test_kill_while_a_snapshot_takes_its_place_keeps_the_writes() {
                 disk.pause_at(n, HELD_INSTALL, installs_of(child.shard()));
             }
             let steps = replacements_of(child.shard());
-            let held = &steps[usize::try_from(below(steps.len() as u64)).expect("a step")];
-            let disk = cluster.disk(restarted);
-            let before = disk.ops(held);
-            disk.pause_at(1, HINDERED, held.clone());
+            let step = &steps[usize::try_from(below(steps.len() as u64)).expect("a step")];
             net::heal_all();
-            let replacing = async || disk.ops(held) > before;
-            if let Err(failure) = wait_until(CATCH_UP, "the install", replacing).await {
+            if let Err(failure) = hold_next(cluster.disk(restarted), step, HINDERED).await {
                 return vec![failure];
             }
             cluster.kill(leader);
             cluster.kill(restarted);
             let started = cluster.start(restarted).await;
             started.expect("the killed server starts");
-            let elected = child.elect_with_retries().await;
-            let client = Client::of_shard(&cluster, child.shard());
-            let mut failures = check_history(&client, &history, elected).await;
-
-            // And it goes on with its log, once the dead leader is back
-            let started = cluster.start(leader).await;
-            started.expect("the killed server starts");
-            if let Err(others) = add_followers(&cluster, child, CATCH_UP).await {
-                failures.extend(others);
-            }
-            put(&client, elected, keys("after"), &mut history).await;
-            failures.extend(check_members(&cluster, child, &client, CATCH_UP).await);
-            failures
+            go_on_without(leader, &cluster, child, &mut history).await
         },
     );
+}
+
+/// The process of the same follower dies once the snapshot is in the place of its database, but
+/// before one of the two syncs that make it durable. The next one has the log to remove, and its
+/// machine loses power as it opens the shard: before or after an operation of its disk, which the
+/// seed picks. It starts again with all that it had, or with the snapshot.
+#[test]
+fn test_power_loss_after_a_kill_while_a_snapshot_takes_its_place_keeps_the_writes() {
+    scenario(
+        "test_power_loss_after_a_kill_while_a_snapshot_takes_its_place_keeps_the_writes",
+        |_| async move {
+            let cluster = Cluster::new(3, CORES);
+            let parent = Coordinator::new(&cluster);
+            let mut history = History::new();
+            cluster.start_all().await.expect("the servers start");
+            let leader = parent.elect_and_add_followers().await;
+            let split = Split::new(&parent, once(0..=u32::MAX));
+            let child = split.child(0);
+            let seeded = seed_child(&cluster, &parent, &split, leader, &mut history).await;
+            let [_, restarted] = match seeded {
+                Ok(followers) => followers,
+                Err(failure) => return vec![failure],
+            };
+
+            let disk = cluster.disk(restarted);
+            let [_, takes_its_place, ..] = replacements_of(child.shard());
+            net::heal(cluster.machine(leader), cluster.machine(restarted));
+            if let Err(failure) = hold_next(disk, &takes_its_place, HELD_INSTALL).await {
+                return vec![failure];
+            }
+            let [to, from] = [
+                format!("{DATABASE_DIR}/default"),
+                format!("{DATABASE_DIR}/snapshots/shard-{}", child.shard()),
+            ];
+            let side = if chance(0.5) { to } else { from };
+            let sync = OpFilter::any().under(side).kinds([DiskOp::DirSync]);
+            if let Err(failure) = hold_next(disk, &sync, HINDERED).await {
+                return vec![failure];
+            }
+            cluster.kill(leader);
+            cluster.kill(restarted);
+            let started = cluster.start(restarted).await;
+            started.expect("the killed server starts");
+
+            let point = if chance(0.5) {
+                CrashPoint::Before
+            } else {
+                CrashPoint::After
+            };
+            disk.crash_at(1 + below(OPENING), point, OpFilter::any());
+            let power_loss = async {
+                let lost = wait_until(CATCH_UP, "the power loss", async || disk.is_crashed()).await;
+                cluster.kill(restarted);
+                disk.restart();
+                let started = cluster.start(restarted).await;
+                started.expect("the crashed server starts");
+                lost
+            };
+            // The election opens the shard
+            let (_, lost) = join(child.elect_with_retries(), power_loss).await;
+            if let Err(failure) = lost {
+                return vec![failure];
+            }
+            go_on_without(leader, &cluster, child, &mut history).await
+        },
+    );
+}
+
+/// The operations of a disk, about, that finish the install of a snapshot and open its shard.
+const OPENING: u64 = 70;
+
+/// Elects a leader of `child` while its former one, `dead`, is down: it has every write that
+/// `history` says. Then `child` goes on with its log, and with `dead`.
+async fn go_on_without(
+    dead: usize,
+    cluster: &Cluster,
+    child: &Coordinator<'_>,
+    history: &mut History,
+) -> Vec<String> {
+    let elected = child.elect_with_retries().await;
+    let client = Client::of_shard(cluster, child.shard());
+    let mut failures = check_history(&client, history, elected).await;
+
+    let started = cluster.start(dead).await;
+    started.expect("the killed server starts");
+    net::heal_all();
+    if let Err(others) = add_followers(cluster, child, CATCH_UP).await {
+        failures.extend(others);
+    }
+    let elected = child.leader().unwrap_or(elected);
+    failures.extend(settle(cluster, child, elected).await);
+    put(&client, elected, keys("after"), history).await;
+    failures.extend(check_members(cluster, child, &client, CATCH_UP).await);
+    failures
 }
 
 /// The operations on the disk of a server that put a snapshot in the place of its files
@@ -261,6 +339,14 @@ fn replacements_of(shard: i64) -> [OpFilter; 4] {
         renames(&format!("{WAL_DIR}/default/shard-{shard}")),
         OpFilter::any().under(mark).kinds([DiskOp::Unlink]),
     ]
+}
+
+/// Has `disk` hold its next operation that `filter` selects, for `pause`, and waits until it does.
+async fn hold_next(disk: Disk, filter: &OpFilter, pause: Duration) -> Result<(), String> {
+    let before = disk.ops(filter);
+    disk.pause_at(1, pause, filter.clone());
+    let held = async || disk.ops(filter) > before;
+    wait_until(CATCH_UP, "the install", held).await
 }
 
 /// The writes of an install that a disk holds, more than a small one makes.
