@@ -23,13 +23,14 @@
 pub mod assignment;
 pub mod authority;
 pub mod error;
-pub mod headers;
 pub mod instance_id;
 pub mod messages;
 pub mod method;
 pub mod server;
 pub mod sharding;
 pub mod stream;
+
+pub use oxia_rpc::headers;
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
