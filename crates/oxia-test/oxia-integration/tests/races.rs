@@ -25,9 +25,10 @@ use std::time::{Duration, Instant};
 
 use compio_sim::fs::{DiskOp, OpFilter};
 use compio_sim::net::{self, Group};
+use compio_sim::rand::below;
 use oxia_integration::{
-    Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, costly_scenario,
-    counter, join, join_all, scenario, wait_caught_up, wait_until,
+    Client, Cluster, Coordinator, DATABASE_DIR, History, WAL_DIR, check_history, check_members,
+    costly_scenario, counter, join, join_all, scenario, wait_caught_up, wait_until,
 };
 use oxia_proto::io::oxia::proto::v1::PutRequest;
 use oxia_proto::replication::ServingStatus;
@@ -569,4 +570,56 @@ async fn lag_behind_trimmed_log(
         .await
         .expect("the leader answers")
         .head_offset
+}
+
+/// How long the disk of a follower holds an append: the leader connects again meanwhile.
+const HELD_APPEND: Duration = Duration::from_secs(2);
+
+const ROUNDS: usize = 5;
+
+/// The disk of a follower holds the entries that it appends, and its connection to the
+/// leader breaks: the leader opens its next stream while they are in flight. The
+/// follower serves it once they are durable, and catches up with the writes that came
+/// meanwhile, though nothing breaks the connection again. No acknowledged write is lost,
+/// and the members hold the same records.
+#[test]
+fn test_follower_takes_the_next_stream_while_its_disk_holds_entries() {
+    scenario(
+        "test_follower_takes_the_next_stream_while_its_disk_holds_entries",
+        |_| async move {
+            let cluster = Cluster::new(3, NonZeroUsize::new(2).expect("2 is not 0"));
+            let coordinator = Coordinator::new(&cluster);
+            let client = Client::new(&cluster);
+            let mut history = History::new();
+            cluster.start_all().await.expect("the servers start");
+            let mut leader = coordinator.elect_and_add_followers().await;
+            let appends = [DiskOp::Write, DiskOp::DataSync, DiskOp::Sync];
+            let appends = OpFilter::any().under(WAL_DIR).kinds(appends);
+            for round in 0..ROUNDS {
+                let follower = (leader + 1) % cluster.len();
+                let disk = cluster.disk(follower);
+                disk.pause_at(1, HELD_APPEND, appends.clone());
+                let [to, from] = [leader, follower].map(|i| cluster.machine(i));
+                for part in ["before", "after"] {
+                    for n in 0..=below(4) {
+                        let key = format!("{part}-{round}-{n}");
+                        let written = client.write(leader, &key, key.as_bytes()).await;
+                        history.record(&key, key.as_bytes(), &written);
+                    }
+                    if part == "before" {
+                        net::reset(to, from);
+                    }
+                }
+                if let Err(behind) = wait_caught_up(&cluster, &coordinator, CATCH_UP).await {
+                    return behind;
+                }
+                if below(3) == 0 {
+                    leader = coordinator.elect_and_add_followers().await;
+                }
+            }
+            let mut failures = check_history(&client, &history, leader).await;
+            failures.extend(check_members(&cluster, &coordinator, &client, CATCH_UP).await);
+            failures
+        },
+    );
 }
