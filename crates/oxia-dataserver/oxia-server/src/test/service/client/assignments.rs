@@ -12,30 +12,32 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! `GetShardAssignments`, over a slot's copy of the assignments, which the tests
+//! `GetShardAssignments`, over the assignments of a slot, which the tests
 //! change and close.
 
-use std::net::{Ipv4Addr, SocketAddr};
-use std::pin::Pin;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::task::Poll;
 
+use crate::slot::ShardAssignmentsDispatcher;
 use buffa::Message;
 use bytes::Bytes;
-use oxia_db::tests::{Logs, poll_now};
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::stream::LocalClient;
+use oxia_db::tests::poll_now;
 use oxia_error::{ProtocolError, Status};
 use oxia_proto::io::oxia::proto::v1::{ShardAssignments, ShardAssignmentsRequest};
 
-use super::fixtures::{assignments, capture_logs, leading};
-use crate::handler::cluster::{decode_error, get_shard_assignments};
+use super::fixtures::next_reply;
+use crate::error::decode_error;
+use crate::service::client::get_shard_assignments;
+use crate::service::stream::{ReplyStream, stream_replies};
+use crate::service::tests::fixtures::{assignments, leading};
 
-/// A client on `a:1` that asks for the assignments. One response waits for it,
-/// and the handler to send the next one.
+/// A client on `a:1` that asks for the assignments, and its call. The transport takes a reply once
+/// the client took the one before.
 struct Asking {
-    client: LocalClient,
-    handler: Pin<Box<dyn Future<Output = Result<(), Status>>>>,
+    stream: ReplyStream,
+    /// The reply that the transport took.
+    taken: Option<Bytes>,
     ended: Option<Result<(), Status>>,
 }
 
@@ -45,15 +47,12 @@ impl Asking {
     }
 
     fn start_with(dispatcher: &Rc<ShardAssignmentsDispatcher>, message: Bytes) -> Self {
-        let (client, _, replies) = LocalClient::open(1);
-        let peer = SocketAddr::from((Ipv4Addr::LOCALHOST, 5));
         let dispatcher = Rc::clone(dispatcher);
         let mut asking = Asking {
-            client,
-            handler: Box::pin(async move {
-                let authority = Some("a:1");
-                get_shard_assignments(&dispatcher, authority, Some(peer), &message, &replies).await
+            stream: stream_replies(|replies| async move {
+                get_shard_assignments(&dispatcher, Some("a:1"), &message, &replies).await
             }),
+            taken: None,
             ended: None,
         };
         asking.serve();
@@ -69,21 +68,24 @@ impl Asking {
         Self::start_with(dispatcher, request.encode_to_bytes())
     }
 
-    /// Lets the handler do what it can.
+    /// Has the transport take the next reply, if it has none.
     fn serve(&mut self) {
-        if self.ended.is_none()
-            && let Poll::Ready(ended) = poll_now(self.handler.as_mut())
+        if self.taken.is_none()
+            && self.ended.is_none()
+            && let Poll::Ready(next) = poll_now(next_reply(&mut self.stream))
         {
-            self.ended = Some(ended);
+            match next {
+                Some(Ok(reply)) => self.taken = Some(reply),
+                Some(Err(status)) => self.ended = Some(Err(status)),
+                None => self.ended = Some(Ok(())),
+            }
         }
     }
 
     /// The next response, or None if there is none now.
     fn next_message(&mut self) -> Option<Bytes> {
         self.serve();
-        let Poll::Ready(message) = poll_now(self.client.next()) else {
-            return None;
-        };
+        let message = self.taken.take();
         self.serve();
         message
     }
@@ -101,7 +103,7 @@ impl Asking {
 }
 
 fn update(dispatcher: &ShardAssignmentsDispatcher, version: &ShardAssignments) {
-    dispatcher.update(Rc::new(version.clone().into()));
+    dispatcher.update(Arc::new(version.clone().into()));
 }
 
 #[test]
@@ -134,16 +136,11 @@ fn test_get_shard_assignments_converts_register_error() {
     };
     update(&dispatcher, &version);
     // ShardAssignmentsRequest{Namespace: "x"}
-    let logs = Logs::default();
-    let _logged = capture_logs(&logs);
     let status = get(b"\x0a\x01x");
     assert_eq!(
         format!("{status:?}"),
         expected(ProtocolError::NamespaceNotFound)
     );
-    let warning = "WARN Failed to add client for shards assignments notifications \
-                   peer=127.0.0.1:5 error=oxia: namespace not found";
-    assert_eq!(logs.text().trim(), warning);
     let error = ShardAssignmentsRequest::decode_from_slice(b"\xff").unwrap_err();
     let status = get(b"\xff");
     assert_eq!(format!("{status:?}"), format!("{:?}", decode_error(error)));
@@ -202,9 +199,8 @@ fn test_get_shard_assignments_of_a_namespace() {
     assert_eq!(error, Some(ProtocolError::NamespaceNotFound));
 }
 
-/// Go's `TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments`: the
-/// update that the handler waits to send goes out, and of those that arrive
-/// meanwhile, only the latest.
+/// Go's `TestShardAssignmentDispatcher_BusyClientGetsLatestAssignments`: a client
+/// that is busy with a version gets the latest one next, not those in between.
 #[test]
 fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
     let dispatcher = Rc::new(ShardAssignmentsDispatcher::new());
@@ -216,7 +212,6 @@ fn test_get_shard_assignments_busy_client_gets_latest_assignments() {
     }
 
     assert_eq!(client.next(), Some(leading("server1")));
-    assert_eq!(client.next(), Some(leading("server2")));
     // The client is not cut off: it gets the latest one then
     assert_eq!(client.next(), Some(leading("server5")));
     assert_eq!(client.next(), None);

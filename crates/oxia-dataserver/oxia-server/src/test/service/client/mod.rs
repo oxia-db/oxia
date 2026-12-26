@@ -17,7 +17,11 @@
 
 #[cfg(not(target_env = "msvc"))]
 mod allocations;
+mod assignments;
 mod calls;
 mod fixtures;
+mod notifications;
 mod reads;
+mod sessions;
+mod stalled;
 mod writes;

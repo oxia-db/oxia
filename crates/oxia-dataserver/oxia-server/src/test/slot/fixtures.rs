@@ -61,6 +61,8 @@ pub(crate) fn new_data_slot(wal_dir: &Path, assignments: Watch<Arc<Assignments>>
 /// What a ctl slot starts with.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Start {
+    /// A standalone server.
+    Standalone,
     /// No handshake has bound the server yet.
     Unbound,
     /// The `MANIFEST` has [`INSTANCE`].
@@ -72,6 +74,9 @@ pub(crate) async fn new_ctl_slot(
     start: Start,
     assignments: Publisher<Arc<Assignments>>,
 ) -> Result<TestCtl, BoxError> {
+    if matches!(start, Start::Standalone) {
+        return Ok(TestCtl::new(2, None, assignments));
+    }
     let manifest = Manifest::open(SimFs::new(), Path::new("db")).await?;
     if matches!(start, Start::Bound) {
         manifest.set_instance_id(INSTANCE).await?;

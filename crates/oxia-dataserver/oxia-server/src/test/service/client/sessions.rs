@@ -12,23 +12,22 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::controller::lead::session_manager::MAX_SESSION_TIMEOUT;
 use buffa::Message;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     CloseSessionRequest, CreateSessionRequest, CreateSessionResponse, SessionHeartbeat,
 };
+use oxia_shard::Shard;
+use oxia_shard::tests::simulate;
 
-use super::fixtures::{Calls, SHARD, capture_logs, lead};
-use crate::controller::shard_director::tests::simulate;
+use super::fixtures::{Calls, SHARD, capture_logs, fence, lead};
 
 #[test]
 fn test_public_rpc_server_sessions_not_leader() {
     let logs = capture_logs(|| {
         simulate(async |env| {
             let led = lead(&env, &[]).await;
-            led.leader().unwrap().close().await.unwrap();
+            fence(&led).await;
             let calls = Calls::new(&env);
             let create = CreateSessionRequest {
                 shard: SHARD,
@@ -58,7 +57,7 @@ fn test_public_rpc_server_sessions_not_leader() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::NodeIsNotLeader)
             );
-            led.close_controller().await;
+            led.close().await.unwrap();
         })
     });
     assert!(
@@ -77,7 +76,7 @@ fn test_public_rpc_server_sessions() {
                 shard: SHARD,
                 // The longest timeout: the session must not expire on the real
                 // clock of a loaded machine between the calls
-                session_timeout_ms: u32::try_from(MAX_SESSION_TIMEOUT.as_millis()).unwrap(),
+                session_timeout_ms: 5 * 60 * 1000,
                 ..CreateSessionRequest::default()
             };
             let (responses, status) = calls.call(&led, "CreateSession", &request).await;
@@ -110,7 +109,7 @@ fn test_public_rpc_server_sessions() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::SessionNotFound)
             );
-            led.close_controller().await;
+            led.close().await.unwrap();
         })
     });
     // The heartbeats are logged at debug level
@@ -137,7 +136,7 @@ fn test_public_rpc_server_close_session_error() {
                 Some(ProtocolError::SessionNotFound)
             );
 
-            led.leader().unwrap().close().await.unwrap();
+            fence(&led).await;
             let (_, status) = calls.call(&led, "CloseSession", &close).await;
             assert_eq!(
                 ProtocolError::from_status(&status),
@@ -153,7 +152,7 @@ fn test_public_rpc_server_close_session_error() {
                 ProtocolError::from_status(&status),
                 Some(ProtocolError::NodeIsNotLeader)
             );
-            led.close_controller().await;
+            led.close().await.unwrap();
         })
     });
     // A session that is already gone is not worth a warning

@@ -36,7 +36,7 @@ use tokio::sync::oneshot;
 use crate::port::build_server;
 use crate::route::{
     AuthorityCheck, CalledAuthority, InstanceCheck, Placed, find_method, internal_routes,
-    route_call,
+    public_routes, route_call,
 };
 use crate::slot::ToCtl;
 use crate::slot::tests::fixtures::{
@@ -75,15 +75,17 @@ pub(crate) enum Start {
     Unbound,
     /// It is bound to the instance of [`ID`], and checks no authority.
     Bound,
-    /// As [`Bound`](Self::Bound), with the services of the internal port, which
+    /// As [`Bound`](Self::Bound), with the services of the two ports, which
     /// answer in place of [`Whereabouts`].
     Serving,
+    /// As [`Serving`](Self::Serving), but standalone: it has no instance.
+    Standalone,
 }
 
 impl Start {
-    /// Whether the internal port has its services.
+    /// Whether the ports have their services.
     fn has_services(self) -> bool {
-        matches!(self, Start::Serving)
+        matches!(self, Start::Serving | Start::Standalone)
     }
 
     /// What its ctl slot starts with.
@@ -91,6 +93,7 @@ impl Start {
         match self {
             Start::Unbound => fixtures::Start::Unbound,
             Start::Bound | Start::Serving => fixtures::Start::Bound,
+            Start::Standalone => fixtures::Start::Standalone,
         }
     }
 }
@@ -131,7 +134,10 @@ impl TestServer {
                         assignments: Rc::clone(slot_ctx.local().assignments()),
                         validate,
                     };
-                    let router = serve(&slot_ctx, Port::Public, &ports).await?;
+                    let mut router = serve(&slot_ctx, Port::Public, &ports).await?;
+                    if start.has_services() {
+                        router = router.add_routes(public_routes(&slot_ctx));
+                    }
                     Ok::<_, BoxError>(router.layer(check))
                 }
             })

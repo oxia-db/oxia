@@ -16,16 +16,19 @@ use std::pin::pin;
 use std::time::Duration;
 
 use buffa::Message;
-use oxia_error::Code;
-use oxia_error::ProtocolError;
+use oxia_config::DEFAULT_NAMESPACE;
+use oxia_db::tests::{poll_now, put, puts};
+use oxia_error::{Code, ProtocolError};
 use oxia_proto::io::oxia::proto::v1::{
     GetSequenceUpdatesRequest, GetSequenceUpdatesResponse, NotificationBatch, NotificationsRequest,
     PutRequest,
 };
+use oxia_shard::tests::{simulate, simulate_once};
+use oxia_shard::{Leadership, NewTermConfig, Shard};
 
-use super::fixtures::{Calls, SHARD, ToCaller, capture_logs, finish, lead, message, serve};
-use crate::controller::shard_director::tests::simulate;
-use oxia_db::tests::{poll_now, put, puts};
+use super::fixtures::{
+    Calls, SHARD, ToCaller, capture_logs, fence, finish, lead, lead_cold, message, serve,
+};
 
 #[test]
 fn test_public_rpc_server_get_notifications() {
@@ -54,7 +57,7 @@ fn test_public_rpc_server_get_notifications() {
         // The client goes away
         drop(caller);
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -69,15 +72,46 @@ fn test_public_rpc_server_get_notifications_leader_closed() {
             ..NotificationsRequest::default()
         };
         let (caller, served) = calls.stream(&led, "GetNotifications", Some(message(&request)));
-        led.runtime().sleep(Duration::from_secs(1)).await;
-        led.leader().unwrap().close().await.unwrap();
+        oxia_rt::sleep(Duration::from_secs(1)).await;
+        led.close().await.unwrap();
         let (_, status) = finish(&caller).await;
         assert_eq!(
             ProtocolError::from_status(&status),
             Some(ProtocolError::ResourceUnavailable)
         );
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
+    });
+}
+
+/// A term without notifications refuses the subscriptions.
+#[test]
+fn test_public_rpc_server_get_notifications_not_enabled() {
+    simulate(async |env| {
+        let led = env.shard(SHARD);
+        let config = NewTermConfig::default();
+        let fenced = led.new_term(DEFAULT_NAMESPACE, 1, Some(config)).await;
+        fenced.unwrap();
+        let leadership = Leadership {
+            term: 1,
+            replication_factor: 1,
+            ..Leadership::default()
+        };
+        let leading = led.become_leader(DEFAULT_NAMESPACE, leadership);
+        leading.await.unwrap();
+
+        let request = NotificationsRequest {
+            shard: SHARD,
+            ..NotificationsRequest::default()
+        };
+        let calls = Calls::new(&env);
+        let (responses, status) = calls.call(&led, "GetNotifications", &request).await;
+        assert!(responses.is_empty());
+        assert_eq!(
+            ProtocolError::from_status(&status),
+            Some(ProtocolError::NotificationsNotEnabled)
+        );
+        led.close().await.unwrap();
     });
 }
 
@@ -111,11 +145,11 @@ fn test_public_rpc_server_get_sequence_updates() {
             );
 
             // The waiter ends with the leader
-            led.leader().unwrap().close().await.unwrap();
+            led.close().await.unwrap();
             let (_, status) = finish(&caller).await;
             assert_eq!(status.code(), Code::Ok, "{}", status.message());
             served.await;
-            led.close_controller().await;
+            led.close().await.unwrap();
         })
     });
     assert!(
@@ -136,10 +170,10 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
             ..GetSequenceUpdatesRequest::default()
         };
         let (caller, served) = calls.stream(&led, "GetSequenceUpdates", Some(message(&request)));
-        led.runtime().sleep(Duration::from_secs(1)).await;
+        oxia_rt::sleep(Duration::from_secs(1)).await;
         drop(caller);
         served.await;
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
 
@@ -147,7 +181,7 @@ fn test_public_rpc_server_get_sequence_updates_stream_done() {
 fn test_public_rpc_server_get_sequence_updates_error() {
     simulate(async |env| {
         let led = lead(&env, &[]).await;
-        led.leader().unwrap().close().await.unwrap();
+        fence(&led).await;
         let calls = Calls::new(&env);
         let request = GetSequenceUpdatesRequest {
             shard: SHARD,
@@ -160,7 +194,26 @@ fn test_public_rpc_server_get_sequence_updates_error() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
-        led.close_controller().await;
+        led.close().await.unwrap();
+    });
+}
+
+/// A subscription to a sequence whose last key the disk fails to give.
+#[test]
+fn test_public_rpc_server_get_sequence_updates_fails_with_the_disk() {
+    simulate_once(async |env| {
+        let (env, led) = lead_cold(env).await;
+        let request = message(&GetSequenceUpdatesRequest {
+            shard: SHARD,
+            key: b"k100".to_vec(),
+            ..GetSequenceUpdatesRequest::default()
+        });
+        env.fs.fail_at(1);
+        let calls = Calls::new(&env);
+        let status = calls.end_of(&led, "GetSequenceUpdates", &request).await;
+        env.fs.stop_failing();
+        assert_eq!(status.code(), Code::Unknown, "{status}");
+        led.close().await.unwrap();
     });
 }
 
@@ -190,6 +243,6 @@ fn test_public_rpc_server_get_sequence_updates_client_gone() {
             drop(caller);
             served.await;
         }
-        led.close_controller().await;
+        led.close().await.unwrap();
     });
 }
