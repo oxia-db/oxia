@@ -24,7 +24,6 @@ use std::task::{Context, Poll, Waker};
 use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::codec::Streaming;
-use grpc_compio::{Request, Response};
 use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
 use oxia_shard::ReadInProgress;
@@ -59,26 +58,6 @@ pub(crate) async fn run_to_end<T: 'static>(
     change: impl Future<Output = Result<T, Status>> + 'static,
 ) -> Result<T, Status> {
     answer_of(run_apart(runtime, change).await)
-}
-
-/// The answer of `handler` to `request`, which changes a shard with `state`. The handler
-/// runs to its end, as in [`run_to_end`].
-///
-/// # Errors
-///
-/// Those of `handler`.
-pub(crate) async fn change<T: 'static, H>(
-    runtime: &Runtime,
-    state: &Rc<T>,
-    request: Request<Bytes>,
-    handler: H,
-) -> Result<Response<Bytes>, Status>
-where
-    H: AsyncFnOnce(&T, &[u8]) -> Result<Bytes, Status> + 'static,
-{
-    let (state, message) = (Rc::clone(state), request.into_inner());
-    let handled = async move { handler(&state, &message).await };
-    run_to_end(runtime, handled).await.map(Response::new)
 }
 
 /// Runs `handler` on a task of its own, to its end, and gives its answer.

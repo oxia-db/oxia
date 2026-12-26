@@ -43,9 +43,7 @@ use oxia_shard::rpc::{Replies, Requests};
 use oxia_shard::{Promise, Role, Shard, ShardDirector, ShardReader, ShardWriter};
 use tokio::sync::mpsc;
 
-use super::stream::{
-    Batches, ReplySink, ReplyStream, TaskReplies, change, stream_apart, stream_replies,
-};
+use super::stream::{Batches, ReplySink, ReplyStream, TaskReplies, stream_apart, stream_replies};
 use crate::error::decode_error;
 use crate::route::{CalledAuthority, refuse_authority};
 use crate::slot::{DataSlot, ShardAssignmentsDispatcher};
@@ -64,7 +62,7 @@ const MAX_TOTAL_READ_VALUE_SIZE: usize = 2 << (10 * 2);
 /// The service of the clients on a data slot.
 #[derive(Debug)]
 pub(crate) struct ClientService<D: ShardDirector + 'static> {
-    /// Runs the handlers that write.
+    /// Runs the handlers of the write streams.
     runtime: Runtime,
     handlers: Rc<Handlers<D>>,
 }
@@ -119,7 +117,8 @@ impl<D: ShardDirector + 'static> OxiaClient for ClientService<D> {
 
     async fn write(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
         refuse_authority(&request, request.get_ref())?;
-        change(&self.runtime, &self.handlers, request, Handlers::write).await
+        let written = self.handlers.write(request.get_ref()).await;
+        written.map(Response::new)
     }
 
     type WriteStreamStream = ReplyStream;

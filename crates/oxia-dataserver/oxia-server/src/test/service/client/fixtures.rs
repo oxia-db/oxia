@@ -248,17 +248,12 @@ pub(super) async fn serve(led: &Sd, end: CallEnd) {
             let _ = replies.send(answered?).await;
             Ok(())
         };
-        if method == "Write" {
-            // To its end
-            handled.await
-        } else {
-            let (mut handled, mut gone) = (pin!(handled), pin!(replies.client_gone()));
-            poll_fn(|cx| match gone.as_mut().poll(cx) {
-                Poll::Ready(()) => Poll::Ready(Ok(())),
-                Poll::Pending => handled.as_mut().poll(cx),
-            })
-            .await
-        }
+        let (mut handled, mut gone) = (pin!(handled), pin!(replies.client_gone()));
+        poll_fn(|cx| match gone.as_mut().poll(cx) {
+            Poll::Ready(()) => Poll::Ready(Ok(())),
+            Poll::Pending => handled.as_mut().poll(cx),
+        })
+        .await
     };
     let _ = status.send(served.err().unwrap_or_else(|| Status::ok("")));
 }

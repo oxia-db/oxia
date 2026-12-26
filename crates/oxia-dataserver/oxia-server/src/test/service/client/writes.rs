@@ -14,6 +14,7 @@
 
 use std::pin::pin;
 use std::rc::Rc;
+use std::time::Duration;
 
 use buffa::Message;
 use http::HeaderMap;
@@ -62,6 +63,29 @@ fn test_public_rpc_server_write() {
             ProtocolError::from_status(&status),
             Some(ProtocolError::NodeIsNotLeader)
         );
+        led.close().await.unwrap();
+    });
+}
+
+/// The shard has a write as soon as its call runs, and goes on with it if the client goes away.
+#[test]
+fn test_public_rpc_server_write_goes_on_without_its_client() {
+    simulate(async |env| {
+        let led = lead(&env, &[]).await;
+        let calls = Calls::new(&env);
+        let request = message(&puts(vec![put("a", "v")]));
+        let (_caller, end) = calls.open(&led, "Write", Some(request));
+        {
+            let mut served = pin!(serve(&led, end));
+            assert!(poll_now(served.as_mut()).is_pending());
+        }
+        let applied = async {
+            while led.applied_offset().await < 0 {
+                oxia_rt::sleep(Duration::from_millis(1)).await;
+            }
+        };
+        let applied = oxia_rt::timeout(Duration::from_secs(10), applied).await;
+        applied.expect("the write went with its client");
         led.close().await.unwrap();
     });
 }

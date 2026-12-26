@@ -31,7 +31,7 @@ use oxia_shard::error::ShardError;
 
 pub(crate) use self::batches::Batches;
 pub(crate) use self::handler::{
-    ReplyStream, TaskReplies, change, run_to_end, stream_apart, stream_replies,
+    ReplyStream, TaskReplies, run_to_end, stream_apart, stream_replies,
 };
 
 /// Where a handler sends its replies: [`TaskReplies`] on the task of its call,
