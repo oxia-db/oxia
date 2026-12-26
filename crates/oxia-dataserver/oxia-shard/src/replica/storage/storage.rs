@@ -75,7 +75,7 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         let Term { number, options } = db.term();
         let offsets = Offsets::at(db.applied_offset());
         let log = log::open(
-            &env.config.log_options,
+            &env.config.log_config,
             &env.config.log_buffer,
             ShardHooks::new(&env.namespace, env.shard, db.downgrade()),
             &offsets,

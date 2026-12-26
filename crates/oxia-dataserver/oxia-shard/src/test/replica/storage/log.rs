@@ -77,13 +77,13 @@ impl Drop for TempDir {
 }
 
 /// The logs in `dir`, with segments of the default size.
-pub fn log_options(dir: &Path) -> LogOptions {
-    log_options_with(dir, DEFAULT_SEGMENT_SIZE)
+pub fn log_config(dir: &Path) -> LogConfig {
+    log_config_with(dir, DEFAULT_SEGMENT_SIZE)
 }
 
 /// The logs in `dir`, with segments of `segment_size`.
-pub fn log_options_with(dir: &Path, segment_size: u64) -> LogOptions {
-    LogOptions {
+pub fn log_config_with(dir: &Path, segment_size: u64) -> LogConfig {
+    LogConfig {
         base_dir: dir.to_path_buf(),
         segment_size,
     }
@@ -162,25 +162,25 @@ pub fn run<F: Future<Output = ()>>(name: &str, test: impl FnOnce(Runtime, PathBu
     Runtime::block_on_compio(|runtime| test(runtime, dir.0.clone())).unwrap();
 }
 
-/// The log of `shard` of `namespace` in `options`, whose database applied the entries up to
+/// The log of `shard` of `namespace` in `config`, whose database applied the entries up to
 /// `applied_offset`, with its offsets.
 pub(crate) async fn open_watched(
-    options: &LogOptions,
+    config: &LogConfig,
     namespace: &str,
     shard: i64,
     applied_offset: i64,
 ) -> Result<(Log, Offsets), ShardError> {
     let offsets = Offsets::at(applied_offset);
     let hooks = ShardHooks::new(namespace, shard, closed_db().await);
-    let log = super::open(options, &log_buffer(), hooks, &offsets).await?;
+    let log = super::open(config, &log_buffer(), hooks, &offsets).await?;
     Ok((log, offsets))
 }
 
 /// Opens the log of `shard` in `dir`, whose database applied the entries up
 /// to `applied_offset`.
 pub async fn open(dir: &Path, shard: i64, applied_offset: i64) -> Result<Log, ShardError> {
-    let options = log_options_with(dir, SEGMENT_SIZE);
-    let (log, _) = open_watched(&options, NAMESPACE, shard, applied_offset).await?;
+    let config = log_config_with(dir, SEGMENT_SIZE);
+    let (log, _) = open_watched(&config, NAMESPACE, shard, applied_offset).await?;
     Ok(log)
 }
 
@@ -359,8 +359,8 @@ fn test_shard_log_chains_the_crcs() {
 #[test]
 fn test_shard_log_truncate_keeps_the_committed_entries() {
     run("truncate", async |_, dir| {
-        let options = log_options_with(&dir, SEGMENT_SIZE);
-        let opened = open_watched(&options, NAMESPACE, 0, INVALID_OFFSET).await;
+        let config = log_config_with(&dir, SEGMENT_SIZE);
+        let opened = open_watched(&config, NAMESPACE, 0, INVALID_OFFSET).await;
         let (wal, offsets) = opened.unwrap();
         append_all(&wal, (0..10).map(|o| entry(1, o, 10))).await;
         offsets.set_commit(5);
@@ -381,12 +381,12 @@ fn test_shard_log_truncate_keeps_the_committed_entries() {
 fn test_shard_log_trims_the_applied_segments_after_a_flush() {
     for fails in [false, true] {
         run("trim", async |runtime, dir| {
-            let options = log_options_with(&dir, SEGMENT_SIZE);
+            let config = log_config_with(&dir, SEGMENT_SIZE);
             let fs = SimFs::new();
             let db = open_db(&runtime, &fs).await;
             let (buffer, offsets) = (log_buffer(), Offsets::at(INVALID_OFFSET));
             let hooks = ShardHooks::new(NAMESPACE, 0, db.downgrade());
-            let opened = super::open(&options, &buffer, hooks, &offsets);
+            let opened = super::open(&config, &buffer, hooks, &offsets);
             let wal = opened.await.unwrap();
             for offset in 0..40 {
                 let entry = write_entry(offset, puts(vec![put("k", "v".repeat(8 * 1024))]));
@@ -485,11 +485,11 @@ fn test_wal_open_discards_a_damaged_tail_past_the_commit_offset() {
 #[test]
 fn test_shard_dir_rejects_an_invalid_namespace() {
     let dir = TempDir::new("namespace");
-    let options = log_options(&dir.0);
-    let error = super::shard_dir(&options, "../escape", 0).unwrap_err();
+    let config = log_config(&dir.0);
+    let error = super::shard_dir(&config, "../escape", 0).unwrap_err();
     assert!(matches!(error, ShardError::InvalidNamespace(_)), "{error}");
     assert_eq!(
-        super::shard_dir(&options, NAMESPACE, 3).unwrap(),
+        super::shard_dir(&config, NAMESPACE, 3).unwrap(),
         dir.0.join("default/shard-3")
     );
 }

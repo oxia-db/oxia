@@ -32,14 +32,14 @@ use roble::Fs;
 
 use crate::error::ShardError;
 use crate::replica::storage::tests::{
-    TempDir as WalDir, append_all, databases, log_buffer, log_options_with, open_watched,
+    TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_watched,
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
 use crate::shard::ShardState;
 use crate::{
-    Director, DirectorConfig, FencedHead, LogOptions, Shard, ShardDirector, ShardStatus,
-    SplitRange, TermConfig,
+    Director, DirectorConfig, FencedHead, LogConfig, Shard, ShardDirector, ShardStatus, SplitRange,
+    TermConfig,
 };
 use fanwal::Buffer;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -60,7 +60,7 @@ pub(super) struct Env<F: Fs = DirFs> {
     pub(super) databases: Rc<Factory<F>>,
     /// Those of the leader, which its snapshots are of.
     leader_databases: Rc<Factory<F>>,
-    pub(super) wal: LogOptions,
+    pub(super) wal: LogConfig,
     pub(super) log_buffer: Buffer,
     /// The directory of the logs, on the disk: fanwal writes no other.
     pub(super) wal_dir: Rc<WalDir>,
@@ -75,7 +75,7 @@ impl<F: Fs + 'static> Env<F> {
         Env {
             databases: databases_in("data"),
             leader_databases: databases_in("leader"),
-            wal: log_options_with(&wal_dir.0, 128 * 1024),
+            wal: log_config_with(&wal_dir.0, 128 * 1024),
             log_buffer: log_buffer(),
             wal_dir,
             runtime,
@@ -525,7 +525,7 @@ impl Env<DirFs> {
         std::mem::forget(fc);
         Crashed {
             databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
-            wal: log_options_with(&self.wal_dir.0, 128 * 1024),
+            wal: log_config_with(&self.wal_dir.0, 128 * 1024),
             log_buffer: log_buffer(),
             _wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
@@ -535,7 +535,7 @@ impl Env<DirFs> {
 
 pub(super) struct Crashed {
     pub(super) databases: Rc<Factory<DirFs>>,
-    pub(super) wal: LogOptions,
+    pub(super) wal: LogConfig,
     pub(super) log_buffer: Buffer,
     pub(super) _wal_dir: Rc<WalDir>,
     pub(super) runtime: Runtime,
@@ -557,13 +557,13 @@ impl Crashed {
 fn shard<F: Fs + 'static>(
     runtime: &Runtime,
     databases: &Rc<Factory<F>>,
-    wal: &LogOptions,
+    wal: &LogConfig,
     log_buffer: &Buffer,
 ) -> Rc<Fc<F>> {
     let director = Director::new(DirectorConfig {
         runtime: runtime.clone(),
         databases: Rc::clone(databases),
-        log_options: wal.clone(),
+        log_config: wal.clone(),
         log_buffer: log_buffer.clone(),
         rpc: Rc::default(),
         checksum_interval: None,

@@ -22,7 +22,7 @@ use oxia_db::Factory;
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::LogOptions;
+use crate::LogConfig;
 
 /// What a [`Director`](crate::Director) is made from, which its shards run with.
 #[derive(Debug)]
@@ -32,7 +32,7 @@ pub struct DirectorConfig<F: Fs, R> {
     /// Opens the databases of the shards.
     pub databases: Rc<Factory<F>>,
     /// Where the logs of the shards are, and the size of their segments.
-    pub log_options: LogOptions,
+    pub log_config: LogConfig,
     /// The cache of the entries of the logs, one for the slot.
     pub log_buffer: Buffer,
     /// The calls of the leaders to their followers.

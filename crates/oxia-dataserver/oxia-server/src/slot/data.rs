@@ -29,7 +29,7 @@ use oxia_db::{Factory, FactoryConfig};
 use oxia_metrics as metric;
 use oxia_rt::Runtime;
 use oxia_shard::rpc::ReplicationRpc;
-use oxia_shard::{Director, DirectorConfig, LogOptions, ShardDirector};
+use oxia_shard::{Director, DirectorConfig, LogConfig, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -336,9 +336,9 @@ fn director_config<F: Fs + Clone + 'static, R: ReplicationRpc + 'static>(
     DirectorConfig {
         runtime: runtime.clone(),
         databases: Rc::new(Factory::new(config.fs.clone(), runtime.clone(), databases)),
-        log_options: LogOptions {
+        log_config: LogConfig {
             base_dir: storage.wal.dir.clone(),
-            ..LogOptions::default()
+            ..LogConfig::default()
         },
         log_buffer: slot_buffer(&config.permits),
         rpc,

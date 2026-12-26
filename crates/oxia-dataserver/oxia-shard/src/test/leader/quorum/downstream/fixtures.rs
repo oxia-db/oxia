@@ -16,7 +16,7 @@ use crate::leader::quorum::downstream::{Downstream, Target, split_metadata};
 use crate::leader::quorum::votes::{Votes, tests::votes};
 use crate::replica::Storage;
 use crate::replica::storage::open_storage;
-use crate::replica::storage::tests::{TempDir, append_all, log_options_with};
+use crate::replica::storage::tests::{TempDir, append_all, log_config_with};
 use fanwal::Log;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
@@ -245,12 +245,12 @@ pub(super) fn simulate(test: impl AsyncFn(Env) + Sync) {
 async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     let fs = SimFs::new();
     let wal_dir = Rc::new(TempDir::new("cursor"));
-    let log_options = log_options_with(&wal_dir.0, 128 * 1024);
+    let log_config = log_config_with(&wal_dir.0, 128 * 1024);
     let provider = Rc::new(FakeReplicationRpc::default());
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
     let rpc = Rc::clone(&provider);
-    let storage = open_storage(runtime, fs.clone(), log_options, rpc, SHARD).await;
+    let storage = open_storage(runtime, fs.clone(), log_config, rpc, SHARD).await;
     test(Env {
         fs,
         wal: storage.log.clone(),

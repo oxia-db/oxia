@@ -32,10 +32,10 @@ use roble::sim::SimFs;
 use super::requests::{become_leader, get, new_term, write};
 use crate::error::ShardError;
 use crate::replica::storage::tests::{
-    TempDir, append, databases, log_buffer, log_options, log_options_with, open_watched,
+    TempDir, append, databases, log_buffer, log_config, log_config_with, open_watched,
 };
 use crate::rpc::tests::FakeReplicationRpc;
-use crate::{Director, DirectorConfig, LogOptions, Shard, ShardDirector};
+use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector};
 
 pub(crate) const NAMESPACE: &str = "default";
 
@@ -46,7 +46,7 @@ pub(crate) type Lc<F = SimFs> = Shard<F, FakeReplicationRpc>;
 pub(crate) struct Env {
     pub(crate) databases: Rc<Factory<SimFs>>,
     pub(crate) fs: SimFs,
-    pub(in crate::leader) wal: LogOptions,
+    pub(in crate::leader) wal: LogConfig,
     pub(in crate::leader) log_buffer: Buffer,
     /// The directory of the logs, which the copies of the environment share.
     pub(crate) wal_dir: Rc<TempDir>,
@@ -61,7 +61,7 @@ impl Env {
         let director = Director::new(DirectorConfig {
             runtime: self.runtime.clone(),
             databases: Rc::clone(&self.databases),
-            log_options: self.wal.clone(),
+            log_config: self.wal.clone(),
             log_buffer: self.log_buffer.clone(),
             rpc: Rc::clone(&self.rpc),
             checksum_interval: self.checksum_interval,
@@ -223,7 +223,7 @@ impl Env {
         Env {
             databases: databases(fs.clone(), runtime.clone(), "data"),
             fs,
-            wal: log_options(&wal_dir.0),
+            wal: log_config(&wal_dir.0),
             log_buffer: log_buffer(),
             wal_dir,
             runtime,
@@ -363,7 +363,7 @@ impl Env {
     /// ones for a test that fills one, which the log trims once applied.
     pub(in crate::leader) fn with_segment_size(self, segment_size: u64) -> Env {
         Env {
-            wal: log_options_with(&self.wal_dir.0, segment_size),
+            wal: log_config_with(&self.wal_dir.0, segment_size),
             ..self
         }
     }
@@ -380,7 +380,7 @@ impl Env {
         Env {
             databases: databases(self.fs.clone(), self.runtime.clone(), "data"),
             fs: self.fs.clone(),
-            wal: log_options(&self.wal_dir.0),
+            wal: log_config(&self.wal_dir.0),
             log_buffer: self.log_buffer.clone(),
             wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),

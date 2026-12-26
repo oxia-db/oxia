@@ -24,7 +24,7 @@ mod offsets;
 mod storage;
 
 pub(crate) use self::log::delete_log;
-pub use self::log::{DEFAULT_SEGMENT_SIZE, LogOptions};
+pub use self::log::{DEFAULT_SEGMENT_SIZE, LogConfig};
 pub(crate) use self::offsets::{Offsets, to_offset};
 pub(crate) use self::storage::Storage;
 

@@ -27,7 +27,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::replica::storage::tests::{TempDir, databases, log_buffer, log_options};
+use crate::replica::storage::tests::{TempDir, databases, log_buffer, log_config};
 use crate::rpc::{LocalClient, ReplicationRpc, ReplicationRpcProvider};
 use crate::{Director, DirectorConfig, Leadership, Shard, ShardDirector, TermConfig};
 
@@ -138,7 +138,7 @@ pub fn new_director<F: Fs>(
     Rc::new(Director::new(DirectorConfig {
         databases: databases(fs, runtime.clone(), dir.join("data")),
         runtime,
-        log_options: log_options(wal_dir),
+        log_config: log_config(wal_dir),
         log_buffer: log_buffer(),
         rpc: ReplicationRpcProvider::new(None, String::new),
         checksum_interval: None,

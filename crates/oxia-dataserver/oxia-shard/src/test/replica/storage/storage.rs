@@ -24,24 +24,24 @@ use roble::sim::SimFs;
 use super::*;
 use crate::replica::storage::tests::{
     NAMESPACE, SEGMENT_SIZE, append_all, copy_go_wal, databases, entry, log_buffer,
-    log_options_with, run, shard_dir,
+    log_config_with, run, shard_dir,
 };
 use crate::rpc::tests::FakeReplicationRpc;
-use crate::{DirectorConfig, LogOptions};
+use crate::{DirectorConfig, LogConfig};
 
-/// What a member of `shard` holds in term 1: a log in `log_options`, and a new database on `fs`.
+/// What a member of `shard` holds in term 1: a log in `log_config`, and a new database on `fs`.
 /// It calls the other members through `rpc`.
 pub(crate) async fn open_storage(
     runtime: Runtime,
     fs: SimFs,
-    log_options: LogOptions,
+    log_config: LogConfig,
     rpc: Rc<FakeReplicationRpc>,
     shard: i64,
 ) -> Storage<SimFs, FakeReplicationRpc> {
     let config = DirectorConfig {
         databases: databases(fs, runtime.clone(), "data"),
         runtime,
-        log_options,
+        log_config,
         log_buffer: log_buffer(),
         rpc,
         checksum_interval: None,
@@ -59,8 +59,8 @@ pub(crate) async fn open_in(
     dir: &Path,
     shard: i64,
 ) -> Storage<SimFs, FakeReplicationRpc> {
-    let options = log_options_with(dir, SEGMENT_SIZE);
-    open_storage(runtime, SimFs::new(), options, Rc::default(), shard).await
+    let log_config = log_config_with(dir, SEGMENT_SIZE);
+    open_storage(runtime, SimFs::new(), log_config, Rc::default(), shard).await
 }
 
 pub(crate) fn entry_id(term: i64, offset: i64) -> EntryId {

@@ -36,7 +36,7 @@ use super::{Proposal, Votes};
 use crate::error::ShardError;
 use crate::replica::{Answer, Answers, Storage};
 use crate::shard::ShardEnv;
-use crate::{LogOptions, Role};
+use crate::{LogConfig, Role};
 
 /// The quorum of the term that this member leads. It is the only writer of the log
 /// while the term lasts: it gives the entries their offsets, sends them to the
@@ -123,7 +123,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             to_apply,
         ));
         let quorum = Quorum {
-            max_entry_size: max_entry_size(&env.config.log_options),
+            max_entry_size: max_entry_size(&env.config.log_config),
             storage,
             leader_head,
             votes,
@@ -258,10 +258,10 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
 /// the format of the Go WAL.
 const ENTRY_OVERHEAD: u64 = 12;
 
-/// The size of the largest entry, encoded, that a log of `options` takes: a segment, less what
+/// The size of the largest entry, encoded, that a log of `config` takes: a segment, less what
 /// the entry takes there beyond its bytes.
-fn max_entry_size(options: &LogOptions) -> usize {
-    let size = options.segment_size - ENTRY_OVERHEAD;
+fn max_entry_size(config: &LogConfig) -> usize {
+    let size = config.segment_size - ENTRY_OVERHEAD;
     usize::try_from(size).unwrap_or(usize::MAX)
 }
 
