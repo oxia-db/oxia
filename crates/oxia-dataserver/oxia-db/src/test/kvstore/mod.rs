@@ -30,5 +30,5 @@ pub use self::dir_fs::DirFs;
 pub use self::fixtures::{FaultFs, Op, TempDir, kv_metric, metric};
 pub(crate) use self::fixtures::{
     NAMESPACE, NO_INTERNAL_KEYS, Reader, SHOW_INTERNAL_KEYS, cold, collected, found, get, new_kv,
-    on_disk, put_all, put_keys, read_snapshot, simulate,
+    on_disk, put_all, put_keys, read_snapshot, simulate, simulate_on,
 };

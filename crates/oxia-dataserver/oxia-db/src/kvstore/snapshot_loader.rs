@@ -14,21 +14,25 @@
 
 //! The install of a snapshot in place of a database.
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fmt;
 use std::path::{Component, Path, PathBuf};
+use std::rc::Rc;
 
 use roble::{Disk, FileFs, Fs, WriteBuf};
 
 use super::formats::{holds_files, make_db_backup_path, remove_stale_backup, rename_durably};
-use super::remove_all;
+use super::{database_replaced, remove_all};
 use crate::DbError;
 
 /// Installs a snapshot that a leader sends, chunk by chunk, in place of the
 /// database of a shard, as Go's `pebbleSnapshotLoader`: the files of a checkpoint
 /// of the leader's, which roble and Pebble both open.
 ///
-/// It writes the files under `snapshots`, and [`complete`](Self::complete)
-/// replaces the database with them: a crash at any point leaves one of the two
+/// It writes the files under `snapshots`, beside the database, which can be open
+/// meanwhile, and [`complete`](Self::complete) replaces the database with them,
+/// once it is closed: a crash at any point leaves one of the two
 /// whole, which the next open of the shard finds (D22,
 /// `docs/rust/4-compatibility.md` §2.3). Once it completes, the snapshot is
 /// durable: the leader doesn't send it again once the follower acknowledged
@@ -40,6 +44,9 @@ pub struct SnapshotLoader<F: Fs = FileFs> {
     dir: PathBuf,
     /// Where the files are written.
     staged_dir: PathBuf,
+    /// Where the replacements of the database are counted, by the key of the shard.
+    generations: Rc<RefCell<HashMap<String, u64>>>,
+    generation_key: String,
     /// The file being written, and the offset of its next chunk.
     file: Option<(F::Disk, u64)>,
     complete: bool,
@@ -57,12 +64,14 @@ impl<F: Fs> fmt::Debug for SnapshotLoader<F> {
 
 impl<F: Fs> SnapshotLoader<F> {
     /// A loader of the database in `dir`, under `data_dir`, which writes the files in
-    /// `staged_dir` first.
+    /// `staged_dir` first, and counts the replacement in `generations`, by `generation_key`.
     pub(crate) async fn new(
         fs: F,
         data_dir: &Path,
         dir: PathBuf,
         staged_dir: PathBuf,
+        generations: Rc<RefCell<HashMap<String, u64>>>,
+        generation_key: String,
     ) -> Result<Self, DbError> {
         // What an installation that a crash interrupted left
         remove_all(&fs, &staged_dir).await?;
@@ -75,6 +84,8 @@ impl<F: Fs> SnapshotLoader<F> {
             fs,
             dir,
             staged_dir,
+            generations,
+            generation_key,
             file: None,
             complete: false,
         })
@@ -132,23 +143,40 @@ impl<F: Fs> SnapshotLoader<F> {
         Ok(())
     }
 
-    /// Replaces the database with the files of the snapshot, as Go's `Complete`
-    /// makes them durable: the database is moved to its backup, and the files to
-    /// its place, before the backup is removed. Each step is durable before
-    /// the next one relies on it. If it fails, or stops, the next open of the
-    /// shard finds the database or the snapshot, whole.
+    /// Ends the files, once their last chunk is there: the snapshot is whole, and
+    /// durable, beside the database. Who has to give up what it has for the
+    /// snapshot calls it first.
     ///
     /// # Errors
     ///
     /// - [`DbError::InconsistentSnapshot`]: the last file isn't finished.
     /// - [`DbError::Store`]: the filesystem failed.
-    pub async fn complete(&mut self) -> Result<(), DbError> {
+    pub async fn finish(&mut self) -> Result<(), DbError> {
         if self.file.is_some() {
             return Err(DbError::InconsistentSnapshot {
                 reason: "last file not finished",
             });
         }
         self.fs.sync_dir(&self.staged_dir).await?;
+        Ok(())
+    }
+
+    /// Replaces the database, which must be closed, with the files of the
+    /// snapshot, as Go's `Complete` makes them durable: the database is moved to
+    /// its backup, and the files to its place, before the backup is removed. Each
+    /// step is durable before the next one relies on it. If it fails, or stops,
+    /// the next open of the shard finds the database or the snapshot, whole.
+    ///
+    /// The [generation](crate::Factory::generation) of the database counts the
+    /// replacement from here on, whether or not it completes.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`finish`](Self::finish), before anything changes, and
+    /// [`DbError::Store`]: the filesystem failed.
+    pub async fn complete(&mut self) -> Result<(), DbError> {
+        self.finish().await?;
+        database_replaced(&self.generations, &self.generation_key);
         let backup = make_db_backup_path(&self.dir);
         // With no database in its place, a backup is the one of the shard, and
         // stays until the snapshot is there

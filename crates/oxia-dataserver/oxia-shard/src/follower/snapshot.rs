@@ -34,9 +34,16 @@ use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 /// whose records outside the range of `split`, if any, go. The shard then follows the
 /// leader, which gets the offset of the last entry that the snapshot holds.
 ///
-/// The log goes at the first chunk, and the database once the last one is on disk. If the
-/// install fails, the shard goes on, fenced, with the database that is on disk: its own
-/// until then, whole. It fails too if `ctx` is cancelled while it waits for a chunk.
+/// The snapshot loads beside the files of the shard, whose role has ended: until it is whole,
+/// nothing that the shard has goes. An install that ends early, as the leader is gone or as `ctx`
+/// is cancelled, leaves the shard fenced with all that it had. An election counts on that: a
+/// member that answered with less than it acknowledged could cost the shard entries that are
+/// committed.
+///
+/// From then on, nothing waits for another server. The log goes before the database: after a crash
+/// between the two, it must not hold entries that the snapshot doesn't know. On a failure, the
+/// shard goes on, fenced, with the database that is on disk, its own or the snapshot, whole, and
+/// with the commit offset that its leaders told it.
 ///
 /// # Errors
 ///
@@ -65,11 +72,17 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         Ok(None) => return (Some(role.into()), Ok(())),
         Err(error) => return (Some(role.into()), Err(error)),
     };
-    let replaced = replace(role.stop().await, &first, &mut requests, ctx).await;
-    let replica = match replaced {
+    let replica = role.stop().await;
+    let loaded = match load(&env, &first, &mut requests, ctx).await {
+        Ok(loaded) => loaded,
+        Err(error) => return (Some(replica.into()), Err(error)),
+    };
+    let heard = replica.log().offsets().heard_offset();
+    let replica = match replace(replica, loaded).await {
         Ok(replica) => replica,
         Err(error) => {
             let recovered = Replica::recover(env).await;
+            let recovered = recovered.inspect(|replica| replica.log().offsets().hear(heard));
             return (recovered.map(ShardState::from), Err(error));
         }
     };
@@ -103,34 +116,62 @@ async fn first_chunk<F: Fs, R>(
     Ok(Some(first))
 }
 
-/// Removes the log and the database of `replica`, and opens those of the snapshot.
-async fn replace<F: Fs + 'static, R: 'static>(
-    replica: Replica<F, R>,
+/// A snapshot that is on disk, whole, beside the files of the shard.
+struct Loaded<F: Fs> {
+    loader: SnapshotLoader<F>,
+    /// The size of its files.
+    size: usize,
+}
+
+/// Loads the snapshot whose first chunk is `first`, and whose others `requests` hold.
+async fn load<F: Fs, R>(
+    env: &ShardEnv<F, R>,
     first: &Bytes,
     requests: &mut Requests,
     ctx: &CancellationToken,
-) -> Result<Replica<F, R>, ShardError> {
-    let env = Rc::clone(replica.env());
-    replica.delete_log().await?;
+) -> Result<Loaded<F>, ShardError> {
     let databases = &env.config.databases;
     let loader = databases.load_snapshot(&env.namespace, env.shard).await;
     let mut loader = loader.map_err(failed("failed to create snapshot loader"))?;
     let loaded = async {
-        let size = load_chunks(&env, &mut loader, first, requests, ctx).await?;
-        let completed = loader.complete().await;
-        completed.map_err(failed("failed to complete snapshot"))?;
-        Ok::<_, ShardError>(size)
+        let size = load_chunks(env, &mut loader, first, requests, ctx).await?;
+        let finished = loader.finish().await;
+        finished.map_err(failed("failed to complete snapshot"))?;
+        Ok(size)
     };
-    let loaded = loaded.await;
+    match loaded.await {
+        Ok(size) => Ok(Loaded { loader, size }),
+        Err(error) => {
+            // With the files that it wrote
+            let _ = loader.close().await;
+            Err(error)
+        }
+    }
+}
+
+/// Puts the snapshot that is `loaded` in the place of the log and of the database of `replica`,
+/// and opens it.
+async fn replace<F: Fs + 'static, R: 'static>(
+    replica: Replica<F, R>,
+    loaded: Loaded<F>,
+) -> Result<Replica<F, R>, ShardError> {
+    let env = Rc::clone(replica.env());
+    let Loaded { mut loader, size } = loaded;
+    let replaced = async {
+        replica.delete_log().await?;
+        let completed = loader.complete().await;
+        completed.map_err(failed("failed to complete snapshot"))
+    };
+    let replaced = replaced.await;
     let _ = loader.close().await;
-    let snapshot_size = loaded?;
+    replaced?;
     let opened = Replica::open(env, None).await;
     let replica = opened.map_err(|error| error.unavailable("failed to initialize database"))?;
     tracing::info!(
         namespace = replica.env().namespace,
         shard = replica.env().shard,
         term = replica.term().number,
-        snapshot_size,
+        snapshot_size = size,
         commit_offset = replica.log().offsets().commit_offset(),
         "Successfully installed snapshot"
     );

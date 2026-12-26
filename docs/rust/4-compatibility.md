@@ -386,9 +386,10 @@ A follower too far behind receives the whole database (`SendSnapshot`).
 - **Sent** as its files, in the order of their names, each cut in chunks of 1 MiB:
   `SnapshotChunk` carries the term, the file's name, the chunk's index and count, and
   the content. The namespace, shard and term are request headers.
-- **Installed** by clearing the log, closing the store, writing and syncing the files of
-  the new one, and opening it in place of the old one. The answer is the commit offset
-  read from the installed store.
+- **Installed** by writing and syncing the files of the new store beside the old one,
+  then, once all of them are there, clearing the log, closing the old store, and opening
+  the new one in its place. The answer is the commit offset read from the installed
+  store. The Go server clears the log and closes the store at the first chunk.
 
 **The installation is made safe against a crash** (D22). In both servers, it keeps one
 whole store on disk at every step, and makes each step durable before the next one
@@ -416,10 +417,19 @@ if the store is there, as after an interrupted conversion (`checkConvertDB` in G
 after a crash at any point, whichever implementation starts next finds the old store or
 the new one, whole.
 
-**An installation that fails** before it replaces the store leaves the follower with the
-old one and an empty log. Its head is then the store's commit offset, of no term, as with
-a snapshot just installed: the leader streams the entries after it if its log still has
-the next one, and sends the snapshot again otherwise.
+**An installation that ends before the snapshot is whole**, as its leader is gone or as a
+later term cuts it (D53), leaves the follower all that it had: its store, its log, and
+the commit offset that its leader told it. The next election counts on them. A member
+that answered with less than it acknowledged could have the coordinator elect a leader
+without an entry that is committed: of the Go server's members, one whose installation
+fails has lost its log.
+
+**An installation that fails after that**, as it replaces the files, leaves the follower
+with the old store, or the new one, and an empty log: the log goes first, as it must not
+hold entries that the new store doesn't know. The member still tells the commit offset
+that it heard, below which the leader truncates nothing. Its head is the store's commit
+offset, of no term, as with a snapshot just installed: the leader streams the entries
+after it if its log still has the next one, and sends the snapshot again otherwise.
 
 **The backup is put back before the key encoding is read.** A shard opened without a
 key sorting, as a follower is by `Replicate` or `Truncate`, takes its encoding from the

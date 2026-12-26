@@ -511,6 +511,29 @@ fn test_follower_forgets_the_commit_offset_that_its_leader_told_it_with_a_snapsh
     });
 }
 
+/// A member whose install of a snapshot fails as it replaces what the member had still knows it.
+/// Not in the Go tests.
+#[test]
+fn test_follower_knows_the_commit_offset_that_its_leader_told_it_after_a_failed_install() {
+    on_disk("follower-told-install", async |env| {
+        let fc = follower_told(&env, 5).await;
+        let chunks = env.snapshot_chunks(1).await;
+        env.fs
+            .fail_when(|op, path| op == Op::Rename && path.iter().any(|dir| dir == "install"));
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
+        assert!(
+            err.to_string().starts_with("failed to complete snapshot: "),
+            "{err}"
+        );
+        env.fs.heal();
+
+        // The log went first
+        let res = new_term(&fc, 2).await.unwrap();
+        assert_eq!((head(&res), res.commit_offset), ((INVALID_TERM, 0), 5));
+        fc.close().await.unwrap();
+    });
+}
+
 /// A follower of term 1 that holds the entry 0, whose leader told it that those up to
 /// `commit_offset` are committed.
 async fn follower_told<F: Fs + 'static>(env: &Env<F>, commit_offset: i64) -> Rc<Fc<F>> {

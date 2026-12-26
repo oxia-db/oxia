@@ -166,11 +166,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         ended.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
-    /// Installs the snapshot that the leader of `term` sends, as Go's `InstallSnapshot`: it
-    /// replaces the log and the database, answers the commit offset of the snapshot, and
-    /// makes the shard a follower. If the install fails, the shard goes on with the database
-    /// that is on disk: its own until the last chunk is there, whole. `split` is as for
-    /// [`append_entries`](Self::append_entries).
+    /// Installs the snapshot that the leader of `term` sends, as Go's `InstallSnapshot`: once
+    /// its last chunk is there, it replaces the log and the database, answers the commit
+    /// offset of the snapshot, and makes the shard a follower. Until then, an install that
+    /// fails leaves the shard fenced with all that it had, and after that with the database
+    /// that is on disk, whole. `split` is as for [`append_entries`](Self::append_entries).
     ///
     /// # Errors
     ///

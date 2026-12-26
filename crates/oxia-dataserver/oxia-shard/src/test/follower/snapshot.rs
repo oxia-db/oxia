@@ -32,6 +32,7 @@ use crate::shard::{ShardRole, ShardState};
 use oxia_db::kvstore::tests::{DirFs, Op};
 use oxia_db::tests::{commit_offset, poll_now, put_raw};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
+use roble::Fs;
 use roble::sim::SimFs;
 
 #[test]
@@ -157,10 +158,7 @@ fn test_follower_failed_snapshot_install() {
                 .spawn(async move { install(&fc, None, requests, replies).await })
         };
         caller.send(chunks[0].encode_to_vec()).await;
-        // The log goes at the first chunk
-        let log = shard_dir(&env.wal_dir.0, SHARD);
-        env.eventually(async || !log.exists()).await;
-        oxia_rt::sleep(Duration::from_millis(50)).await;
+        a_chunk_is_loaded(&env).await;
         drop(caller);
         let err = install.await.unwrap_err();
         assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
@@ -184,44 +182,83 @@ fn test_follower_failed_snapshot_install() {
     });
 }
 
-/// A later term ends the install of a snapshot, whose leader may be gone: the member goes on with
-/// the database that it had, and takes part in the election. Not in the Go tests: Go's new term
-/// waits for the install.
+/// An install that ends before the snapshot is whole leaves the member all that it had, whether its
+/// leader goes away or a later term cuts it, which doesn't wait for it: the entries that it
+/// acknowledged, even those that its database hasn't applied, and the commit offset that its leader
+/// told it. With less, an election could lose an entry that it helped to commit. Not in the Go
+/// tests: there, the log goes at the first chunk, and a new term waits for the install.
 #[test]
-fn test_follower_new_term_ends_the_install_of_a_snapshot() {
-    simulate(async |env| {
-        let fc = env.follower_with_records().await;
-        let chunks = env.snapshot_chunks(1).await;
-        let (leader, requests, replies) = LocalClient::open(AHEAD);
-        let installing = {
-            let fc = Rc::clone(&fc);
-            env.runtime
-                .spawn(async move { install(&fc, None, requests, replies).await })
-        };
-        leader.send(chunks[0].encode_to_vec()).await;
-        // The log goes at the first chunk
-        let log = shard_dir(&env.wal_dir.0, SHARD);
-        env.eventually(async || !log.exists()).await;
+fn test_follower_failed_snapshot_install_leaves_what_the_member_acknowledged() {
+    for (told, is_cut) in [(0, false), (0, true), (5, false), (5, true)] {
+        simulate(async move |env| {
+            let fc = env.replicating_follower().await;
+            env.append_uncommitted_entries(&fc, 3).await;
+            let stream = env.append_entries(&fc, 1);
+            stream.add_request(advertisement(told)).await;
+            let applied = told.min(2);
+            env.eventually(async || fc.applied_offset().await == applied)
+                .await;
+            stream.end().await.unwrap();
+            let checkpoint = fc.checkpoint().await.unwrap();
+            checkpoint.snapshot.close().await.unwrap();
 
-        let fenced = new_term(&fc, 2).await.unwrap();
-        assert_eq!(head(&fenced), (INVALID_TERM, 1));
-        let err = installing.await.unwrap_err();
+            let chunks = env.snapshot_chunks(1).await;
+            let (leader, requests, replies) = LocalClient::open(AHEAD);
+            let installing = {
+                let fc = Rc::clone(&fc);
+                env.runtime
+                    .spawn(async move { install(&fc, None, requests, replies).await })
+            };
+            leader.send(chunks[0].encode_to_vec()).await;
+            a_chunk_is_loaded(&env).await;
+            let _leader = is_cut.then_some(leader);
+
+            let fenced = new_term(&fc, 2).await.unwrap();
+            assert_eq!((head(&fenced), fenced.commit_offset), ((1, 2), told));
+            let err = installing.await.unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    ShardError::Unavailable { context, .. }
+                        if context == "failed to read snapshot chunk"
+                ),
+                "{err}"
+            );
+            assert_eq!(err.status().code(), Code::Unavailable);
+            assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 2));
+            let last = applied.to_string();
+            assert_eq!(read_value(&fc, "a").await.as_deref(), Some(&*last));
+            // It is the same database, and the files of the snapshot are gone
+            fc.with_database(checkpoint.generation, async |_: &Path| ())
+                .await
+                .unwrap();
+            assert!(!is_loading(&env).await);
+            fc.close().await.unwrap();
+        });
+    }
+}
+
+/// So does a leader that ends its stream in the middle of a file. Not in the Go tests.
+#[test]
+fn test_follower_unfinished_snapshot_leaves_what_the_member_acknowledged() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 3).await;
+        let mut chunks = env.snapshot_chunks(1).await;
+        chunks.last_mut().unwrap().chunk_count = 2;
+
+        let err = env.install_snapshot(&fc, &chunks).await.unwrap_err();
         assert!(
-            matches!(
-                &err,
-                ShardError::Unavailable { context, .. } if context == "failed to read snapshot chunk"
-            ),
+            err.to_string().starts_with("failed to complete snapshot: "),
             "{err}"
         );
-        assert_eq!(err.status().code(), Code::Unavailable);
-        assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 2));
-        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+        assert_eq!(head(&new_term(&fc, 2).await.unwrap()), (1, 2));
         fc.close().await.unwrap();
     });
 }
 
-/// It ends every install that is ahead of it: the one that is under way, and the one that waits
-/// for its turn. Not in the Go tests.
+/// A later term ends every install that is ahead of it: the one that is under way, and the one that
+/// waits for its turn. Not in the Go tests.
 #[test]
 fn test_follower_new_term_ends_the_installs_ahead_of_it() {
     simulate(async |env| {
@@ -325,6 +362,18 @@ fn test_follower_handle_snapshot_with_wrong_term() {
         assert_eq!(fc.term().await, 5);
         fc.close().await.unwrap();
     });
+}
+
+/// Whether an install has a file of its snapshot on disk, beside the database.
+async fn is_loading<F: Fs + 'static>(env: &Env<F>) -> bool {
+    let staged = format!("data/snapshots/shard-{SHARD}/install");
+    let files = env.fs.list(Path::new(&staged)).await;
+    files.is_ok_and(|files| !files.is_empty())
+}
+
+/// Waits until an install [is loading](is_loading).
+async fn a_chunk_is_loaded<F: Fs + 'static>(env: &Env<F>) {
+    env.eventually(async || is_loading(env).await).await;
 }
 
 #[test]

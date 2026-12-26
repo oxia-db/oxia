@@ -25,7 +25,7 @@ use oxia_rt::Runtime;
 use roble::{Caches, DEFAULT_OPEN_TABLES, FileFs, Fs, Wal};
 
 use super::FactoryConfig;
-use crate::kvstore::{StoreEnv, database_replaced, generation_key, remove_all};
+use crate::kvstore::{StoreEnv, generation_key, remove_all};
 use crate::{Db, DbError, SnapshotLoader};
 
 /// Opens the databases of the shards of a data slot, which share one block cache, and has their
@@ -89,10 +89,9 @@ impl<F: Fs> Factory<F> {
         Db::open(self, namespace, shard, key_sorting).await
     }
 
-    /// Loads a snapshot in place of the database of `shard` of `namespace`, as Go's
-    /// `NewSnapshotLoader`. The database must be closed, and stay so until the loader is: its
-    /// [generation](Self::generation) counts the replacement from here on, whether or not the
-    /// snapshot completes.
+    /// Loads a snapshot to take the place of the database of `shard` of `namespace`, as Go's
+    /// `NewSnapshotLoader`. The database can be open while the snapshot loads, but not as it
+    /// [takes its place](SnapshotLoader::complete).
     ///
     /// # Errors
     ///
@@ -104,10 +103,15 @@ impl<F: Fs> Factory<F> {
         shard: i64,
     ) -> Result<SnapshotLoader<F>, DbError> {
         validate_namespace(namespace)?;
-        database_replaced(&self.generations, &generation_key(namespace, shard));
-        let staged_dir = self.snapshots_dir(shard).join("install");
-        let (fs, dir) = (self.env.fs.clone(), self.dir(namespace, shard));
-        SnapshotLoader::new(fs, &self.config.data_dir, dir, staged_dir).await
+        SnapshotLoader::new(
+            self.env.fs.clone(),
+            &self.config.data_dir,
+            self.dir(namespace, shard),
+            self.snapshots_dir(shard).join("install"),
+            Rc::clone(&self.generations),
+            generation_key(namespace, shard),
+        )
+        .await
     }
 
     /// Removes the snapshots that a previous run of the server left of `shard`: the files of each,
