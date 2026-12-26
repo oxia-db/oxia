@@ -85,7 +85,7 @@ done
 
 # 2. Paths, step by step, as the restructure rewrote them
 files=$(git ls-files -- 'crates/*.rs' 'crates/*/ledger.toml' '.github/scripts/rust/*.txt' \
-  '.github/workflows/*.yaml' 'docs/rust/*.md' CLAUDE.md justfile)
+  '.github/workflows/*.yaml' 'docs/rust/*.md' AGENTS.md '.agents/skills/*.md' justfile)
 # shellcheck disable=SC2086
 sed -i -E 's/\boxia-runtime\b/oxia-rt/g; s/\boxia_runtime\b/oxia_rt/g; s/\boxia-testing\b/oxia-maelstrom/g' $files
 for m in A C D E; do
@@ -112,7 +112,7 @@ scripts/test-layout/move.sh
 # 5. Check
 cargo fmt --all
 cargo check --workspace --all-targets || true
-left=$(git grep -nE 'oxia[-_](common|runtime|testing)\b' -- crates .github docs CLAUDE.md justfile Cargo.toml || true)
+left=$(git grep -nE 'oxia[-_](common|runtime|testing)\b' -- crates .github docs AGENTS.md .agents justfile Cargo.toml || true)
 if [ -n "$left" ]; then
   echo "still named after an old crate (fix by hand):"
   echo "$left"
