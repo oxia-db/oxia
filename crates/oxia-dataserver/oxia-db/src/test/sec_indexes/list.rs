@@ -33,8 +33,8 @@ use crate::{Database, DbError};
 #[test]
 fn test_secondary_indices_list() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        write(&db, &indexed_puts("my-idx"), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
         let list = |start, end| list_request(Some("my-idx"), start, end, false);
 
         assert_eq!(list_index(&db, &list("1", "3")).await, ["/b", "/c"]);
@@ -42,7 +42,7 @@ fn test_secondary_indices_list() {
         assert!(list_index(&db, &wrong_index).await.is_empty());
 
         // Individual delete
-        write(&db, &deletes(&[b"/b"]), 1).await.unwrap();
+        write(&mut db, &deletes(&[b"/b"]), 1).await.unwrap();
         let listed = list_index(&db, &list("0", "99999")).await;
         assert_eq!(listed, ["/a", "/c", "/d", "/e"]);
 
@@ -55,7 +55,7 @@ fn test_secondary_indices_list() {
             }],
             ..Default::default()
         };
-        write(&db, &delete_range, 2).await.unwrap();
+        write(&mut db, &delete_range, 2).await.unwrap();
         assert_eq!(list_index(&db, &list("0", "99999")).await, ["/d", "/e"]);
         db.close().await.unwrap();
     });
@@ -66,12 +66,12 @@ fn test_secondary_indices_list() {
 #[test]
 fn test_secondary_indices_multiple_keys_for_same_idx() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let records = ["a", "b", "c", "d", "e"].map(|key| PutRequest {
             secondary_indexes: vec![index("idx", key), index("idx", &key.to_uppercase())],
             ..put(format!("/{key}"), "0")
         });
-        write(&db, &puts(records.into()), 0).await.unwrap();
+        write(&mut db, &puts(records.into()), 0).await.unwrap();
         let list = |start, end| list_request(Some("idx"), start, end, false);
 
         assert_eq!(list_index(&db, &list("b", "d")).await, ["/b", "/c"]);
@@ -82,7 +82,7 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
         let expected = ["/a", "/b", "/c", "/d", "/e", "/a", "/b", "/c", "/d", "/e"];
         assert_eq!(listed, expected);
 
-        write(&db, &deletes(&[b"/b"]), 1).await.unwrap();
+        write(&mut db, &deletes(&[b"/b"]), 1).await.unwrap();
         let listed = list_index(&db, &list("a", "z")).await;
         assert_eq!(listed, ["/a", "/c", "/d", "/e"]);
         db.close().await.unwrap();
@@ -96,7 +96,7 @@ fn test_secondary_indices_multiple_keys_for_same_idx() {
 #[test]
 fn test_secondary_indices_secondary_key_with_separator() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let mut sneaky = b"k1\x01".to_vec();
         path_escape(b"/not-a-real-key", &mut sneaky);
         let sneaky = String::from_utf8(sneaky).unwrap();
@@ -110,7 +110,7 @@ fn test_secondary_indices_secondary_key_with_separator() {
                 ..put("/b", "1")
             },
         ]);
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         let list = list_request(Some("my-idx"), "", b"\xff", false);
         assert_eq!(list_index(&db, &list).await, ["/b", "/a"]);
@@ -161,15 +161,17 @@ fn test_secondary_indices_list_follows_key_sorting() {
     ];
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let session = session_of(SESSION_ID);
-            write(&db, &puts(vec![put(&session, "")]), 0).await.unwrap();
+            write(&mut db, &puts(vec![put(&session, "")]), 0)
+                .await
+                .unwrap();
             let records = keys.map(|key| PutRequest {
                 session_id: (key == ephemeral).then_some(SESSION_ID),
                 secondary_indexes: vec![index("idx", key), index("other", key)],
                 ..put(key, key)
             });
-            let response = write(&db, &puts(records.into()), 1).await.unwrap();
+            let response = write(&mut db, &puts(records.into()), 1).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 10]);
 
             for (start, end) in ranges {
@@ -261,9 +263,11 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
             };
             {
                 let stores = Stores::new(runtime.clone(), false);
-                let db = stores.open(encoder).await;
+                let mut db = stores.open(encoder).await;
                 let session = session_of(SESSION_ID);
-                write(&db, &puts(vec![put(&session, "")]), 0).await.unwrap();
+                write(&mut db, &puts(vec![put(&session, "")]), 0)
+                    .await
+                    .unwrap();
                 let indexed = records.iter().map(|(key, secondary_key)| PutRequest {
                     session_id: (key == ephemeral).then_some(SESSION_ID),
                     secondary_indexes: vec![
@@ -273,7 +277,7 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
                     ..put(key, key)
                 });
                 let all = indexed.chain(unindexed.map(|key| put(key, key))).collect();
-                let response = write(&db, &puts(all), 1).await.unwrap();
+                let response = write(&mut db, &puts(all), 1).await.unwrap();
                 assert!(
                     put_statuses(&response)
                         .iter()
@@ -399,7 +403,7 @@ fn test_secondary_index_list_and_range_scan_end_inclusive() {
 #[test]
 fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let long = "x".repeat(10_000);
         let mut records = vec![("p-a".to_string(), "a//".to_string())];
         for i in 0..100 {
@@ -414,7 +418,7 @@ fn test_secondary_index_list_end_inclusive_seeks_to_end_key() {
             secondary_indexes: vec![index("idx", secondary_key)],
             ..put(key, key)
         });
-        write(&db, &puts(indexed.collect()), 0).await.unwrap();
+        write(&mut db, &puts(indexed.collect()), 0).await.unwrap();
         // The entries go to the disk
         db.close().await.unwrap();
 

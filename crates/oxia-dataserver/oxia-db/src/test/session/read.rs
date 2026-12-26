@@ -35,7 +35,7 @@ const SESSION_ID: i64 = 12345;
 fn test_read_sessions_follows_key_sorting() {
     for encoder in [Encoder::Hierarchical, Encoder::Natural] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let ids = [SESSION_ID, SESSION_ID + 1];
             let mut requests = Vec::new();
             for (i, id) in ids.into_iter().enumerate() {
@@ -45,7 +45,7 @@ fn test_read_sessions_follows_key_sorting() {
                     ..put(format!("/ephemeral-{i}"), "a")
                 });
             }
-            let response = write(&db, &puts(requests), 0).await.unwrap();
+            let response = write(&mut db, &puts(requests), 0).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 4]);
 
             let stored = db.reader().sessions().await.unwrap();
@@ -99,8 +99,8 @@ fn test_read_sessions_skips_malformed_sessions() {
         let logs = CapturedLogs::new(tracing::Level::DEBUG);
         // The natural sorting places the shadow keys among the keys of
         // the sessions
-        let db = stores.open(Encoder::Natural).await;
-        let response = write(&db, &request, 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        let response = write(&mut db, &request, 0).await.unwrap();
         assert_eq!(put_statuses(&response), [Status::OK; 9]);
         for key in [&b"e9"[..], b""] {
             put_raw(&db, key, &record_of_9).await;
@@ -148,7 +148,7 @@ fn test_read_sessions_fails_on_damaged_record() {
 #[test]
 fn test_read_sessions_orphaned_records() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let (closed, live) = (SESSION_ID, SESSION_ID + 1);
         let ephemeral = |key: &str, id| PutRequest {
             session_id: Some(id),
@@ -186,7 +186,7 @@ fn test_read_sessions_orphaned_records() {
         ]);
         for (offset, request) in [puts(requests), end, overwrites].iter().enumerate() {
             let offset = i64::try_from(offset).unwrap();
-            write(&db, request, offset).await.unwrap();
+            write(&mut db, request, offset).await.unwrap();
         }
 
         let stored = db.reader().sessions().await.unwrap();
@@ -213,7 +213,7 @@ fn test_read_sessions_orphaned_records() {
 #[test]
 fn test_read_sessions_fails_when_reads_fail() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // Values longer than a block of a table, of 16 KiB
         let large = "x".repeat(20 * 1024);
         // A first table, with the record that the end of a session leaves
@@ -238,18 +238,18 @@ fn test_read_sessions_fails_when_reads_fail() {
             ..Default::default()
         };
         for (offset, request) in (0..).zip([sessions, end]) {
-            write(&db, &request, offset).await.unwrap();
+            write(&mut db, &request, offset).await.unwrap();
         }
         db.close().await.unwrap();
         // A second table, with the live sessions and the commit offset,
         // which the open reads. The open also reads the block of the last
         // session: the list starts in the block of the first, and steps
         // into that of the second
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let live = (0..3)
             .map(|i| put(session_of(SESSION_ID + i), metadata(60_000, &large)))
             .collect();
-        write(&db, &puts(live), 2).await.unwrap();
+        write(&mut db, &puts(live), 2).await.unwrap();
         db.close().await.unwrap();
 
         let logs = CapturedLogs::new(tracing::Level::DEBUG);

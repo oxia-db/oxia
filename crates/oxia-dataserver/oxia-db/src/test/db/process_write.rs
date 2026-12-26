@@ -27,21 +27,21 @@ fn test_db_process_write_fails_when_write_fails() {
         let checksum = Feature::FEATURE_DB_CHECKSUM;
         // The checksum once the write is applied, with nothing failing
         let stores = Stores::new(runtime.clone(), false);
-        let db = stores.open(Encoder::Natural).await;
-        enable_features(&db, &[checksum], 0).await.unwrap();
-        write(&db, &request, 1).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_features(&mut db, &[checksum], 0).await.unwrap();
+        write(&mut db, &request, 1).await.unwrap();
         let applied = db.checksum();
         db.close().await.unwrap();
 
         let mut failures = 0;
         for n in 1.. {
             let stores = Stores::new(runtime.clone(), true);
-            let db = stores.open(Encoder::Natural).await;
-            enable_features(&db, &[checksum], 0).await.unwrap();
+            let mut db = stores.open(Encoder::Natural).await;
+            enable_features(&mut db, &[checksum], 0).await.unwrap();
             let before = db.checksum();
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&db, &request, 1).await;
+            let written = write(&mut db, &request, 1).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let errored = written.is_err();
@@ -50,7 +50,7 @@ fn test_db_process_write_fails_when_write_fails() {
                 assert_eq!(db.checksum(), before, "{n}");
                 assert_eq!(commit_offset(&db).await, 0, "{n}");
                 assert!(!key_exists(&db, b"a").await, "{n}");
-                let response = write(&db, &request, 1).await.unwrap();
+                let response = write(&mut db, &request, 1).await.unwrap();
                 assert_eq!(put_results(&response), [(Status::OK, Some((0, 0)))], "{n}");
             }
             assert_eq!(db.checksum(), applied, "{n}");
@@ -84,10 +84,10 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
         let mut failures = 0;
         for n in 1.. {
             let stores = Stores::new(runtime.clone(), true);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&db, &request, 0).await;
+            let written = write(&mut db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let err = written.unwrap_err();
@@ -95,7 +95,7 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
             if errored {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
                 assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
-                let err = write(&db, &request, 0).await.unwrap_err();
+                let err = write(&mut db, &request, 0).await.unwrap_err();
                 assert!(matches!(err, WriteFailure::Rejected(_)), "{n}: {err}");
             }
             assert_eq!(commit_offset(&db).await, 0, "{n}");
@@ -118,12 +118,12 @@ fn test_db_process_write_fails_when_rejected_write_fails_to_be_recorded() {
 #[test]
 fn test_db_process_write_delete_range_fails_when_storage_fails() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         for key in [b"a", b"b"] {
             put_raw(&db, key, &entry_of("")).await;
         }
         db.reader.inner.kv.flush().await.unwrap();
-        flush_notification_batch(&db).await;
+        flush_notification_batch(&mut db).await;
         db.close().await.unwrap();
 
         let request = WriteRequest {
@@ -132,10 +132,10 @@ fn test_db_process_write_delete_range_fails_when_storage_fails() {
         };
         let mut failures = 0;
         for n in 1.. {
-            let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+            let mut db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&db, &request, 0).await;
+            let written = write(&mut db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match written {
@@ -166,14 +166,16 @@ fn test_db_process_write_delete_range_fails_when_storage_fails() {
 #[test]
 fn test_db_put_keeps_unknown_fields() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // Field 99, a varint
         let unknown = [0x98, 0x06, 0x01];
         let mut entry = entry_of("v0");
         entry.extend_from_slice(&unknown);
         put_raw(&db, b"a", &entry).await;
 
-        write(&db, &puts(vec![put("a", "v1")]), 0).await.unwrap();
+        write(&mut db, &puts(vec![put("a", "v1")]), 0)
+            .await
+            .unwrap();
         let stored = stored_value(&db, b"a").await.unwrap();
         assert!(stored.ends_with(&unknown), "{}", stored.escape_ascii());
         assert_eq!(
@@ -217,16 +219,16 @@ fn test_db_process_write_reuses_response() {
     simulate(async move |stores| {
         let open =
             async |namespace| open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
-        let (fresh, reused) = (open("fresh").await, open("reused").await);
+        let (mut fresh, mut reused) = (open("fresh").await, open("reused").await);
         for db in [&fresh, &reused] {
             put_raw(db, &session_of(5), b"").await;
         }
         let mut response = WriteResponse::default();
         for (offset, request) in (0..).zip(&requests) {
-            let expected = write(&fresh, request, offset).await.unwrap();
+            let expected = write(&mut fresh, request, offset).await.unwrap();
             let bytes = request.encode_to_vec();
             let view = WriteRequestView::decode_view(&bytes).unwrap();
-            process_write(&reused, view, offset, 0, &mut response)
+            process_write(&mut reused, view, offset, 0, &mut response)
                 .await
                 .unwrap();
             assert_eq!(response, expected, "{offset}");
@@ -263,14 +265,14 @@ fn test_db_process_write_failure_clears_response() {
         ];
         for (name, request, applied) in cases {
             let stores = Stores::new(runtime.clone(), false);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             put_raw(&db, b"x", &[0x08, 0x01]).await;
             let mut response = WriteResponse::default();
             for (offset, request) in [(0, &earlier), (1, &request)] {
                 let bytes = request.encode_to_vec();
                 let view = WriteRequestView::decode_view(&bytes).unwrap();
-                let written = process_write(&db, view, offset, 0, &mut response).await;
-                let done = matches!(written, Ok(Written::Done));
+                let written = process_write(&mut db, view, offset, 0, &mut response).await;
+                let done = matches!(written, Ok(Applied::Done));
                 assert_eq!(done, offset == 0, "{name}: {offset}");
             }
             assert_eq!(response, WriteResponse::default(), "{name}");
@@ -306,25 +308,28 @@ fn test_db_process_write_allocations() {
         let mut response = WriteResponse::default();
         let mut dbs = Vec::new();
         for namespace in ["db", "raw"] {
-            let db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
-            enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+            let mut db = open(&stores.factory, namespace, 1, Some(Encoder::Natural)).await;
+            enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
                 .await
                 .unwrap();
-            write(&db, &setup, 1).await.unwrap();
+            write(&mut db, &setup, 1).await.unwrap();
             let bytes = request(1).encode_to_vec();
             let view = WriteRequestView::decode_view(&bytes).unwrap();
-            process_write(&db, view, 2, 0, &mut response).await.unwrap();
+            process_write(&mut db, view, 2, 0, &mut response)
+                .await
+                .unwrap();
             dbs.push(db);
         }
-        let [db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
+        let [mut db, raw] = <[Db<SimFs>; 2]>::try_from(dbs).unwrap();
         // A waiter of the sequence, which holds its last key, in a buffer that
         // the write reuses
         let mut waiter = db.reader().sequence_updates(b"s").await.unwrap();
 
         let bytes = request(2).encode_to_vec();
         let view = WriteRequestView::decode_view(&bytes).unwrap();
-        let (n, poll) = allocated_bytes(|| poll_now(process_write(&db, view, 3, 0, &mut response)));
-        assert!(matches!(poll, Poll::Ready(Ok(Written::Done))));
+        let (n, poll) =
+            allocated_bytes(|| poll_now(process_write(&mut db, view, 3, 0, &mut response)));
+        assert!(matches!(poll, Poll::Ready(Ok(Applied::Done))));
 
         // What the write put, as it stored it
         let sequence_key = seq_key("s", &[2]);
@@ -412,9 +417,9 @@ fn test_db_process_write_logs_operations_at_debug_level() {
     };
     tracing::subscriber::with_default(subscriber, || {
         simulate(async move |stores| {
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             put_raw(&db, &session_of(5), b"").await;
-            write(&db, &request, 0).await.unwrap();
+            write(&mut db, &request, 0).await.unwrap();
             db.close().await.unwrap();
         });
     });

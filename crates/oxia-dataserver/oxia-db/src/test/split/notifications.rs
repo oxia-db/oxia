@@ -188,25 +188,25 @@ fn test_closed_at_without_split() {
 #[test]
 fn test_db_inherited_notifications() {
     simulate(async move |stores| {
-        let child = stores.open(Encoder::Natural).await;
+        let mut child = stores.open(Encoder::Natural).await;
         let (keys, _) = quarter_keys();
         let (left, right) = split_ranges();
         let whole = range(0, u32::MAX);
 
-        write(&child, &put_keys(&keys, None), 0).await.unwrap();
+        write(&mut child, &put_keys(&keys, None), 0).await.unwrap();
         child
-            .reader
-            .inner
             .set_deferred_split_filter(filter_of(&right, 1), Some(&whole), 0)
             .await
             .unwrap();
-        write_of_parent(&child, &put_keys(&keys, None), 1).await;
+        write_of_parent(&mut child, &put_keys(&keys, None), 1).await;
         let inherited: BTreeMap<_, _> = [(0, keys[2..].to_vec()), (1, keys[2..].to_vec())].into();
         assert_eq!(read_notified_keys(&child, 0).await, inherited);
 
         let pk = partition_key_in(&right);
-        write(&child, &put_keys(&keys, Some(&pk)), 2).await.unwrap();
-        write(&child, &put_keys(&keys[..1], Some(&pk)), 3)
+        write(&mut child, &put_keys(&keys, Some(&pk)), 2)
+            .await
+            .unwrap();
+        write(&mut child, &put_keys(&keys[..1], Some(&pk)), 3)
             .await
             .unwrap();
         let mut expected = inherited.clone();
@@ -232,23 +232,21 @@ fn test_db_inherited_notifications() {
 #[test]
 fn test_db_inherited_notifications_filter_completion() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let (keys, _) = quarter_keys();
         let (_, right) = split_ranges();
-        write(&db, &put_keys(&keys, None), 0).await.unwrap();
-        db.reader
-            .inner
-            .set_deferred_split_filter(filter_of(&right, 1), Some(&range(0, u32::MAX)), 0)
+        write(&mut db, &put_keys(&keys, None), 0).await.unwrap();
+        db.set_deferred_split_filter(filter_of(&right, 1), Some(&range(0, u32::MAX)), 0)
             .await
             .unwrap();
 
         let mut offset = 1;
         while db.reader.inner.deferred_split_filter().is_some() {
-            apply_split_filter_step(&db, offset, 1, 0).await;
+            apply_split_filter_step(&mut db, offset, 1, 0).await;
             offset += 1;
         }
         write(
-            &db,
+            &mut db,
             &put_keys(&keys, Some(&partition_key_in(&right))),
             offset,
         )
@@ -263,27 +261,25 @@ fn test_db_inherited_notifications_filter_completion() {
 #[test]
 fn test_db_inherited_notifications_child_of_child() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let (keys, quarters) = quarter_keys();
         let (_, high) = split_ranges();
 
-        write(&db, &put_keys(&keys, None), 0).await.unwrap();
-        db.reader
-            .inner
-            .set_deferred_split_filter(filter_of(&high, 1), Some(&range(0, u32::MAX)), 0)
+        write(&mut db, &put_keys(&keys, None), 0).await.unwrap();
+        db.set_deferred_split_filter(filter_of(&high, 1), Some(&range(0, u32::MAX)), 0)
             .await
             .unwrap();
-        write(&db, &put_keys(&keys, Some(&partition_key_in(&high))), 1)
+        write(&mut db, &put_keys(&keys, Some(&partition_key_in(&high))), 1)
             .await
             .unwrap();
 
-        db.reader
-            .inner
-            .set_deferred_split_filter(filter_of(&quarters[2], 2), Some(&high), 0)
+        db.set_deferred_split_filter(filter_of(&quarters[2], 2), Some(&high), 0)
             .await
             .unwrap();
         let pk = partition_key_in(&quarters[2]);
-        write(&db, &put_keys(&keys, Some(&pk)), 2).await.unwrap();
+        write(&mut db, &put_keys(&keys, Some(&pk)), 2)
+            .await
+            .unwrap();
 
         let expected: BTreeMap<_, _> = [
             (0, keys[2..3].to_vec()),
@@ -302,16 +298,14 @@ fn test_db_close_inherited_notifications_fails_when_write_fails() {
         let mut failures = 0;
         for n in 1..=10 {
             let stores = Stores::new(runtime.clone(), true);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             let (left, _) = split_ranges();
-            db.reader
-                .inner
-                .set_deferred_split_filter(filter_of(&left, 1), None, 0)
+            db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
                 .await
                 .unwrap();
             stores.fs.fail_at(n);
             let request = put_keys(&["a".to_owned()], None);
-            let result = write(&db, &request, 0).await;
+            let result = write(&mut db, &request, 0).await;
             stores.fs.stop_failing();
             let failed =
                 result.is_err() && is_open(&db.reader.inner.inherited_notifications.borrow());
@@ -332,16 +326,14 @@ fn test_db_process_control_request_fails_when_closing_inherited_notifications_fa
         let mut failures = 0;
         for n in 1..=10 {
             let stores = Stores::new(runtime.clone(), true);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             let (left, _) = split_ranges();
-            db.reader
-                .inner
-                .set_deferred_split_filter(filter_of(&left, 1), None, 0)
+            db.set_deferred_split_filter(filter_of(&left, 1), None, 0)
                 .await
                 .unwrap();
             let filter = db.reader.inner.deferred_split_filter();
             stores.fs.fail_at(n);
-            let result = control_at(&db, &step_request(100, 0), 0, 0).await;
+            let result = control_at(&mut db, &step_request(100, 0), 0, 0).await;
             stores.fs.stop_failing();
             if result.is_err() {
                 assert_eq!(db.reader.inner.deferred_split_filter(), filter);

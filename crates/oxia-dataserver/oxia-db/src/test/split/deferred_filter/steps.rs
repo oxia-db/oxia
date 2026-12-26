@@ -30,8 +30,8 @@ fn test_deferred_split_filter_steps() {
     simulate(async |stores| {
         let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
-        put_deferred_split_records(&db, &records).await;
-        set_left_child_filter(&db).await;
+        put_deferred_split_records(&mut db, &records).await;
+        set_left_child_filter(&mut db).await;
         let mut all: Vec<String> = records.iter().map(|record| record.key.clone()).collect();
         sort_keys(&db, &mut all);
         let kept = kept_keys(&db, &records);
@@ -44,7 +44,7 @@ fn test_deferred_split_filter_steps() {
                 step <= all.len().div_ceil(STEP_RECORDS as usize),
                 "too many steps"
             );
-            apply_split_filter_step(&db, offset, STEP_RECORDS, 0).await;
+            apply_split_filter_step(&mut db, offset, STEP_RECORDS, 0).await;
             offset += 1;
             let expected: Vec<String> = all
                 .iter()
@@ -66,7 +66,7 @@ fn test_deferred_split_filter_steps() {
         assert!(!db.reader().stats().await.split_filter_pending);
         assert_eq!(commit_offset(&db).await, offset - 1);
 
-        apply_split_filter_step(&db, offset, STEP_RECORDS, 0).await;
+        apply_split_filter_step(&mut db, offset, STEP_RECORDS, 0).await;
         assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, kept);
         db.close().await.unwrap();
@@ -81,14 +81,14 @@ fn test_deferred_split_filter_steps() {
 #[test]
 fn test_deferred_split_filter_step_bytes() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
-        put_deferred_split_records(&db, &records).await;
-        set_left_child_filter(&db).await;
+        put_deferred_split_records(&mut db, &records).await;
+        set_left_child_filter(&mut db).await;
         let max_records = records.len() as u32;
 
-        apply_split_filter_step(&db, 100, max_records, 1).await;
-        apply_split_filter_step(&db, 101, max_records, 1).await;
+        apply_split_filter_step(&mut db, 100, max_records, 1).await;
+        apply_split_filter_step(&mut db, 101, max_records, 1).await;
         let held = held_keys(&db).await;
         let mut all: Vec<String> = records.iter().map(|record| record.key.clone()).collect();
         sort_keys(&db, &mut all);
@@ -101,7 +101,7 @@ fn test_deferred_split_filter_step_bytes() {
         }
         assert!(db.reader.inner.deferred_split_filter().is_some());
 
-        apply_split_filter_step(&db, 102, max_records, 0).await;
+        apply_split_filter_step(&mut db, 102, max_records, 0).await;
         assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, kept);
         db.close().await.unwrap();
@@ -112,7 +112,7 @@ fn test_deferred_split_filter_step_bytes() {
 fn test_deferred_split_filter_steps_hierarchical_keys() {
     simulate(async |stores| {
         let (left, right) = split_ranges();
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let partitioned = |key: &[u8], value: &str, range| PutRequest {
             key: key.to_vec(),
             value: value.into(),
@@ -127,13 +127,13 @@ fn test_deferred_split_filter_steps_hierarchical_keys() {
             ],
             ..WriteRequest::default()
         };
-        write(&db, &request, 0).await.unwrap();
-        set_left_child_filter(&db).await;
+        write(&mut db, &request, 0).await.unwrap();
+        set_left_child_filter(&mut db).await;
 
         let mut offset = 100;
         while db.reader.inner.deferred_split_filter().is_some() {
             assert!(offset < 103, "too many steps");
-            apply_split_filter_step(&db, offset, 1, 0).await;
+            apply_split_filter_step(&mut db, offset, 1, 0).await;
             offset += 1;
         }
         let request = GetRequest {
@@ -152,10 +152,10 @@ fn test_deferred_split_filter_steps_hierarchical_keys() {
 fn test_deferred_split_filter_step_keeps_child_records() {
     simulate(async |stores| {
         let (left, _) = split_ranges();
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
-        put_deferred_split_records(&db, &records).await;
-        set_left_child_filter(&db).await;
+        put_deferred_split_records(&mut db, &records).await;
+        set_left_child_filter(&mut db).await;
         let replaced = &records.iter().find(|record| !record.kept).unwrap().key;
         let request = WriteRequest {
             puts: vec![PutRequest {
@@ -164,9 +164,9 @@ fn test_deferred_split_filter_step_keeps_child_records() {
             }],
             ..WriteRequest::default()
         };
-        write(&db, &request, 100).await.unwrap();
+        write(&mut db, &request, 100).await.unwrap();
 
-        apply_split_filter_step(&db, 101, records.len() as u32, 0).await;
+        apply_split_filter_step(&mut db, 101, records.len() as u32, 0).await;
         assert!(db.reader.inner.deferred_split_filter().is_none());
         let response = get(&db, &get_request(replaced, KeyComparisonType::EQUAL))
             .await
@@ -180,19 +180,19 @@ fn test_deferred_split_filter_step_keeps_child_records() {
 fn test_deferred_split_filter_unreadable_record() {
     simulate(async |stores| {
         let (left, right) = split_ranges();
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let kept_key = key_in_range("kept-{}", &left);
         let other_key = key_in_range("other-{}", &right);
         for key in [&kept_key, &other_key] {
             put_raw(&db, key.as_bytes(), &[0xff, 0xff]).await;
         }
-        set_left_child_filter(&db).await;
+        set_left_child_filter(&mut db).await;
 
         assert_eq!(
             list(&db, &ListRequest::default()).await,
             vec![kept_key.clone()]
         );
-        apply_split_filter_step(&db, 100, 10, 0).await;
+        apply_split_filter_step(&mut db, 100, 10, 0).await;
         assert!(db.reader.inner.deferred_split_filter().is_none());
         assert_eq!(held_keys(&db).await, vec![kept_key]);
         db.close().await.unwrap();
@@ -202,17 +202,18 @@ fn test_deferred_split_filter_unreadable_record() {
 #[test]
 fn test_deferred_split_filter_range_scan_racing_last_step() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let records = deferred_split_records("key-{:03}");
-        put_deferred_split_records(&db, &records).await;
-        set_left_child_filter(&db).await;
+        put_deferred_split_records(&mut db, &records).await;
+        set_left_child_filter(&mut db).await;
         let kept = kept_keys(&db, &records);
 
         let request = RangeScanRequest::default().encode_to_vec();
         let view =
             oxia_proto::io::oxia::proto::v1::RangeScanRequestView::decode_view(&request).unwrap();
-        let mut it = db.reader.inner.scan_records(&view).await.unwrap();
-        apply_split_filter_step(&db, 100, records.len() as u32, 0).await;
+        let reader = db.reader().clone();
+        let mut it = reader.inner.scan_records(&view).await.unwrap();
+        apply_split_filter_step(&mut db, 100, records.len() as u32, 0).await;
         assert!(
             db.reader.inner.deferred_split_filter().is_none(),
             "the last step didn't run"
@@ -226,6 +227,7 @@ fn test_deferred_split_filter_range_scan_racing_last_step() {
         }
         assert_eq!(scanned, kept);
         drop(it);
+        drop(reader);
         db.close().await.unwrap();
     });
 }

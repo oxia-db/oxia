@@ -39,7 +39,7 @@ const KEY: &[u8] = b"a/b/c";
 #[test]
 fn test_split_child_session_created_during_catch_up() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let session_id = 10;
         let mid = u32::MAX / 2;
         let child = if xxh332(&session_of(session_id)) <= mid {
@@ -74,7 +74,7 @@ fn test_split_child_session_created_during_catch_up() {
         };
         for (offset, put) in [(session_id, session_put), (session_id + 1, ephemeral_put)] {
             let entry = write_entry(offset, puts(vec![put]));
-            apply(&db, &entry, Some(&child)).await.unwrap();
+            apply(&mut db, &entry, Some(&child)).await.unwrap();
         }
 
         let response = get(&db, &get_value(&key)).await.unwrap();
@@ -100,7 +100,7 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
                 max: child.1,
                 ..HashRange::default()
             };
-            let db = stores.open(Encoder::Hierarchical).await;
+            let mut db = stores.open(Encoder::Hierarchical).await;
             let mut request = puts(vec![PutRequest {
                 key: session_of(session_id),
                 ..PutRequest::default()
@@ -113,7 +113,7 @@ fn test_split_child_record_internal_keys_follow_partition_key() {
                     ..put(key, "v")
                 });
             }
-            write(&db, &request, session_id).await.unwrap();
+            write(&mut db, &request, session_id).await.unwrap();
 
             filter_db_for_split(&db.reader.inner.kv, &child)
                 .await
@@ -306,7 +306,7 @@ fn test_session_update_operation_callback_on_put_shadow_of_same_session() {
 fn test_session_shadow_skip_same_session_checksum() {
     let checksums = |enabled: bool| {
         compute(false, async move |stores| {
-            let db = stores.open(Encoder::Hierarchical).await;
+            let mut db = stores.open(Encoder::Hierarchical).await;
             db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
             if enabled {
                 db.reader
@@ -324,7 +324,7 @@ fn test_session_shadow_skip_same_session_checksum() {
             ];
             let mut checksums = Vec::new();
             for (offset, request) in (0..).zip(&writes) {
-                write(&db, request, offset).await.unwrap();
+                write(&mut db, request, offset).await.unwrap();
                 checksums.push(db.checksum().0);
             }
             db.close().await.unwrap();
@@ -396,7 +396,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
         ];
         for (features, left, notified) in cases {
             let stores = Stores::new(runtime.clone(), false);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             for &feature in &features {
                 db.reader.inner.enable_feature(feature);
             }
@@ -415,7 +415,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
                 ephemeral("", SESSION_ID),
                 ephemeral("x", other),
             ]);
-            let response = write(&db, &setup, 0).await.unwrap();
+            let response = write(&mut db, &setup, 0).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 6]);
             let end = WriteRequest {
                 deletes: vec![DeleteRequest {
@@ -424,7 +424,7 @@ fn test_session_update_operation_callback_on_delete_with_entry_ends_the_session(
                 }],
                 ..Default::default()
             };
-            write(&db, &end, 1).await.unwrap();
+            write(&mut db, &end, 1).await.unwrap();
 
             let context = format!("{features:?}");
             let mut expected: Vec<String> = left.into_iter().map(String::from).collect();
@@ -561,10 +561,10 @@ fn test_session_delete_shadow_keys_read_failure() {
         let mut failures = 0;
         for n in 1.. {
             let factory = stores.cold_factory();
-            let db = open(&factory, NAMESPACE, 1, None).await;
+            let mut db = open(&factory, NAMESPACE, 1, None).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let written = write(&db, &request, 0).await;
+            let written = write(&mut db, &request, 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             match written {

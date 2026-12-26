@@ -167,10 +167,14 @@ fn test_db_golden() {
                     let offset = offset as i64;
                     match entry {
                         GoldenEntry::Control(request) => {
-                            control_at(&db, &request, offset, timestamp).await.unwrap();
+                            control_at(&mut db, &request, offset, timestamp)
+                                .await
+                                .unwrap();
                         }
                         GoldenEntry::Write(request) => {
-                            write_at(&db, &request, offset, timestamp).await.unwrap();
+                            write_at(&mut db, &request, offset, timestamp)
+                                .await
+                                .unwrap();
                         }
                     }
                     if flush {
@@ -182,7 +186,7 @@ fn test_db_golden() {
                     }
                 }
                 let config = golden_term_config(encoder);
-                record_term(&db, 1, &config, GOLDEN_TIMESTAMP)
+                record_term(&mut db, 1, &config, GOLDEN_TIMESTAMP)
                     .await
                     .unwrap();
                 if reopen {

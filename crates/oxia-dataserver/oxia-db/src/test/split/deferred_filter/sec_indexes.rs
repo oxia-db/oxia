@@ -35,7 +35,7 @@ use crate::sec_indexes::{
 use crate::split::filter::is_hash_in_range;
 use crate::split::filter::tests::split_ranges;
 use crate::tests::{index, index_key_of, poll_now, simulate, text, write};
-use crate::{Database, DatabaseReader, Db};
+use crate::{Database, DatabaseReader, Db, DbReader};
 
 #[test]
 fn test_secondary_indexes_deferred_split_filter() {
@@ -121,17 +121,14 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let write = split_child_records(5, &left, &right);
-        let db = new_split_child_db(&stores, &write).await;
+        let mut db = new_split_child_db(&stores, &write).await;
 
         let request = list_request(Some("idx"), "sec-", "sec-~", false);
         let bytes = request.encode_to_vec();
-        let mut it = secondary_index_list(
-            &db.reader.inner,
-            &ListRequestView::decode_view(&bytes).unwrap(),
-        )
-        .await
-        .unwrap();
-        apply_split_filter_step(&db, 2, write.puts.len() as u32, 0).await;
+        let reader = db.reader().clone();
+        let view = ListRequestView::decode_view(&bytes).unwrap();
+        let mut it = secondary_index_list(&reader.inner, &view).await.unwrap();
+        apply_split_filter_step(&mut db, 2, write.puts.len() as u32, 0).await;
         assert!(db.reader.inner.deferred_split_filter().is_none());
         let mut listed = Vec::new();
         while it.is_valid() {
@@ -139,6 +136,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step() {
             it.next().await.unwrap();
         }
         drop(it);
+        drop(reader);
         let mut expected = left.clone();
         expected.sort();
         listed.sort();
@@ -152,13 +150,14 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step_floor() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let write = with_separators(split_child_records(5, &left, &right));
-        let db = cold(&stores, new_split_child_db(&stores, &write).await).await;
+        let mut db = cold(&stores, new_split_child_db(&stores, &write).await).await;
 
+        let reader = db.reader().clone();
         stores.fs.pause_at(1);
         let response = {
-            let mut get = pin!(index_get(&db, "sec-06", KeyComparisonType::FLOOR));
+            let mut get = pin!(index_get(&reader, "sec-06", KeyComparisonType::FLOOR));
             assert!(poll_now(get.as_mut()).is_pending());
-            apply_split_filter_step(&db, 2, write.puts.len() as u32, 0).await;
+            apply_split_filter_step(&mut db, 2, write.puts.len() as u32, 0).await;
             assert!(db.reader.inner.deferred_split_filter().is_none());
             get.await
         };
@@ -168,6 +167,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_last_step_floor() {
             Some(&b"sec-04"[..])
         );
         assert_eq!(response.key.as_deref(), Some(left[4].as_bytes()));
+        drop(reader);
         db.close().await.unwrap();
     });
 }
@@ -177,11 +177,11 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
     simulate(async |stores| {
         let (left, right) = split_keys_with("key-{}", 5);
         let request = split_child_records(5, &left, &right);
-        let db = new_split_child_db(&stores, &request).await;
+        let mut db = new_split_child_db(&stores, &request).await;
         let filter = db.reader.inner.deferred_split_filter().unwrap();
 
-        let mut it = db
-            .reader
+        let reader = db.reader().clone();
+        let mut it = reader
             .inner
             .key_prefix_iterator(b"__oxia/idx/idx/", b"")
             .unwrap();
@@ -194,10 +194,11 @@ fn test_secondary_indexes_deferred_split_filter_replaced_record() {
             }],
             ..WriteRequest::default()
         };
-        write(&db, &replace, 2).await.unwrap();
+        write(&mut db, &replace, 2).await.unwrap();
         let entry = index_key_of(right[0].as_bytes(), "idx", "sec-05");
         assert!(!it.keeps_index_entry(&filter, &entry).await.unwrap());
         drop(it);
+        drop(reader);
         assert!(index_list(&db, "sec-05", "sec-06", false).await.is_empty());
         db.close().await.unwrap();
     });
@@ -208,7 +209,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
     for scan in [false, true] {
         simulate(async move |stores| {
             let (left, right) = split_keys_with("key-{}", 5);
-            let db = new_split_child_db(&stores, &split_child_records(5, &left, &right)).await;
+            let mut db = new_split_child_db(&stores, &split_child_records(5, &left, &right)).await;
             let race = WriteRequest {
                 puts: vec![PutRequest {
                     key: left[2].as_bytes().to_vec(),
@@ -222,15 +223,16 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 }],
                 ..WriteRequest::default()
             };
+            let reader = db.reader().clone();
             let mut keys = Vec::new();
             if scan {
                 let request = scan_request(Some("idx"), "sec-", "sec-~", false);
                 let bytes = request.encode_to_vec();
                 let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-                let mut it = secondary_index_range_scan(&db.reader.inner, &view)
+                let mut it = secondary_index_range_scan(&reader.inner, &view)
                     .await
                     .unwrap();
-                write(&db, &race, 2).await.unwrap();
+                write(&mut db, &race, 2).await.unwrap();
                 while it.is_valid() {
                     let record = it.record();
                     let key = text(record.key.as_deref().unwrap());
@@ -250,14 +252,15 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes() {
                 let request = list_request(Some("idx"), "sec-", "sec-~", false);
                 let bytes = request.encode_to_vec();
                 let view = ListRequestView::decode_view(&bytes).unwrap();
-                let mut it = secondary_index_list(&db.reader.inner, &view).await.unwrap();
-                write(&db, &race, 2).await.unwrap();
+                let mut it = secondary_index_list(&reader.inner, &view).await.unwrap();
+                write(&mut db, &race, 2).await.unwrap();
                 while it.is_valid() {
                     keys.push(text(it.key()));
                     it.next().await.unwrap();
                 }
             }
             assert_eq!(keys, left, "scan: {scan}");
+            drop(reader);
             db.close().await.unwrap();
         });
     }
@@ -272,7 +275,7 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes_get() {
             &with_separators(split_child_records(5, &left, &right)),
         )
         .await;
-        let db = cold(&stores, db).await;
+        let mut db = cold(&stores, db).await;
         let race = WriteRequest {
             puts: vec![PutRequest {
                 key: left[2].as_bytes().to_vec(),
@@ -294,22 +297,24 @@ fn test_secondary_indexes_deferred_split_filter_racing_writes_get() {
         let view = GetRequestView::decode_view(&bytes).unwrap();
         let (mut buf, mut response) = (IndexGetBuf::default(), GetResponse::default());
 
+        let reader = db.reader().clone();
         stores.fs.pause_at(1);
         {
             let mut get = pin!(secondary_index_get(
-                &db.reader.inner,
+                &reader.inner,
                 &view,
                 &mut buf,
                 &mut response
             ));
             assert!(poll_now(get.as_mut()).is_pending());
-            write(&db, &race, 2).await.unwrap();
+            write(&mut db, &race, 2).await.unwrap();
             get.await.unwrap();
         }
         assert_eq!(response.status, Status::OK);
         assert_eq!(response.key.as_deref(), Some(left[2].as_bytes()));
         let value = format!("value-{}", left[2]);
         assert_eq!(response.value.as_deref(), Some(value.as_bytes()));
+        drop(reader);
         db.close().await.unwrap();
     });
 }
@@ -402,7 +407,11 @@ async fn index_range_scan(db: &Db<SimFs>, start: &str, end: &str) -> Vec<String>
 }
 
 /// The record that `comparison` finds from the secondary key `key`, without its value.
-async fn index_get(db: &Db<SimFs>, key: &str, comparison: KeyComparisonType) -> GetResponse {
+async fn index_get(
+    db: &impl AsRef<DbReader<SimFs>>,
+    key: &str,
+    comparison: KeyComparisonType,
+) -> GetResponse {
     let request = get_request("idx", key, comparison);
     get_index(db, &request).await.unwrap()
 }

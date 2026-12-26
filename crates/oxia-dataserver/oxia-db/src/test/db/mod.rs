@@ -31,7 +31,6 @@ mod state;
 mod stores;
 mod writes;
 
-use std::future::poll_fn;
 use std::path::Path;
 use std::pin::pin;
 use std::sync::atomic::{AtomicUsize, Ordering};

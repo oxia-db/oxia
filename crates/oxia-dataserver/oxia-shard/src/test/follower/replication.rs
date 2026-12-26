@@ -100,8 +100,8 @@ fn test_follower_duplicate_entry_ack_concurrent_appends() {
 #[test]
 fn test_follower_controller_reject_entries_with_different_term() {
     simulate(async |env| {
-        let db = env.open_db().await;
-        record_term(&db, 5, &TermConfig::default(), 0)
+        let mut db = env.open_db().await;
+        record_term(&mut db, 5, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();

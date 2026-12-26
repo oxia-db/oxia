@@ -46,7 +46,7 @@ use crate::{Database, Db, DbError};
 #[test]
 fn test_secondary_index_reads_fail_on_read_error() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let long = "x".repeat(100_000);
         let records = (0..3).map(|i| PutRequest {
             secondary_indexes: vec![
@@ -55,7 +55,7 @@ fn test_secondary_index_reads_fail_on_read_error() {
             ],
             ..put(format!("/{i}"), &long)
         });
-        write(&db, &puts(records.collect()), 0).await.unwrap();
+        write(&mut db, &puts(records.collect()), 0).await.unwrap();
         // The entries and the records go to the disk
         db.close().await.unwrap();
 
@@ -101,7 +101,7 @@ fn test_secondary_index_reads_fail_on_read_error() {
 #[cfg(not(target_env = "msvc"))]
 fn test_secondary_index_reads_allocations() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // In the order of their entries. The first is the longest, so that its
         // keys grow the buffers
         let records = [
@@ -116,7 +116,7 @@ fn test_secondary_index_reads_allocations() {
             secondary_indexes: vec![index("idx", secondary_key)],
             ..put(key, "v")
         });
-        write(&db, &puts(indexed.into()), 0).await.unwrap();
+        write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
         // To the entry of "/c", seeking past the one of "/b", then past the
         // end, skipping the one of "/d"

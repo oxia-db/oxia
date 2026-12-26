@@ -29,13 +29,13 @@ use crate::tests::{index, new_kv, put, put_records, puts, simulate, write};
 fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let records = [("/a", "a"), ("/c", "a\x01x"), ("/d", "b")];
             let indexed = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.into()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
             let request = get_request("idx", "a", KeyComparisonType::HIGHER);
             let response = get_index(&db, &request).await.unwrap();
@@ -52,7 +52,7 @@ fn test_secondary_index_get_higher_returns_longer_key_with_separator() {
 fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             // Many records share the secondary key "m", with one record on each
             // side of it
             let mut records = vec![("l".to_string(), "l"), ("n".to_string(), "n")];
@@ -61,7 +61,7 @@ fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.collect()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.collect()), 0).await.unwrap();
 
             for (key, expected) in [
                 ("l", found("m-00", "m")),
@@ -86,7 +86,7 @@ fn test_secondary_indices_get_higher_skips_shared_secondary_key() {
 fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let records = [
                 ("/a", "a"),
                 ("/b", "a\x01"),
@@ -98,7 +98,7 @@ fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.into()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
             let c = || found("/c", "a\x01x");
             let d = || found("/d", "b\x01");
@@ -143,13 +143,13 @@ fn test_secondary_index_get_finds_keys_that_the_requested_key_extends() {
 fn test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let records = [("/y", "9"), ("/x", "a"), ("/z", "b"), ("/w", "c\x00d")];
             let indexed = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.into()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
             let x = || found("/x", "a");
             let z = || found("/z", "b");
@@ -188,13 +188,13 @@ fn test_secondary_index_get_finds_keys_that_the_requested_key_extends_with_nul()
 fn test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let records = [("/x", "a"), ("/y", "a\x00b")];
             let indexed = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.into()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
             let x = || found("/x", "a");
             let y = || found("/y", "a\x00b");
@@ -225,13 +225,13 @@ fn test_secondary_index_ceiling_prefers_the_exact_key_over_its_nul_extension() {
 fn test_secondary_index_ceiling_finds_nul_extension_before_separator_extension() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let records = [("/w", "c\x00d"), ("/v", "c\x01x")];
             let indexed = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.into()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
             for comparison in [KeyComparisonType::CEILING, KeyComparisonType::HIGHER] {
                 let response = get_index(&db, &get_request("idx", "c", comparison))
@@ -255,13 +255,13 @@ fn test_secondary_index_ceiling_finds_nul_extension_before_separator_extension()
 fn test_secondary_index_lower_finds_shorter_key_past_every_entry() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let records = [("/x", "a"), ("/z", "a\x00b\x00")];
             let indexed = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.into()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
             let request = get_request("idx", "a\x00b", KeyComparisonType::LOWER);
             let response = get_index(&db, &request).await.unwrap();
@@ -284,13 +284,13 @@ fn test_secondary_index_lower_finds_shorter_key_past_every_entry() {
 fn test_secondary_index_get_lower_finds_entry_of_shorter_key() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let records = [("0", "a"), ("x", "a"), ("/c", "a\x01x")];
             let indexed = records.map(|(key, secondary_key)| PutRequest {
                 secondary_indexes: vec![index("idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.into()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
             for (key, expected) in [("a\x015", found("0", "a")), ("a\x01", found("x", "a"))] {
                 let request = get_request("idx", key, KeyComparisonType::LOWER);
@@ -312,12 +312,12 @@ fn test_secondary_index_get_lower_finds_entry_of_shorter_key() {
 #[test]
 fn test_secondary_index_get_lower_ignores_shorter_key_entry_without_primary_key() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let request = puts(vec![PutRequest {
             secondary_indexes: vec![index("idx", "a")],
             ..put("/c", "0")
         }]);
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
         db.close().await.unwrap();
         let kv = new_kv(&stores, 1, Encoder::Hierarchical).await;
         put_records(&kv, &[(b"__oxia/idx/idx/a\x01\x01", b"")]).await;
@@ -368,7 +368,7 @@ fn test_secondary_index_get_skips_entries_without_primary_key() {
 #[test]
 fn test_secondary_index_get_floor_steps_past_entries_without_primary_key() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(
             ["a", "c"]
                 .map(|key| PutRequest {
@@ -377,7 +377,7 @@ fn test_secondary_index_get_floor_steps_past_entries_without_primary_key() {
                 })
                 .into(),
         );
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
         db.close().await.unwrap();
         // Not the key of an entry, between the ones of "a" and "c"
         let kv = new_kv(&stores, 1, Encoder::Natural).await;

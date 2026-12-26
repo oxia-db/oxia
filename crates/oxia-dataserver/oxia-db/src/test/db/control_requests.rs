@@ -26,10 +26,10 @@ fn test_db_process_control_request_fails_when_write_fails() {
         let mut failures = 0;
         for n in 1.. {
             let stores = Stores::new(runtime.clone(), true);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             let ops = stores.fs.ops();
             stores.fs.fail_at(n);
-            let enabled = enable_features(&db, &[checksum], 0).await;
+            let enabled = enable_features(&mut db, &[checksum], 0).await;
             stores.fs.stop_failing();
             let failed = stores.fs.ops() - ops >= n;
             let errored = enabled.is_err();
@@ -37,7 +37,7 @@ fn test_db_process_control_request_fails_when_write_fails() {
                 assert!(err.to_string().contains("simulated failure"), "{n}: {err}");
                 assert!(!db.reader().features().contains(checksum), "{n}");
                 assert_eq!(commit_offset(&db).await, INVALID_OFFSET, "{n}");
-                enable_features(&db, &[checksum], 0).await.unwrap();
+                enable_features(&mut db, &[checksum], 0).await.unwrap();
             }
             assert!(db.reader().features().contains(checksum), "{n}");
             assert_eq!(commit_offset(&db).await, 0, "{n}");
@@ -57,7 +57,7 @@ fn test_db_process_control_request_fails_when_write_fails() {
 #[test]
 fn test_db_process_control_request_rejects_unsupported_feature() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let unknown = EnumValue::from(999);
         let request = ControlRequest {
             value: FeatureEnableRequest {
@@ -67,7 +67,7 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
             .into(),
             ..Default::default()
         };
-        let err = control_at(&db, &request, 0, 0).await.unwrap_err();
+        let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
         let rejected =
             matches!(&err, DbError::UnsupportedFeatures(features) if *features == [unknown]);
         assert!(rejected, "{err}");
@@ -87,9 +87,9 @@ fn test_db_process_control_request_rejects_unsupported_feature() {
 #[test]
 fn test_db_process_control_request_rejects_unknown_type() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = ControlRequest::default();
-        let err = control_at(&db, &request, 0, 0).await.unwrap_err();
+        let err = control_at(&mut db, &request, 0, 0).await.unwrap_err();
         assert!(matches!(err, DbError::UnsupportedControlRequest), "{err}");
         assert_eq!(err.to_string(), "unsupported control request");
         assert!(std::error::Error::source(&err).is_none());
@@ -104,11 +104,11 @@ fn test_db_process_control_request_rejects_unknown_type() {
 #[test]
 fn test_db_process_control_request_records_checksum() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
             .unwrap();
-        write(&db, &puts(vec![put("a", "v")]), 1).await.unwrap();
+        write(&mut db, &puts(vec![put("a", "v")]), 1).await.unwrap();
         let checksum = db.checksum();
         assert!(!checksum.is_zero());
 
@@ -116,7 +116,7 @@ fn test_db_process_control_request_records_checksum() {
             value: RecordChecksumRequest::default().into(),
             ..Default::default()
         };
-        assert_eq!(control_at(&db, &request, 2, 0).await.unwrap(), checksum);
+        assert_eq!(control_at(&mut db, &request, 2, 0).await.unwrap(), checksum);
         assert_eq!(db.checksum(), checksum);
         assert_eq!(commit_offset(&db).await, 2);
         db.close().await.unwrap();

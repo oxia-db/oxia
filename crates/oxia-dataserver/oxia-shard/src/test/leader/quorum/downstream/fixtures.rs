@@ -254,9 +254,9 @@ async fn with_env(runtime: Runtime, writes: &[WriteRequest], test: &impl AsyncFn
     if !writes.is_empty() {
         let databases = databases(fs.clone(), runtime.clone(), "data");
         let key_sorting = Some(Encoder::Hierarchical);
-        let db = databases.open(NAMESPACE, SHARD, key_sorting).await.unwrap();
+        let mut db = databases.open(NAMESPACE, SHARD, key_sorting).await.unwrap();
         for (offset, request) in (0..).zip(writes) {
-            write(&db, request, offset).await.unwrap();
+            write(&mut db, request, offset).await.unwrap();
         }
         db.close().await.unwrap();
     }

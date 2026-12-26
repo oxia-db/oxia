@@ -174,7 +174,7 @@ pub(super) fn seed_shard(
         manifest.set_instance_id("cluster-a").await.unwrap();
         let key_sorting = Some(Encoder::Hierarchical);
         // The entries record notifications, as those of a term that has them
-        let db = open(&databases(&runtime, dir), namespace, 0, key_sorting).await;
+        let mut db = open(&databases(&runtime, dir), namespace, 0, key_sorting).await;
         let wal = open_log(dir, namespace, *entries.start(), 1).await;
         for offset in 0..=entries.end().max(&applied).to_owned() {
             let entry = write_entry(offset, puts(vec![put(format!("key-{offset}"), "value")]));
@@ -186,7 +186,7 @@ pub(super) fn seed_shard(
                 assert_eq!(appended.offset, offset as u64);
             }
             if offset <= applied {
-                follow(&db, &entry).await.unwrap();
+                follow(&mut db, &entry).await.unwrap();
             }
         }
         wal.close().await.unwrap();

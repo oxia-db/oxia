@@ -17,7 +17,7 @@
 
 use std::rc::Rc;
 
-use buffa::{Message, RepeatedView, SizeCache};
+use buffa::{Message, RepeatedView};
 use oxia_checksum::Checksum;
 use oxia_proto::io::oxia::proto::v1::{WriteRequestView, WriteResponse};
 use oxia_proto::proto::__buffa::view::oneof::control_request;
@@ -25,10 +25,9 @@ use oxia_proto::proto::ControlRequestView;
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
-use super::apply::{Rejection, Written};
-use super::inner::{
-    CHECKSUM_KEY, COMMIT_OFFSET_KEY, Inner, LAST_VERSION_ID_KEY, LOG_TARGET, Scratch,
-};
+use super::Db;
+use super::apply::{Applied, Rejection};
+use super::inner::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, Inner, LAST_VERSION_ID_KEY, LOG_TARGET};
 use super::operations::Operations;
 use super::records::{feature_flag_key, put_number};
 use crate::kvstore::WriteBatch;
@@ -36,7 +35,7 @@ use crate::notifications::NOTIFICATIONS_PREFIX;
 use crate::split::deferred_filter::DeferredSplitFilter;
 use crate::{DbError, feature, split};
 
-impl<F: Fs> Inner<F> {
+impl<F: Fs> Db<F> {
     /// Applies the write request of the log entry at `offset`, in a batch of its own, and writes
     /// what it did to `response`.
     ///
@@ -47,50 +46,52 @@ impl<F: Fs> Inner<F> {
     /// records of the other child: for them, those don't exist. The first one ends the
     /// notifications that it inherited.
     pub(super) async fn process_write(
-        &self,
+        &mut self,
         request: WriteRequestView<'_>,
         offset: i64,
         timestamp: u64,
         split_filter: Option<&DeferredSplitFilter>,
-        scratch: &mut Scratch,
         response: &mut WriteResponse,
-    ) -> Result<Written, DbError> {
+    ) -> Result<Applied, DbError> {
         if split_filter.is_some() {
             self.close_inherited_notifications(offset, timestamp)
                 .await?;
         }
-        self.metrics.puts.add(request.puts.len() as u64);
-        self.metrics.deletes.add(request.deletes.len() as u64);
-        self.metrics
+        // A clone, for the timer to last as long as the write, which borrows the whole database
+        let inner = Rc::clone(&self.reader.inner);
+        let metrics = &inner.metrics;
+        metrics.puts.add(request.puts.len() as u64);
+        metrics.deletes.add(request.deletes.len() as u64);
+        metrics
             .delete_ranges
             .add(request.delete_ranges.len() as u64);
-        let _timer = self.metrics.batch_write_latency.timer();
-        let written = self
-            .apply_write(request, offset, timestamp, split_filter, scratch, response)
+        let _timer = metrics.batch_write_latency.timer();
+        let applied = self
+            .apply_write(request, offset, timestamp, split_filter, response)
             .await;
-        if !matches!(written, Ok(Written::Done)) {
+        if !matches!(applied, Ok(Applied::Done)) {
             // What the operations before the failure did isn't committed: Go
             // returns no response
             response.clear();
         }
-        written
+        applied
     }
 
-    /// Applies the write of [`Inner::process_write`]. Unless it is done, `response` still says what
-    /// the operations before the failure did.
+    /// Applies the write of [`process_write`](Self::process_write). Unless it is done, `response`
+    /// still says what the operations before the failure did.
     async fn apply_write(
-        &self,
+        &mut self,
         request: WriteRequestView<'_>,
         offset: i64,
         timestamp: u64,
         split_filter: Option<&DeferredSplitFilter>,
-        scratch: &mut Scratch,
         response: &mut WriteResponse,
-    ) -> Result<Written, DbError> {
-        let mut batch = self.kv.write_batch();
+    ) -> Result<Applied, DbError> {
+        let (inner, scratch) = (&*self.reader.inner, &mut self.scratch);
+        let mut batch = inner.kv.write_batch();
         scratch.notifications.start(
-            self.notifications_tracker.enabled(),
-            self.shard,
+            inner.notifications_tracker.enabled(),
+            inner.shard,
             offset,
             timestamp,
         );
@@ -101,8 +102,8 @@ impl<F: Fs> Inner<F> {
         let mut operations = Operations {
             batch: &mut batch,
             scratch,
-            features: self.features.get(),
-            version_id: self.committed_version_id.get(),
+            features: inner.features.get(),
+            version_id: self.version_id,
             timestamp,
             records_deleted: false,
             split_filter,
@@ -111,7 +112,7 @@ impl<F: Fs> Inner<F> {
         let applied = operations.apply(request, response).await;
         if operations.records_deleted {
             // Whether the write commits or not
-            self.notifications_tracker.records_deleted();
+            inner.notifications_tracker.records_deleted();
         }
         let version_id = operations.version_id;
         let rejection = match applied {
@@ -124,20 +125,21 @@ impl<F: Fs> Inner<F> {
         };
         if let Some(rejection) = rejection {
             drop(batch);
-            self.record_applied(offset, timestamp, &mut scratch.sizes)
-                .await?;
+            self.record_applied(offset, timestamp).await?;
+            let inner = &self.reader.inner;
             tracing::warn!(
                 target: LOG_TARGET,
-                namespace = self.namespace,
-                shard = self.shard,
+                namespace = inner.namespace,
+                shard = inner.shard,
                 offset,
                 error = %rejection,
                 "Rejected write request, it has no effect"
             );
-            return Ok(Written::Rejected(rejection));
+            return Ok(Applied::Rejected(rejection));
         }
-        self.write_ops_total
-            .set(self.write_ops_total.get() + ops as u64);
+        inner
+            .write_ops_total
+            .set(inner.write_ops_total.get() + ops as u64);
 
         let sizes = &mut scratch.sizes;
         put_number(&mut batch, sizes, COMMIT_OFFSET_KEY, offset, timestamp)?;
@@ -149,8 +151,8 @@ impl<F: Fs> Inner<F> {
             timestamp,
         )?;
         scratch.notifications.write(&mut batch)?;
-        let mut checksum = self.committed_checksum.get();
-        if !checksum.is_zero() || self.features.get().contains(Feature::FEATURE_DB_CHECKSUM) {
+        let mut checksum = self.checksum;
+        if !checksum.is_zero() || inner.features.get().contains(Feature::FEATURE_DB_CHECKSUM) {
             checksum = batch.checksum(checksum);
             // The CRC as it is, not the masked value of a stored CRC, as Go
             // records it
@@ -158,15 +160,17 @@ impl<F: Fs> Inner<F> {
             put_number(&mut batch, &mut scratch.sizes, CHECKSUM_KEY, crc, timestamp)?;
         }
         batch.commit().await?;
-        self.committed_version_id.set(version_id);
-        self.committed_checksum.set(checksum);
-        self.notifications_tracker.committed(&scratch.notifications);
+        self.version_id = version_id;
+        self.checksum = checksum;
+        inner
+            .notifications_tracker
+            .committed(&scratch.notifications);
         // Only once committed, as in Go: a waiter must never get a key that
         // no record has, e.g. of a write that failed after its sequential put
         for (sequence, key) in scratch.generated_keys.iter() {
-            self.sequence_waiters.updated(sequence, key);
+            inner.sequence_waiters.updated(sequence, key);
         }
-        Ok(Written::Done)
+        Ok(Applied::Done)
     }
 
     /// Records the entry at `offset` as applied, with no effect, as for a write that is
@@ -178,12 +182,12 @@ impl<F: Fs> Inner<F> {
     /// notifications and the checksum are those of a member that dropped the request without
     /// recording it, like the leaders of the versions before.
     pub(super) async fn record_applied(
-        &self,
+        &mut self,
         offset: i64,
         timestamp: u64,
-        sizes: &mut SizeCache,
     ) -> Result<(), DbError> {
-        let mut batch = self.kv.write_batch();
+        let mut batch = self.reader.inner.kv.write_batch();
+        let sizes = &mut self.scratch.sizes;
         put_number(&mut batch, sizes, COMMIT_OFFSET_KEY, offset, timestamp)?;
         batch.commit().await
     }
@@ -199,11 +203,10 @@ impl<F: Fs> Inner<F> {
     /// support: applying the entries after it with the feature off would
     /// silently diverge from the replicas that support it.
     pub(super) async fn process_control_request(
-        &self,
+        &mut self,
         request: ControlRequestView<'_>,
         offset: i64,
         timestamp: u64,
-        scratch: &mut Scratch,
     ) -> Result<Checksum, DbError> {
         let mut step = None;
         let features = match request.value {
@@ -221,7 +224,8 @@ impl<F: Fs> Inner<F> {
             return Err(DbError::UnsupportedFeatures(unsupported));
         }
 
-        let mut batch = self.kv.write_batch();
+        let (inner, scratch) = (&*self.reader.inner, &mut self.scratch);
+        let mut batch = inner.kv.write_batch();
         let sizes = &mut scratch.sizes;
         put_number(&mut batch, sizes, COMMIT_OFFSET_KEY, offset, timestamp)?;
         // In the order of the request, as Go writes them
@@ -234,12 +238,12 @@ impl<F: Fs> Inner<F> {
         let mut split_filter = None;
         let mut inherited = None;
         if let Some(step) = &step {
-            split_filter = self
+            split_filter = inner
                 .apply_split_filter(&mut batch, step, timestamp, scratch)
                 .await?;
             if split_filter.is_none() {
-                inherited =
-                    self.close_inherited_notifications_with_filter(&mut batch, offset, timestamp)?;
+                inherited = inner
+                    .close_inherited_notifications_with_filter(&mut batch, offset, timestamp)?;
             }
         }
         batch.commit().await?;
@@ -247,37 +251,44 @@ impl<F: Fs> Inner<F> {
             .iter()
             .filter_map(|feature| feature::supported(*feature))
         {
-            self.enable_feature(feature);
+            inner.enable_feature(feature);
         }
         if step.is_some() {
-            self.deferred_split_filter
+            inner
+                .deferred_split_filter
                 .replace(split_filter.map(Rc::new));
         }
         if let Some(inherited) = inherited {
-            self.inherited_notifications.replace(inherited);
+            inner.inherited_notifications.replace(inherited);
         }
-        Ok(self.committed_checksum.get())
+        Ok(self.checksum)
     }
 
     /// Ends the notifications that a split child inherited before the entry at `offset`, if they
     /// haven't ended: the child delivers all those from there on.
     async fn close_inherited_notifications(
-        &self,
+        &mut self,
         offset: i64,
         timestamp: u64,
     ) -> Result<(), DbError> {
-        if !split::notifications::is_open(&self.inherited_notifications.borrow()) {
+        let inner = &*self.reader.inner;
+        if !split::notifications::is_open(&inner.inherited_notifications.borrow()) {
             return Ok(());
         }
         let closed =
-            split::notifications::closed_at(&self.inherited_notifications.borrow(), offset - 1);
-        let mut batch = self.kv.write_batch();
+            split::notifications::closed_at(&inner.inherited_notifications.borrow(), offset - 1);
+        let mut batch = inner.kv.write_batch();
         split::notifications::put_inherited_notifications(&mut batch, &closed, timestamp)?;
         batch.commit().await?;
-        self.inherited_notifications.replace(closed);
+        inner.inherited_notifications.replace(closed);
         Ok(())
     }
+}
 
+impl<F: Fs> Inner<F> {
+    /// Writes to `batch`, which ends the deferred filter of a split child, that the notifications
+    /// that the child inherited end before the entry at `offset`, and returns them, or none if they
+    /// have ended already.
     fn close_inherited_notifications_with_filter(
         &self,
         batch: &mut WriteBatch<'_, F>,

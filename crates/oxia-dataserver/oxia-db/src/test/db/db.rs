@@ -30,12 +30,12 @@ async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
 #[test]
 fn it_closes_once_every_other_handle_is_dropped() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "1")]), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
         let reading = db.reader().clone();
         assert_eq!(
             format!("{db:?}"),
-            "Db { reader: DbReader { handles: 2, .. } }"
+            "Db { reader: DbReader { handles: 2, .. }, .. }"
         );
 
         let mut close = pin!(db.close());
@@ -53,8 +53,8 @@ fn it_closes_once_every_other_handle_is_dropped() {
 #[test]
 fn it_removes_its_files_once_every_other_handle_is_dropped() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "1")]), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
         let reading = db.reader().clone();
         let mut delete = pin!(db.delete());
         assert!(poll_now(delete.as_mut()).is_pending());
@@ -67,13 +67,14 @@ fn it_removes_its_files_once_every_other_handle_is_dropped() {
     });
 }
 
-/// Two handles that close wait for each other: a bug of the caller, which is told.
+/// Dropped rather than closed, it lets its store go: the shard opens it again.
 #[test]
-#[should_panic(expected = "one handle closes the database")]
-fn two_handles_dont_both_close_it() {
+fn it_opens_again_once_it_is_dropped() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        let other = db.clone();
-        let _ = tokio::join!(db.close(), other.close());
+        for _ in 0..2 {
+            let db = stores.open(Encoder::Natural).await;
+            drop(db);
+        }
+        stores.open(Encoder::Natural).await.close().await.unwrap();
     });
 }

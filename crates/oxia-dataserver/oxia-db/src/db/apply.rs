@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The write: what changes a database, what a change did, and their order.
+//! The entries of the log: how the database applies each, and what it did.
 
 use std::{fmt, mem};
 
@@ -24,66 +24,18 @@ use oxia_proto::proto::LogEntryValueView;
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
-use super::TermConfig;
-use super::inner::{Inner, Scratch};
+use super::Db;
+use crate::DbError;
 use crate::split::filter::filter_write_request_for_split;
-use crate::{DbError, SplitRange};
 
-/// What changes a database.
-#[derive(Debug)]
-pub enum Change<'a> {
-    /// A committed entry of the log: the one after the last applied. It applies the same on every
-    /// member, whether it leads or not.
-    Entry {
-        /// The entry.
-        entry: &'a LogEntryView<'a>,
-        /// The hash range that the stream of the leader gives a split child, which observes its
-        /// parent: the child applies the entry filtered to it. A child filters the entries of its
-        /// parent all the same without one, as when it replays its log, by the range that its
-        /// [split](Change::Split) recorded; and while it still holds the records of the other
-        /// child, it applies them whole, as the parent did.
-        range: Option<&'a HashRange>,
-        /// Where the response of the write goes, for a client that waits for it: an empty one,
-        /// which stays so if the write is rejected, or fails, or if the entry holds none.
-        response: Option<&'a mut WriteResponse>,
-    },
-    /// The term that the shard is fenced in, which isn't in the log. It is durable once written,
-    /// and the entries applied from then on record notifications if its configuration says so.
-    /// After an error, it is recorded, or not.
-    Term {
-        /// The term, which is not before the one recorded.
-        term: i64,
-        /// Its configuration.
-        config: &'a TermConfig,
-        /// When it was fenced, in milliseconds since the epoch.
-        timestamp: u64,
-    },
-    /// The split of the shard, once the snapshot of the parent is its database: the child keeps
-    /// the records of its range. It is durable once written.
-    ///
-    /// If the term of the parent, which the snapshot records, pins
-    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records until its leader proposes
-    /// the steps that delete them
-    /// ([`is_split_pending`](crate::DatabaseReader::is_split_pending)). Without it, this deletes
-    /// them: after an error, some are left, and the same change deletes them.
-    Split {
-        /// The range of the child.
-        range: &'a SplitRange,
-        /// When it is written, in milliseconds since the epoch.
-        timestamp: u64,
-    },
-}
-
-/// What a change did.
+/// What an entry did, once it is applied: the same on every member.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub enum Written {
-    /// It is made: the writes of the entry, answered in the response; or the term, or the split,
-    /// which answer nothing.
+pub enum Applied {
+    /// Its writes are made. The response says what each did.
     Done,
-    /// The write of the entry was rejected, with no effect, by every member alike: the entry is
-    /// applied.
+    /// Its write was rejected, with no effect.
     Rejected(Rejection),
-    /// The entry holds a request of the leader: the checksum of the database before it.
+    /// It holds a request of the leader: the checksum of the database before it.
     Control(Checksum),
 }
 
@@ -124,69 +76,47 @@ impl fmt::Display for Rejection {
     }
 }
 
-impl<F: Fs> Inner<F> {
-    /// Makes `change`: see [`Database::write`](crate::Database::write).
-    pub(super) async fn write(&self, change: Change<'_>) -> Result<Written, DbError> {
-        // The lock is given in the order that it is asked for: so are the changes made
-        let scratch = &mut *self.scratch.lock().await;
-        match change {
-            Change::Entry {
-                entry,
-                range,
-                response,
-            } => self.write_entry(entry, range, response, scratch).await,
-            Change::Term {
-                term,
-                config,
-                timestamp,
-            } => {
-                self.record_term(term, config, timestamp, scratch).await?;
-                Ok(Written::Done)
-            }
-            Change::Split { range, timestamp } => {
-                self.split(range, timestamp).await?;
-                Ok(Written::Done)
-            }
-        }
-    }
-
-    async fn write_entry(
-        &self,
+impl<F: Fs> Db<F> {
+    /// Applies `entry`, if it is the one after the last applied: see
+    /// [`Database::apply`](crate::Database::apply).
+    pub(super) async fn apply_in_order(
+        &mut self,
         entry: &LogEntryView<'_>,
         range: Option<&HashRange>,
         response: Option<&mut WriteResponse>,
-        scratch: &mut Scratch,
-    ) -> Result<Written, DbError> {
-        let expected = self.applied_offset.get() + 1;
+    ) -> Result<Applied, DbError> {
+        let expected = self.reader.inner.applied_offset.get() + 1;
         if entry.offset != expected {
             return Err(DbError::OutOfOrder {
                 expected,
                 actual: entry.offset,
             });
         }
-        let written = if let Some(response) = response {
-            self.apply(entry, range, scratch, response).await
+        let applied = if let Some(response) = response {
+            self.apply_entry(entry, range, response).await
         } else {
-            let mut response = mem::take(&mut scratch.response);
-            let written = self.apply(entry, range, scratch, &mut response).await;
-            scratch.response = response;
-            written
+            let mut response = mem::take(&mut self.scratch.response);
+            let applied = self.apply_entry(entry, range, &mut response).await;
+            self.scratch.response = response;
+            applied
         };
-        let written = written?;
-        self.applied_offset.set(expected);
-        Ok(written)
+        let applied = applied?;
+        self.reader.inner.applied_offset.set(expected);
+        Ok(applied)
     }
 
     /// Applies the requests of `entry`, whatever its offset, each in a batch of its own, as Go's
     /// `ApplyLogEntry`, and returns what the last one did: a leader appends one per entry. The
     /// writes before one that failed stay.
-    pub(crate) async fn apply(
-        &self,
+    ///
+    /// Once the store has a batch, what is in memory follows it without a wait: a call that is
+    /// dropped leaves the two alike.
+    pub(crate) async fn apply_entry(
+        &mut self,
         entry: &LogEntryView<'_>,
         range: Option<&HashRange>,
-        scratch: &mut Scratch,
         response: &mut WriteResponse,
-    ) -> Result<Written, DbError> {
+    ) -> Result<Applied, DbError> {
         let (offset, timestamp) = (entry.offset, entry.timestamp);
         let value = LogEntryValueView::decode_view(entry.value);
         let value = value.map_err(|source| DbError::InvalidEntry { offset, source })?;
@@ -195,38 +125,37 @@ impl<F: Fs> Inner<F> {
             Some(log_entry_value::Value::ControlRequest(request)) => {
                 response.clear();
                 let checksum = self
-                    .process_control_request(*request, offset, timestamp, scratch)
+                    .process_control_request(*request, offset, timestamp)
                     .await?;
-                return Ok(Written::Control(checksum));
+                return Ok(Applied::Control(checksum));
             }
             None => return Err(DbError::UnknownEntryType),
         };
 
-        let deferred = self.deferred_split_filter();
-        let recorded = self.split_filter.get();
+        let deferred = self.reader.inner.deferred_split_filter();
+        let recorded = self.split_filter;
         let recorded = recorded.filter(|filter| entry.term <= filter.parent_term);
         let recorded = recorded.map(|filter| filter.hash_range());
         let range = range.filter(|_| deferred.is_none()).or(recorded.as_ref());
         // The entries that the parent wrote, whole, depend on the records of the other child
         let deferred = deferred.filter(|filter| range.is_some() || entry.term > filter.parent_term);
-        let mut written = None;
+        let mut applied = None;
         for mut write in requests.writes {
             if let Some(range) = range {
                 write = filter_write_request_for_split(write, range).unwrap_or_default();
             }
             let deferred = deferred.as_deref();
-            written = Some(
-                self.process_write(write, offset, timestamp, deferred, scratch, response)
+            applied = Some(
+                self.process_write(write, offset, timestamp, deferred, response)
                     .await?,
             );
         }
-        match written {
-            Some(written) => Ok(written),
+        match applied {
+            Some(applied) => Ok(applied),
             None => {
                 response.clear();
-                self.record_applied(offset, timestamp, &mut scratch.sizes)
-                    .await?;
-                Ok(Written::Done)
+                self.record_applied(offset, timestamp).await?;
+                Ok(Applied::Done)
             }
         }
     }

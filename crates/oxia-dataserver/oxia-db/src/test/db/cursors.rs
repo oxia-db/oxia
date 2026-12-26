@@ -45,8 +45,8 @@ fn indexed(key: &str, value: &str) -> PutRequest {
 #[test]
 fn a_read_gives_the_record_of_each_get() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &records(), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &records(), 0).await.unwrap();
         let request = ReadRequest {
             gets: vec![
                 get_value("b"),
@@ -91,8 +91,8 @@ fn a_read_gives_the_record_of_each_get() {
 #[test]
 fn a_list_and_a_range_scan_go_over_their_range() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &records(), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &records(), 0).await.unwrap();
         for (name, start, end, keys) in [
             (None, "b", "d", ["b", "c"]),
             (Some("idx"), "1", "3", ["c", "b"]),
@@ -118,7 +118,7 @@ fn a_list_and_a_range_scan_go_over_their_range() {
 #[test]
 fn a_read_of_the_disk_that_fails_fails_the_cursor() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // Longer than a block of a table, so that each record takes a read of its own
         let long = "x".repeat(20 * 1024);
         let puts = (0..3).map(|i| indexed(&format!("k{i}"), &format!("{i}{long}")));
@@ -126,7 +126,7 @@ fn a_read_of_the_disk_that_fails_fails_the_cursor() {
             puts: puts.collect(),
             ..Default::default()
         };
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
         db.close().await.unwrap();
 
         for (name, start, end) in [(None, "k", "l"), (Some("idx"), "0", "3")] {
@@ -149,8 +149,8 @@ fn a_read_of_the_disk_that_fails_fails_the_cursor() {
 #[test]
 fn a_damaged_record_fails_the_cursor() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "v")]), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
         put_raw(&db, b"b", &[0xff]).await;
         let damaged =
             |err: DbError| matches!(err, DbError::CorruptedRecord { key, .. } if key == b"b");

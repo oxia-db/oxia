@@ -2536,7 +2536,6 @@ dependencies = [
  "nanometer",
  "opentelemetry",
  "opentelemetry_sdk",
- "oxia-async",
  "oxia-checksum",
  "oxia-key",
  "oxia-metrics",

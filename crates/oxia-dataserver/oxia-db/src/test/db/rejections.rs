@@ -22,16 +22,16 @@ use super::*;
 #[test]
 fn test_db_secondary_index_name_validation() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let legacy = PutRequest {
             secondary_indexes: vec![index("tenant/users", "email")],
             ..put("legacy", "legacy")
         };
-        let response = write(&db, &puts(vec![legacy]), 0).await.unwrap();
+        let response = write(&mut db, &puts(vec![legacy]), 0).await.unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
 
         let validation = Feature::FEATURE_SECONDARY_INDEX_NAME_VALIDATION;
-        enable_features(&db, &[validation], 1).await.unwrap();
+        enable_features(&mut db, &[validation], 1).await.unwrap();
 
         let ephemeral_put = PutRequest {
             session_id: Some(5),
@@ -49,7 +49,7 @@ fn test_db_secondary_index_name_validation() {
             ..put("valid", "valid")
         };
         let request = puts(vec![ephemeral_put, sequence_put, valid_put]);
-        let response = write(&db, &request, 2).await.unwrap();
+        let response = write(&mut db, &request, 2).await.unwrap();
         let invalid = Status::INVALID_ARGUMENT;
         assert_eq!(
             put_results(&response),
@@ -139,7 +139,9 @@ fn test_db_rejected_write() {
             }
             let checksum = rejecting.checksum();
 
-            let err = write_at(&rejecting, &rejected, 1, 101).await.unwrap_err();
+            let err = write_at(&mut rejecting, &rejected, 1, 101)
+                .await
+                .unwrap_err();
             assert!(
                 matches!(&err, WriteFailure::Rejected(found) if *found == cause),
                 "{name}: {err}"
@@ -213,8 +215,8 @@ fn test_db_failed_write_is_not_rejected() {
         ];
         for (name, request, failed_key) in cases {
             let stores = Stores::new(runtime.clone(), false);
-            let db = stores.open(Encoder::Natural).await;
-            write(&db, &puts(vec![put("a", "a")]), 0).await.unwrap();
+            let mut db = stores.open(Encoder::Natural).await;
+            write(&mut db, &puts(vec![put("a", "a")]), 0).await.unwrap();
             // A value that is not a storage entry, at a regular key, which Go
             // writes too
             put_raw(&db, b"x", &[0x08, 0x01]).await;
@@ -222,7 +224,7 @@ fn test_db_failed_write_is_not_rejected() {
                 put_raw(&db, key, b"").await;
             }
 
-            let err = write(&db, &request, 1).await.unwrap_err();
+            let err = write(&mut db, &request, 1).await.unwrap_err();
             assert!(
                 matches!(&err, WriteFailure::Failed(
                     DbError::CorruptedRecord { key, .. } | DbError::InvalidShadowKey { key }

@@ -459,10 +459,10 @@ fn invalid_authentication(mut config: Config) -> Config {
 }
 
 /// Runs `with` on the database of `shard` in `dir`, which no server has open.
-async fn with_db(runtime: &Runtime, dir: &DataDir, shard: i64, with: impl AsyncFnOnce(&Db)) {
+async fn with_db(runtime: &Runtime, dir: &DataDir, shard: i64, with: impl AsyncFnOnce(&mut Db)) {
     let databases = databases(runtime, dir);
     let db = databases.open(DEFAULT_NAMESPACE, shard, None).await;
-    let db = db.unwrap();
-    with(&db).await;
+    let mut db = db.unwrap();
+    with(&mut db).await;
     db.close().await.unwrap();
 }

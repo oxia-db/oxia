@@ -48,10 +48,10 @@ use tokio::sync::oneshot;
 #[test]
 fn test_follower_restore_commit_offset() {
     simulate(async |env| {
-        let db = env.open_db().await;
+        let mut db = env.open_db().await;
         let entry = write_entry(9, puts(vec![put("xx", "")]));
-        apply(&db, &entry).await;
-        record_term(&db, 6, &TermConfig::default(), 0)
+        apply(&mut db, &entry).await;
+        record_term(&mut db, 6, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();

@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::fmt;
+use std::time::Duration;
 
 use oxia_proto::io::oxia::proto::v1::HashRange;
 
@@ -57,7 +58,7 @@ impl<F: Fs> AsRef<DbReader<F>> for DbReader<F> {
 impl<F: Fs> Db<F> {
     /// The checksum of the writes, once an entry enabled `FEATURE_DB_CHECKSUM`, or zero.
     pub fn checksum(&self) -> Checksum {
-        self.reader.inner.committed_checksum.get()
+        self.checksum
     }
 }
 
@@ -73,17 +74,16 @@ pub fn enable_feature<F: Fs>(db: &Db<F>, feature: Feature) {
 
 /// Records `term`, with its `config`, at the time `timestamp`.
 pub async fn record_term<F: Fs>(
-    db: &Db<F>,
+    db: &mut Db<F>,
     term: i64,
     config: &TermConfig,
     timestamp: u64,
-) -> Result<Written, DbError> {
-    let change = Change::Term {
-        term,
-        config,
-        timestamp,
+) -> Result<(), DbError> {
+    let term = Term {
+        number: term,
+        config: config.clone(),
     };
-    db.write(change).await
+    db.set_term(&term, timestamp).await
 }
 
 /// The term that the store of `db` records, with its configuration.
@@ -140,6 +140,13 @@ impl Stores {
     /// Opens the database of shard 1, with `encoder`.
     pub async fn open(&self, encoder: Encoder) -> Db<SimFs> {
         open(&self.factory, NAMESPACE, 1, Some(encoder)).await
+    }
+
+    /// Opens the database of shard 1, which keeps its notifications for `retention`.
+    pub async fn open_keeping(&self, retention: Duration) -> Db<SimFs> {
+        let mut factory = self.cold_factory();
+        factory.config.notifications_retention = retention;
+        open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await
     }
 
     /// A factory of its own over the same files, whose caches are empty: the
@@ -214,25 +221,21 @@ impl fmt::Display for WriteFailure {
 /// Applies `request`, a write of the term of the shard, at `offset` and at the time
 /// `timestamp`, and writes what it did to `response`.
 pub async fn process_write<F: Fs>(
-    db: &Db<F>,
+    db: &mut Db<F>,
     request: WriteRequestView<'_>,
     offset: i64,
     timestamp: u64,
     response: &mut WriteResponse,
-) -> Result<Written, DbError> {
+) -> Result<Applied, DbError> {
     let filter = db.reader.inner.deferred_split_filter();
-    let mut scratch = db.reader.inner.scratch.lock().await;
-    let filter = filter.as_deref();
-    db.reader
-        .inner
-        .process_write(request, offset, timestamp, filter, &mut scratch, response)
+    db.process_write(request, offset, timestamp, filter.as_deref(), response)
         .await
 }
 
 /// Applies `request`, a write of the term of the shard, at `offset` and at the time
 /// `timestamp`, and returns its response.
 pub async fn write_at<F: Fs>(
-    db: &Db<F>,
+    db: &mut Db<F>,
     request: &WriteRequest,
     offset: i64,
     timestamp: u64,
@@ -241,16 +244,16 @@ pub async fn write_at<F: Fs>(
     let view = WriteRequestView::decode_view(&bytes).unwrap();
     let mut response = WriteResponse::default();
     match process_write(db, view, offset, timestamp, &mut response).await {
-        Ok(Written::Done) => Ok(response),
-        Ok(Written::Rejected(rejection)) => Err(WriteFailure::Rejected(rejection)),
-        Ok(Written::Control(_)) => unreachable!("a write request"),
+        Ok(Applied::Done) => Ok(response),
+        Ok(Applied::Rejected(rejection)) => Err(WriteFailure::Rejected(rejection)),
+        Ok(Applied::Control(_)) => unreachable!("a write request"),
         Err(error) => Err(WriteFailure::Failed(error)),
     }
 }
 
 /// Applies `request` at `offset`, at the time 0.
 pub async fn write<F: Fs>(
-    db: &Db<F>,
+    db: &mut Db<F>,
     request: &WriteRequest,
     offset: i64,
 ) -> Result<WriteResponse, WriteFailure> {
@@ -259,76 +262,59 @@ pub async fn write<F: Fs>(
 
 /// Applies `request` at `offset` to a split child, as its parent applied it.
 pub async fn write_of_parent<F: Fs>(
-    db: &Db<F>,
+    db: &mut Db<F>,
     request: &WriteRequest,
     offset: i64,
 ) -> WriteResponse {
     let bytes = request.encode_to_vec();
     let view = WriteRequestView::decode_view(&bytes).unwrap();
     let mut response = WriteResponse::default();
-    let mut scratch = db.reader.inner.scratch.lock().await;
-    let written = db
-        .reader
-        .inner
-        .process_write(view, offset, 0, None, &mut scratch, &mut response);
-    assert_eq!(written.await.unwrap(), Written::Done);
+    let written = db.process_write(view, offset, 0, None, &mut response).await;
+    assert_eq!(written.unwrap(), Applied::Done);
     response
 }
 
-/// Writes `entry`, the one after the last applied, as a follower does.
-pub async fn follow<F: Fs>(db: &Db<F>, entry: &LogEntry) -> Result<Written, DbError> {
-    let change = Change::Entry {
-        entry: &view(entry),
-        range: None,
-        response: None,
-    };
-    db.write(change).await
+/// Applies `entry`, the one after the last applied, as a follower does.
+pub async fn follow<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<Applied, DbError> {
+    db.apply(&view(entry), None, None).await
 }
 
 /// Applies `entry`, as a follower does, with the hash range `range` that the stream of its
 /// leader gives, if any. Its offset can be any, as in the tests ported from Go.
 pub async fn apply<F: Fs>(
-    db: &Db<F>,
+    db: &mut Db<F>,
     entry: &LogEntry,
     range: Option<&HashRange>,
-) -> Result<Written, DbError> {
+) -> Result<Applied, DbError> {
     apply_answered(db, entry, range, &mut WriteResponse::default()).await
 }
 
 /// Applies `entry` as [`apply`], and writes the response of its write to `response`, as a leader
 /// does.
 pub async fn apply_answered<F: Fs>(
-    db: &Db<F>,
+    db: &mut Db<F>,
     entry: &LogEntry,
     range: Option<&HashRange>,
     response: &mut WriteResponse,
-) -> Result<Written, DbError> {
-    let mut scratch = db.reader.inner.scratch.lock().await;
-    db.reader
-        .inner
-        .apply(&view(entry), range, &mut scratch, response)
-        .await
+) -> Result<Applied, DbError> {
+    db.apply_entry(&view(entry), range, response).await
 }
 
 /// Applies the control request `request` at `offset`, at the time `timestamp`.
 pub async fn control_at(
-    db: &Db<SimFs>,
+    db: &mut Db<SimFs>,
     request: &ControlRequest,
     offset: i64,
     timestamp: u64,
 ) -> Result<Checksum, DbError> {
     let bytes = request.encode_to_vec();
     let view = ControlRequestView::decode_view(&bytes).unwrap();
-    let mut scratch = db.reader.inner.scratch.lock().await;
-    db.reader
-        .inner
-        .process_control_request(view, offset, timestamp, &mut scratch)
-        .await
+    db.process_control_request(view, offset, timestamp).await
 }
 
 /// Enables `features` with a control request at `offset`.
 pub async fn enable_features(
-    db: &Db<SimFs>,
+    db: &mut Db<SimFs>,
     features: &[Feature],
     offset: i64,
 ) -> Result<Checksum, DbError> {
@@ -410,7 +396,7 @@ pub async fn scan_keys(
 /// Applies the write of the sequential put `put` at `offset`, and returns the
 /// key that the put generated, or why the write was rejected.
 pub async fn sequential_key(
-    db: &Db<SimFs>,
+    db: &mut Db<SimFs>,
     put: PutRequest,
     offset: i64,
 ) -> Result<String, Rejection> {
@@ -461,7 +447,7 @@ pub async fn dump(db: &Db<SimFs>) -> Vec<(Vec<u8>, Vec<u8>)> {
 /// Records a notification batch in a table of its own, after the tables of
 /// the records that a test reads: opening the database reads the last batch,
 /// rather than a block of those records, which stay out of its cache.
-pub async fn flush_notification_batch(db: &Db<SimFs>) {
+pub async fn flush_notification_batch(db: &mut Db<SimFs>) {
     write(db, &WriteRequest::default(), 0).await.unwrap();
     db.reader.inner.kv.flush().await.unwrap();
 }
@@ -539,7 +525,7 @@ pub async fn read_notifications<F: Fs>(
 
 /// Applies at `offset` a put of the key `k<offset>`, as Go's
 /// `writeNotification`.
-pub async fn write_notification(db: &Db<SimFs>, offset: i64) {
+pub async fn write_notification(db: &mut Db<SimFs>, offset: i64) {
     let request = puts(vec![put(format!("k{offset}"), "v")]);
     write(db, &request, offset).await.unwrap();
 }

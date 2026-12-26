@@ -19,15 +19,15 @@ use super::*;
 #[test]
 fn test_db_delete_range() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
-        write(&db, &request, INVALID_OFFSET).await.unwrap();
+        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
 
         let request = WriteRequest {
             delete_ranges: vec![delete_range("b", "c"), delete_range("b", "e")],
             ..Default::default()
         };
-        let response = write(&db, &request, INVALID_OFFSET).await.unwrap();
+        let response = write(&mut db, &request, INVALID_OFFSET).await.unwrap();
         assert_eq!(delete_range_statuses(&response), [Status::OK; 2]);
         assert_eq!(list(&db, &list_range("a", "z")).await, ["a", "e"]);
         db.close().await.unwrap();
@@ -40,8 +40,8 @@ fn test_db_delete_range() {
 #[test]
 fn test_db_delete_range_error_closes_iterator() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "a"), put("b", "b")]), 0)
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "a"), put("b", "b")]), 0)
             .await
             .unwrap();
         db.reader.inner.kv.flush().await.unwrap();
@@ -52,7 +52,7 @@ fn test_db_delete_range_error_closes_iterator() {
             delete_ranges: vec![delete_range("a", "")],
             ..Default::default()
         };
-        let err = write(&db, &request, 1).await.unwrap_err();
+        let err = write(&mut db, &request, 1).await.unwrap_err();
         let rejection = Rejection::InvalidSystemRecord { key: batch_key(0) };
         assert!(
             matches!(&err, WriteFailure::Rejected(found) if *found == rejection),
@@ -73,15 +73,15 @@ fn test_db_delete_range_inverted_range() {
     ];
     for (name, encoder, start, end) in cases {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let request = puts(vec![put("a", ""), put("b", ""), put("c", "")]);
-            write(&db, &request, 0).await.unwrap();
+            write(&mut db, &request, 0).await.unwrap();
 
             let request = WriteRequest {
                 delete_ranges: vec![delete_range(start, end)],
                 ..Default::default()
             };
-            let response = write(&db, &request, 1).await.unwrap();
+            let response = write(&mut db, &request, 1).await.unwrap();
             assert_eq!(delete_range_statuses(&response), [Status::OK], "{name}");
             assert_eq!(list_all(&db).await, ["a", "b", "c"], "{name}");
             db.close().await.unwrap();
@@ -95,7 +95,7 @@ fn test_db_delete_range_inverted_range() {
 #[test]
 fn test_db_process_write_fails_when_delete_range_callback_fails() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let session = session_of(5);
         let shadow_key = [&session[..], b"/%zz"].concat();
         for key in [&session, &shadow_key] {
@@ -106,7 +106,7 @@ fn test_db_process_write_fails_when_delete_range_callback_fails() {
             delete_ranges: vec![delete_range("__oxia/session/", "__oxia/session/~")],
             ..Default::default()
         };
-        let err = write(&db, &request, 1).await.unwrap_err();
+        let err = write(&mut db, &request, 1).await.unwrap_err();
         let failed = matches!(&err, WriteFailure::Failed(DbError::InvalidShadowKey { key })
             if *key == shadow_key);
         assert!(failed, "{err}");
@@ -122,13 +122,13 @@ fn test_db_process_write_fails_when_delete_range_callback_fails() {
 #[test]
 fn test_db_process_write_put_fails_without_its_session() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let ephemeral = PutRequest {
             session_id: Some(5),
             ..put("a", "0")
         };
         let request = puts(vec![ephemeral, put("b", "1")]);
-        let response = write(&db, &request, 0).await.unwrap();
+        let response = write(&mut db, &request, 0).await.unwrap();
         assert_eq!(
             put_results(&response),
             [
@@ -155,12 +155,12 @@ fn test_db_delete_range_without_end() {
             for enabled in [false, true] {
                 simulate(async move |stores| {
                     let name = format!("{encoder:?}, keys: {count}, enabled: {enabled}");
-                    let db = stores.open(encoder).await;
+                    let mut db = stores.open(encoder).await;
                     let config = TermConfig {
                         notifications_enabled: true,
                         ..TermConfig::default()
                     };
-                    record_term(&db, 1, &config, 0).await.unwrap();
+                    record_term(&mut db, 1, &config, 0).await.unwrap();
                     if enabled {
                         db.reader
                             .inner
@@ -173,13 +173,13 @@ fn test_db_delete_range_without_end() {
                     keys.extend((0..count).map(|i| format!("b{i:04}")));
                     keys.push("c/d".into());
                     let request = puts(keys.iter().map(|key| put(key, "v")).collect());
-                    write(&db, &request, 0).await.unwrap();
+                    write(&mut db, &request, 0).await.unwrap();
 
                     let request = WriteRequest {
                         delete_ranges: vec![delete_range("b", "")],
                         ..Default::default()
                     };
-                    let written = write(&db, &request, 1).await;
+                    let written = write(&mut db, &request, 1).await;
                     match (enabled, encoder) {
                         (false, Encoder::Natural) => {
                             let err = written.unwrap_err();
@@ -224,16 +224,16 @@ fn test_db_delete_range_without_end() {
 #[test]
 fn test_db_delete_range_without_end_past_threshold() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         enable_notifications(&db, false);
         let keys = (0..=DELETE_RANGE_THRESHOLD).map(|i| put(format!("b{i:04}"), "v"));
-        write(&db, &puts(keys.collect()), 0).await.unwrap();
+        write(&mut db, &puts(keys.collect()), 0).await.unwrap();
 
         let request = WriteRequest {
             delete_ranges: vec![delete_range("b", "")],
             ..Default::default()
         };
-        let WriteFailure::Failed(err) = write(&db, &request, 1).await.unwrap_err() else {
+        let WriteFailure::Failed(err) = write(&mut db, &request, 1).await.unwrap_err() else {
             panic!("the write is rejected");
         };
         let refused =

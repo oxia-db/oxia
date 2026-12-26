@@ -85,7 +85,7 @@ fn test_secondary_index_get_checks_the_keys_that_the_requested_key_extends_on_sp
 #[test]
 fn test_secondary_indices_get_bounded_to_requested_index() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // Three indexes whose entries are next to each other among the keys:
         // "id" < "md5" < "schemaId". The "md5" index only has "m"
         let records = [
@@ -97,7 +97,7 @@ fn test_secondary_indices_get_bounded_to_requested_index() {
             secondary_indexes: vec![index(name, secondary_key)],
             ..put(key, "v")
         });
-        write(&db, &puts(indexed.into()), 0).await.unwrap();
+        write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
         let md5 = || found("/md5-m", "m");
         let cases = [
@@ -162,15 +162,17 @@ fn test_secondary_indices_get_follows_key_sorting() {
     ];
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let session = session_of(SESSION_ID);
-            write(&db, &puts(vec![put(&session, "")]), 0).await.unwrap();
+            write(&mut db, &puts(vec![put(&session, "")]), 0)
+                .await
+                .unwrap();
             let records = keys.map(|key| PutRequest {
                 session_id: (key == ephemeral).then_some(SESSION_ID),
                 secondary_indexes: vec![index("idx", key), index("other", key)],
                 ..put(key, key)
             });
-            let response = write(&db, &puts(records.into()), 1).await.unwrap();
+            let response = write(&mut db, &puts(records.into()), 1).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 5]);
 
             for key in keys {
@@ -206,14 +208,14 @@ fn test_secondary_indices_get_follows_key_sorting() {
 #[test]
 fn test_secondary_index_get_returns_record_as_of_entry() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let put_at = |secondary_key: &str| {
             puts(vec![PutRequest {
                 secondary_indexes: vec![index("my-idx", secondary_key)],
                 ..put("/a", secondary_key)
             }])
         };
-        write(&db, &put_at("0"), 0).await.unwrap();
+        write(&mut db, &put_at("0"), 0).await.unwrap();
 
         let request = GetRequest {
             include_value: true,
@@ -223,25 +225,18 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
         let view = GetRequestView::decode_view(&bytes).unwrap();
         let mut buf = IndexGetBuf::default();
         buf.set_index(b"my-idx");
-        let mut it = db
-            .reader
-            .inner
-            .key_prefix_iterator(&buf.prefix, b"")
-            .unwrap();
-        write(&db, &put_at("1"), 1).await.unwrap();
+        let reader = db.reader().clone();
+        let mut it = reader.inner.key_prefix_iterator(&buf.prefix, b"").unwrap();
+        write(&mut db, &put_at("1"), 1).await.unwrap();
         let mut response = GetResponse::default();
-        get_from(
-            &mut it,
-            db.reader().key_sorting(),
-            &view,
-            &mut buf,
-            &mut response,
-        )
-        .await
-        .unwrap();
+        let encoder = reader.key_sorting();
+        get_from(&mut it, encoder, &view, &mut buf, &mut response)
+            .await
+            .unwrap();
         assert_eq!(got(&response), found("/a", "0"));
         assert_eq!(response.value.as_deref(), Some(&b"0"[..]));
         drop(it);
+        drop(reader);
 
         // The record has moved since
         assert_eq!(got(&get_index(&db, &request).await.unwrap()), None);
@@ -258,7 +253,7 @@ fn test_secondary_index_get_returns_record_as_of_entry() {
 fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
     for encoder in [Encoder::Natural, Encoder::Hierarchical] {
         simulate(async move |stores| {
-            let db = stores.open(encoder).await;
+            let mut db = stores.open(encoder).await;
             let records = [
                 ("/a", "a"),
                 ("/b", "a\x01"),
@@ -270,7 +265,7 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
                 secondary_indexes: vec![index("my-idx", secondary_key)],
                 ..put(key, key)
             });
-            write(&db, &puts(indexed.into()), 0).await.unwrap();
+            write(&mut db, &puts(indexed.into()), 0).await.unwrap();
 
             for (comparison, key, expected) in [
                 (KeyComparisonType::EQUAL, "a", found("/a", "a")),
@@ -306,7 +301,7 @@ fn test_secondary_index_get_skips_entries_of_longer_secondary_keys() {
 #[test]
 fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let long = "x".repeat(10_000);
         let mut records = vec![("/a".to_string(), "a")];
         for i in 0..100 {
@@ -319,7 +314,7 @@ fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
             secondary_indexes: vec![index("idx", secondary_key)],
             ..put(key, "v")
         });
-        write(&db, &puts(indexed.collect()), 0).await.unwrap();
+        write(&mut db, &puts(indexed.collect()), 0).await.unwrap();
         // The entries go to the disk
         db.close().await.unwrap();
 
@@ -364,12 +359,12 @@ fn test_secondary_index_get_seeks_past_the_entries_of_longer_secondary_keys() {
 #[test]
 fn test_secondary_index_get_unsupported_comparison_type() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
             secondary_indexes: vec![index("my-idx", "0")],
             ..put("/a", "0")
         }]);
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         let unknown = |name| GetRequest {
             comparison_type: EnumValue::from(999),
@@ -454,7 +449,7 @@ fn test_secondary_index_get_allocations() {
     }
 
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // In the order of their entries: the one of "b\x01#", which extends
         // "b" with the separator, sorts before the one of "b", and the one of
         // "c\x01x", which extends "c", after the one of "c"
@@ -469,7 +464,7 @@ fn test_secondary_index_get_allocations() {
             secondary_indexes: vec![index("idx", secondary_key)],
             ..put(key, "v")
         });
-        write(&db, &puts(indexed.into()), 0).await.unwrap();
+        write(&mut db, &puts(indexed.into()), 0).await.unwrap();
         // The longest record grows the response of the moves
         let mut raw_response = GetResponse::default();
         let mut it = db.reader.inner.key_prefix_iterator(b"", b"").unwrap();

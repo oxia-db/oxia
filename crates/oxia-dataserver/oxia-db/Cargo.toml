@@ -26,7 +26,6 @@ publish.workspace = true
 base64.workspace = true
 buffa.workspace = true
 opentelemetry.workspace = true
-oxia-async.workspace = true
 oxia-checksum.workspace = true
 oxia-key.workspace = true
 oxia-metrics.workspace = true
@@ -36,7 +35,6 @@ roble.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, features = ["sync"] }
 tokio-util.workspace = true
 tracing.workspace = true
 nanometer = { workspace = true, optional = true }

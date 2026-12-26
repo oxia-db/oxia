@@ -25,7 +25,7 @@ use crate::sec_indexes::{
     IndexGetBuf, secondary_index_get, secondary_index_list, secondary_index_range_scan,
 };
 use crate::tests::{NAMESPACE, Stores, index, open, put, puts, status, text};
-use crate::{Db, DbError};
+use crate::{Db, DbError, DbReader};
 
 /// The session of the tests.
 pub(crate) const SESSION_ID: i64 = 12345;
@@ -203,19 +203,19 @@ pub fn get_request(
 /// Writes to `response` the record that `request` gets through its index, in
 /// the working space `buf`.
 pub(crate) async fn get_into(
-    db: &Db<SimFs>,
+    db: &impl AsRef<DbReader<SimFs>>,
     request: &GetRequest,
     buf: &mut IndexGetBuf,
     response: &mut GetResponse,
 ) -> Result<(), DbError> {
     let bytes = request.encode_to_vec();
     let view = GetRequestView::decode_view(&bytes).unwrap();
-    secondary_index_get(&db.reader.inner, &view, buf, response).await
+    secondary_index_get(&db.as_ref().inner, &view, buf, response).await
 }
 
 /// The record that `request` gets through its index.
 pub(crate) async fn get_index(
-    db: &Db<SimFs>,
+    db: &impl AsRef<DbReader<SimFs>>,
     request: &GetRequest,
 ) -> Result<GetResponse, DbError> {
     let mut response = GetResponse::default();

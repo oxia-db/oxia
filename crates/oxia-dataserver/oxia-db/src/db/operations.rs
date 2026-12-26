@@ -25,7 +25,8 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::apply::Rejection;
-use super::inner::{DELETE_RANGE_THRESHOLD, LOG_TARGET, Scratch};
+use super::db::Scratch;
+use super::inner::{DELETE_RANGE_THRESHOLD, LOG_TARGET};
 use super::records::{decode_entry, put_entry, set_bytes};
 use crate::DbError;
 use crate::feature::Features;

@@ -137,14 +137,19 @@ impl Env {
     /// The database of `follower`, once it applied the entries that `lc` sent it.
     pub(super) async fn follower_db(&self, lc: &Lc, follower: &str) -> Db<SimFs> {
         let key_sorting = Some(Encoder::Hierarchical);
-        let db = oxia_db::tests::open(&self.databases, follower, SHARD, key_sorting).await;
+        let mut db = oxia_db::tests::open(&self.databases, follower, SHARD, key_sorting).await;
         let last = lc.log().await.last_offset();
-        self.apply_sent(follower, &db, last).await;
+        self.apply_sent(follower, &mut db, last).await;
         db
     }
 
     /// Applies to `db`, the one of `follower`, the entries that a leader sent it, up to `last`.
-    pub(in crate::leader) async fn apply_sent<F: Fs>(&self, follower: &str, db: &Db<F>, last: i64) {
+    pub(in crate::leader) async fn apply_sent<F: Fs>(
+        &self,
+        follower: &str,
+        db: &mut Db<F>,
+        last: i64,
+    ) {
         self.eventually(async || self.rpc.sent(follower).contains(&last))
             .await;
         for entry in self.rpc.entries(follower) {
@@ -197,8 +202,8 @@ impl Env {
     }
 
     pub(super) async fn update_term(&self, term: i64) {
-        let db = self.open_db().await;
-        record_term(&db, term, &TermConfig::default(), 0)
+        let mut db = self.open_db().await;
+        record_term(&mut db, term, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -206,8 +211,8 @@ impl Env {
 
     /// Applies `entry` to the database of the shard, at any offset, as a snapshot can bring it.
     pub(super) async fn apply(&self, entry: &LogEntry) {
-        let db = self.open_db().await;
-        oxia_db::tests::apply(&db, entry, None).await.unwrap();
+        let mut db = self.open_db().await;
+        oxia_db::tests::apply(&mut db, entry, None).await.unwrap();
         db.close().await.unwrap();
     }
 

@@ -35,7 +35,7 @@ fn test_session_delete_deferred_split_filter_notifications() {
                 ..put(key, "v")
             });
         }
-        let db = new_split_child_db(&stores, &records).await;
+        let mut db = new_split_child_db(&stores, &records).await;
         enable_notifications(&db, true);
 
         let end_session = |id| WriteRequest {
@@ -45,8 +45,8 @@ fn test_session_delete_deferred_split_filter_notifications() {
             }],
             ..WriteRequest::default()
         };
-        write_of_parent(&db, &end_session(other_session), 2).await;
-        write(&db, &end_session(5), 3).await.unwrap();
+        write_of_parent(&mut db, &end_session(other_session), 2).await;
+        write(&mut db, &end_session(5), 3).await.unwrap();
 
         let deleted = async |offset| {
             let batch = notification_batch(&db, offset).await.unwrap();

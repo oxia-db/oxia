@@ -12,16 +12,18 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The apply of the committed entries to the database.
+//! The apply of the committed entries to the database, and the trims of its notifications between
+//! two of them.
 
+use std::pin::pin;
 use std::rc::Rc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime};
 
 use buffa::MessageView;
 use fanwal::Cursor;
 use oxia_async::{CancellationToken, Resolver};
 use oxia_backoff::backoff::new_back_off;
-use oxia_db::{Change, Database, DatabaseReader, Db, Written};
+use oxia_db::{Applied, Database, DatabaseReader, Db};
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
@@ -143,21 +145,38 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         Ok(())
     }
 
-    /// Applies the entries to `db` as they are committed, until `ctx` is cancelled: it then ends
-    /// after the entry that it applies, if it applies one, as an apply is never cut, and gives
-    /// `db` back.
+    /// Applies the entries to `db` as they are committed, and trims its old notifications as that
+    /// is due, until `ctx` is cancelled: it then ends after the entry that it applies, or after the
+    /// trim, as neither is ever cut, and gives `db` back.
     pub(super) async fn run(mut self, mut db: Db<F>, ctx: CancellationToken) -> Db<F> {
         let mut commit = self.log.offsets().subscribe();
+        let mut cancelled = pin!(ctx.cancelled());
+        // One timer from a trim to the next: the entries between the two only look at it
+        let mut next_trim = pin!(oxia_rt::sleep_until(db.next_trim()));
         // From the first failure of an entry until it applies
-        let mut back_off = None;
+        let (mut back_off, mut retry_at) = (None, None);
         loop {
-            // Between two entries: here it can end
             let next = u64::try_from(next_offset(&db)).unwrap_or(0);
-            if ctx.run_until_cancelled(commit.wait(next)).await.is_none() {
-                break;
+            let next_entry = async {
+                if let Some(retry_at) = retry_at {
+                    oxia_rt::sleep_until(retry_at).await;
+                }
+                commit.wait(next).await;
+            };
+            // Between two entries: here it can end
+            tokio::select! {
+                biased;
+                () = &mut cancelled => break,
+                // Ahead of the entries, which may come without a gap
+                () = &mut next_trim => {
+                    self.trim_notifications(&mut db).await;
+                    next_trim.set(oxia_rt::sleep_until(db.next_trim()));
+                    continue;
+                }
+                () = next_entry => {}
             }
             let Err(error) = self.apply_next(&mut db).await else {
-                back_off = None;
+                (back_off, retry_at) = (None, None);
                 continue;
             };
             // Moving on would apply the next entries without this one: it stays on
@@ -173,13 +192,22 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
                 ?retry_after,
                 "Failed to apply a committed entry, retrying"
             );
-            let sleep = oxia_rt::sleep(retry_after);
-            if ctx.run_until_cancelled(sleep).await.is_none() {
-                break;
-            }
+            retry_at = Some(Instant::now() + retry_after);
         }
         self.leave_answers();
         db
+    }
+
+    /// Trims the old notifications of `db`. The next trim does what one that fails didn't.
+    async fn trim_notifications(&self, db: &mut Db<F>) {
+        if let Err(error) = db.trim_notifications(SystemTime::now()).await {
+            tracing::warn!(
+                namespace = self.env.namespace,
+                shard = self.env.shard,
+                %error,
+                "Failed to trim notifications"
+            );
+        }
     }
 
     /// Applies the next entry to `db`: it is committed, and this member holds it.
@@ -190,8 +218,8 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         }
         let is_awaited = self.answer.as_ref().is_some_and(|a| a.offset == offset);
         let mut response = is_awaited.then(WriteResponse::default);
-        let written = match self.read_and_apply(db, offset, response.as_mut()).await {
-            Ok(written) => written,
+        let applied = match self.read_and_apply(db, offset, response.as_mut()).await {
+            Ok(applied) => applied,
             Err(error) => {
                 // Another cursor, which reads the entry again
                 self.cursor = None;
@@ -200,9 +228,9 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         };
         self.log.offsets().set_applied(offset);
         if let Some(answer) = self.answer.take_if(|answer| answer.offset == offset) {
-            let result = match written {
-                Written::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
-                Written::Done | Written::Control(_) => Ok(response.unwrap_or_default()),
+            let result = match applied {
+                Applied::Rejected(rejection) => Err(ShardError::WriteRejected(rejection)),
+                Applied::Done | Applied::Control(_) => Ok(response.unwrap_or_default()),
             };
             answer.give(&self.env, result);
         }
@@ -216,7 +244,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         db: &mut Db<F>,
         offset: i64,
         response: Option<&mut WriteResponse>,
-    ) -> Result<Written, ShardError> {
+    ) -> Result<Applied, ShardError> {
         tracing::debug!(
             namespace = self.env.namespace,
             shard = self.env.shard,
@@ -230,17 +258,13 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
         let read = cursor.next().await?.ok_or(fanwal::Error::Closed)?;
         let entry = LogEntryView::decode_view(&read);
         let entry = entry.map_err(|source| ShardError::InvalidEntry { offset, source })?;
-        let change = Change::Entry {
-            entry: &entry,
-            range: self.split_hash_range.as_ref(),
-            response,
-        };
-        let written = db.write(change).await?;
-        if let Written::Control(checksum) = &written {
+        let range = self.split_hash_range.as_ref();
+        let applied = db.apply(&entry, range, response).await?;
+        if let Applied::Control(checksum) = &applied {
             let entry_crc = read.meta().checksum.unwrap_or_default();
             self.env.metrics.record_checksums(*checksum, entry_crc);
         }
-        Ok(written)
+        Ok(applied)
     }
 
     /// The role ended before the entries left were applied: the next leader decides.
@@ -259,3 +283,7 @@ impl<F: Fs + 'static, R: 'static> Applying<F, R> {
 fn next_offset<F: Fs>(db: &Db<F>) -> i64 {
     db.reader().applied_offset() + 1
 }
+
+#[cfg(test)]
+#[path = "../test/replica/applying.rs"]
+mod tests;

@@ -117,11 +117,11 @@ impl<F: Fs + 'static> Env<F> {
     }
 
     pub(super) async fn write_db(&self, term: i64, offsets: std::ops::Range<i64>) {
-        let db = self.open_db().await;
+        let mut db = self.open_db().await;
         for offset in offsets {
-            apply(&db, &entry(term, offset)).await;
+            apply(&mut db, &entry(term, offset)).await;
         }
-        record_term(&db, term, &TermConfig::default(), 0)
+        record_term(&mut db, term, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -245,12 +245,12 @@ impl<F: Fs + 'static> Env<F> {
     }
 
     pub(super) async fn snapshot_chunks_up_to(&self, term: i64, last: i64) -> Vec<SnapshotChunk> {
-        let db = self.open_leader_db().await;
+        let mut db = self.open_leader_db().await;
         for i in 0..=last {
             let entry = write_entry(i, puts(vec![put(format!("key-{i}"), format!("value-{i}"))]));
-            apply(&db, &entry).await;
+            apply(&mut db, &entry).await;
         }
-        record_term(&db, term, &TermConfig::default(), 0)
+        record_term(&mut db, term, &TermConfig::default(), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -304,16 +304,16 @@ impl<F: Fs + 'static> Env<F> {
         term: i64,
         config: &TermConfig,
     ) -> Vec<SnapshotChunk> {
-        let db = self.open_leader_db().await;
+        let mut db = self.open_leader_db().await;
         for (offset, key) in SPLIT_TEST_KEYS.iter().enumerate() {
             let value = format!("snapshot-{key}");
             apply(
-                &db,
+                &mut db,
                 &write_entry(offset as i64, puts(vec![put(key, value)])),
             )
             .await;
         }
-        record_term(&db, term, config, 0).await.unwrap();
+        record_term(&mut db, term, config, 0).await.unwrap();
         db.close().await.unwrap();
         self.leader_chunks(term).await
     }
@@ -421,7 +421,7 @@ pub(super) async fn append<F: Fs + 'static>(fc: &Fc<F>, term: i64, offsets: std:
 }
 
 /// Applies `entry` to `db`, at any offset, as a snapshot can bring it.
-pub(super) async fn apply<F: Fs>(db: &Db<F>, entry: &LogEntry) {
+pub(super) async fn apply<F: Fs>(db: &mut Db<F>, entry: &LogEntry) {
     oxia_db::tests::apply(db, entry, None).await.unwrap();
 }
 

@@ -86,10 +86,9 @@ impl<F: Fs> DbReader<F> {
             handles.wait().await;
             inner = match Rc::try_unwrap(inner) {
                 Ok(inner) => return inner,
+                // A weak reader was upgraded as the last of the others was dropped
                 Err(inner) => inner,
             };
-            // A weak reader was upgraded as the last of the others was dropped
-            assert!(!handles.is_empty(), "one handle closes the database");
         }
     }
 }

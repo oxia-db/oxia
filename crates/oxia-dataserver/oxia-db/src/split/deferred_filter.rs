@@ -35,10 +35,10 @@ use super::notifications::{
     INHERITED_NOTIFICATIONS_KEY, InheritedNotifications, put_inherited_notifications,
     split_notifications_range, with_split,
 };
-use crate::DbError;
 use crate::db::{Inner, Scratch, decode_entry, put_internal, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig, Kv, WriteBatch};
 use crate::sec_indexes::keys::index_key;
+use crate::{Db, DbError};
 
 pub(crate) const DEFERRED_SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-deferred-filter";
 
@@ -142,7 +142,7 @@ pub(crate) fn entry_partition_key(mut entry: &[u8]) -> Option<&[u8]> {
     partition_key
 }
 
-impl<F: Fs> Inner<F> {
+impl<F: Fs> Db<F> {
     /// Records the deferred filter of a split child seeded with a snapshot of
     /// its parent, at `timestamp`, as Go's `SetDeferredSplitFilter`, and
     /// flushes the database, which runs without the store's log: once the
@@ -155,26 +155,29 @@ impl<F: Fs> Inner<F> {
     /// batches it inherits, with the range of the parent, `parent_hash_range`,
     /// if known.
     pub(crate) async fn set_deferred_split_filter(
-        &self,
+        &mut self,
         filter: DeferredSplitFilter,
         parent_hash_range: Option<&HashRange>,
         timestamp: u64,
     ) -> Result<(), DbError> {
         let (min_hash, max_hash) =
             split_notifications_range(&filter.hash_range(), parent_hash_range);
-        let inherited = with_split(&self.inherited_notifications.borrow(), min_hash, max_hash);
-        let mut batch = self.kv.write_batch();
+        let inner = &self.reader.inner;
+        let inherited = with_split(&inner.inherited_notifications.borrow(), min_hash, max_hash);
+        let mut batch = inner.kv.write_batch();
         put_deferred_split_filter(&mut batch, &filter, timestamp)?;
         put_inherited_notifications(&mut batch, &inherited, timestamp)?;
         batch.delete(SPLIT_FILTER_KEY)?;
         batch.commit().await?;
-        self.kv.flush().await?;
-        self.deferred_split_filter.replace(Some(Rc::new(filter)));
-        self.inherited_notifications.replace(inherited);
-        self.split_filter.set(None);
+        inner.kv.flush().await?;
+        inner.deferred_split_filter.replace(Some(Rc::new(filter)));
+        inner.inherited_notifications.replace(inherited);
+        self.split_filter = None;
         Ok(())
     }
+}
 
+impl<F: Fs> Inner<F> {
     /// The deferred filter of a split child that still holds records outside
     /// its hash range, if any, as Go's `DeferredSplitFilter`.
     pub(crate) fn deferred_split_filter(&self) -> Option<Rc<DeferredSplitFilter>> {

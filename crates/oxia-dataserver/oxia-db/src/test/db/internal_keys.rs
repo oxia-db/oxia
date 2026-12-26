@@ -209,9 +209,11 @@ fn test_wrapper_update_callback_on_put_deletes_then_writes_in_order() {
 #[test]
 fn test_wrapper_update_callback_on_put_uses_generated_key() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let session = session_of(SESSION_ID);
-        write(&db, &puts(vec![put(&session, "")]), 0).await.unwrap();
+        write(&mut db, &puts(vec![put(&session, "")]), 0)
+            .await
+            .unwrap();
         let sequential = PutRequest {
             partition_key: Some(b"x".to_vec()),
             sequence_key_delta: vec![1],
@@ -219,7 +221,7 @@ fn test_wrapper_update_callback_on_put_uses_generated_key() {
             secondary_indexes: vec![index("idx", "s")],
             ..put("s", "v")
         };
-        let response = write(&db, &puts(vec![sequential]), 1).await.unwrap();
+        let response = write(&mut db, &puts(vec![sequential]), 1).await.unwrap();
         let key = response.puts[0].key.clone().unwrap();
         assert_eq!(key, b"s-00000000000000000001");
 
@@ -500,10 +502,10 @@ async fn index_entries(kv: &Kv<SimFs>) -> Vec<String> {
 fn apply_golden_entries(encoder: Encoder, entries: &[Vec<u8>]) -> Vec<Vec<u8>> {
     let entries = entries.to_vec();
     compute(true, async move |stores| {
-        let db = open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder)).await;
+        let mut db = open(&stores.factory, NAMESPACE, GOLDEN_SHARD, Some(encoder)).await;
         for entry in &entries {
             let entry = LogEntry::decode_from_slice(entry).unwrap();
-            apply(&db, &entry, None).await.unwrap();
+            apply(&mut db, &entry, None).await.unwrap();
         }
         // Before the close, whose flush lets the store drop its log
         let batches = logged_batches(&stores, GOLDEN_SHARD).await;

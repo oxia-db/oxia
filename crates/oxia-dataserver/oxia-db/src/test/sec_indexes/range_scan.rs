@@ -32,8 +32,8 @@ use crate::{Database, Db};
 #[test]
 fn test_secondary_indices_range_scan() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        write(&db, &indexed_puts("my-idx"), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
         let scan = async |db: &Db<SimFs>, start, end| {
             let records = scan_index(db, &scan_request(Some("my-idx"), start, end, false)).await;
             scanned(&records)
@@ -46,7 +46,7 @@ fn test_secondary_indices_range_scan() {
         assert!(scan_index(&db, &wrong_index).await.is_empty());
 
         // Individual delete
-        write(&db, &deletes(&[b"/b"]), 1).await.unwrap();
+        write(&mut db, &deletes(&[b"/b"]), 1).await.unwrap();
         let expected = [
             record("/a", "0"),
             record("/c", "2"),
@@ -64,7 +64,7 @@ fn test_secondary_indices_range_scan() {
             }],
             ..Default::default()
         };
-        write(&db, &delete_range, 2).await.unwrap();
+        write(&mut db, &delete_range, 2).await.unwrap();
         let expected = [record("/d", "3"), record("/e", "4")];
         assert_eq!(scan(&db, "0", "99999").await, expected);
         db.close().await.unwrap();
@@ -76,7 +76,7 @@ fn test_secondary_indices_range_scan() {
 #[test]
 fn test_secondary_index_range_scan_without_values() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let request = puts(vec![
             PutRequest {
                 secondary_indexes: vec![index("my-idx", "1")],
@@ -87,7 +87,7 @@ fn test_secondary_index_range_scan_without_values() {
                 ..put("/b", "1")
             },
         ]);
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         let request = RangeScanRequest {
             include_values: Some(false),
@@ -110,12 +110,13 @@ fn test_secondary_index_range_scan_without_values() {
 #[test]
 fn test_secondary_index_range_scan_returns_records_as_of_start() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
-        write(&db, &indexed_puts("my-idx"), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        write(&mut db, &indexed_puts("my-idx"), 0).await.unwrap();
 
         let bytes = scan_request(Some("my-idx"), "0", "9", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = secondary_index_range_scan(&db.reader.inner, &view)
+        let reader = db.reader().clone();
+        let mut it = secondary_index_range_scan(&reader.inner, &view)
             .await
             .unwrap();
         // Once the scan started
@@ -126,7 +127,7 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
             }],
             ..deletes(&[b"/b", b"/e"])
         };
-        write(&db, &request, 1).await.unwrap();
+        write(&mut db, &request, 1).await.unwrap();
         let mut keys = Vec::new();
         while it.is_valid() {
             let record = it.record();
@@ -138,6 +139,7 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
         }
         assert_eq!(keys, ["/a", "/b", "/c", "/d", "/e"]);
         drop(it);
+        drop(reader);
         db.close().await.unwrap();
     });
 }
@@ -150,9 +152,11 @@ fn test_secondary_index_range_scan_returns_records_as_of_start() {
 #[test]
 fn test_secondary_index_range_scan_skips_leaked_entries() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let session = session_of(SESSION_ID);
-        write(&db, &puts(vec![put(&session, "")]), 0).await.unwrap();
+        write(&mut db, &puts(vec![put(&session, "")]), 0)
+            .await
+            .unwrap();
         let request = puts(vec![
             PutRequest {
                 session_id: Some(SESSION_ID),
@@ -164,8 +168,8 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
                 ..put("/persistent", "1")
             },
         ]);
-        write(&db, &request, 1).await.unwrap();
-        write(&db, &deletes(&[&session]), 2).await.unwrap();
+        write(&mut db, &request, 1).await.unwrap();
+        write(&mut db, &deletes(&[&session]), 2).await.unwrap();
 
         // The index still lists the record of the ended session
         let list = list_request(Some("my-idx"), "0", "9", false);
@@ -183,12 +187,12 @@ fn test_secondary_index_range_scan_skips_leaked_entries() {
 #[test]
 fn test_secondary_index_range_scan_iterator_key_is_primary_key() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
             secondary_indexes: vec![index("idx", "s")],
             ..put("/a", "v")
         }]);
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         let bytes = scan_request(Some("idx"), "a", "z", false).encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();

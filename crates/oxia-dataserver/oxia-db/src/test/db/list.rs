@@ -17,8 +17,8 @@ use super::*;
 #[test]
 fn test_db_list_fails_when_scan_fails() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        set_left_child_filter(&db).await;
+        let mut db = stores.open(Encoder::Natural).await;
+        set_left_child_filter(&mut db).await;
         for i in 0..300 {
             let key = format!("k-{i:03}");
             put_raw(&db, key.as_bytes(), &entry_of(&"v".repeat(100))).await;
@@ -40,9 +40,9 @@ fn test_db_list_fails_when_scan_fails() {
 #[test]
 fn test_db_list() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
-        let response = write(&db, &request, INVALID_OFFSET).await.unwrap();
+        let response = write(&mut db, &request, INVALID_OFFSET).await.unwrap();
         assert_eq!(response.puts.len(), 5);
 
         let cases: [(&str, &str, &[&str]); 3] = [
@@ -66,14 +66,14 @@ fn test_db_list() {
 #[test]
 fn test_db_show_internal_keys() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
             put("a", "a"),
             put("b", "b"),
             put("c", "c"),
             put("__oxia/a-test", "x"),
         ]);
-        write(&db, &request, INVALID_OFFSET).await.unwrap();
+        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
 
         let request = list_range("a", "");
         assert_eq!(list(&db, &request).await, ["a", "b", "c"]);
@@ -117,9 +117,9 @@ fn test_db_show_internal_keys() {
 #[test]
 fn test_db_range_scan() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d", "e"].map(|key| put(key, key)).to_vec());
-        let response = write(&db, &request, INVALID_OFFSET).await.unwrap();
+        let response = write(&mut db, &request, INVALID_OFFSET).await.unwrap();
         assert_eq!(response.puts.len(), 5);
 
         let cases: [(&str, &str, &[&str]); 3] = [
@@ -140,9 +140,9 @@ fn test_db_range_scan() {
 #[test]
 fn test_db_range_scan_without_values() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("b", "1")]);
-        write(&db, &request, INVALID_OFFSET).await.unwrap();
+        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
 
         let request = RangeScanRequest {
             include_values: Some(false),
@@ -164,9 +164,9 @@ fn test_db_range_scan_without_values() {
 #[test]
 fn test_db_list_and_range_scan_end_inclusive() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c", "d"].map(|key| put(key, key)).to_vec());
-        write(&db, &request, INVALID_OFFSET).await.unwrap();
+        write(&mut db, &request, INVALID_OFFSET).await.unwrap();
 
         let request = ListRequest {
             end_inclusive: true,
@@ -188,19 +188,20 @@ fn test_db_list_and_range_scan_end_inclusive() {
 #[test]
 fn test_db_range_scan_reads_one_point_in_time() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(["a", "b", "c"].map(|key| put(key, key)).to_vec());
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         let bytes = scan_range("a", "z").encode_to_vec();
         let view = RangeScanRequestView::decode_view(&bytes).unwrap();
-        let mut it = db.reader.inner.scan_records(&view).await.unwrap();
+        let reader = db.reader().clone();
+        let mut it = reader.inner.scan_records(&view).await.unwrap();
         let request = WriteRequest {
             puts: vec![put("b", "new"), put("b2", "b2")],
             deletes: vec![delete("c")],
             ..Default::default()
         };
-        write(&db, &request, 1).await.unwrap();
+        write(&mut db, &request, 1).await.unwrap();
 
         let mut records = Vec::new();
         let mut record = GetResponse::default();
@@ -212,6 +213,7 @@ fn test_db_range_scan_reads_one_point_in_time() {
         }
         assert_eq!(records, ["a=a", "b=b", "c=c"]);
         drop(it);
+        drop(reader);
         let records = range_scan(&db, &scan_range("a", "z")).await;
         assert_eq!(keys_of(&records), ["a", "b", "b2"]);
         db.close().await.unwrap();
@@ -227,12 +229,12 @@ fn test_db_range_scan_reads_one_point_in_time() {
 #[test]
 fn test_db_range_scan_fails_when_read_fails() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         for key in ["a", "b", "c"] {
             put_raw(&db, key.as_bytes(), &entry_of(key)).await;
         }
         db.reader.inner.kv.flush().await.unwrap();
-        flush_notification_batch(&db).await;
+        flush_notification_batch(&mut db).await;
         db.close().await.unwrap();
 
         let bytes = scan_range("a", "z").encode_to_vec();
@@ -266,8 +268,8 @@ fn test_db_range_scan_fails_when_read_fails() {
 #[test]
 fn test_db_range_scan_returns_notifications_as_stored() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "v")]), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "v")]), 0).await.unwrap();
 
         let request = RangeScanRequest {
             include_internal_keys: true,
@@ -288,9 +290,9 @@ fn test_db_range_scan_returns_notifications_as_stored() {
 #[test]
 fn test_db_range_scan_matches_notifications_without_slash() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let key = "__oxia/notificationsx";
-        write(&db, &puts(vec![put(key, "v")]), 0).await.unwrap();
+        write(&mut db, &puts(vec![put(key, "v")]), 0).await.unwrap();
 
         let request = RangeScanRequest {
             include_internal_keys: true,
@@ -338,7 +340,7 @@ fn test_db_range_scan_fails_on_corrupted_record() {
 #[cfg(not(target_env = "msvc"))]
 fn test_db_range_scan_allocations() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
             put("a", "0"),
             PutRequest {
@@ -351,7 +353,7 @@ fn test_db_range_scan_allocations() {
             },
             put("d", "3"),
         ]);
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         let records = range_scan(&db, &scan_range("a", "e")).await;
         let bytes = scan_range("a", "e").encode_to_vec();
@@ -411,16 +413,17 @@ fn test_db_range_scan_allocations() {
 #[test]
 fn test_db_key_prefix_iterator() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![
             put("a", "0"),
             put("p/1", "1"),
             put("p/2", "2"),
             put("q", "3"),
         ]);
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
-        let mut it = db.reader.inner.key_prefix_iterator(b"p/", b"").unwrap();
+        let reader = db.reader().clone();
+        let mut it = reader.inner.key_prefix_iterator(b"p/", b"").unwrap();
         assert!(!it.is_valid());
         assert!(it.seek_ge(b"p/").await.unwrap());
         assert_eq!(it.key(), b"p/1");
@@ -448,7 +451,7 @@ fn test_db_key_prefix_iterator() {
             deletes: vec![delete("q")],
             ..Default::default()
         };
-        write(&db, &request, 1).await.unwrap();
+        write(&mut db, &request, 1).await.unwrap();
 
         let mut response = GetResponse::default();
         for (request, mut expected) in requests.iter().zip(expected) {
@@ -462,6 +465,7 @@ fn test_db_key_prefix_iterator() {
         }
         assert_eq!(it.key(), b"p/1");
         drop(it);
+        drop(reader);
         db.close().await.unwrap();
     });
 }
@@ -474,10 +478,10 @@ fn test_db_key_prefix_iterator() {
 #[test]
 fn test_prefix_iterator_record_fails_on_read_error() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         put_raw(&db, b"a", &entry_of("v")).await;
         db.reader.inner.kv.flush().await.unwrap();
-        flush_notification_batch(&db).await;
+        flush_notification_batch(&mut db).await;
         db.close().await.unwrap();
 
         let mut failures = 0;

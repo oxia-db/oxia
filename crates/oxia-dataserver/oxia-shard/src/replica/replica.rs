@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
-use oxia_db::{Change, Database, DatabaseReader, Db, DbReader, INVALID_OFFSET, Term, TermConfig};
+use oxia_db::{Database, DatabaseReader, Db, DbReader, INVALID_OFFSET, Term, TermConfig};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
@@ -203,7 +203,8 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
 
     /// Starts the task, in the context `ctx` of a role. It has the database until the role
     /// [stops](Self::stop) it, and goes on with `applying`, which is of this replica: it applies
-    /// the entries as they are committed. A task that still runs ends first.
+    /// the entries as they are committed, and trims the old notifications. A task that still runs
+    /// ends first.
     pub(crate) fn start(self, ctx: CancellationToken, applying: Applying<F, R>) -> Self {
         let reader = self.reader().clone();
         let Replica {
@@ -238,35 +239,28 @@ impl<F: Fs + 'static, R: 'static> Replica<F, R> {
         self.owner.db().await;
     }
 
-    /// Records `term`, with `config`: every member keeps its term across a restart, and
+    /// Fences the shard in `term`, with `config`: every member keeps its term across a restart, and
     /// never goes back to an earlier one.
-    pub(crate) async fn record_term(
+    pub(crate) async fn set_term(
         &mut self,
         term: i64,
         config: Option<&NewTermConfig>,
     ) -> Result<(), ShardError> {
-        let config = TermConfig::of_new_term(config);
-        let recorded = self.owner.db().await.write(Change::Term {
-            term,
-            config: &config,
-            timestamp: self.env.now_millis(),
-        });
-        recorded.await?;
-        self.term = Term {
+        let term = Term {
             number: term,
-            config,
+            config: TermConfig::of_new_term(config),
         };
+        let db = self.owner.db().await;
+        db.set_term(&term, self.env.now_millis()).await?;
+        self.term = term;
         Ok(())
     }
 
-    /// Keeps the records of the split child of `range`: the database holds a snapshot of the parent.
+    /// Keeps the records of the split child of `range`: the database holds a snapshot of the
+    /// parent.
     pub(crate) async fn split(&mut self, range: &SplitRange) -> Result<(), ShardError> {
-        let split = self.owner.db().await.write(Change::Split {
-            range,
-            timestamp: self.env.now_millis(),
-        });
-        split.await?;
-        Ok(())
+        let db = self.owner.db().await;
+        Ok(db.split(range, self.env.now_millis()).await?)
     }
 
     /// Drops the entries of the log after `head_offset`, the last one that it has in common with

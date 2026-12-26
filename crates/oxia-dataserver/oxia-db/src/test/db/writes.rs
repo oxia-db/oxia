@@ -19,7 +19,7 @@ use super::*;
 #[test]
 fn test_db_simple() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
             puts: vec![
                 // Succeeds: no version check
@@ -65,7 +65,7 @@ fn test_db_simple() {
             ],
             ..Default::default()
         };
-        let response = write(&db, &request, 0).await.unwrap();
+        let response = write(&mut db, &request, 0).await.unwrap();
         let unexpected = Status::UNEXPECTED_VERSION_ID;
         assert_eq!(
             put_results(&response),
@@ -95,14 +95,14 @@ fn test_db_simple() {
 #[test]
 fn test_db_records_its_metrics() {
     simulate(async move |stores| {
-        let db = open(&stores.factory, "db-metrics", 1, Some(Encoder::Natural)).await;
+        let mut db = open(&stores.factory, "db-metrics", 1, Some(Encoder::Natural)).await;
         let request = WriteRequest {
             puts: vec![put("a", "0"), put("b", "1")],
             deletes: vec![delete("a")],
             delete_ranges: vec![delete_range("x", "y")],
             ..Default::default()
         };
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
         get(&db, &get_value("b")).await.unwrap();
         list(&db, &list_range("a", "z")).await;
         range_scan(&db, &RangeScanRequest::default()).await;
@@ -140,10 +140,10 @@ fn test_db_records_its_metrics() {
 #[test]
 fn test_db_same_key_mutations() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let (t0, t1) = (1000, 2000);
         let request = puts(vec![put("k1", "v0")]);
-        let response = write_at(&db, &request, 0, t0).await.unwrap();
+        let response = write_at(&mut db, &request, 0, t0).await.unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
         let version = response.puts[0].version.as_option().unwrap();
         assert_eq!(version.version_id, 0);
@@ -172,7 +172,7 @@ fn test_db_same_key_mutations() {
             }],
             ..Default::default()
         };
-        let response = write_at(&db, &request, 1, t1).await.unwrap();
+        let response = write_at(&mut db, &request, 1, t1).await.unwrap();
         assert_eq!(status(response.puts[0].status), Status::OK);
         let version = response.puts[0].version.as_option().unwrap();
         let version_id = version.version_id;
@@ -214,18 +214,20 @@ fn test_db_same_key_mutations() {
 #[test]
 fn test_db_retried_put_in_the_same_write_is_notified_as_modified() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Hierarchical).await;
+        let mut db = stores.open(Encoder::Hierarchical).await;
         let key = "/runs/r/notification/key-00004944";
-        write(&db, &puts(vec![put(key, "v0")]), 0).await.unwrap();
+        write(&mut db, &puts(vec![put(key, "v0")]), 0)
+            .await
+            .unwrap();
         let request = WriteRequest {
             deletes: vec![delete(key)],
             ..Default::default()
         };
-        let response = write(&db, &request, 1).await.unwrap();
+        let response = write(&mut db, &request, 1).await.unwrap();
         assert_eq!(delete_statuses(&response), [Status::OK]);
 
         let request = puts(vec![put(key, "v1"), put(key, "v1")]);
-        let response = write(&db, &request, 2).await.unwrap();
+        let response = write(&mut db, &request, 2).await.unwrap();
         assert_eq!(
             put_results(&response),
             [(Status::OK, Some((1, 0))), (Status::OK, Some((2, 1)))]
@@ -280,7 +282,7 @@ fn test_db_random_writes_match_a_model() {
                     request.delete_ranges.push(delete_range(start, end));
                 }
 
-                let response = write(&db, &request, offset).await.unwrap();
+                let response = write(&mut db, &request, offset).await.unwrap();
                 let counts: Vec<_> = response
                     .puts
                     .iter()
@@ -313,9 +315,9 @@ fn test_db_random_writes_match_a_model() {
 #[test]
 fn test_db_version_id() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![put("a", "0"), put("a", "1"), put("a", "2")]);
-        let response = write(&db, &request, 0).await.unwrap();
+        let response = write(&mut db, &request, 0).await.unwrap();
         assert_eq!(
             put_results(&response),
             [
@@ -328,67 +330,26 @@ fn test_db_version_id() {
     });
 }
 
-/// Two writes that start together apply one after the other, in the order
-/// they started: the second waits while the first's commit waits on the disk,
-/// and takes the version id after its own.
-#[test]
-fn test_db_concurrent_writes() {
-    simulate_with_wal(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        stores.fs.pause_at(1);
-        let (first, second) = (puts(vec![put("a", "0")]), puts(vec![put("a", "1")]));
-        let results = {
-            let mut first = pin!(write(&db, &first, 0));
-            let mut second = pin!(write(&db, &second, 1));
-            let (mut first_done, mut second_done) = (None, None);
-            let mut second_waits = 0;
-            poll_fn(|cx| {
-                if first_done.is_none()
-                    && let Poll::Ready(result) = first.as_mut().poll(cx)
-                {
-                    first_done = Some(result);
-                }
-                if second_done.is_none() {
-                    match second.as_mut().poll(cx) {
-                        Poll::Ready(result) => second_done = Some(result),
-                        Poll::Pending => second_waits += 1,
-                    }
-                }
-                if first_done.is_some() && second_done.is_some() {
-                    Poll::Ready(())
-                } else {
-                    Poll::Pending
-                }
-            })
-            .await;
-            assert!(second_waits > 0, "the second write never waited");
-            [first_done.unwrap().unwrap(), second_done.unwrap().unwrap()]
-        };
-        assert_eq!(put_results(&results[0]), [(Status::OK, Some((0, 0)))]);
-        assert_eq!(put_results(&results[1]), [(Status::OK, Some((1, 1)))]);
-        assert_eq!(commit_offset(&db).await, 1);
-        db.close().await.unwrap();
-    });
-}
-
 #[test]
 fn test_db_get_while_write_waits() {
     simulate_with_wal(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "0")]), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "0")]), 0).await.unwrap();
         let checksum = db.checksum();
+        let reader = db.reader().clone();
         stores.fs.pause_at(1);
         let request = puts(vec![put("a", "1")]);
         let response = {
-            let mut waiting = pin!(write(&db, &request, 1));
+            let mut waiting = pin!(write(&mut db, &request, 1));
             assert!(poll_now(waiting.as_mut()).is_pending());
 
-            assert_eq!(value_of(&get(&db, &get_value("a")).await.unwrap()), "0");
-            assert_eq!(commit_offset(&db).await, 0);
-            assert_eq!(db.checksum(), checksum);
+            assert_eq!(value_of(&get(&reader, &get_value("a")).await.unwrap()), "0");
+            assert_eq!(commit_offset(&reader).await, 0);
+            assert_eq!(stored_checksum(&reader).await, checksum);
 
             waiting.await.unwrap()
         };
+        drop(reader);
         assert_eq!(put_results(&response), [(Status::OK, Some((1, 1)))]);
         assert_eq!(value_of(&get(&db, &get_value("a")).await.unwrap()), "1");
         db.close().await.unwrap();
@@ -400,7 +361,7 @@ fn test_db_get_while_write_waits() {
 #[test]
 fn test_db_version_id_with_error() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         // A record that doesn't decode fails the write of a put over it
         put_raw(&db, b"damaged", &[0xff]).await;
         let request = puts(vec![
@@ -408,10 +369,10 @@ fn test_db_version_id_with_error() {
             put("damaged", "0"),
             put("damaged", "2"),
         ]);
-        write(&db, &request, 0).await.unwrap_err();
+        write(&mut db, &request, 0).await.unwrap_err();
 
         let request = puts(vec![put("a", "0"), put("b", "1"), put("c", "2")]);
-        let response = write(&db, &request, 0).await.unwrap();
+        let response = write(&mut db, &request, 0).await.unwrap();
         assert_eq!(
             put_results(&response),
             [
@@ -429,13 +390,13 @@ fn test_db_version_id_with_error() {
 #[test]
 fn test_db_override_version_id() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = puts(vec![PutRequest {
             override_version_id: Some(100),
             override_modifications_count: Some(5),
             ..put("a", "v0")
         }]);
-        let response = write(&db, &request, 0).await.unwrap();
+        let response = write(&mut db, &request, 0).await.unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((100, 5)))]);
         let found = get(&db, &get_value("a")).await.unwrap();
         assert_eq!(status(found.status), Status::OK);
@@ -444,7 +405,9 @@ fn test_db_override_version_id() {
         assert_eq!(found.value.as_deref(), Some(&b"v0"[..]));
 
         // The next version id is the first
-        let response = write(&db, &puts(vec![put("b", "v1")]), 1).await.unwrap();
+        let response = write(&mut db, &puts(vec![put("b", "v1")]), 1)
+            .await
+            .unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((0, 0)))]);
 
         // A put can expect the version id that was set, and counts one more
@@ -453,7 +416,7 @@ fn test_db_override_version_id() {
             expected_version_id: Some(100),
             ..put("a", "v2")
         }]);
-        let response = write(&db, &request, 2).await.unwrap();
+        let response = write(&mut db, &request, 2).await.unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((1, 6)))]);
 
         // The version id alone: a new key, with no modification
@@ -461,7 +424,7 @@ fn test_db_override_version_id() {
             override_version_id: Some(200),
             ..put("c", "v3")
         }]);
-        let response = write(&db, &request, 3).await.unwrap();
+        let response = write(&mut db, &request, 3).await.unwrap();
         assert_eq!(put_results(&response), [(Status::OK, Some((200, 0)))]);
         db.close().await.unwrap();
     });
@@ -523,13 +486,13 @@ fn test_db_ordered_writes() {
     ];
     for (name, enabled, with_op_index, expected_statuses, values) in cases {
         simulate(async move |stores| {
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             if enabled {
                 db.reader
                     .inner
                     .enable_feature(Feature::FEATURE_ORDERED_WRITES);
             }
-            let response = write(&db, &request(with_op_index), 0).await.unwrap();
+            let response = write(&mut db, &request(with_op_index), 0).await.unwrap();
             assert_eq!(put_statuses(&response), expected_statuses, "{name}");
             assert_eq!(delete_statuses(&response), [ok], "{name}");
             assert_eq!(delete_range_statuses(&response), [ok], "{name}");

@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::pin::pin;
-use std::time::Duration;
 
 use roble::sim::SimFs;
 
@@ -30,22 +29,26 @@ async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
 #[test]
 fn a_weak_handle_flushes_the_database_while_it_is_open() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let weak = db.reader().downgrade();
-        write(&db, &puts(vec![put("flushed", "1")]), 0)
+        write(&mut db, &puts(vec![put("flushed", "1")]), 0)
             .await
             .unwrap();
         weak.upgrade().unwrap().flush().await.unwrap();
-        write(&db, &puts(vec![put("lost", "1")]), 1).await.unwrap();
+        write(&mut db, &puts(vec![put("lost", "1")]), 1)
+            .await
+            .unwrap();
         stores.fs.crash();
         std::mem::forget(db);
 
-        let db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
+        let mut db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
         assert_eq!(value(&db, "flushed").await.as_deref(), Some(&b"1"[..]));
         assert_eq!(value(&db, "lost").await, None);
 
         let weak = db.reader().downgrade();
-        write(&db, &puts(vec![put("lost", "1")]), 1).await.unwrap();
+        write(&mut db, &puts(vec![put("lost", "1")]), 1)
+            .await
+            .unwrap();
         stores.fs.fail_at(1);
         let error = weak.upgrade().unwrap().flush().await.unwrap_err();
         stores.fs.stop_failing();
@@ -60,16 +63,11 @@ fn a_weak_handle_flushes_the_database_while_it_is_open() {
 #[test]
 fn a_close_waits_for_the_handle_that_a_weak_one_gives_meanwhile() {
     simulate(async |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "1")]), 0).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "1")]), 0).await.unwrap();
         let weak = db.reader().downgrade();
         let reading = db.reader().clone();
         let mut close = pin!(db.close());
-        // Its tasks end first
-        while !reading.inner.tasks.is_empty() {
-            assert!(poll_now(close.as_mut()).is_pending());
-            oxia_rt::sleep(Duration::from_millis(1)).await;
-        }
         assert!(poll_now(close.as_mut()).is_pending());
 
         // The close is woken, and finds another handle

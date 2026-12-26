@@ -24,14 +24,14 @@ use crate::tests::{
     NAMESPACE, Stores, dump, entry_of, follow, notification_batch, open, put, put_raw, puts,
     record_term, simulate, stored_term, write_entry,
 };
-use crate::{Database, DatabaseReader, Db, INVALID_OFFSET, Written};
+use crate::{Database, DatabaseReader, Db, INVALID_OFFSET};
 
 /// A database without a term reads none, and reads back the term that it
 /// records, with its configuration, after it opens again.
 #[test]
 fn test_db_update_term() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let none = Term::default();
         assert_eq!(db.reader().term(), none);
 
@@ -39,7 +39,7 @@ fn test_db_update_term() {
             notifications_enabled: true,
             ..TermConfig::default()
         };
-        record_term(&db, 1, &config, 0).await.unwrap();
+        record_term(&mut db, 1, &config, 0).await.unwrap();
         assert_eq!(db.reader().term(), recorded(1, &config));
         db.close().await.unwrap();
 
@@ -54,13 +54,13 @@ fn test_db_update_term() {
 #[test]
 fn a_database_reads_its_term_once() {
     simulate(async move |stores| {
-        let db = open(&stores.factory, "term-reads", 1, None).await;
+        let mut db = open(&stores.factory, "term-reads", 1, None).await;
         let reads = || kv_metric("oxia_server_kv_read_ops_count_total", "term-reads");
         let opened = reads();
         assert!(opened > Some(0.0));
         let config = config(true, 0, &[]);
         for number in [1, 2] {
-            record_term(&db, number, &config, 0).await.unwrap();
+            record_term(&mut db, number, &config, 0).await.unwrap();
             assert_eq!(db.reader().term(), recorded(number, &config));
         }
         assert_eq!(reads(), opened);
@@ -100,8 +100,8 @@ fn test_db_update_term_records() {
         ];
         for (config, json) in cases {
             let stores = Stores::new(runtime.clone(), false);
-            let db = stores.open(Encoder::Natural).await;
-            record_term(&db, 12, &config, 1234).await.unwrap();
+            let mut db = stores.open(Encoder::Natural).await;
+            record_term(&mut db, 12, &config, 1234).await.unwrap();
             let entry = |value: &[u8]| {
                 StorageEntry {
                     value: value.to_vec(),
@@ -129,13 +129,13 @@ fn test_db_update_term_records() {
 #[test]
 fn test_db_update_term_pinned_features() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let config = NewTermConfig {
             notifications_enabled: true,
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..NewTermConfig::default()
         };
-        record_term(&db, 4, &TermConfig::of_new_term(Some(&config)), 0)
+        record_term(&mut db, 4, &TermConfig::of_new_term(Some(&config)), 0)
             .await
             .unwrap();
         db.close().await.unwrap();
@@ -154,9 +154,9 @@ fn test_db_update_term_pinned_features() {
 #[test]
 fn test_db_update_term_survives_crash() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let config = config(true, 0, &[1]);
-        record_term(&db, 3, &config, 0).await.unwrap();
+        record_term(&mut db, 3, &config, 0).await.unwrap();
         // Dropped without closing it, which would flush it
         drop(db);
         stores.fs.crash();
@@ -190,7 +190,7 @@ fn test_db_update_term_fails_when_write_fails() {
                 let mut db = stores.open(Encoder::Natural).await;
                 let ops = stores.fs.ops();
                 stores.fs.fail_at(n);
-                let updated = record_term(&db, 5, &config, 0).await;
+                let updated = record_term(&mut db, 5, &config, 0).await;
                 stores.fs.stop_failing();
                 let failed = stores.fs.ops() - ops >= n;
                 let errored = updated.is_err();
@@ -207,7 +207,7 @@ fn test_db_update_term_fails_when_write_fails() {
                     db = open(&stores.cold_factory(), NAMESPACE, 1, None).await;
                     let read = db.reader().term();
                     assert!(read == none || read == recorded, "{name}: {read:?}");
-                    record_term(&db, 5, &config, 0).await.unwrap();
+                    record_term(&mut db, 5, &config, 0).await.unwrap();
                 }
                 assert_eq!(db.reader().term(), recorded, "{name}");
                 assert_eq!(stored_term(&db).await.unwrap(), recorded, "{name}");
@@ -238,23 +238,22 @@ fn a_term_enables_the_notifications_or_not() {
             let encoder = Some(Encoder::Natural);
             stores.factory.open(NAMESPACE, 1, encoder).await.unwrap()
         };
-        let notified = async |db: &Db<SimFs>| {
+        let notified = async |db: &mut Db<SimFs>| {
             let offset = db.reader().applied_offset() + 1;
             let entry = write_entry(offset, puts(vec![put("a", "v")]));
             follow(db, &entry).await.unwrap();
             notification_batch(db, offset).await.is_some()
         };
-        let db = open().await;
-        assert!(!notified(&db).await);
+        let mut db = open().await;
+        assert!(!notified(&mut db).await);
 
-        let mut db = db;
         for (term, enabled) in [(1, true), (2, false), (3, true)] {
-            let written = record_term(&db, term, &config(enabled, 0, &[]), 0).await;
-            assert_eq!(written.unwrap(), Written::Done);
-            assert_eq!(notified(&db).await, enabled, "{term}");
+            let config = config(enabled, 0, &[]);
+            record_term(&mut db, term, &config, 0).await.unwrap();
+            assert_eq!(notified(&mut db).await, enabled, "{term}");
             db.close().await.unwrap();
             db = open().await;
-            assert_eq!(notified(&db).await, enabled, "{term}, opened again");
+            assert_eq!(notified(&mut db).await, enabled, "{term}, opened again");
         }
         // A term isn't an entry: the next one is the one after the last applied
         assert_eq!(db.reader().applied_offset(), 6);
@@ -267,11 +266,11 @@ fn a_term_enables_the_notifications_or_not() {
 #[test]
 fn a_term_before_the_recorded_one_is_refused() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let first = config(true, 0, &[]);
-        record_term(&db, 5, &first, 0).await.unwrap();
+        record_term(&mut db, 5, &first, 0).await.unwrap();
         for term in [4, 0, INVALID_TERM] {
-            let err = record_term(&db, term, &config(false, 0, &[]), 0).await;
+            let err = record_term(&mut db, term, &config(false, 0, &[]), 0).await;
             let err = err.unwrap_err();
             let refused = matches!(err, DbError::InvalidTerm { term: refused, recorded: 5 }
                 if refused == term);
@@ -282,7 +281,7 @@ fn a_term_before_the_recorded_one_is_refused() {
         }
 
         let second = config(false, 0, &[1]);
-        record_term(&db, 5, &second, 0).await.unwrap();
+        record_term(&mut db, 5, &second, 0).await.unwrap();
         assert_eq!(db.reader().term(), recorded(5, &second));
         assert!(!db.reader.inner.notifications_tracker.enabled());
         db.close().await.unwrap();

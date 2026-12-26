@@ -57,7 +57,7 @@ fn test_secondary_index_name_validation() {
     Runtime::block_on_compio(|runtime| async move {
         for (name, enabled, secondary_indexes, expected) in cases {
             let stores = Stores::new(runtime.clone(), false);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             if enabled {
                 db.reader
                     .inner
@@ -67,7 +67,7 @@ fn test_secondary_index_name_validation() {
                 secondary_indexes,
                 ..put("a", "v")
             };
-            let response = write(&db, &puts(vec![request]), 0).await.unwrap();
+            let response = write(&mut db, &puts(vec![request]), 0).await.unwrap();
             assert_eq!(put_statuses(&response), [expected], "{name}");
             db.close().await.unwrap();
         }
@@ -106,13 +106,13 @@ fn test_secondary_indices_session_end() {
         ];
         for (name, features, entries, my_index, other_index) in cases {
             let stores = Stores::new(runtime.clone(), false);
-            let db = stores.open(Encoder::Hierarchical).await;
+            let mut db = stores.open(Encoder::Hierarchical).await;
             for &feature in &features {
                 db.reader.inner.enable_feature(feature);
             }
             let session = session_of(SESSION_ID);
             let setup = puts(vec![put(&session, "")]);
-            write(&db, &setup, 0).await.unwrap();
+            write(&mut db, &setup, 0).await.unwrap();
             let request = puts(vec![
                 PutRequest {
                     session_id: Some(SESSION_ID),
@@ -124,7 +124,7 @@ fn test_secondary_indices_session_end() {
                     ..put("/persistent", "1")
                 },
             ]);
-            let response = write(&db, &request, 1).await.unwrap();
+            let response = write(&mut db, &request, 1).await.unwrap();
             assert_eq!(put_statuses(&response), [Status::OK; 2], "{name}");
             let end = WriteRequest {
                 deletes: vec![DeleteRequest {
@@ -133,7 +133,7 @@ fn test_secondary_indices_session_end() {
                 }],
                 ..Default::default()
             };
-            write(&db, &end, 2).await.unwrap();
+            write(&mut db, &end, 2).await.unwrap();
 
             // The ephemeral record goes with its session
             let mut expected = entries;

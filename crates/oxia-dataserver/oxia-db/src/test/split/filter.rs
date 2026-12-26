@@ -636,17 +636,17 @@ fn test_db_set_split_filter_fails_when_write_fails() {
         let mut failures = 0;
         for n in 1..=10 {
             let stores = Stores::new(runtime.clone(), true);
-            let db = stores.open(Encoder::Hierarchical).await;
+            let mut db = stores.open(Encoder::Hierarchical).await;
             let filter = SplitFilter {
                 max_hash: u32::MAX / 2,
                 parent_term: 1,
                 ..SplitFilter::default()
             };
             stores.fs.fail_at(n);
-            let result = db.reader.inner.set_split_filter(filter, 0).await;
+            let result = db.set_split_filter(filter, 0).await;
             stores.fs.stop_failing();
             if result.is_err() {
-                assert_eq!(db.reader.inner.split_filter.get(), None);
+                assert_eq!(db.split_filter, None);
             }
             let _ = db.close().await;
             failures += usize::from(result.is_err());

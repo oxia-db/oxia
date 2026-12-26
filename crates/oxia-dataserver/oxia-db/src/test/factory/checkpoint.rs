@@ -22,12 +22,12 @@ use crate::{Database, DatabaseReader, TermConfig};
 #[test]
 fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        record_term(&db, 3, &TermConfig::default(), 0)
+        let mut db = stores.open(Encoder::Natural).await;
+        record_term(&mut db, 3, &TermConfig::default(), 0)
             .await
             .unwrap();
         for offset in 0..5 {
-            write(&db, &puts(vec![put("k", "v")]), offset)
+            write(&mut db, &puts(vec![put("k", "v")]), offset)
                 .await
                 .unwrap();
         }
@@ -35,7 +35,7 @@ fn test_read_checkpoint_returns_the_commit_offset_and_term_of_the_files() {
         let snapshot = db.reader().snapshot().await.unwrap();
         // The files are what the checkpoint is: a later write doesn't change
         // them
-        write(&db, &puts(vec![put("k", "w")]), 5).await.unwrap();
+        write(&mut db, &puts(vec![put("k", "w")]), 5).await.unwrap();
 
         let read = stores.factory.read_checkpoint(snapshot.base_path()).await;
         let state = CheckpointState {

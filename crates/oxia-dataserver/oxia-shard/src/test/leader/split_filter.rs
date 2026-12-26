@@ -20,7 +20,7 @@ use oxia_db::tests::{
     control_entry, feature_enable, follow, index, index_key_of, key_exists, notification_batch,
     read_notifications, record_term, session_of, shadow_of, text, write, write_entry,
 };
-use oxia_db::{Change, Database, Db, TermConfig};
+use oxia_db::{Database, Db, TermConfig};
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{
     GetRequest, HashRange, Int32HashRange, PutRequest, Status, WriteRequest,
@@ -285,7 +285,7 @@ fn test_leader_controller_split_child_copies_parent() {
         let seeded = write(vec![put(&left[0], None), put(&right[0], None)]).await;
         *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         lc.add_follower(child_observer_request()).await.unwrap();
-        let child = install_split_snapshot(&env).await;
+        let mut child = install_split_snapshot(&env).await;
         let snapshot_offset = child.reader().applied_offset();
 
         write(vec![put(&right[1], None), put(&left[1], None)]).await;
@@ -322,7 +322,7 @@ fn test_leader_controller_split_child_copies_parent() {
         .await;
 
         let head = lc.get_status().await.unwrap().head_offset;
-        env.apply_sent(CHILD_LEADER, &child, head).await;
+        env.apply_sent(CHILD_LEADER, &mut child, head).await;
         let parent = lc.db().await.unwrap();
         for key in &left[..4] {
             assert_eq!(
@@ -378,7 +378,7 @@ fn test_leader_controller_split_child_copies_parent() {
         let response = write(next).await;
         assert_eq!(
             response.puts[0].version.version_id,
-            put_version(&child, &request, head + 1).await
+            put_version(&mut child, &request, head + 1).await
         );
 
         child.close().await.unwrap();
@@ -394,7 +394,7 @@ const CHILD_SHARD: i64 = 2;
 const CHILD_LEADER: &str = "child-leader";
 
 /// The version id of the record that `request`, applied at `offset`, puts.
-async fn put_version<F: Fs>(db: &Db<F>, request: &WriteRequest, offset: i64) -> i64 {
+async fn put_version<F: Fs>(db: &mut Db<F>, request: &WriteRequest, offset: i64) -> i64 {
     let response = write(db, request, offset).await.unwrap();
     response.puts[0].version.version_id
 }
@@ -477,31 +477,27 @@ async fn new_split_child_db_without_feature(env: &Env) {
 
 /// Makes the database of the shard the one of the child, whose parent wrote `entries`.
 async fn split_child_db_of(env: &Env, entries: &[LogEntry]) {
-    let db = env.open_db().await;
+    let mut db = env.open_db().await;
     for entry in entries {
-        follow(&db, entry).await.unwrap();
+        follow(&mut db, entry).await.unwrap();
     }
     let config = TermConfig {
         features: vec![Feature::FEATURE_SPLIT_DEFERRED_FILTER.into()],
         ..TermConfig::default()
     };
-    record_term(&db, 1, &config, 0).await.unwrap();
-    split(&db).await;
+    record_term(&mut db, 1, &config, 0).await.unwrap();
+    split(&mut db).await;
     db.close().await.unwrap();
 }
 
 /// Makes `db`, of the parent, the one of the child, which still holds the other records: the term
 /// of the parent pins `FEATURE_SPLIT_DEFERRED_FILTER`.
-async fn split<F: Fs>(db: &Db<F>) {
+async fn split<F: Fs>(db: &mut Db<F>) {
     let range = SplitRange {
         hash_range: child_range(),
         parent_hash_range: None,
     };
-    let split = Change::Split {
-        range: &range,
-        timestamp: 0,
-    };
-    db.write(split).await.unwrap();
+    db.split(&range, 0).await.unwrap();
     assert!(db.reader().is_split_pending());
 }
 
@@ -551,8 +547,8 @@ async fn install_split_snapshot(env: &Env) -> Db<DirFs> {
     }
     loader.complete().await.unwrap();
     loader.close().await.unwrap();
-    let child = databases.open(NAMESPACE, CHILD_SHARD, None).await.unwrap();
-    split(&child).await;
+    let mut child = databases.open(NAMESPACE, CHILD_SHARD, None).await.unwrap();
+    split(&mut child).await;
     env.rpc.respond_snapshot(Ok(SnapshotResponse {
         ack_offset: child.reader().applied_offset(),
         ..SnapshotResponse::default()

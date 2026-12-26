@@ -25,7 +25,7 @@ use crate::tests::{
     Stores, control_entry, feature_enable, follow, key_exists, put, puts, record_term, simulate,
     status_of, write_entry,
 };
-use crate::{Change, Database, DatabaseReader, Db, TermConfig, Written};
+use crate::{Database, DatabaseReader, Db, TermConfig};
 
 /// The left child of a parent that has every hash.
 fn left_child() -> SplitRange {
@@ -51,27 +51,25 @@ fn keys() -> [String; 2] {
 /// The database of a child that starts from the snapshot of its parent: a record of each child, up
 /// to the entry 1, and the term 3, which pins `features`.
 async fn of_parent(stores: &Stores, features: &[Feature]) -> Db<SimFs> {
-    let db = stores.open(Encoder::Natural).await;
+    let mut db = stores.open(Encoder::Natural).await;
     let checksum = feature_enable(&[Feature::FEATURE_DB_CHECKSUM]);
-    follow(&db, &control_entry(0, checksum)).await.unwrap();
+    follow(&mut db, &control_entry(0, checksum)).await.unwrap();
     let records = keys().map(|key| put(key, "v")).to_vec();
-    follow(&db, &write_entry(1, puts(records))).await.unwrap();
+    follow(&mut db, &write_entry(1, puts(records)))
+        .await
+        .unwrap();
     let config = TermConfig {
         notifications_enabled: true,
         features: features.iter().map(|&feature| feature.into()).collect(),
         ..TermConfig::default()
     };
-    record_term(&db, 3, &config, 0).await.unwrap();
+    record_term(&mut db, 3, &config, 0).await.unwrap();
     db
 }
 
 /// Makes `db` the database of the left child.
-async fn split(db: &Db<SimFs>) -> Result<Written, DbError> {
-    let change = Change::Split {
-        range: &left_child(),
-        timestamp: 0,
-    };
-    db.write(change).await
+async fn split(db: &mut Db<SimFs>) -> Result<(), DbError> {
+    db.split(&left_child(), 0).await
 }
 
 /// Without the deferred filter, the records of the other child go, and the checksum of the parent
@@ -80,9 +78,9 @@ async fn split(db: &Db<SimFs>) -> Result<Written, DbError> {
 #[test]
 fn a_split_deletes_the_records_of_the_other_child() {
     simulate(async |stores| {
-        let db = of_parent(&stores, &[]).await;
+        let mut db = of_parent(&stores, &[]).await;
         assert_ne!(db.checksum(), Checksum(0));
-        split(&db).await.unwrap();
+        split(&mut db).await.unwrap();
 
         let check = async |db: &Db<SimFs>| {
             let [kept, other] = keys();
@@ -94,7 +92,7 @@ fn a_split_deletes_the_records_of_the_other_child() {
                 max_hash: range.max,
                 parent_term: 3,
             };
-            assert_eq!(db.reader.inner.split_filter.get(), Some(filter));
+            assert_eq!(db.split_filter, Some(filter));
             assert_eq!(db.checksum(), Checksum(0));
             assert!(!db.reader().is_split_pending());
             assert_eq!(db.reader().applied_offset(), 1);
@@ -113,9 +111,9 @@ fn a_split_deletes_the_records_of_the_other_child() {
 #[test]
 fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
     simulate(async |stores| {
-        let db = of_parent(&stores, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]).await;
+        let mut db = of_parent(&stores, &[Feature::FEATURE_SPLIT_DEFERRED_FILTER]).await;
         let checksum = db.checksum();
-        split(&db).await.unwrap();
+        split(&mut db).await.unwrap();
 
         let check = async |db: &Db<SimFs>| {
             let [kept, other] = keys();
@@ -128,7 +126,7 @@ fn a_split_with_the_deferred_filter_keeps_the_records_of_the_other_child() {
             let filter = db.reader.inner.deferred_split_filter().unwrap();
             assert_eq!(filter.hash_range(), left_child().hash_range);
             assert_eq!(filter.parent_term, 3);
-            assert_eq!(db.reader.inner.split_filter.get(), None);
+            assert_eq!(db.split_filter, None);
             let inherited = InheritedNotificationsSplit {
                 last_offset: INHERITED_NOTIFICATIONS_OPEN,
                 min_hash: 0,
@@ -161,7 +159,7 @@ fn a_split_that_fails_can_be_done_again() {
                 let mut db = of_parent(&stores, features).await;
                 let ops = stores.fs.ops();
                 stores.fs.fail_at(n);
-                let result = split(&db).await;
+                let result = split(&mut db).await;
                 stores.fs.stop_failing();
                 let failed = stores.fs.ops() - ops >= n;
                 if let Err(err) = result {
@@ -169,7 +167,7 @@ fn a_split_that_fails_can_be_done_again() {
                     failures += 1;
                     let _ = db.close().await;
                     db = stores.open(Encoder::Natural).await;
-                    split(&db).await.unwrap();
+                    split(&mut db).await.unwrap();
                 }
                 let [kept, other] = keys();
                 assert_eq!(status_of(&db, &kept).await, Status::OK, "{n}");

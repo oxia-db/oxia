@@ -18,6 +18,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use oxia_db::Factory;
 use oxia_db::tests::{put, puts, write_entry};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
@@ -38,8 +39,20 @@ pub(crate) async fn open_replica(
     rpc: Rc<FakeReplicationRpc>,
     shard: i64,
 ) -> Replica<SimFs, FakeReplicationRpc> {
+    let databases = databases(fs, runtime.clone(), "data");
+    open_on(databases, runtime, log_config, rpc, shard).await
+}
+
+/// As [`open_replica`], with a database of `databases`.
+pub(crate) async fn open_on(
+    databases: Rc<Factory<SimFs>>,
+    runtime: Runtime,
+    log_config: LogConfig,
+    rpc: Rc<FakeReplicationRpc>,
+    shard: i64,
+) -> Replica<SimFs, FakeReplicationRpc> {
     let config = DirectorConfig {
-        databases: databases(fs, runtime.clone(), "data"),
+        databases,
         runtime,
         log_config,
         log_buffer: log_buffer(),
@@ -137,7 +150,7 @@ fn test_replica_start_ends_the_task_before() {
         applied_up_to(&second, 3).await;
 
         // A change of the replica itself waits for the task too
-        second.record_term(2, None).await.unwrap();
+        second.set_term(2, None).await.unwrap();
         assert_eq!(second.reader().term().number, 2);
         let handles = format!("{:?}", second.reader());
         assert_eq!(handles, "DbReader { handles: 1, .. }");
@@ -146,7 +159,7 @@ fn test_replica_start_ends_the_task_before() {
 }
 
 /// `replica`, whose task applies what is committed.
-fn started<F: Fs + 'static, R: 'static>(replica: Replica<F, R>) -> Replica<F, R> {
+pub(crate) fn started<F: Fs + 'static, R: 'static>(replica: Replica<F, R>) -> Replica<F, R> {
     let applying = Applying::new(&replica);
     replica.start(CancellationToken::new(), applying)
 }

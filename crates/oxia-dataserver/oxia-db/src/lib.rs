@@ -16,17 +16,17 @@
 //! `oxiad/dataserver/database` is in Go, on a roble store where the Go server has Pebble
 //! (`docs/rust/2-architecture.md` §5).
 //!
-//! A shard writes to its [`Database`], and everyone else reads it, with a [`DatabaseReader`]: a [`Db`]
-//! and its [`DbReader`]s, which a [`Factory`] opens. A write is a batch of its own: the one that the
-//! Go database commits for it, byte for byte, which the checksum of the database chains to the ones
-//! before. The tests hold it to the databases that the Go database writes, and to the batches that
-//! it commits.
+//! A [`Database`] has one owner, which alone changes it, and gives everyone else a
+//! [`DatabaseReader`]: a [`Db`], which a [`Factory`] opens, and its [`DbReader`]s. A write is a
+//! batch of its own: the one that the Go database commits for it, byte for byte, which the checksum
+//! of the database chains to the ones before. The tests hold it to the databases that the Go
+//! database writes, and to the batches that it commits.
 //!
 //! A write also keeps what follows from its records: the entries of their secondary indexes
 //! (`sec_indexes`), the keys by which the end of a session deletes its ephemeral records
-//! (`session`), and their notifications (`notifications`), which a task of the database trims once
-//! past their retention. It generates the keys of the sequences, and gives them to those who wait
-//! for them (`sequences`).
+//! (`session`), and their notifications (`notifications`), which the owner trims once past their
+//! retention. It generates the keys of the sequences, and gives them to those who wait for them
+//! (`sequences`).
 //!
 //! A split child filters the snapshot and the entries of its parent to its hash range, or holds all
 //! the records of its parent until the split completes, with a deferred filter: its reads and its
@@ -49,14 +49,19 @@ mod sequences;
 mod session;
 mod split;
 
+use std::time::{Instant, SystemTime};
+
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{ListRequestView, RangeScanRequestView, ReadRequestView};
+use oxia_proto::io::oxia::proto::v1::{
+    HashRange, ListRequestView, RangeScanRequestView, ReadRequestView, WriteResponse,
+};
+use oxia_proto::replication::LogEntryView;
 use roble::Fs;
 
 pub use self::db::feature;
 pub use self::db::{
-    Change, Db, DbReader, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig, Records,
-    Rejection, Stats, Term, TermConfig, WeakDbReader, Written,
+    Applied, Db, DbReader, Gets, INVALID_OFFSET, INVALID_TERM, Keys, NewTermConfig, Records,
+    Rejection, Stats, Term, TermConfig, WeakDbReader,
 };
 pub use self::error::DbError;
 pub use self::factory::{Checkpoint, CheckpointState, Factory, FactoryConfig};
@@ -75,61 +80,113 @@ pub use self::db::tests;
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)
 oxia_rt::test_global_allocator!();
 
-/// The database of a shard: the records that the entries of its log give, once applied, as Go's
-/// `DB`.
+/// The database of a shard, for its one owner: the records that the entries of its log give, once
+/// applied, as Go's `DB`.
 ///
-/// [`write`](Self::write) is the only way to change it: one change at a time, and the entries of the
-/// log in their order, whoever calls it. Two members that applied the same entries hold the same
-/// records, which their checksums tell. Everything else reads, with a clone of its
-/// [`reader`](Self::reader).
+/// The owner alone changes it, with a method for each kind of change: it [applies](Self::apply) the
+/// entries of the log, records the [term](Self::set_term) of the shard, keeps what is of a
+/// [split](Self::split) child in the snapshot of its parent, and [trims](Self::trim_notifications)
+/// the old notifications. A change has the database until it ends, so there is never another
+/// beside it: each builds on the records, the version ids and the checksum that the one before
+/// left. Two members that applied the same entries hold the same records, which their checksums
+/// tell.
 ///
-/// A clone is another handle on the same database, which keeps it open, as a reader does:
-/// [`close`](Self::close) and [`delete`](Self::delete) wait until the others are dropped, and so for
-/// the reads in progress, which borrow one.
+/// Everyone else reads it, with a clone of its [`reader`](Self::reader).
 #[allow(
     async_fn_in_trait,
     reason = "a shard's tasks run on the thread of its slot: their futures are not sent"
 )]
-pub trait Database: Clone {
+pub trait Database {
     /// The file system of its files.
     type Fs: Fs;
     /// What reads it.
     type Reader: DatabaseReader<Fs = Self::Fs>;
 
-    /// What reads the database: whoever reads it beside the shard takes a clone.
+    /// What reads the database: whoever reads it beside its owner takes a clone.
     fn reader(&self) -> &Self::Reader;
 
-    /// Makes `change`, and returns what it did. Changes that are asked for at once are made one
-    /// after the other, in the order of the calls. A call must run to its end: dropped before, its
-    /// change is made, or not.
+    /// Applies `entry`, a committed one of the log: the one after the last applied. It applies the
+    /// same on every member, whether it leads or not. Returns what it did.
+    ///
+    /// `range` is the hash range that the stream of the leader gives a split child, which observes
+    /// its parent: the child applies the entry filtered to it. A child filters the entries of its
+    /// parent all the same without one, as when it replays its log, by the range that its
+    /// [split](Self::split) recorded; and while it still holds the records of the other child, it
+    /// applies them whole, as the parent did.
+    ///
+    /// `response` is where the response of the write goes, for a client that waits for it: an empty
+    /// one, which stays so if the write is rejected, or fails, or if the entry holds none.
     ///
     /// # Errors
     ///
-    /// An entry that fails changes no record, as a leader appends one request in each; [`Change`]
-    /// says what a term or a split that fails leaves. The database takes the same change again,
-    /// unless its store failed for good:
+    /// An entry that fails changes no record, as a leader appends one request in each. Nor does one
+    /// whose call is dropped before it ends. The database takes it again, unless its store failed
+    /// for good.
     /// - [`DbError::OutOfOrder`]: the entry isn't the one after the last applied.
     /// - [`DbError::InvalidEntry`], [`DbError::UnknownEntryType`],
     ///   [`DbError::UnsupportedControlRequest`]: the entry holds no request that this version knows.
     /// - [`DbError::UnsupportedFeatures`]: the entry enables a feature that this binary doesn't
     ///   support. Applying the ones after it without the feature would silently diverge from the
     ///   members that have it.
-    /// - [`DbError::InvalidTerm`]: the term is before the one recorded.
     /// - [`DbError::CorruptedRecord`], [`DbError::InvalidShadowKey`]: a record that the write reads
     ///   is damaged.
     /// - Those of the store.
-    async fn write(&self, change: Change<'_>) -> Result<Written, DbError>;
+    async fn apply(
+        &mut self,
+        entry: &LogEntryView<'_>,
+        range: Option<&HashRange>,
+        response: Option<&mut WriteResponse>,
+    ) -> Result<Applied, DbError>;
 
-    /// Closes the database, which flushes it, once every other handle is dropped. The readers of
-    /// its notifications and of its sequences hold none: they end.
+    /// Records `term`, which the shard is fenced in, as of `timestamp`, in milliseconds since the
+    /// epoch: it isn't in the log. It is durable once recorded, and the entries applied from then
+    /// on record notifications if its configuration says so.
+    ///
+    /// # Errors
+    ///
+    /// - [`DbError::InvalidTerm`]: the term is before the one recorded, which stays.
+    /// - Those of the store: the term is recorded, or not, as when the call is dropped before it
+    ///   ends. The same one can be recorded again.
+    async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError>;
+
+    /// Makes the database the one of the split child of `range`, once the snapshot of its parent is
+    /// in it: it keeps the records of its range. `timestamp` is as of [`set_term`](Self::set_term).
+    /// It is durable once done.
+    ///
+    /// If the term of the parent, which the snapshot records, pins
+    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records until its leader proposes
+    /// the steps that delete them ([`is_split_pending`](DatabaseReader::is_split_pending)). Without
+    /// it, this deletes them.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, and a notification batch that is damaged. Some of the other records are
+    /// left then, as when the call is dropped before it ends: the same call deletes them.
+    async fn split(&mut self, range: &SplitRange, timestamp: u64) -> Result<(), DbError>;
+
+    /// Deletes the notifications that are past their retention `now`, which the configuration of
+    /// the database sets. The members trim theirs apart, each by its own clock: the checksum
+    /// doesn't count it.
+    ///
+    /// The owner runs a pass once it is [due](Self::next_trim), between two entries.
+    ///
+    /// # Errors
+    ///
+    /// Those of the store, and a batch that is damaged. It deletes none then, nor when the call is
+    /// dropped before it ends: the next pass does.
+    async fn trim_notifications(&mut self, now: SystemTime) -> Result<(), DbError>;
+
+    /// When the next pass over the notifications is due: a tenth of their retention after the last
+    /// one, whether it failed or not, or after the open, within 500 ms and 5 minutes.
+    fn next_trim(&self) -> Instant;
+
+    /// Closes the database, which flushes it, once every reader is dropped, with the reads in
+    /// progress, which borrow one. The readers of its notifications and of its sequences hold none:
+    /// they end.
     ///
     /// # Errors
     ///
     /// Those of the store, which is closed all the same.
-    ///
-    /// # Panics
-    ///
-    /// If two handles close the database, or delete it, at once: each would wait for the other.
     async fn close(self) -> Result<(), DbError>;
 
     /// Closes the database, as [`close`](Self::close) does, and removes its files.
@@ -143,7 +200,7 @@ pub trait Database: Clone {
 /// What reads the [`Database`] of a shard: for the clients of its leader, for a new leader, for a
 /// member that starts from its files, and for the log, which has it flushed.
 ///
-/// A read that runs beside a write sees the database as it was before it. A clone is another
+/// A read that runs beside a change sees the database as it was before it. A clone is another
 /// reader, and each keeps the database open.
 #[allow(
     async_fn_in_trait,

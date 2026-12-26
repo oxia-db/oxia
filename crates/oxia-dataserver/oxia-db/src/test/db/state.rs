@@ -134,20 +134,20 @@ fn test_new_db_fails_on_corrupted_internal_record() {
 #[test]
 fn test_db_set_split_filter() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.reader.inner.split_filter.get(), None);
+        let mut db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.split_filter, None);
 
         let filter = SplitFilter {
             min_hash: 100,
             max_hash: 200,
             parent_term: 3,
         };
-        db.reader.inner.set_split_filter(filter, 0).await.unwrap();
-        assert_eq!(db.reader.inner.split_filter.get(), Some(filter));
+        db.set_split_filter(filter, 0).await.unwrap();
+        assert_eq!(db.split_filter, Some(filter));
         db.close().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
-        assert_eq!(db.reader.inner.split_filter.get(), Some(filter));
+        assert_eq!(db.split_filter, Some(filter));
         db.close().await.unwrap();
     });
 }
@@ -155,13 +155,13 @@ fn test_db_set_split_filter() {
 #[test]
 fn test_db_reset_checksum_keeps_feature_enabled() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
-        write(&db, &puts(vec![put("a", "value-a")]), 0)
+        write(&mut db, &puts(vec![put("a", "value-a")]), 0)
             .await
             .unwrap();
 
-        db.reader.inner.reset_checksum();
+        db.reset_checksum();
         assert_eq!(db.checksum(), Checksum(0));
         assert!(
             db.reader()
@@ -183,11 +183,11 @@ fn test_db_reset_checksum_keeps_feature_enabled() {
 #[test]
 fn test_new_db_fails_when_read_fails() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
             .unwrap();
-        write(&db, &puts(vec![put("a", "a")]), 1).await.unwrap();
+        write(&mut db, &puts(vec![put("a", "a")]), 1).await.unwrap();
         db.reader.inner.kv.flush().await.unwrap();
         put_raw(&db, &batch_key(2), b"").await;
         db.close().await.unwrap();
@@ -235,8 +235,8 @@ fn test_new_db_fails_when_read_fails() {
 #[test]
 fn test_db_feature_flags_read_failure() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        enable_features(&db, &[Feature::FEATURE_DB_CHECKSUM], 0)
+        let mut db = stores.open(Encoder::Natural).await;
+        enable_features(&mut db, &[Feature::FEATURE_DB_CHECKSUM], 0)
             .await
             .unwrap();
         db.reader.inner.kv.flush().await.unwrap();
@@ -319,10 +319,10 @@ fn test_db_recover_feature_flags_rejects_unsupported_feature() {
 fn test_db_enabled_feature_persistence() {
     for feature in feature::SUPPORTED {
         simulate(async move |stores| {
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             assert!(!db.reader().features().contains(feature), "{feature:?}");
 
-            enable_features(&db, &[feature], 7).await.unwrap();
+            enable_features(&mut db, &[feature], 7).await.unwrap();
             assert!(db.reader().features().contains(feature), "{feature:?}");
             db.close().await.unwrap();
 
@@ -337,11 +337,11 @@ fn test_db_enabled_feature_persistence() {
 #[test]
 fn test_db_checksum_persistence() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         assert_eq!(db.checksum(), Checksum(0));
 
-        write(&db, &puts(vec![put("a", "value-a")]), 0)
+        write(&mut db, &puts(vec![put("a", "value-a")]), 0)
             .await
             .unwrap();
         let checksum = db.checksum();
@@ -357,12 +357,12 @@ fn test_db_checksum_persistence() {
 #[test]
 fn test_db_checksum_updates_on_write() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
         let mut checksums = vec![db.checksum()];
         for i in 0..5 {
             let request = puts(vec![put(format!("key-{i}"), format!("value-{i}"))]);
-            write(&db, &request, i).await.unwrap();
+            write(&mut db, &request, i).await.unwrap();
             checksums.push(db.checksum());
         }
 
@@ -383,9 +383,9 @@ fn test_db_checksum_deterministic() {
         let mut checksums = Vec::new();
         for _ in 0..2 {
             let stores = Stores::new(runtime.clone(), false);
-            let db = stores.open(Encoder::Natural).await;
+            let mut db = stores.open(Encoder::Natural).await;
             db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
-            write(&db, &request, 0).await.unwrap();
+            write(&mut db, &request, 0).await.unwrap();
             checksums.push(db.checksum());
             db.close().await.unwrap();
         }
@@ -397,8 +397,10 @@ fn test_db_checksum_deterministic() {
 #[test]
 fn test_db_delete() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
-        write(&db, &puts(vec![put("a", "a")]), 13).await.unwrap();
+        let mut db = stores.open(Encoder::Natural).await;
+        write(&mut db, &puts(vec![put("a", "a")]), 13)
+            .await
+            .unwrap();
         db.delete().await.unwrap();
 
         let db = stores.open(Encoder::Natural).await;
@@ -413,14 +415,14 @@ fn test_db_delete() {
 #[test]
 fn test_db_stats() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         let request = WriteRequest {
             puts: vec![put("a", "0"), put("p/1", "1")],
             deletes: vec![delete("b")],
             delete_ranges: vec![delete_range("x", "y")],
             ..Default::default()
         };
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
 
         get(&db, &get_value("a")).await.unwrap();
         list(&db, &ListRequest::default()).await;
@@ -447,12 +449,12 @@ fn test_db_stats() {
 #[test]
 fn test_db_stats_without_the_size_of_the_files() {
     on_disk("db-stats", async |factory, fs| {
-        let db = open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await;
+        let mut db = open(&factory, NAMESPACE, 1, Some(Encoder::Natural)).await;
         let request = WriteRequest {
             puts: vec![put("a", "0")],
             ..Default::default()
         };
-        write(&db, &request, 0).await.unwrap();
+        write(&mut db, &request, 0).await.unwrap();
         fs.fail_when(|op, _| op == Op::DiskUsage);
         let stats = db.reader().stats().await;
         assert_eq!(stats.db_size_bytes, 0);
@@ -467,9 +469,11 @@ fn test_db_stats_without_the_size_of_the_files() {
 #[test]
 fn test_db_read_commit_offset() {
     simulate(async move |stores| {
-        let db = stores.open(Encoder::Natural).await;
+        let mut db = stores.open(Encoder::Natural).await;
         assert_eq!(commit_offset(&db).await, INVALID_OFFSET);
-        write(&db, &puts(vec![put("a", "a")]), 13).await.unwrap();
+        write(&mut db, &puts(vec![put("a", "a")]), 13)
+            .await
+            .unwrap();
         assert_eq!(commit_offset(&db).await, 13);
         db.close().await.unwrap();
     });

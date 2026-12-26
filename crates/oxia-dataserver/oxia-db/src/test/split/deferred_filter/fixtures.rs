@@ -90,7 +90,7 @@ pub fn deferred_split_records(format: &str) -> Vec<DeferredSplitRecord> {
         .collect()
 }
 
-pub async fn put_deferred_split_records(db: &Db<SimFs>, records: &[DeferredSplitRecord]) {
+pub async fn put_deferred_split_records(db: &mut Db<SimFs>, records: &[DeferredSplitRecord]) {
     let request = WriteRequest {
         puts: records
             .iter()
@@ -122,7 +122,7 @@ pub fn compare(db: &Db<SimFs>, a: &str, b: &str) -> Ordering {
     a.cmp(encoder.encode(b.as_bytes(), &mut b_buf))
 }
 
-pub async fn set_left_child_filter(db: &Db<SimFs>) {
+pub async fn set_left_child_filter(db: &mut Db<SimFs>) {
     let (left, _) = split_ranges();
     let filter = DeferredSplitFilter {
         min_hash: left.min,
@@ -130,11 +130,7 @@ pub async fn set_left_child_filter(db: &Db<SimFs>) {
         parent_term: 1,
         cursor: Vec::new(),
     };
-    db.reader
-        .inner
-        .set_deferred_split_filter(filter, None, 0)
-        .await
-        .unwrap();
+    db.set_deferred_split_filter(filter, None, 0).await.unwrap();
 }
 
 pub fn expected_get(
@@ -196,7 +192,7 @@ pub fn step_request(max_records: u32, max_bytes: u32) -> ControlRequest {
 }
 
 pub async fn apply_split_filter_step(
-    db: &Db<SimFs>,
+    db: &mut Db<SimFs>,
     offset: i64,
     max_records: u32,
     max_bytes: u32,
@@ -287,11 +283,11 @@ pub fn large_value() -> Vec<u8> {
 /// The database of the left child of a split, which still holds the records of `write`, those of
 /// the other child too.
 pub async fn new_split_child_db(stores: &Stores, write: &WriteRequest) -> Db<SimFs> {
-    let db = stores.open(Encoder::Hierarchical).await;
+    let mut db = stores.open(Encoder::Hierarchical).await;
     let feature = Feature::FEATURE_SPLIT_DEFERRED_FILTER;
-    enable_features(&db, &[feature], 0).await.unwrap();
-    crate::tests::write(&db, write, 1).await.unwrap();
-    set_left_child_filter(&db).await;
+    enable_features(&mut db, &[feature], 0).await.unwrap();
+    crate::tests::write(&mut db, write, 1).await.unwrap();
+    set_left_child_filter(&mut db).await;
     db
 }
 

@@ -19,7 +19,7 @@
 //! - the [`Tracker`] tells the readers which batches are committed, caches the latest ones, and
 //!   records Go's metrics of those read;
 //! - a [`NotificationsReader`] gives them to a subscriber;
-//! - the trimmer deletes those past their retention.
+//! - the [trimmer](trimming_interval) deletes those past their retention.
 
 mod batches;
 mod cache;
@@ -35,7 +35,7 @@ pub(super) use self::notifications::{
 };
 pub use self::reader::NotificationsReader;
 pub(super) use self::tracker::{Cursor, Tracker};
-pub(super) use self::trimmer::trim_periodically;
+pub(super) use self::trimmer::trimming_interval;
 
 use self::notifications::{LAST_NOTIFICATION_KEY, offset_of};
 

@@ -189,7 +189,7 @@ pub(crate) async fn fence<F: Fs + 'static, R: ReplicationRpc + 'static>(
         };
         replica.log().offsets().hear(heard);
     }
-    if let Err(error) = replica.record_term(term, config).await {
+    if let Err(error) = replica.set_term(term, config).await {
         let error = error.unavailable("persistent term failed");
         return (Some(replica.into()), Err(error));
     }

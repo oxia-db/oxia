@@ -22,7 +22,7 @@ use roble::Fs;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use super::inner::{Inner, Scratch};
+use super::Db;
 use super::records::{PointReader, decode_entry, put_internal, put_number, read_number};
 use crate::DbError;
 use crate::kvstore::{GetBuf, Kv};
@@ -151,39 +151,33 @@ struct Json {
     features: Option<Vec<i32>>,
 }
 
-impl<F: Fs> Inner<F> {
-    /// Records `term`, with its `config`, created at `timestamp`, and flushes
-    /// the store: a new term isn't an entry of the log, which would apply it
-    /// again after a crash. The notifications are enabled as it says from then on.
+impl<F: Fs> Db<F> {
+    /// Records `term`, created at `timestamp`, and flushes the store: a new term
+    /// isn't an entry of the log, which would apply it again after a crash. The
+    /// notifications are enabled as it says from then on.
     ///
     /// After an error, the term may be recorded, with its configuration, or not,
     /// and durably or not. The store may also record nothing more until the
     /// database opens again: a store whose MANIFEST failed refuses the next
     /// commits, where Go panics.
-    pub(super) async fn record_term(
-        &self,
-        term: i64,
-        config: &TermConfig,
-        timestamp: u64,
-        scratch: &mut Scratch,
-    ) -> Result<(), DbError> {
-        let recorded = self.term.borrow().number;
-        if term < recorded {
+    pub(super) async fn record_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError> {
+        let inner = &self.reader.inner;
+        let recorded = inner.term.borrow().number;
+        if term.number < recorded {
+            let term = term.number;
             return Err(DbError::InvalidTerm { term, recorded });
         }
-        let sizes = &mut scratch.sizes;
-        let mut batch = self.kv.write_batch();
-        put_number(&mut batch, sizes, TERM_KEY, term, timestamp)?;
-        let json = config.to_json();
+        let sizes = &mut self.scratch.sizes;
+        let mut batch = inner.kv.write_batch();
+        put_number(&mut batch, sizes, TERM_KEY, term.number, timestamp)?;
+        let json = term.config.to_json();
         put_internal(&mut batch, sizes, TERM_OPTIONS_KEY, &json, timestamp)?;
         batch.commit().await?;
-        self.kv.flush().await?;
-        self.term.replace(Term {
-            number: term,
-            config: config.clone(),
-        });
-        self.notifications_tracker
-            .set_enabled(config.notifications_enabled);
+        inner.kv.flush().await?;
+        inner.term.replace(term.clone());
+        inner
+            .notifications_tracker
+            .set_enabled(term.config.notifications_enabled);
         Ok(())
     }
 }
