@@ -12,9 +12,9 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services of the internal port, and how grpc-compio finds the slot of a call:
-//! from the shard that the call names, which this slot runs, or else the one that the
-//! ctl slot says, which the slot remembers until the shard is deleted.
+//! The services of the two ports, and how grpc-compio finds the slot of a call: from
+//! the shard that the call names, which this slot runs, or else the one that the ctl
+//! slot says, which the slot remembers until the shard is deleted.
 //!
 //! The table of the [`ShardMethod`]s says where a call to each names its shard,
 //! which the slot that accepts it finds before anything decodes the call. A call
@@ -31,17 +31,37 @@ use grpc_compio::routing::{Lookup, Placement, Route, RouteKey, RouteRequest, Slo
 use grpc_compio::server::{Routes, SlotContext};
 use http::HeaderMap;
 use oxia_metrics::grpc::register;
+use oxia_proto::services::compat::oxia_client_server as compat;
 use oxia_proto::services::health::health_server::{self, HealthServer};
 use oxia_proto::services::replication::oxia_coordination_server::{self, OxiaCoordinationServer};
 use oxia_proto::services::replication::oxia_log_replication_server::{
     self, OxiaLogReplicationServer,
 };
+use oxia_proto::services::v1::oxia_client_server as v1;
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
 use oxia_rpc::headers::{METADATA_INSTANCE_ID, METADATA_SHARD_ID, read_header_int64};
 use oxia_shard::ShardDirector;
 
-use crate::service::{CoordinationService, HealthService, ReplicationService};
+use crate::service::{ClientService, CoordinationService, HealthService, ReplicationService};
 use crate::slot::DataSlot;
+
+/// `OxiaClient`, under both of its names, and the health.
+pub(crate) fn public_routes<D: ShardDirector + 'static>(
+    slot_ctx: &SlotContext<DataSlot<D>>,
+) -> Routes {
+    let service = v1::OxiaClientServer::new(ClientService::new(slot_ctx))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    // For the clients that know the service by its former name
+    let former = compat::OxiaClientServer::new(ClientService::new(slot_ctx))
+        .max_decoding_message_size(MAX_GRPC_FRAME_SIZE);
+    let health = HealthService::new(Rc::clone(slot_ctx.local().assignments()));
+    register(v1::SERVICE_NAME);
+    register(compat::SERVICE_NAME);
+    register(health_server::SERVICE_NAME);
+    Routes::new(service)
+        .add_service(former)
+        .add_service(HealthServer::new(health))
+}
 
 /// `OxiaCoordination`, `OxiaLogReplication`, and the health.
 pub(crate) fn internal_routes<D: ShardDirector + 'static>(

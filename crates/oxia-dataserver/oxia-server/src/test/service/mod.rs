@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The services of the internal port, on a server with real slots.
+//! The services of the two ports, on a server with real slots.
 
 pub(crate) mod fixtures;
 mod internal;
+mod public;

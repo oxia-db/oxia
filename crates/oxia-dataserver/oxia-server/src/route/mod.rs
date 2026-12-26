@@ -31,7 +31,7 @@ pub(crate) use self::checks::CalledAuthority;
 #[cfg(test)]
 pub(crate) use self::{
     checks::{AuthorityCheck, InstanceCheck},
-    route::{Placed, find_method, internal_routes, route_call},
+    route::{Placed, find_method, internal_routes, public_routes, route_call},
 };
 
 #[cfg(test)]

@@ -19,13 +19,15 @@ use std::fmt;
 use std::future::{pending, poll_fn};
 use std::pin::Pin;
 use std::rc::Rc;
-use std::task::{Context, Poll};
+use std::task::{Context, Poll, Waker};
 
 use bytes::Bytes;
 use futures_core::Stream;
 use grpc_compio::codec::Streaming;
 use oxia_error::{Code, Status};
 use oxia_rt::Runtime;
+use oxia_shard::ReadInProgress;
+use oxia_shard::error::ShardError;
 use oxia_shard::rpc::{Replies, Requests};
 use tokio::sync::{mpsc, oneshot};
 
@@ -92,6 +94,12 @@ where
 pub(crate) struct TaskReplies(Rc<Call>);
 
 impl TaskReplies {
+    /// The call, for the shard that the handler reads to end, before it closes
+    /// its database: nothing runs the handler while the client takes no reply.
+    pub(crate) fn call(&self) -> Rc<dyn ReadInProgress> {
+        Rc::<Call>::clone(&self.0)
+    }
+
     /// Sends `message`, once there is room for it.
     pub(crate) async fn send(&self, message: impl Into<Bytes>) {
         // Nothing wakes a handler that waits here: its call polls it again for
@@ -155,8 +163,9 @@ type Running = Pin<Box<dyn Future<Output = Result<(), Status>>>>;
 
 /// A call, whose stream owns it, and runs its handler.
 ///
-/// A handler on the task of the call has it too, and leaves its replies there.
-/// Nothing holds a borrow of it across a wait.
+/// Two others have it: a handler on the task of the call, which leaves its
+/// replies there, and the shard that this one reads, which can end it from
+/// outside. Nothing holds a borrow of it across a wait.
 #[derive(Default)]
 struct Call {
     /// The handler, or what waits for it, until it ends.
@@ -167,6 +176,8 @@ struct Call {
     /// The status that the handler ended with, if it isn't `Ok`, until the
     /// stream gives it.
     status: Cell<Option<Status>>,
+    /// The task of the call, once it waited for the handler.
+    task: RefCell<Option<Waker>>,
 }
 
 impl Call {
@@ -186,7 +197,25 @@ impl Call {
             self.status.set(status.err());
             return Poll::Ready(());
         }
+        let mut task = self.task.borrow_mut();
+        match &mut *task {
+            Some(task) => task.clone_from(cx.waker()),
+            None => *task = Some(cx.waker().clone()),
+        }
         Poll::Pending
+    }
+}
+
+impl ReadInProgress for Call {
+    /// The handler goes, with all that it has, wherever it waits. The client
+    /// gets a status that has it try again.
+    fn end(&self) {
+        tracing::debug!("Ending a call that reads a database that closes");
+        drop(self.running.take());
+        self.status.set(Some(ShardError::Closed.into()));
+        if let Some(task) = self.task.take() {
+            task.wake();
+        }
     }
 }
 
