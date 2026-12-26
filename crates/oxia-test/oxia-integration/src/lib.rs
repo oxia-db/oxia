@@ -41,13 +41,15 @@ mod join;
 mod metrics;
 #[cfg(compio_sim)]
 mod runner;
+#[cfg(compio_sim)]
+mod split;
 
 #[cfg(compio_sim)]
-pub use checks::{add_followers, check_history, check_members, wait_caught_up};
+pub use checks::{add_followers, check_history, check_members, wait_caught_up, wait_until};
 #[cfg(compio_sim)]
 pub use client::{Client, StalledScan};
 #[cfg(compio_sim)]
-pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR};
+pub use cluster::{Cluster, DATABASE_DIR, WAL_DIR, install_dir};
 #[cfg(compio_sim)]
 pub use coordinator::{Coordinator, SHARD};
 #[cfg(compio_sim)]
@@ -58,3 +60,5 @@ pub use join::{join, join_all};
 pub use metrics::counter;
 #[cfg(compio_sim)]
 pub use runner::{COSTLY_SHARE, ENV_PREFIX, REAL_CALLS, costly_scenario, scenario, test};
+#[cfg(compio_sim)]
+pub use split::Split;

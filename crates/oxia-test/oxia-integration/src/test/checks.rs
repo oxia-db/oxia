@@ -12,6 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::cell::Cell;
 use std::num::NonZeroUsize;
 
 use compio_sim::net::{self, Group};
@@ -206,6 +207,23 @@ fn test_check_history_reports_that_no_put_was_acknowledged() {
 
             let expected = format!("no put was acknowledged: {history:?}");
             assert_eq!(check_history(&client, &history, leader).await, [expected]);
+        },
+    );
+}
+
+#[test]
+fn test_wait_until_ends_once_it_is_done_or_its_limit_passes() {
+    crate::test(
+        "test_wait_until_ends_once_it_is_done_or_its_limit_passes",
+        |_| async {
+            let asked = Cell::new(0);
+            let done = async || {
+                asked.set(asked.get() + 1);
+                asked.get() == 5
+            };
+            assert_eq!(wait_until(CATCH_UP, "the fifth", done).await, Ok(()));
+            let failure = wait_until(CATCH_UP, "nothing", async || false).await;
+            assert_eq!(failure, Err("nothing: not within 5s".to_owned()));
         },
     );
 }

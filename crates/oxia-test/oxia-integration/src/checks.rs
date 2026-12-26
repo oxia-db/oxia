@@ -25,6 +25,29 @@ mod tests;
 /// How often [`wait_caught_up`] asks a follower how far it is.
 const CATCH_UP_POLL: Duration = Duration::from_millis(100);
 
+/// How often [`wait_until`] looks again.
+const WAIT_POLL: Duration = Duration::from_millis(10);
+
+/// Waits, up to `limit`, until `done`: a step of a scenario that follows from
+/// what the cluster does.
+///
+/// # Errors
+///
+/// `what` it waited for, which didn't come.
+pub async fn wait_until(
+    limit: Duration,
+    what: &str,
+    done: impl AsyncFn() -> bool,
+) -> Result<(), String> {
+    let waited = async {
+        while !done().await {
+            oxia_rt::sleep(WAIT_POLL).await;
+        }
+    };
+    let waited = oxia_rt::timeout(limit, waited).await;
+    waited.map_err(|_| format!("{what}: not within {limit:?}"))
+}
+
 /// Waits, up to `catch_up`, for every follower that runs to reach the head
 /// entry of the coordinator's leader, through calls that the gRPC faults
 /// leave alone: the convergence of the cluster once a scenario's faults are

@@ -2727,6 +2727,7 @@ dependencies = [
  "oxia-dataserver",
  "oxia-dsapi",
  "oxia-error",
+ "oxia-key",
  "oxia-metrics",
  "oxia-proto",
  "oxia-rpc",
