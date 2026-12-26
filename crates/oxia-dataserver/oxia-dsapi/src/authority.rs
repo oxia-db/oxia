@@ -12,14 +12,14 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The authority of a request, from `authority.go`: the address, a
+//! The check of the authority of a request, from `authority.go`: the address, a
 //! `host:port` pair, that the client sent its request to, which the request
 //! carries as its `:authority`.
 
 use oxia_error::{ProtocolError, Status};
+use oxia_rpc::authority::from_header;
 
 use crate::assignment::ShardAssignmentsDispatcher;
-use crate::error::{AuthorityError, Problem};
 
 /// Checks the `authority` that a call to the public port was sent to, as Go's
 /// `validateAuthority`: it must be one that the `assignments` allow, and every
@@ -44,89 +44,6 @@ pub fn check(
         return Err(Status::permission_denied(message));
     }
     Ok(())
-}
-
-/// The authority of a request whose `:authority` is `header`, as Go's
-/// `GetAuthority`, which reads it from the metadata of the request: here the
-/// transport reads it.
-pub fn from_header(header: Option<&str>) -> Result<&str, AuthorityError> {
-    let authority = header.ok_or(AuthorityError::NotIdentified)?;
-    validate_authority_address(authority)?;
-    Ok(authority)
-}
-
-/// `authority` without the scheme it starts with, if any, as Go's
-/// `StripAuthorityScheme`.
-#[must_use]
-pub fn strip_authority_scheme(authority: &str) -> &str {
-    authority
-        .split_once("://")
-        .map_or(authority, |(_, address)| address)
-}
-
-/// Checks that `address` is a `host:port` pair and nothing more, as Go's
-/// `ValidateAuthorityAddress`: a scheme, a path, a query or a fragment would
-/// be one that a client sends an address with.
-pub fn validate_authority_address(address: &str) -> Result<(), AuthorityError> {
-    let problem = if address.contains("://") {
-        Problem::Scheme
-    } else if address.contains('/') {
-        Problem::Path
-    } else if address.contains('?') {
-        Problem::Query
-    } else if address.contains('#') {
-        Problem::Fragment
-    } else {
-        match split_host(address) {
-            Ok("") => Problem::EmptyHost,
-            Ok(_) => return Ok(()),
-            Err(reason) => Problem::NotHostPort(reason),
-        }
-    };
-    Err(AuthorityError::Invalid {
-        address: address.to_owned(),
-        problem,
-    })
-}
-
-/// The host of `address`, split from its port as Go's `net.SplitHostPort`
-/// splits it, or why that refuses it: the reasons are Go's.
-fn split_host(address: &str) -> Result<&str, &'static str> {
-    const MISSING_PORT: &str = "missing port in address";
-    const TOO_MANY_COLONS: &str = "too many colons in address";
-
-    // The port starts after the last colon
-    let colon = address.rfind(':').ok_or(MISSING_PORT)?;
-    // The host in brackets is an IPv6 address: past its brackets, the
-    // address has no other bracket
-    let (host, past_open, past_close) = if address.starts_with('[') {
-        let close = address.find(']').ok_or("missing ']' in address")?;
-        if close + 1 == address.len() {
-            return Err(MISSING_PORT);
-        }
-        if close + 1 != colon {
-            // Either the bracket isn't followed by a colon, or by one that is
-            // not the last
-            return Err(match address.as_bytes()[close + 1] {
-                b':' => TOO_MANY_COLONS,
-                _ => MISSING_PORT,
-            });
-        }
-        (&address[1..close], 1, close + 1)
-    } else {
-        let host = &address[..colon];
-        if host.contains(':') {
-            return Err(TOO_MANY_COLONS);
-        }
-        (host, 0, 0)
-    };
-    if address[past_open..].contains('[') {
-        return Err("unexpected '[' in address");
-    }
-    if address[past_close..].contains(']') {
-        return Err("unexpected ']' in address");
-    }
-    Ok(host)
 }
 
 #[cfg(test)]
