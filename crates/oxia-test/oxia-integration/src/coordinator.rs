@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::cell::{Cell, RefCell};
+use std::cmp::Reverse;
 use std::future::poll_fn;
 use std::task::Poll;
 use std::time::Duration;
@@ -71,6 +72,22 @@ impl<'c> Coordinator<'c> {
         }
     }
 
+    /// Another coordinator, which takes over from this one: it goes on from the
+    /// same term and leader, as Go's from those that the last one stored, on
+    /// connections of its own.
+    #[must_use]
+    pub fn successor(&self) -> Self {
+        let successor = Coordinator::new(self.cluster);
+        successor.record(self.term(), self.leader());
+        successor
+    }
+
+    /// Goes on from `leader`, if any, in `term`.
+    fn record(&self, term: i64, leader: Option<usize>) {
+        self.term.set(term);
+        self.leader.set(leader);
+    }
+
     /// The term of the last election.
     pub fn term(&self) -> i64 {
         self.term.get()
@@ -98,6 +115,20 @@ impl<'c> Coordinator<'c> {
     /// `Unavailable` when less than a majority is fenced, or the status that
     /// `BecomeLeader` failed with.
     pub async fn elect(&self) -> Result<usize, Status> {
+        self.elect_preferring(None).await
+    }
+
+    /// Elects as [`elect`](Self::elect) does, and makes server `to` the leader
+    /// unless another one has a higher head entry, as Go's transfer of a leader.
+    ///
+    /// # Errors
+    ///
+    /// As [`elect`](Self::elect).
+    pub async fn transfer(&self, to: usize) -> Result<usize, Status> {
+        self.elect_preferring(Some(to)).await
+    }
+
+    async fn elect_preferring(&self, preferred: Option<usize>) -> Result<usize, Status> {
         self.leader.set(None);
         let term = self.term.get() + 1;
         self.term.set(term);
@@ -112,19 +143,7 @@ impl<'c> Coordinator<'c> {
             );
             return Err(Status::new(Code::Unavailable, message));
         }
-        let head = |response: &NewTermResponse| {
-            let head = response
-                .head_entry_id
-                .as_option()
-                .cloned()
-                .unwrap_or_default();
-            (head.term, head.offset)
-        };
-        let (leader, _) = heads
-            .iter()
-            .max_by_key(|(i, response)| (head(response), std::cmp::Reverse(*i)))
-            .expect("checked: a majority");
-        let leader = *leader;
+        let leader = most_up_to_date(&heads, preferred).expect("checked: a majority");
         let followers = heads.iter().filter(|(i, _)| *i != leader);
         let request = BecomeLeaderRequest {
             namespace: DEFAULT_NAMESPACE.into(),
@@ -209,9 +228,10 @@ impl<'c> Coordinator<'c> {
     ///
     /// # Errors
     ///
-    /// `FailedPrecondition` when no leader is elected, and `Aborted` once the
-    /// term of the leader isn't the current one, as Go stops on
-    /// `ErrInvalidTerm`.
+    /// `FailedPrecondition` when no leader is elected, or when the leader refuses
+    /// the server, e.g. as its last entry is of a later term than the last one
+    /// that the leader had, and `Aborted` once the term of the leader isn't the
+    /// current one: Go stops on `ErrInvalidTerm`, in both cases.
     pub async fn add_follower_with_retries(&self, i: usize) -> Result<(), Status> {
         let term = self.term.get();
         let mut back_off = new_back_off_with_initial_interval(ELECTION_RETRY);
@@ -330,6 +350,17 @@ impl std::fmt::Debug for Coordinator<'_> {
             .field("leader", &self.leader.get())
             .finish_non_exhaustive()
     }
+}
+
+/// The server of `heads` with the highest head entry: of several, `preferred`,
+/// else the first.
+fn most_up_to_date(heads: &[(usize, NewTermResponse)], preferred: Option<usize>) -> Option<usize> {
+    let rank = |(i, response): &(usize, NewTermResponse)| {
+        let head = entry(response);
+        let is_preferred = Some(*i) == preferred;
+        (head.term, head.offset, is_preferred, Reverse(*i))
+    };
+    heads.iter().max_by_key(|head| rank(head)).map(|(i, _)| *i)
 }
 
 fn entry(response: &NewTermResponse) -> EntryId {
