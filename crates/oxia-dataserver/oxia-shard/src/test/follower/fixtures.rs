@@ -22,6 +22,7 @@ use roble::{Access, Disk, ReadBuf};
 
 use std::rc::Rc;
 
+use oxia_async::CancellationToken;
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::HashRange;
 use oxia_proto::replication::SnapshotResponse;
@@ -29,12 +30,13 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::error::ShardError;
+use crate::replica::Replica;
 use crate::replica::tests::{
     TempDir as WalDir, append_all, databases, log_buffer, log_config_with, open_log,
 };
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::rpc::{LocalClient, Replies, Requests};
-use crate::shard::ShardState;
+use crate::shard::{ShardEnv, ShardState};
 use crate::{
     Director, DirectorConfig, FencedHead, LogConfig, NewTermConfig, Shard, ShardDirector,
     ShardStatus, SplitRange,
@@ -93,7 +95,16 @@ impl<F: Fs + 'static> Env<F> {
 
     /// The shard, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc<F>> {
-        shard(&self.runtime, &self.databases, &self.wal, &self.log_buffer)
+        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        Director::new(config).create(SHARD).unwrap()
+    }
+
+    /// The copy of the shard that this member has, for a test of a role that no shard runs.
+    pub(super) async fn open_replica(&self) -> Replica<F, FakeReplicationRpc> {
+        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        let ctx = CancellationToken::new();
+        let env = ShardEnv::new(NAMESPACE, SHARD, Rc::new(config), ctx, Rc::default());
+        Replica::open(Rc::new(env), None).await.unwrap()
     }
 
     pub(super) async fn open_db(&self) -> Db<F> {
@@ -430,7 +441,7 @@ pub(super) async fn new_term_with<F: Fs + 'static>(
     term: i64,
     config: &NewTermConfig,
 ) -> Result<FencedHead, ShardError> {
-    fc.new_term(NAMESPACE, term, Some(config)).await
+    fc.new_term(NAMESPACE, term, Some(config.clone())).await
 }
 
 pub(super) async fn truncate<F: Fs + 'static>(
@@ -536,27 +547,28 @@ impl Crashed {
         fc
     }
 
+    /// The shard on what is on disk, which no call opened yet.
     pub(super) fn shard(&self) -> Rc<Fc> {
-        shard(&self.runtime, &self.databases, &self.wal, &self.log_buffer)
+        let config = config(&self.runtime, &self.databases, &self.wal, &self.log_buffer);
+        Director::new(config).create(SHARD).unwrap()
     }
 }
 
-/// The shard on what is on disk, of a new director, which no call opened yet.
-fn shard<F: Fs + 'static>(
+/// The configuration of the director of the shard.
+fn config<F: Fs + 'static>(
     runtime: &Runtime,
     databases: &Rc<Factory<F>>,
     wal: &LogConfig,
     log_buffer: &Buffer,
-) -> Rc<Fc<F>> {
-    let director = Director::new(DirectorConfig {
+) -> DirectorConfig<F, FakeReplicationRpc> {
+    DirectorConfig {
         runtime: runtime.clone(),
         databases: Rc::clone(databases),
         log_config: wal.clone(),
         log_buffer: log_buffer.clone(),
         rpc: Rc::default(),
         checksum_interval: None,
-    });
-    director.create(SHARD).unwrap()
+    }
 }
 
 /// The range that the split child keeps of the parent's.

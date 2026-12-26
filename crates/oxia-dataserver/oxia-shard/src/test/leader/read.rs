@@ -223,8 +223,9 @@ fn test_leader_controller_read_does_not_wait_for_stalled_append() {
             .await
             .unwrap();
 
+        let log = lc.log().await;
         let appended = lc.write(puts(vec![put("b", "value-b")])).await;
-        assert_eq!(lc.log().await.last_offset(), 0);
+        assert_eq!(log.last_offset(), 0);
         let response = read_one(&lc, get_value("a")).await;
         assert_eq!(response.value, Some(b"value-a".to_vec()));
 

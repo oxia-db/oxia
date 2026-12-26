@@ -1,0 +1,355 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The tests of the main loop of a shard: what waits and what doesn't, and how it ends.
+
+use std::cell::{Cell, RefCell};
+use std::future::poll_fn;
+use std::task::Poll;
+use std::time::Duration;
+
+use oxia_db::tests::{get_value, poll_now, put, puts};
+use oxia_db::{INVALID_OFFSET, INVALID_TERM};
+use oxia_rt::{JoinHandle, Runtime};
+
+use super::*;
+use crate::leader::tests::{
+    Env, Lc, NAMESPACE, add_follower, become_leader, become_leader_request, become_leader_with,
+    freeze, new_term, read_all, simulate, write,
+};
+
+/// A new term after the one of an election ends it, as it waits for its followers, who may never
+/// commit its entries. Go's waits for the election.
+#[test]
+fn a_later_term_ends_an_election_that_waits_for_its_followers() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+
+        let fenced = new_term(&lc, 3).await.unwrap();
+        assert_eq!(fenced.head_entry_id.term, 2, "the no-op of the election");
+        let err = electing.await.unwrap_err();
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        assert_eq!(err.to_string(), "context canceled");
+        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 3));
+        assert_eq!(env.rpc.open.get(), 0);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A new term ends the wait for a follower that joins too. Until then, the clients of the leader
+/// go on.
+#[test]
+fn a_later_term_ends_the_wait_for_a_new_follower() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        let leadership = become_leader_request(2, 3, &[("f1", 1, 0)]);
+        become_leader_with(&lc, &leadership).await.unwrap();
+        env.rpc.block_truncate.set(true);
+        let adding = env.runtime.spawn({
+            let lc = Rc::clone(&lc);
+            async move { add_follower(&lc, 2, "f2", (0, 5), None).await }
+        });
+        env.eventually(async || !env.rpc.truncates.borrow().is_empty())
+            .await;
+
+        write(&lc, "b").await.unwrap();
+        assert_eq!(read_all(&lc, vec![get_value("b")]).await.unwrap().len(), 1);
+        let session = lc.create_session(60_000, b"").await.unwrap();
+        lc.keep_alive(session).await.unwrap();
+        lc.close_session(session).await.unwrap();
+
+        new_term(&lc, 3).await.unwrap();
+        let err = adding.await.unwrap_err();
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        lc.close().await.unwrap();
+    });
+}
+
+/// A new term that isn't after the one of the change waits for it, as any other call.
+#[test]
+fn a_term_that_is_not_later_waits_for_the_change() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let [same, earlier] = [2, 1].map(|term| {
+            let lc = Rc::clone(&lc);
+            env.runtime
+                .spawn(async move { new_term(&lc, term).await.unwrap_err() })
+        });
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+
+        commit(&env);
+        electing.await.unwrap();
+        let (same, role) = (same.await, Role::Leader);
+        assert!(
+            matches!(same, ShardError::InvalidStatus { role: r } if r == role),
+            "{same}"
+        );
+        let earlier = earlier.await;
+        assert!(
+            matches!(
+                earlier,
+                ShardError::InvalidTerm {
+                    term: 1,
+                    current: 2
+                }
+            ),
+            "{earlier}"
+        );
+        assert_eq!(lc.role().await, Role::Leader);
+        lc.close().await.unwrap();
+    });
+}
+
+/// The calls that wait for a change start in the order in which they came, and each finds the
+/// shard as those before it left it.
+#[test]
+fn the_calls_that_wait_start_in_their_order() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let ended = Rc::new(RefCell::new(Vec::new()));
+        let calls: Vec<_> = (0..5)
+            .map(|call| {
+                let (lc, ended) = (Rc::clone(&lc), Rc::clone(&ended));
+                env.runtime.spawn(async move {
+                    let role = match call {
+                        1 => {
+                            freeze(&lc, 2, true).await.unwrap();
+                            None
+                        }
+                        // The leader of another member, of the same term
+                        3 => {
+                            lc.truncate(NAMESPACE, 2, 1).await.unwrap();
+                            None
+                        }
+                        _ => Some(lc.get_status().await.unwrap().role),
+                    };
+                    ended.borrow_mut().push((call, role));
+                })
+            })
+            .collect();
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+        assert!(ended.borrow().is_empty(), "{ended:?}");
+
+        commit(&env);
+        electing.await.unwrap();
+        for call in calls {
+            call.await;
+        }
+        let expected = [
+            (0, Some(Role::Leader)),
+            (1, None),
+            (2, Some(Role::Leader)),
+            (3, None),
+            (4, Some(Role::Follower)),
+        ];
+        assert_eq!(*ended.borrow(), expected);
+        lc.close().await.unwrap();
+    });
+}
+
+/// A change goes on to its end without its caller, and so does one that waits for its turn.
+#[test]
+fn a_change_goes_on_without_its_caller() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        for term in [2, 3] {
+            // The caller asks, and goes away
+            assert!(poll_now(new_term(&lc, term)).is_pending());
+        }
+        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 3));
+
+        // This one has started, and waits for a client that reads
+        become_leader(&lc, 3, 1, &[]).await.unwrap();
+        let reading = lc.reader().await.unwrap();
+        let mut deleting = Box::pin(lc.delete(NAMESPACE, 3));
+        while lc.reader().await.is_ok() {
+            assert!(poll_now(deleting.as_mut()).is_pending());
+            yield_now().await;
+        }
+        drop(deleting);
+        drop(reading);
+        let err = lc.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+        assert_eq!(env.open().await.term().await, INVALID_TERM);
+    });
+}
+
+/// The clients of a leader never notice a change that it refuses.
+#[test]
+fn a_change_that_is_refused_does_not_interrupt_the_clients() {
+    simulate(async |env| {
+        let lc = env.leader(2).await;
+        let session = lc.create_session(60_000, b"").await.unwrap();
+        let is_done = Cell::new(false);
+        let changes = async {
+            for refused in [
+                new_term(&lc, 1).await.map(drop),
+                new_term(&lc, 2).await.map(drop),
+                become_leader(&lc, 2, 1, &[]).await,
+                lc.truncate(NAMESPACE, 1, 0).await.map(drop),
+                freeze(&lc, 1, true).await.map(drop),
+                lc.remove_observer(3, "observer", 1).await,
+                lc.delete(NAMESPACE, 1).await,
+            ] {
+                refused.unwrap_err();
+            }
+            is_done.set(true);
+        };
+        let clients = async {
+            let mut calls = 0;
+            while !is_done.get() {
+                lc.reader().await.unwrap();
+                lc.keep_alive(session).await.unwrap();
+                drop(lc.write(puts(vec![put("a", "v")])).await.unwrap());
+                calls += 1;
+                yield_now().await;
+            }
+            assert!(calls > 7, "{calls}");
+        };
+        tokio::join!(changes, clients);
+        write(&lc, "b").await.unwrap();
+        lc.close().await.unwrap();
+    });
+}
+
+/// Whoever hears the answer of a change finds the shard in its next role, before any other task
+/// runs.
+#[test]
+fn a_client_that_comes_right_after_the_answer_finds_the_next_role() {
+    simulate(async |env| {
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        become_leader(&lc, 1, 1, &[]).await.unwrap();
+        assert!(matches!(poll_now(lc.reader()), Poll::Ready(Ok(_))));
+        let written = poll_now(lc.write(puts(vec![put("a", "a")])));
+        let Poll::Ready(Ok(answer)) = written else {
+            panic!("{written:?}");
+        };
+        answer.await.unwrap();
+
+        new_term(&lc, 2).await.unwrap();
+        let refused = poll_now(lc.reader());
+        let role = Role::Fenced;
+        assert!(
+            matches!(refused, Poll::Ready(Err(ShardError::NotLeader { role: r })) if r == role)
+        );
+        lc.close().await.unwrap();
+    });
+}
+
+/// A shard closes its files once its last handle goes, as no one is left to close it.
+#[test]
+fn a_shard_closes_with_its_last_handle() {
+    simulate(async |env| {
+        let lc = env.leader(1).await;
+        let db = lc.db().await.unwrap().downgrade();
+        let last = Rc::clone(&lc);
+        drop(lc);
+        write(&last, "a").await.unwrap();
+        assert!(db.upgrade().is_some());
+        drop(last);
+        env.eventually(async || db.upgrade().is_none()).await;
+
+        let lc = env.open().await;
+        assert_eq!((lc.term().await, lc.applied_offset().await), (1, 0));
+        lc.close().await.unwrap();
+    });
+}
+
+/// A change that panics, which ends the run of its slot, doesn't hold up the close of the shard:
+/// the server waits for it. The shard has a runtime of its own here, as the test would end with
+/// that of [`simulate`].
+#[test]
+fn a_change_that_panics_does_not_hold_up_the_close() {
+    simulate(async |mut env| {
+        env.runtime = Runtime::compio();
+        let lc = env.leader(1).await;
+        write(&lc, "a").await.unwrap();
+        new_term(&lc, 2).await.unwrap();
+        *env.rpc.truncate.borrow_mut() = Box::new(|_, _| panic!("the call to the follower"));
+        let leadership = become_leader_request(2, 2, &[("f1", 0, 5)]);
+        let err = become_leader_with(&lc, &leadership).await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
+
+        // The files went with it
+        let err = lc.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::NotMember), "{err}");
+        let closed = oxia_rt::timeout(Duration::from_secs(10), lc.close()).await;
+        closed.expect("it waits for the change").unwrap();
+    });
+}
+
+/// Every shard of a server has the future of its actor, all the time: those of the changes, and
+/// that of its close, are apart.
+#[test]
+fn the_future_of_the_actor_is_small() {
+    simulate(async |env| {
+        let (config, metrics) = (Rc::new(env.config()), Rc::new(DirectorMetrics::new()));
+        let (_calls, to_take) = mpsc::unbounded_channel();
+        let (published, ctx) = (Rc::default(), CancellationToken::new());
+        let actor = Actor::new(1, config, metrics, published, ctx, to_take);
+        let size = size_of_val(&actor.run());
+        assert!(size <= 1024, "{size}");
+    });
+}
+
+/// A shard fenced in term 2, whose log ends with an entry of term 1 that no follower acknowledged.
+async fn uncommitted(env: &Env) -> Rc<Lc> {
+    let lc = env.open().await;
+    new_term(&lc, 1).await.unwrap();
+    become_leader(&lc, 1, 2, &[]).await.unwrap();
+    let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
+    new_term(&lc, 2).await.unwrap();
+    let err = written.await.unwrap_err();
+    assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
+    lc
+}
+
+/// Has `lc`, which is [`uncommitted`], become the leader of term 2, which waits for the
+/// acknowledgements of `f1`.
+async fn elect(env: &Env, lc: &Rc<Lc>) -> JoinHandle<Result<(), ShardError>> {
+    env.rpc.manual_acks.set(true);
+    let electing = env.runtime.spawn({
+        let lc = Rc::clone(lc);
+        let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
+        async move { become_leader_with(&lc, &leadership).await }
+    });
+    // The entry of term 1, and the no-op of term 2, which commits it
+    env.rpc.append("f1", 1).await;
+    electing
+}
+
+/// The follower of the election acknowledges the entries.
+fn commit(env: &Env) {
+    env.rpc.ack("f1", 0);
+    env.rpc.ack("f1", 1);
+}
+
+/// Lets the other tasks run, once each.
+async fn yield_now() {
+    let mut yielded = false;
+    let ready = |cx: &mut std::task::Context<'_>| {
+        if mem::replace(&mut yielded, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    };
+    poll_fn(ready).await;
+}

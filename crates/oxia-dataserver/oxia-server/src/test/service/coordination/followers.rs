@@ -47,7 +47,7 @@ fn test_internal_remove_observer() {
             }),
             ..NewFollower::default()
         };
-        leader.add_follower(&add).await.unwrap();
+        leader.add_follower(add).await.unwrap();
 
         let request = RemoveObserverRequest {
             shard: 1,

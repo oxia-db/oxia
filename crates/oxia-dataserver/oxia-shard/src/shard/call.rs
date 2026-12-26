@@ -1,0 +1,343 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! The calls that a shard takes through its [actor](super::actor), and what each does to it.
+
+use std::rc::Rc;
+
+use oxia_async::{CancellationToken, Promise, Resolver};
+use oxia_db::INVALID_TERM;
+use oxia_key::compare::Encoder;
+use roble::Fs;
+
+use super::{Changed, ShardRole, ShardState};
+use crate::error::ShardError;
+use crate::leader::Leader;
+use crate::rpc::{ReplicationRpc, Stream};
+use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, SplitRange};
+
+/// What a call finds in a shard, which it doesn't change.
+type Look<F, R> = Box<dyn FnOnce(Option<&ShardState<F, R>>)>;
+
+/// A call to a shard, as its actor takes it.
+pub(super) enum Call<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    /// Looks at the shard as it is between two changes, or at none if its files aren't open.
+    Look(Look<F, R>),
+    /// Changes the shard, alone.
+    Change(Box<Change>),
+}
+
+/// What gives the answer of a change. Dropped without one, it tells the caller that the shard is
+/// closed.
+pub(super) type Answer<T> = Resolver<Result<T, ShardError>>;
+
+/// A change that a caller asks for: the method of the [`Shard`](super::Shard) that has its name,
+/// with its arguments, and what gives its answer.
+pub(super) enum Change {
+    Open {
+        namespace: String,
+        key_sorting: Option<Encoder>,
+        answer: Answer<i64>,
+    },
+    NewTerm {
+        namespace: String,
+        term: i64,
+        config: Option<NewTermConfig>,
+        answer: Answer<FencedHead>,
+    },
+    BecomeLeader {
+        namespace: String,
+        leadership: Leadership,
+        answer: Answer<()>,
+    },
+    Truncate {
+        namespace: String,
+        term: i64,
+        head_offset: i64,
+        answer: Answer<i64>,
+    },
+    /// Its answer comes as the stream starts, with the promise of how it ends.
+    Replicate {
+        namespace: String,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+        answer: Answer<Promise<Result<(), ShardError>>>,
+    },
+    InstallSnapshot {
+        namespace: String,
+        term: i64,
+        split: Option<SplitRange>,
+        stream: Stream,
+        answer: Answer<()>,
+    },
+    AddFollower {
+        new_follower: NewFollower,
+        answer: Answer<()>,
+    },
+    RemoveObserver {
+        term: i64,
+        follower: String,
+        target_shard: i64,
+        answer: Answer<()>,
+    },
+    Freeze {
+        term: i64,
+        frozen: bool,
+        answer: Answer<i64>,
+    },
+    Delete {
+        namespace: String,
+        term: i64,
+        answer: Answer<()>,
+    },
+}
+
+/// A change that ended.
+pub(super) struct Ended<F: Fs + 'static, R: ReplicationRpc + 'static> {
+    /// The shard in its next role, or none if its files are closed.
+    pub(super) state: Option<ShardState<F, R>>,
+    /// Gives the answer, once the actor has the shard back: whoever hears it finds the shard in
+    /// its next role.
+    pub(super) answer: Box<dyn FnOnce()>,
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> Ended<F, R> {
+    fn new<T: 'static>((state, result): Changed<F, R, T>, answer: Answer<T>) -> Self {
+        let answer = Box::new(move || answer.resolve(result));
+        Ended { state, answer }
+    }
+}
+
+impl Change {
+    /// The term that the caller says, or [`INVALID_TERM`].
+    pub(super) fn term(&self) -> i64 {
+        match self {
+            Change::Open { .. } => INVALID_TERM,
+            Change::BecomeLeader { leadership, .. } => leadership.term,
+            Change::AddFollower { new_follower, .. } => new_follower.term,
+            Change::NewTerm { term, .. }
+            | Change::Truncate { term, .. }
+            | Change::Replicate { term, .. }
+            | Change::InstallSnapshot { term, .. }
+            | Change::RemoveObserver { term, .. }
+            | Change::Freeze { term, .. }
+            | Change::Delete { term, .. } => *term,
+        }
+    }
+
+    /// Whether it fences the shard in a term after `term`.
+    pub(super) fn is_new_term_after(&self, term: i64) -> bool {
+        matches!(self, Change::NewTerm { term: new, .. } if *new > term)
+    }
+
+    /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them
+    /// with first. None for a change that only a leader takes.
+    pub(super) fn opens_with(&self) -> Option<(&str, Option<Encoder>)> {
+        match self {
+            Change::Open {
+                namespace,
+                key_sorting,
+                ..
+            } => Some((namespace, *key_sorting)),
+            Change::NewTerm {
+                namespace, config, ..
+            } => {
+                let key_sorting = config.as_ref().and_then(|config| config.key_sorting);
+                Some((namespace, key_sorting))
+            }
+            Change::BecomeLeader { namespace, .. }
+            | Change::Truncate { namespace, .. }
+            | Change::Replicate { namespace, .. }
+            | Change::InstallSnapshot { namespace, .. }
+            | Change::Delete { namespace, .. } => Some((namespace, None)),
+            Change::AddFollower { .. } | Change::RemoveObserver { .. } | Change::Freeze { .. } => {
+                None
+            }
+        }
+    }
+
+    /// Answers with `error`, without a change.
+    pub(super) fn refuse(self, error: ShardError) {
+        match self {
+            Change::NewTerm { answer, .. } => answer.resolve(Err(error)),
+            Change::Replicate { answer, .. } => answer.resolve(Err(error)),
+            Change::Open { answer, .. }
+            | Change::Truncate { answer, .. }
+            | Change::Freeze { answer, .. } => answer.resolve(Err(error)),
+            Change::BecomeLeader { answer, .. }
+            | Change::InstallSnapshot { answer, .. }
+            | Change::AddFollower { answer, .. }
+            | Change::RemoveObserver { answer, .. }
+            | Change::Delete { answer, .. } => answer.resolve(Err(error)),
+        }
+    }
+
+    /// Changes the shard, which is in `state`. What waits for another server does so in `ctx`,
+    /// the context of the change.
+    ///
+    /// The large changes are in boxes of their own: a task has room for the largest, and moving it
+    /// about would take most of a stack.
+    pub(super) async fn run<F: Fs + 'static, R: ReplicationRpc + 'static>(
+        self,
+        state: ShardState<F, R>,
+        ctx: &CancellationToken,
+    ) -> Ended<F, R> {
+        match self {
+            Change::Open { answer, .. } => {
+                let term = state.replica().term().number;
+                Ended::new((Some(state), Ok(term)), answer)
+            }
+            Change::NewTerm {
+                term,
+                config,
+                answer,
+                ..
+            } => Ended::new(
+                Box::pin(state.new_term(term, config.as_ref())).await,
+                answer,
+            ),
+            Change::BecomeLeader {
+                leadership,
+                mut answer,
+                ..
+            } => {
+                let mut led = Box::pin(state.become_leader(&leadership, ctx));
+                let changed = tokio::select! {
+                    biased;
+                    changed = &mut led => changed,
+                    // The others go on without their caller. Go's election ends with its call
+                    () = answer.abandoned() => {
+                        ctx.cancel();
+                        led.await
+                    }
+                };
+                Ended::new(changed, answer)
+            }
+            Change::Truncate {
+                term,
+                head_offset,
+                answer,
+                ..
+            } => Ended::new(Box::pin(state.truncate(term, head_offset)).await, answer),
+            Change::Replicate {
+                term,
+                split,
+                stream,
+                answer,
+                ..
+            } => Ended::new(Box::pin(state.replicate(term, split, stream)).await, answer),
+            Change::InstallSnapshot {
+                term,
+                split,
+                stream,
+                answer,
+                ..
+            } => {
+                let installed = Box::pin(state.install_snapshot(term, split, stream, ctx)).await;
+                Ended::new(installed, answer)
+            }
+            Change::AddFollower {
+                new_follower,
+                answer,
+            } => {
+                let added = match leader_in(&state, new_follower.term) {
+                    Ok(leader) => leader.add_follower(&new_follower, ctx).await,
+                    Err(error) => Err(error),
+                };
+                Ended::new((Some(state), added), answer)
+            }
+            Change::RemoveObserver {
+                term,
+                follower,
+                target_shard,
+                answer,
+            } => {
+                let removed = match leader_in(&state, term) {
+                    Ok(leader) => {
+                        let quorum = leader.quorum();
+                        quorum.remove_observer(&follower, target_shard).await;
+                        Ok(())
+                    }
+                    Err(error) => Err(error),
+                };
+                Ended::new((Some(state), removed), answer)
+            }
+            Change::Freeze {
+                term,
+                frozen,
+                answer,
+            } => {
+                let head_offset = match leader_in(&state, term) {
+                    Ok(leader) => Ok(leader.freeze(frozen).await),
+                    Err(error) => Err(error),
+                };
+                Ended::new((Some(state), head_offset), answer)
+            }
+            Change::Delete {
+                namespace,
+                term,
+                answer,
+            } => Ended::new(Box::pin(delete(state, &namespace, term)).await, answer),
+        }
+    }
+}
+
+/// The leader of the shard, which is in `state`, in `term`, for a call of the coordinator. A call
+/// of an earlier term is told so whatever the role of the shard: it isn't to be tried again.
+fn leader_in<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    state: &ShardState<F, R>,
+    term: i64,
+) -> Result<&Leader<F, R>, ShardError> {
+    let replica = state.replica();
+    if term < replica.term().number {
+        replica.check_term(term)?;
+    }
+    let leader = state.leader()?;
+    replica.check_term(term)?;
+    Ok(leader)
+}
+
+/// Deletes the files of the shard, which is in `state`, unless `term` is before its own. The
+/// shard then closes.
+async fn delete<F: Fs + 'static, R: ReplicationRpc + 'static>(
+    state: ShardState<F, R>,
+    namespace: &str,
+    term: i64,
+) -> Changed<F, R, ()> {
+    let env = Rc::clone(state.replica().env());
+    let current = state.replica().term().number;
+    if term < current {
+        tracing::warn!(
+            namespace,
+            shard = env.shard,
+            term = current,
+            new_term = term,
+            "Invalid term when deleting shard"
+        );
+        return (Some(state), Err(ShardError::InvalidTerm { term, current }));
+    }
+    tracing::info!(
+        namespace,
+        shard = env.shard,
+        term = current,
+        "Deleting shard"
+    );
+    let deleted = state.stop().await.delete().await;
+    if deleted.is_ok() {
+        env.ctx.cancel();
+    }
+    let deleted = deleted.map_err(|error| error.unavailable("delete shard failed"));
+    (None, deleted)
+}

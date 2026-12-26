@@ -49,10 +49,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         &self.quorum
     }
 
-    pub(crate) fn sessions(&self) -> &Rc<Sessions> {
-        &self.sessions
-    }
-
     /// Attaches a follower, or an observer, to the shard that leads its term, and waits for it as
     /// long as `ctx` lasts.
     ///
@@ -182,14 +178,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Leader<F,
         Ok(self)
     }
 
-    async fn status(&self) -> ShardStatus {
+    fn status(&self) -> ShardStatus {
         let (replica, term) = (&self.replica, self.replica.term());
         ShardStatus {
             term: term.number,
             role: Role::Leader,
             head_offset: self.quorum.head_offset(),
             commit_offset: replica.log().offsets().commit_offset(),
-            stats: Some(replica.db().stats().await),
+            stats: None,
             term_features: Some(term.config.features.clone()),
         }
     }

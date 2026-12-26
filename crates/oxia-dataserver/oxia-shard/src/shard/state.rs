@@ -89,8 +89,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for ShardStat
         in_role!(self, role => role.leader())
     }
 
-    async fn status(&self) -> ShardStatus {
-        in_role!(self, role => role.status().await)
+    fn status(&self) -> ShardStatus {
+        in_role!(self, role => role.status())
     }
 
     async fn new_term(

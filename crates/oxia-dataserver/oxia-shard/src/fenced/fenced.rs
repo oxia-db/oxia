@@ -99,7 +99,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
         self.replica
     }
 
-    async fn status(&self) -> ShardStatus {
+    fn status(&self) -> ShardStatus {
         self.replica.status()
     }
 

@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::pending;
 use std::rc::Rc;
 
 use buffa::Message;
@@ -280,8 +279,7 @@ async fn lead(env: &Env, id: i64, term: i64) -> Rc<Sd> {
         replication_factor: 1,
         ..Leadership::default()
     };
-    let leading = led.become_leader(NAMESPACE, &leadership, pending());
-    leading.await.unwrap();
+    led.become_leader(NAMESPACE, leadership).await.unwrap();
     led
 }
 

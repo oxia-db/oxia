@@ -13,7 +13,7 @@
 // limitations under the License.
 
 use std::cell::RefCell;
-use std::future::{pending, poll_fn};
+use std::future::poll_fn;
 use std::path::Path;
 use std::pin::pin;
 use std::rc::Rc;
@@ -55,7 +55,7 @@ pub(super) async fn lead_with(env: &Env, features: &[Feature], replication_facto
         features_supported: features.iter().map(|f| (*f).into()).collect(),
         ..Leadership::default()
     };
-    let leading = led.become_leader(DEFAULT_NAMESPACE, &leadership, pending());
+    let leading = led.become_leader(DEFAULT_NAMESPACE, leadership);
     leading.await.unwrap();
     led
 }

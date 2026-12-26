@@ -20,6 +20,7 @@ use std::time::Duration;
 
 use buffa::Message;
 use fanwal::{Buffer, Log};
+use oxia_async::CancellationToken;
 use oxia_db::tests::{follow, put, puts, record_term, write_entry};
 use oxia_db::{Database, Db, Factory, INVALID_OFFSET, TermConfig};
 use oxia_key::compare::Encoder;
@@ -29,12 +30,14 @@ use oxia_rt::{JoinHandle, Runtime};
 use roble::Fs;
 use roble::sim::SimFs;
 
-use super::requests::{become_leader, get, new_term, write};
+use super::requests::{become_leader, become_leader_request, get, new_term, write};
 use crate::error::ShardError;
+use crate::replica::Replica;
 use crate::replica::tests::{
     TempDir, append, databases, log_buffer, log_config, log_config_with, open_log,
 };
 use crate::rpc::tests::FakeReplicationRpc;
+use crate::shard::{ShardEnv, ShardRole, ShardState};
 use crate::{Director, DirectorConfig, LogConfig, Shard, ShardDirector};
 
 pub(crate) const NAMESPACE: &str = "default";
@@ -56,17 +59,40 @@ pub(crate) struct Env {
 }
 
 impl Env {
-    /// The shard, of a new director, which no call opened yet.
-    pub(crate) fn shard(&self) -> Rc<Lc> {
-        let director = Director::new(DirectorConfig {
+    pub(crate) fn config(&self) -> DirectorConfig<SimFs, FakeReplicationRpc> {
+        DirectorConfig {
             runtime: self.runtime.clone(),
             databases: Rc::clone(&self.databases),
             log_config: self.wal.clone(),
             log_buffer: self.log_buffer.clone(),
             rpc: Rc::clone(&self.rpc),
             checksum_interval: self.checksum_interval,
-        });
-        director.create(SHARD).unwrap()
+        }
+    }
+
+    /// The shard, of a new director, which no call opened yet.
+    pub(crate) fn shard(&self) -> Rc<Lc> {
+        Director::new(self.config()).create(SHARD).unwrap()
+    }
+
+    /// The copy of the shard that this member has, for a test of a role that no shard runs.
+    pub(super) async fn open_replica(&self) -> Replica<SimFs, FakeReplicationRpc> {
+        let (config, ctx) = (Rc::new(self.config()), CancellationToken::new());
+        let env = ShardEnv::new(NAMESPACE, SHARD, config, ctx, Rc::default());
+        let opened = Replica::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
+        opened.unwrap()
+    }
+
+    /// The leader of term 1, alone, that no shard runs: a test that ends it does so before any
+    /// other task runs.
+    pub(in crate::leader) async fn lead_replica(&self) -> ShardState<SimFs, FakeReplicationRpc> {
+        let state = ShardState::from(self.open_replica().await);
+        let (state, fenced) = state.new_term(1, None).await;
+        fenced.unwrap();
+        let (leadership, ctx) = (become_leader_request(1, 1, &[]), CancellationToken::new());
+        let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+        led.unwrap();
+        state.unwrap()
     }
 
     pub(crate) async fn open(&self) -> Rc<Lc> {

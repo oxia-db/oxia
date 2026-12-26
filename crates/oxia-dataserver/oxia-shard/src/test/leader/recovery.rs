@@ -14,15 +14,16 @@
 
 //! The tests of the recovery of the shard from its log.
 
-use std::future::ready;
-
 use crate::Role;
 use crate::leader::session::tests::create_session;
 use crate::replica::tests::append;
 use oxia_db::tests::{put, puts, write_entry};
 
 use super::fixtures::{Env, Lc, NAMESPACE, for_each_failing_op, simulate};
-use super::requests::{become_leader, become_leader_request, head, new_term, read_value, write};
+use super::requests::{
+    become_leader, become_leader_request, become_leader_with, give_up_on, head, new_term,
+    read_value, write,
+};
 use crate::error::ShardError;
 use buffa::Message;
 use oxia_db::{Database, DbError, INVALID_OFFSET, INVALID_TERM};
@@ -182,11 +183,7 @@ fn test_leader_controller_become_leader_releases_the_term_it_fails_to_lead() {
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
-        let err = lc
-            .become_leader(NAMESPACE, &leadership, ready(()))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        give_up_on(become_leader_with(&lc, &leadership)).await;
         assert_released(&env, &lc).await;
         lc.close().await.unwrap();
     });

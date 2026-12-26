@@ -16,21 +16,26 @@
 //! between terms and roles, and what a call asks of a shard in any role.
 
 use std::path::Path;
-use std::pin::pin;
+use std::rc::Rc;
 
-use oxia_db::{Checkpoint, Database};
+use oxia_db::{Checkpoint, Database, Db};
 use roble::Fs;
 
-use super::{Shard, ShardRole, ShardState};
+use super::call::Change;
+use super::{Shard, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
-use crate::leader::Leader;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::{FencedHead, Leadership, NewFollower, NewTermConfig, ShardStatus, SplitRange};
+
+/// The database of a shard, with the environment that names it.
+type OpenDatabase<F, R> = (Rc<ShardEnv<F, R>>, Db<F>);
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the
     /// term before, records the term, with `config`, if the call has one, and returns where
     /// its log ends and its commit offset, for the election.
+    ///
+    /// It doesn't wait for the calls of an earlier term that wait for another server: they end.
     ///
     /// # Errors
     ///
@@ -46,11 +51,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         &self,
         namespace: &str,
         term: i64,
-        config: Option<&NewTermConfig>,
+        config: Option<NewTermConfig>,
     ) -> Result<FencedHead, ShardError> {
-        let key_sorting = config.and_then(|config| config.key_sorting);
-        self.change(namespace, key_sorting, async |state| {
-            state.new_term(term, config).await
+        self.change(|answer| Change::NewTerm {
+            namespace: namespace.to_owned(),
+            term,
+            config,
+            answer,
         })
         .await
     }
@@ -59,6 +66,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// each of its followers, once it truncates the follower's log where it diverges from
     /// its own, commits the entries of its log, applies those that its database doesn't
     /// hold, and serves the clients from then on. The shard stays fenced on a failure.
+    ///
+    /// It waits for the followers no longer than its caller does: dropped, it ends, as Go's with
+    /// the context of its call.
     ///
     /// # Errors
     ///
@@ -73,26 +83,17 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///   replication factor has room for.
     /// - [`ShardError::MissingFeatures`]: the database enabled features that the ensemble
     ///   doesn't support.
-    /// - [`ShardError::Cancelled`]: `cancelled` completed while the leader waited for its
-    ///   followers to commit, as the context of Go's call.
+    /// - [`ShardError::Cancelled`]: a later term came while the leader waited for its followers.
     /// - Those of the database and of the log, and of the entries that don't apply.
     pub async fn become_leader(
         &self,
         namespace: &str,
-        leadership: &Leadership,
-        cancelled: impl Future<Output = ()>,
+        leadership: Leadership,
     ) -> Result<(), ShardError> {
-        let ctx = self.ctx.child_token();
-        self.change(namespace, None, async |state| {
-            let mut led = pin!(state.become_leader(leadership, &ctx));
-            tokio::select! {
-                biased;
-                changed = &mut led => changed,
-                () = cancelled => {
-                    ctx.cancel();
-                    led.await
-                }
-            }
+        self.change(|answer| Change::BecomeLeader {
+            namespace: namespace.to_owned(),
+            leadership,
+            answer,
         })
         .await
     }
@@ -116,8 +117,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         term: i64,
         head_offset: i64,
     ) -> Result<i64, ShardError> {
-        self.change(namespace, None, async |state| {
-            state.truncate(term, head_offset).await
+        self.change(|answer| Change::Truncate {
+            namespace: namespace.to_owned(),
+            term,
+            head_offset,
+            answer,
         })
         .await
     }
@@ -150,13 +154,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let stream = Stream { requests, replies };
-        let ended = self
-            .change(namespace, None, async |state| {
-                state.replicate(term, split, stream).await
-            })
-            .await?;
-        // Served by the shard, which changes meanwhile
+        let replicated = self.change(|answer| Change::Replicate {
+            namespace: namespace.to_owned(),
+            term,
+            split,
+            stream: Stream { requests, replies },
+            answer,
+        });
+        // The follower serves it, while the shard takes other calls
+        let ended = replicated.await?;
         ended.await.unwrap_or(Err(ShardError::StreamEnded))
     }
 
@@ -172,7 +178,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// - [`ShardError::Replicating`]: a replication stream is open.
     /// - [`ShardError::InvalidTerm`]: the snapshot's term isn't the shard's.
     /// - [`ShardError::Unavailable`]: the stream, the log, the database, or the snapshot's
-    ///   files failed.
+    ///   files failed, or a later term came while the shard waited for a chunk.
     pub async fn install_snapshot(
         &self,
         namespace: &str,
@@ -181,9 +187,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         requests: Requests,
         replies: Replies,
     ) -> Result<(), ShardError> {
-        let stream = Stream { requests, replies };
-        self.change(namespace, None, async |state| {
-            state.install_snapshot(term, split, stream, &self.ctx).await
+        self.change(|answer| Change::InstallSnapshot {
+            namespace: namespace.to_owned(),
+            term,
+            split,
+            stream: Stream { requests, replies },
+            answer,
         })
         .await
     }
@@ -206,11 +215,14 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///   doesn't have.
     /// - [`ShardError::SplitFilterPending`]: the shard can't split yet.
     /// - [`ShardError::Rpc`]: the truncation of the follower failed.
+    /// - [`ShardError::Cancelled`]: a later term came while the leader waited for the follower.
     /// - Those of the log.
-    pub async fn add_follower(&self, new_follower: &NewFollower) -> Result<(), ShardError> {
-        let state = self.state.write().await;
-        let leader = self.leader_in(state.as_ref(), new_follower.term)?;
-        leader.add_follower(new_follower, &self.ctx).await
+    pub async fn add_follower(&self, new_follower: NewFollower) -> Result<(), ShardError> {
+        self.change(|answer| Change::AddFollower {
+            new_follower,
+            answer,
+        })
+        .await
     }
 
     /// Detaches from the shard, which leads `term`, the observer `follower` of
@@ -226,10 +238,13 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         follower: &str,
         target_shard: i64,
     ) -> Result<(), ShardError> {
-        let state = self.state.write().await;
-        let quorum = self.leader_in(state.as_ref(), term)?.quorum();
-        quorum.remove_observer(follower, target_shard).await;
-        Ok(())
+        self.change(|answer| Change::RemoveObserver {
+            term,
+            follower: follower.to_owned(),
+            target_shard,
+            answer,
+        })
+        .await
     }
 
     /// Sets the write-freeze of the shard, which leads `term`, to `frozen`, as Go's `Freeze`. A
@@ -246,26 +261,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// [`ShardError::Closed`], [`ShardError::NotLeader`], and [`ShardError::InvalidTerm`]: the
     /// term isn't the shard's.
     pub async fn freeze(&self, term: i64, frozen: bool) -> Result<i64, ShardError> {
-        let state = self.state.write().await;
-        Ok(self.leader_in(state.as_ref(), term)?.freeze(frozen).await)
-    }
-
-    /// The leader of the shard in `term`, which `state` holds, for a call of the coordinator.
-    /// A call of an earlier term is told so whatever the role of the shard: it isn't to be
-    /// tried again.
-    fn leader_in<'a>(
-        &self,
-        state: Option<&'a ShardState<F, R>>,
-        term: i64,
-    ) -> Result<&'a Leader<F, R>, ShardError> {
-        if let Some(state) = state
-            && term < state.replica().term().number
-        {
-            state.replica().check_term(term)?;
-        }
-        let leader = self.leader(state)?;
-        leader.replica().check_term(term)?;
-        Ok(leader)
+        self.change(|answer| Change::Freeze {
+            term,
+            frozen,
+            answer,
+        })
+        .await
     }
 
     /// The status of the shard, as Go's `GetStatus`.
@@ -274,8 +275,16 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///
     /// [`ShardError::Closed`], and [`ShardError::NotMember`]: no call opened the shard.
     pub async fn get_status(&self) -> Result<ShardStatus, ShardError> {
-        let state = self.state.read().await;
-        Ok(self.opened(state.as_ref())?.status().await)
+        let look = |state: &ShardState<F, R>| {
+            let leader = state.leader().ok();
+            let db = leader.map(|leader| leader.replica().db().clone());
+            (state.status(), db)
+        };
+        let (mut status, db) = self.look(look).await?;
+        if let Some(db) = db {
+            status.stats = Some(db.stats().await);
+        }
+        Ok(status)
     }
 
     /// The offset of the last entry applied to the database, as Go's `CommitOffset`.
@@ -284,9 +293,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///
     /// Those of [`get_status`](Self::get_status).
     pub async fn commit_offset(&self) -> Result<i64, ShardError> {
-        let state = self.state.read().await;
-        let replica = self.opened(state.as_ref())?.replica();
-        Ok(replica.log().offsets().applied_offset())
+        self.look(|state| state.replica().log().offsets().applied_offset())
+            .await
     }
 
     /// Takes a checkpoint of the database, for a backup, as Go's `Checkpoint`, whatever the
@@ -296,18 +304,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ///
     /// Those of [`get_status`](Self::get_status), and of the database.
     pub async fn checkpoint(&self) -> Result<Checkpoint<F>, ShardError> {
-        let state = self.state.read().await;
-        let replica = self.opened(state.as_ref())?.replica();
-        let snapshot = replica.db().snapshot().await?;
-        let databases = &self.config.databases;
+        let (env, db) = self.database().await?;
+        let snapshot = db.snapshot().await?;
+        let generation = env.config.databases.generation(&env.namespace, env.shard);
         Ok(Checkpoint {
             snapshot,
-            generation: databases.generation(&replica.env().namespace, self.id()),
+            generation,
         })
     }
 
-    /// Runs `f` with the directory of the database, as Go's `WithDatabase`: the shard doesn't
-    /// change meanwhile, so the database stays the one of the checkpoint of `generation`.
+    /// Runs `f` with the directory of the database, as Go's `WithDatabase`. The shard goes on
+    /// meanwhile, but doesn't close its database, nor put another in its place: it stays the one
+    /// of the checkpoint of `generation`.
     ///
     /// # Errors
     ///
@@ -318,12 +326,23 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         generation: u64,
         f: impl AsyncFnOnce(&Path) -> T,
     ) -> Result<T, ShardError> {
-        let state = self.state.read().await;
-        let namespace = &self.opened(state.as_ref())?.replica().env().namespace;
-        let databases = &self.config.databases;
-        if databases.generation(namespace, self.id()) != generation {
+        let (env, db) = self.database().await?;
+        let databases = &env.config.databases;
+        if databases.generation(&env.namespace, env.shard) != generation {
             return Err(ShardError::DatabaseReplaced);
         }
-        Ok(f(&databases.dir(namespace, self.id())).await)
+        let used = f(&databases.dir(&env.namespace, env.shard)).await;
+        drop(db);
+        Ok(used)
+    }
+
+    /// The database of the shard, with its environment. The shard waits for the handle to be
+    /// dropped before it closes the database, or replaces it.
+    async fn database(&self) -> Result<OpenDatabase<F, R>, ShardError> {
+        self.look(|state| {
+            let replica = state.replica();
+            (Rc::clone(replica.env()), replica.db().clone())
+        })
+        .await
     }
 }

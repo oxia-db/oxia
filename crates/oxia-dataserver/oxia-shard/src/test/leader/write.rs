@@ -275,7 +275,10 @@ fn test_leader_controller_write_is_answered_during_a_later_sync() {
 #[test]
 fn test_leader_controller_new_term_fails_the_entries_not_applied() {
     simulate(async |env| {
-        let lc = env.leader(1).await;
+        let lc = env.open().await;
+        new_term(&lc, 1).await.unwrap();
+        // No other member holds the entry: it isn't committed
+        become_leader(&lc, 1, 2, &[]).await.unwrap();
         let proposed = lc.write(puts(vec![put("a", "0")])).await.unwrap();
         new_term(&lc, 2).await.unwrap();
         let err = proposed.await.unwrap_err();

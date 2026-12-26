@@ -15,7 +15,6 @@
 //! How the handler of a call runs, and how its replies reach the call.
 
 use std::cell::RefCell;
-use std::convert::Infallible;
 use std::fmt;
 use std::future::{pending, poll_fn};
 use std::mem;
@@ -59,25 +58,7 @@ pub(crate) async fn run_to_end<T: 'static>(
     runtime: &Runtime,
     change: impl Future<Output = Result<T, Status>> + 'static,
 ) -> Result<T, Status> {
-    run_to_end_with(runtime, |_| change).await
-}
-
-/// As [`run_to_end`], for a change that wants to know when the client is gone:
-/// the future that it gets completes then.
-///
-/// # Errors
-///
-/// Those of `change`.
-pub(crate) async fn run_to_end_with<T, F>(
-    runtime: &Runtime,
-    change: impl FnOnce(ClientGone) -> F,
-) -> Result<T, Status>
-where
-    T: 'static,
-    F: Future<Output = Result<T, Status>> + 'static,
-{
-    let (_waiting, gone) = oneshot::channel();
-    answer_of(run_apart(runtime, change(ClientGone(gone))).await)
+    answer_of(run_apart(runtime, change).await)
 }
 
 /// The answer of `handler` to `request`, which changes a shard with `state`. The handler
@@ -98,18 +79,6 @@ where
     let (state, message) = (Rc::clone(state), request.into_inner());
     let handled = async move { handler(&state, &message).await };
     run_to_end(runtime, handled).await.map(Response::new)
-}
-
-/// Completes once the client of a call is gone.
-#[derive(Debug)]
-pub(crate) struct ClientGone(oneshot::Receiver<Infallible>);
-
-impl Future for ClientGone {
-    type Output = ();
-
-    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
-        Pin::new(&mut self.0).poll(cx).map(drop)
-    }
 }
 
 /// Runs `handler` on a task of its own, to its end, and gives its answer.

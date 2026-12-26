@@ -18,11 +18,12 @@ use std::rc::Rc;
 
 use buffa::EnumValue;
 use oxia_key::compare::Encoder;
-use oxia_proto::replication::Feature;
+use oxia_proto::replication::{Feature, LogEntry};
 
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::leader::tests::become_leader;
+use crate::replica::tests::append_all;
 use oxia_db::kvstore::tests::Op;
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use roble::Fs;
@@ -257,7 +258,7 @@ fn test_follower_controller_new_term_fails_to_recover_database() {
             let err = new_term_with(&fc, 1, &natural()).await.unwrap_err();
             assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
             assert!(err.to_string().contains("injected (Lock)"), "{err}");
-            assert!(!fc.is_open());
+            assert!(matches!(get_status(&fc).await, Err(ShardError::NotMember)));
 
             env.fs.heal();
             if delete_shard {
@@ -363,9 +364,14 @@ fn test_follower_controller_truncate_fails_below_the_committed_offset() {
     simulate(async |env| {
         let logs = capture_logs();
         let fc = env.replicating_follower().await;
-        append(&fc, 1, 0..3).await;
+        // The follower holds what the leader committed, and can't apply the first entry of it
+        let broken = LogEntry {
+            value: vec![0xff],
+            ..entry(1, 0)
+        };
+        let entries = [broken, entry(1, 1), entry(1, 2)];
+        append_all(&fc.wal().await, entries).await;
         new_term(&fc, 2).await.unwrap();
-        // The leader advertised it, and the follower holds it
         fc.log().await.offsets().set_commit(1);
         let err = truncate(&fc, 2, 0).await.unwrap_err();
         assert!(
@@ -472,8 +478,7 @@ fn test_follower_knows_the_commit_offset_that_its_leader_told_it() {
             }],
             ..Leadership::default()
         };
-        let led = fc.become_leader(NAMESPACE, &too_many, std::future::pending());
-        let err = led.await.unwrap_err();
+        let err = fc.become_leader(NAMESPACE, too_many).await.unwrap_err();
         assert!(matches!(err, ShardError::TooManyFollowers { .. }), "{err}");
         assert_eq!(new_term(&fc, 6).await.unwrap().commit_offset, 5);
         fc.close().await.unwrap();

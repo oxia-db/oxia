@@ -22,7 +22,6 @@
 
 use std::future::poll_fn;
 use std::pin::pin;
-use std::rc::Rc;
 use std::task::Poll;
 
 use buffa::{EnumValue, Message, MessageView};
@@ -50,7 +49,7 @@ use oxia_shard::{
     ShardDirector, ShardStatus, Stats, feature,
 };
 
-use super::stream::{change, run_to_end, run_to_end_with};
+use super::stream::{change, run_to_end};
 use crate::error::decode_error;
 use crate::slot::{DataSlot, ToCtl};
 
@@ -167,11 +166,9 @@ impl<D: ShardDirector + 'static> OxiaCoordination for CoordinationService<D> {
     }
 
     async fn become_leader(&self, request: Request<Bytes>) -> Result<Response<Bytes>, Status> {
-        let slot = self.slot_ctx.local();
-        let (director, message) = (Rc::clone(slot.director()), request.into_inner());
-        let led = run_to_end_with(slot.runtime(), |client_gone| async move {
-            become_leader(&*director, &message, client_gone).await
-        });
+        // Dropped with the call, as the coordinator gives up on it: the shard then stops
+        let director = &**self.slot_ctx.local().director();
+        let led = become_leader(director, request.get_ref());
         led.await.map(Response::new)
     }
 
@@ -220,7 +217,7 @@ async fn new_term(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes
     let config = request.options.as_option().map(new_term_config);
     let fenced = async {
         let shard = director.get(shard)?;
-        shard.new_term(&namespace, term, config.as_ref()).await
+        shard.new_term(&namespace, term, config).await
     };
     let head = fenced
         .await
@@ -228,14 +225,9 @@ async fn new_term(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes
     Ok(new_term_response(head).encode_to_bytes())
 }
 
-/// The shard, which it opens if no call did, leads its term, unless `client_gone` completes
-/// first: the coordinator cancelled the call, and Go's leader waits for its followers with the
-/// context of the call.
-async fn become_leader(
-    director: &impl ShardDirector,
-    message: &[u8],
-    client_gone: impl Future<Output = ()>,
-) -> Result<Bytes, Status> {
+/// The shard, which it opens if no call did, leads its term. Dropped, it stops waiting for its
+/// followers, as Go's leader, which waits for them with the context of the call.
+async fn become_leader(director: &impl ShardDirector, message: &[u8]) -> Result<Bytes, Status> {
     let request = BecomeLeaderRequestView::decode_view(message).map_err(decode_error)?;
     let namespace = String::from_utf8_lossy(request.namespace);
     let (shard, term) = (request.shard, request.term);
@@ -243,8 +235,7 @@ async fn become_leader(
     let leadership = leadership(&request);
     let led = async {
         let shard = director.get(shard)?;
-        let led = shard.become_leader(&namespace, &leadership, client_gone);
-        led.await
+        shard.become_leader(&namespace, leadership).await
     };
     led.await
         .inspect_err(|error| tracing::warn!(shard, term, %error, "BecomeLeader failed"))?;
@@ -259,7 +250,7 @@ async fn add_follower(director: &impl ShardDirector, message: &[u8]) -> Result<B
     tracing::info!(shard, term, %follower, "Received AddFollower request");
     let added = async {
         let leader = director.get_leader(shard)?;
-        leader.add_follower(&new_follower(&request)).await
+        leader.add_follower(new_follower(&request)).await
     };
     added.await.inspect_err(|error| {
         tracing::warn!(shard, term, %follower, %error, "AddFollower failed");

@@ -279,5 +279,5 @@ async fn lead_again(sd: &Sd, term: i64) -> Result<(), ShardError> {
         replication_factor: 1,
         ..Leadership::default()
     };
-    sd.become_leader(NAMESPACE, &leadership, pending()).await
+    sd.become_leader(NAMESPACE, leadership).await
 }

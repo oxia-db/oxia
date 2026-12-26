@@ -81,7 +81,7 @@ fn test_leader_controller_deferred_split_filter() {
         }
         assert!(key_exists(&db, &session_of(5)).await);
         drop(db);
-        lc.add_follower(&observer_request()).await.unwrap();
+        lc.add_follower(observer_request()).await.unwrap();
         lc.close().await.unwrap();
     });
 }
@@ -106,7 +106,7 @@ fn test_leader_controller_deferred_split_filter_waits_for_quorum() {
         );
         assert!(lc.db().await.unwrap().is_split_pending());
 
-        let err = lc.add_follower(&observer_request()).await.unwrap_err();
+        let err = lc.add_follower(observer_request()).await.unwrap_err();
         assert!(matches!(err, ShardError::SplitFilterPending), "{err}");
 
         let gets = [&left[0], &right[0]]
@@ -284,7 +284,7 @@ fn test_leader_controller_split_child_copies_parent() {
 
         let seeded = write(vec![put(&left[0], None), put(&right[0], None)]).await;
         *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-        lc.add_follower(&child_observer_request()).await.unwrap();
+        lc.add_follower(child_observer_request()).await.unwrap();
         let child = install_split_snapshot(&env).await;
         let snapshot_offset = child.applied_offset();
 

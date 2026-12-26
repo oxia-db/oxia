@@ -15,18 +15,16 @@
 use std::rc::Rc;
 use std::time::Duration;
 
-use buffa::Message;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 use oxia_shard::INVALID_OFFSET;
+use oxia_shard::error::ShardError;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_shard::tests::{append_all, open};
-use tokio::sync::oneshot;
 
 use super::fixtures::{
     BECOME_LEADER, NAMESPACE, NEW_TERM, become_leader, new_term, simulate, simulate_with,
 };
-use crate::service::coordination;
 
 #[test]
 fn test_internal_new_term_follower_error() {
@@ -126,25 +124,19 @@ fn test_internal_become_leader_cancelled_while_the_followers_commit() {
             follower_maps: [("f1".to_owned(), empty_head)].into_iter().collect(),
             ..become_leader(1, 2)
         };
-        let request = request.encode_to_vec();
-        let (client, gone) = oneshot::channel::<()>();
-        let gone = async { gone.await.unwrap_or_default() };
-        let served = {
-            let director = Rc::clone(&env.director);
-            env.runtime.spawn(async move {
-                let served = coordination::become_leader(&*director, &request, gone);
-                served.await
-            })
+        let mut electing = Box::pin(env.call(BECOME_LEADER, &request));
+        let is_waiting = async {
+            fake.append("f1", 0).await;
+            oxia_rt::sleep(Duration::from_millis(10)).await;
         };
-        fake.append("f1", 0).await;
-        oxia_rt::sleep(Duration::from_millis(10)).await;
+        tokio::select! {
+            (_, status) = &mut electing => panic!("the election ended: {status}"),
+            () = is_waiting => {}
+        }
         assert_eq!(fake.open.get(), 1);
-        assert!(!shard.is_open(), "the election ended");
 
-        drop(client);
-        let status = served.await.unwrap_err();
-        assert_eq!(status.code(), Code::Cancelled, "{status}");
-
+        // As the transport drops the call
+        drop(electing);
         assert_eq!(shard.role().await, oxia_shard::Role::Fenced);
         assert_eq!(fake.open.get(), 0);
         shard.close().await.unwrap();
@@ -191,7 +183,8 @@ fn test_internal_new_term_leader_open_error() {
         env.fs.stop_failing();
         assert!(response.is_none());
         assert_ne!(status.code(), Code::Ok, "{status}");
-        assert!(!shard.is_open());
+        let error = shard.get_status().await.unwrap_err();
+        assert!(matches!(error, ShardError::NotMember), "{error}");
         shard.close().await.unwrap();
     });
 }

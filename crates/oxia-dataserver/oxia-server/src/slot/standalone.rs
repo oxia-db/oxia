@@ -16,8 +16,6 @@
 //! slots. It is temporary: once the coordinator is written in Rust, a standalone server embeds
 //! it, and this goes, with [`ToCtl::Lead`](super::ToCtl::Lead) and [`ToData::Lead`].
 
-use std::future::pending;
-
 use grpc_compio::routing::SlotId;
 use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::error::CtlError;
@@ -126,13 +124,14 @@ async fn lead_shard(
     let namespace = DEFAULT_NAMESPACE;
     let term = shard.open(namespace, config.key_sorting).await?;
     let term = term.wrapping_add(1);
-    shard.new_term(namespace, term, Some(config)).await?;
+    shard
+        .new_term(namespace, term, Some(config.clone()))
+        .await?;
     let leadership = Leadership {
         term,
         replication_factor: 1,
         followers: Vec::new(),
         features_supported: FEATURES.iter().map(|&feature| feature.into()).collect(),
     };
-    let led = shard.become_leader(namespace, &leadership, pending());
-    led.await
+    shard.become_leader(namespace, leadership).await
 }

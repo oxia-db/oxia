@@ -15,7 +15,6 @@
 //! The tests of the snapshots that a previous run left of a shard.
 
 use std::ffi::OsString;
-use std::future::pending;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
@@ -121,6 +120,5 @@ async fn lead(sd: &Shard<FaultFs, ReplicationRpcProvider>, term: i64) {
         replication_factor: 1,
         ..Leadership::default()
     };
-    let led = sd.become_leader(NAMESPACE, &leadership, pending());
-    led.await.unwrap();
+    sd.become_leader(NAMESPACE, leadership).await.unwrap();
 }

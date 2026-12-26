@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::pending;
 use std::pin::pin;
 use std::time::Duration;
 
@@ -93,14 +92,14 @@ fn test_public_rpc_server_get_notifications_not_enabled() {
     simulate(async |env| {
         let led = env.shard(SHARD);
         let config = NewTermConfig::default();
-        let fenced = led.new_term(DEFAULT_NAMESPACE, 1, Some(&config)).await;
+        let fenced = led.new_term(DEFAULT_NAMESPACE, 1, Some(config)).await;
         fenced.unwrap();
         let leadership = Leadership {
             term: 1,
             replication_factor: 1,
             ..Leadership::default()
         };
-        let leading = led.become_leader(DEFAULT_NAMESPACE, &leadership, pending());
+        let leading = led.become_leader(DEFAULT_NAMESPACE, leadership);
         leading.await.unwrap();
 
         let request = NotificationsRequest {

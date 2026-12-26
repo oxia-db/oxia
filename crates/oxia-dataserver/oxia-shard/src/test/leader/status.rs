@@ -142,7 +142,7 @@ fn test_leader_controller_logs() {
                 features: vec![EnumValue::from(999)],
                 ..NewTermConfig::default()
             };
-            lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap_err();
+            lc.new_term(NAMESPACE, 1, Some(config)).await.unwrap_err();
             new_term(&lc, 1).await.unwrap();
             become_leader(&lc, 1, 1, &[]).await.unwrap_err();
             become_leader(&lc, 1, 1, &[Feature::FEATURE_DB_CHECKSUM])
@@ -164,7 +164,7 @@ fn test_leader_controller_logs() {
     assert_eq!(
         logs,
         [
-            "INFO oxia_shard::shard::shard: Opened the shard namespace=\"default\" shard=1 \
+            "INFO oxia_shard::shard::actor: Opened the shard namespace=\"default\" shard=1 \
              term=-1 commit_offset=0",
             "ERROR oxia_shard::fenced::fenced: Rejecting new term: it pins features not supported \
              by this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
@@ -177,14 +177,14 @@ fn test_leader_controller_logs() {
             "INFO oxia_db::session::read: Recovered sessions count=0",
             "INFO oxia_shard::leader::become_leader: Started leading the shard \
              namespace=\"default\" shard=1 term=1",
-            "WARN oxia_shard::shard::shard: Invalid term when deleting shard \
+            "WARN oxia_shard::shard::call: Invalid term when deleting shard \
              namespace=\"default\" shard=1 term=1 new_term=0",
             "INFO oxia_shard::fenced::fenced: Shard successfully initialized in new term \
              namespace=\"default\" shard=1 term=2 head_term=-1 head_offset=0 commit_offset=0",
             "INFO oxia_db::session::read: Recovered sessions count=0",
             "INFO oxia_shard::leader::become_leader: Started leading the shard \
              namespace=\"default\" shard=1 term=2",
-            "INFO oxia_shard::shard::shard: Deleting shard namespace=\"default\" shard=1 \
+            "INFO oxia_shard::shard::call: Deleting shard namespace=\"default\" shard=1 \
              term=2",
         ]
     );
@@ -236,8 +236,9 @@ fn test_leader_controller_freeze() {
 fn test_leader_controller_freeze_covers_accepted_writes() {
     simulate(async |env| {
         let lc = env.leader(1).await;
+        let log = lc.log().await;
         let written = lc.write(puts(vec![put("a", "a")])).await.unwrap();
-        assert_eq!(lc.get_status().await.unwrap().head_offset, INVALID_OFFSET);
+        assert_eq!(log.last_offset(), INVALID_OFFSET);
 
         let head_offset = freeze(&lc, 1, true).await.unwrap();
         assert_eq!(head_offset, 0);

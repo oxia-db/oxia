@@ -548,7 +548,7 @@ async fn add_follower_with_features(
     (head_term, head_offset): (i64, i64),
     features: Option<&[Feature]>,
 ) -> Result<(), ShardError> {
-    lc.add_follower(&NewFollower {
+    lc.add_follower(NewFollower {
         term: lc.term().await,
         head: follower_head(follower, (head_term, head_offset), None),
         features_supported: features.map(|features| features.iter().map(|f| (*f).into()).collect()),

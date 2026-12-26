@@ -30,7 +30,7 @@ use crate::Role;
 use crate::error::ShardError;
 use crate::leader::quorum::Quorum;
 use crate::leader::session::Sessions;
-use crate::replica::{Replica, ShardLog};
+use crate::replica::ShardLog;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{Shard, ShardRole, ShardState};
 
@@ -117,17 +117,15 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
 /// What the tests ask a shard, which it answers between two changes. One that no call opened, or
 /// that is closed, looks like one that is no member.
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
-    pub(crate) async fn ask<T>(&self, look: impl FnOnce(&ShardState<F, R>) -> T) -> Option<T> {
-        self.state.read().await.as_ref().map(look)
+    pub(crate) async fn ask<T: 'static>(
+        &self,
+        look: impl FnOnce(&ShardState<F, R>) -> T + 'static,
+    ) -> Option<T> {
+        self.look(look).await.ok()
     }
 
     pub async fn role(&self) -> Role {
         self.ask(ShardRole::role).await.unwrap_or(Role::NotMember)
-    }
-
-    /// Whether its files are open, and no change is under way.
-    pub fn is_open(&self) -> bool {
-        self.state.try_read().is_ok_and(|state| state.is_some())
     }
 
     pub async fn term(&self) -> i64 {
@@ -170,16 +168,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
 
     /// The sessions of the term that the shard leads.
     pub(crate) async fn leading_sessions(&self) -> Rc<Sessions> {
-        let sessions = self.ask(|state| state.leader().map(|leader| Rc::clone(leader.sessions())));
+        let sessions = self.ask(|state| {
+            let published = &state.replica().env().published;
+            published.ask_leader(|leader| Rc::clone(&leader.sessions))
+        });
         let sessions = sessions.await.expect("the shard is open");
         sessions.expect("the shard leads")
-    }
-
-    /// Ends the role of the shard, as a change of it does, and takes its replica, which is then
-    /// the test's to close.
-    pub(crate) async fn stop_role(&self) -> Replica<F, R> {
-        let state = self.state.write().await.take();
-        state.expect("the shard is open").stop().await
     }
 
     pub(crate) async fn flush_db(&self) {

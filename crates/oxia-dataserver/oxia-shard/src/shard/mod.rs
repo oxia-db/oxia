@@ -12,13 +12,24 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A shard on this member: the [`Shard`] that its [director](crate::ShardDirector) holds,
-//! which every call to the shard is a method of: those that move it from one role to the next
-//! (`changes`), and those of the clients to its leader (`clients`).
+//! A shard on this member, which is an actor: one task alone has its [`ShardState`], the role that
+//! the shard has in its term, with what belongs to it. [`ShardRole`] is what a shard does in each
+//! of them.
 //!
-//! Its [`ShardState`], behind its lock, is the role that the shard has in its term, with what
-//! belongs to it. [`ShardRole`] is what a shard does in each of them.
+//! - The [`Shard`] is the handle on it, that its [director](crate::ShardDirector) holds: every call
+//!   to the shard is a method of it.
+//! - Those that move the shard from one role to the next (`changes`), or that ask what it is, are
+//!   messages (`call`) to its main loop (`actor`), which takes them one at a time, in the order in
+//!   which they come. A change runs in a task of its own, with the state of the shard, and gives it
+//!   back in its next role: the loop never waits for anything but the next message.
+//! - Those of the clients (`clients`) don't go through the loop: they take what the leader
+//!   [publishes](Published).
+//!
+//! The shard closes with its context, which the loop waits for too: the change that is under way
+//! ends, then the role, and then the files close.
 
+mod actor;
+mod call;
 mod changes;
 mod clients;
 mod env;
@@ -79,8 +90,8 @@ pub(crate) trait ShardRole<F: Fs + 'static, R: ReplicationRpc + 'static>:
         Err(ShardError::NotLeader { role: self.role() })
     }
 
-    /// The status of the shard.
-    async fn status(&self) -> ShardStatus;
+    /// The status of the shard, without the statistics of its database, which take a while.
+    fn status(&self) -> ShardStatus;
 
     /// Fences the shard in `term`, with `config`, if the call has one, and returns where its
     /// log ends, for the election.

@@ -105,21 +105,20 @@ fn test_stream_replies_ends_the_handler_with_the_call() {
     });
 }
 
-/// A change goes on once its caller is gone, and hears of it.
+/// A change goes on once its caller is gone.
 #[test]
 fn test_run_to_end_outlives_its_caller() {
     run(|runtime| async move {
         let done = Rc::new(Cell::new(false));
-        let change = run_to_end_with(&runtime, {
+        let change = run_to_end(&runtime, {
             let done = Rc::clone(&done);
-            |client_gone| async move {
-                client_gone.await;
-                oxia_rt::sleep(Duration::from_millis(1)).await;
+            async move {
+                oxia_rt::sleep(Duration::from_millis(20)).await;
                 done.set(true);
                 Ok(())
             }
         });
-        let ended = oxia_rt::timeout(Duration::from_millis(5), change).await;
+        let ended = oxia_rt::timeout(Duration::from_millis(1), change).await;
         assert!(ended.is_err() && !done.get());
         while !done.get() {
             oxia_rt::sleep(Duration::from_millis(1)).await;

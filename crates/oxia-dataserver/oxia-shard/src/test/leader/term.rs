@@ -17,8 +17,6 @@
 use crate::replica::tests::entry_at;
 use crate::{NewTermConfig, Role};
 use oxia_proto::io::oxia::proto::v1::Status;
-use std::future::ready;
-use std::time::Duration;
 
 use oxia_db::tests::{
     commit_offset, control_entry, feature_enable, get_value, put, put_raw, puts, write_entry,
@@ -30,8 +28,8 @@ use oxia_proto::io::oxia::proto::v1::PutRequest;
 
 use super::fixtures::{NAMESPACE, for_each_failing_op, simulate};
 use super::requests::{
-    become_leader, become_leader_request, capture_logs, get, head, new_term, read_all, read_value,
-    write,
+    become_leader, become_leader_request, become_leader_with, capture_logs, get, give_up_on, head,
+    new_term, read_all, read_value, write,
 };
 use crate::error::ShardError;
 use crate::leader::quorum::NO_OP_VALUE;
@@ -201,7 +199,7 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
             features: vec![EnumValue::from(999)],
             ..NewTermConfig::default()
         };
-        let err = lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap_err();
+        let err = lc.new_term(NAMESPACE, 1, Some(config)).await.unwrap_err();
         assert!(
             matches!(&err, ShardError::UnsupportedFeatures { term: 1, features } if *features == [EnumValue::from(999)]),
             "{err}"
@@ -219,7 +217,7 @@ fn test_leader_controller_new_term_rejects_unsupported_feature() {
             features: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..NewTermConfig::default()
         };
-        let response = lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap();
+        let response = lc.new_term(NAMESPACE, 1, Some(config)).await.unwrap();
         assert!(response.features_enabled.is_empty());
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
@@ -235,7 +233,7 @@ fn test_leader_controller_new_term_records_its_config() {
             features: vec![EnumValue::from(Feature::FEATURE_DB_CHECKSUM)],
             ..NewTermConfig::default()
         };
-        lc.new_term(NAMESPACE, 1, Some(&config)).await.unwrap();
+        lc.new_term(NAMESPACE, 1, Some(config)).await.unwrap();
         let term = lc.db().await.unwrap().term();
         assert_eq!(term.number, 1);
         assert!(!term.config.notifications_enabled);
@@ -454,12 +452,7 @@ fn test_leader_controller_become_leader_fails_when_canceled_before_the_wal_is_co
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         let leadership = become_leader_request(2, 2, &[("f1", INVALID_TERM, INVALID_OFFSET)]);
-        let err = lc
-            .become_leader(NAMESPACE, &leadership, ready(()))
-            .await
-            .unwrap_err();
-        assert!(matches!(err, ShardError::Cancelled), "{err}");
-        assert_eq!(err.to_string(), "context canceled");
+        give_up_on(become_leader_with(&lc, &leadership)).await;
         assert_eq!(lc.role().await, Role::Fenced);
         assert_eq!(env.rpc.open.get(), 0);
         lc.close().await.unwrap();
@@ -476,11 +469,8 @@ fn test_leader_controller_become_leader_fails_when_canceled_before_a_follower_tr
         let lc = env.open().await;
         new_term(&lc, 2).await.unwrap();
         let leadership = become_leader_request(2, 2, &[("f1", 0, 3)]);
-        let asked = env.eventually(async || !env.rpc.truncates.borrow().is_empty());
-        let led = lc.become_leader(NAMESPACE, &leadership, asked);
-        let led = oxia_rt::timeout(Duration::from_secs(10), led).await;
-        let err = led.expect("it waits for the follower").unwrap_err();
-        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        give_up_on(become_leader_with(&lc, &leadership)).await;
+        assert_eq!(env.rpc.truncates.borrow().len(), 1);
         assert_eq!(lc.role().await, Role::Fenced);
         lc.close().await.unwrap();
     });
@@ -491,16 +481,19 @@ fn test_leader_controller_new_term_waits_for_pending_syncs() {
     simulate(async |env| {
         let lc = env.leader(1).await;
         write(&lc, "a").await.unwrap();
-        let proposed = lc.write(puts(vec![put("b", "b")]));
-        let proposed = proposed.await.unwrap();
-        assert_eq!(lc.log().await.last_offset(), 0);
+        new_term(&lc, 2).await.unwrap();
+        // No other member holds the next entry: it isn't committed
+        become_leader(&lc, 2, 2, &[]).await.unwrap();
+        let log = lc.log().await;
+        let proposed = lc.write(puts(vec![put("b", "b")])).await.unwrap();
+        assert_eq!(log.last_offset(), 0);
 
-        let response = new_term(&lc, 2).await.unwrap();
-        assert_eq!(head(&response), (1, 1));
+        let response = new_term(&lc, 3).await.unwrap();
+        assert_eq!(head(&response), (2, 1));
         let err = proposed.await.unwrap_err();
         assert!(matches!(err, ShardError::NotApplied { offset: 1 }), "{err}");
 
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        become_leader(&lc, 3, 1, &[]).await.unwrap();
         write(&lc, "c").await.unwrap();
         for key in ["a", "b", "c"] {
             assert_eq!(read_value(&lc, key).await, Some(key.as_bytes().to_vec()));

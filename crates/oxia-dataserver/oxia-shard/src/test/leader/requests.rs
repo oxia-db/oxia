@@ -20,7 +20,6 @@ use oxia_proto::io::oxia::proto::v1::{
     DeleteRequest, GetRequest, GetResponse, PutRequest, ReadRequest, SecondaryIndex,
 };
 use roble::Fs;
-use std::future::pending;
 
 use oxia_db::tests::{CapturedLogs, get_value, put, puts};
 
@@ -35,6 +34,7 @@ use oxia_proto::io::oxia::proto::v1::{
 use oxia_proto::proto::{ControlRequest, FeatureEnableRequest};
 use oxia_proto::replication::{EntryId, Feature, LogEntry};
 use std::cell::RefCell;
+use std::time::Duration;
 
 pub(crate) async fn new_term<F: Fs + 'static>(
     lc: &Lc<F>,
@@ -43,7 +43,7 @@ pub(crate) async fn new_term<F: Fs + 'static>(
     lc.new_term(NAMESPACE, term, None).await
 }
 
-pub(super) fn become_leader_request(
+pub(crate) fn become_leader_request(
     term: i64,
     replication_factor: u32,
     followers: &[(&str, i64, i64)],
@@ -80,11 +80,17 @@ pub(crate) async fn become_leader<F: Fs + 'static>(
     become_leader_with(lc, &leadership).await
 }
 
-pub(super) async fn become_leader_with<F: Fs + 'static>(
+pub(crate) async fn become_leader_with<F: Fs + 'static>(
     lc: &Lc<F>,
     leadership: &Leadership,
 ) -> Result<(), ShardError> {
-    lc.become_leader(NAMESPACE, leadership, pending()).await
+    lc.become_leader(NAMESPACE, leadership.clone()).await
+}
+
+/// Makes `call`, and gives up on it while it waits for a follower: its caller goes away.
+pub(super) async fn give_up_on(call: impl Future<Output = Result<(), ShardError>>) {
+    let ended = oxia_rt::timeout(Duration::from_millis(100), call).await;
+    assert!(ended.is_err(), "it doesn't wait: {ended:?}");
 }
 
 pub(super) async fn delete_shard(lc: &Lc, term: i64) -> Result<(), ShardError> {
@@ -254,7 +260,7 @@ pub(crate) async fn new_term_with_features(lc: &Lc, term: i64, features: &[Featu
         features: features.iter().map(|f| (*f).into()).collect(),
         ..NewTermConfig::default()
     };
-    lc.new_term(NAMESPACE, term, Some(&config)).await.unwrap();
+    lc.new_term(NAMESPACE, term, Some(config)).await.unwrap();
 }
 
 pub(crate) async fn add_follower(
@@ -264,7 +270,7 @@ pub(crate) async fn add_follower(
     (head_term, head_offset): (i64, i64),
     commit_offset: Option<i64>,
 ) -> Result<(), ShardError> {
-    lc.add_follower(&NewFollower {
+    lc.add_follower(NewFollower {
         term,
         head: follower_head(follower, (head_term, head_offset), commit_offset),
         ..NewFollower::default()
@@ -297,7 +303,7 @@ pub(super) async fn add_observer(
     (head_term, head_offset): (i64, i64),
     target_shard: Option<i64>,
 ) -> Result<(), ShardError> {
-    lc.add_follower(&NewFollower {
+    lc.add_follower(NewFollower {
         term,
         head: follower_head(follower, (head_term, head_offset), None),
         observer: Some(Observer {

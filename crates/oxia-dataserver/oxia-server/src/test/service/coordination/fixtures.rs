@@ -12,7 +12,6 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::pending;
 use std::pin::pin;
 use std::rc::Rc;
 
@@ -82,7 +81,6 @@ pub(super) fn capture_logs(run: impl FnOnce()) -> Vec<String> {
 pub(super) type Sd<R = ReplicationRpcProvider> = Shard<SimFs, R>;
 
 pub(super) struct Env<R: ReplicationRpc + 'static = ReplicationRpcProvider> {
-    pub(super) runtime: Runtime,
     pub(super) fs: SimFs,
     pub(super) director: Rc<Director<SimFs, R>>,
     /// The directory of the logs, on the disk.
@@ -104,13 +102,11 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             replication_factor: 1,
             ..Leadership::default()
         };
-        let led = shard.become_leader(NAMESPACE, &leadership, pending());
-        led.await.unwrap();
+        shard.become_leader(NAMESPACE, leadership).await.unwrap();
         shard
     }
 
-    /// Calls `path` of `shard` with `request` while the shard takes `term`, with its lock: the
-    /// call waits for it.
+    /// Calls `path` of `shard` with `request` while the shard takes `term`: the call waits for it.
     pub(super) async fn call_during_a_new_term(
         &self,
         shard: &Sd<R>,
@@ -120,7 +116,6 @@ impl<R: ReplicationRpc + 'static> Env<R> {
     ) -> (Option<Bytes>, Status) {
         let mut fencing = pin!(shard.new_term(NAMESPACE, term, None));
         assert!(poll_now(fencing.as_mut()).is_pending());
-        assert!(!shard.is_open(), "the new term ended");
         let mut call = pin!(self.call(path, request));
         assert!(poll_now(call.as_mut()).is_pending());
         fencing.await.unwrap();
@@ -132,7 +127,7 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         let director = &*self.director;
         match path {
             NEW_TERM => coordination::new_term(director, message).await,
-            BECOME_LEADER => coordination::become_leader(director, message, pending()).await,
+            BECOME_LEADER => coordination::become_leader(director, message).await,
             DELETE_SHARD => {
                 let leave = async |id| director.remove(id);
                 coordination::delete_shard(director, message, leave).await
@@ -188,15 +183,14 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         };
         let wal_dir = TempDir::new("handler");
         let director = Director::new(DirectorConfig {
-            runtime: runtime.clone(),
             databases: Rc::new(Factory::new(fs.clone(), runtime.clone(), databases)),
+            runtime,
             log_config: log_config(&wal_dir.0),
             log_buffer: log_buffer(),
             rpc,
             checksum_interval: None,
         });
         Env {
-            runtime,
             fs,
             director: Rc::new(director),
             wal_dir,

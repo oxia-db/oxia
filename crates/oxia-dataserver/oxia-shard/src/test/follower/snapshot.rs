@@ -17,17 +17,20 @@ use buffa::Message;
 use bytes::Bytes;
 
 use std::path::Path;
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use oxia_async::CancellationToken;
 use oxia_error::Code;
 
 use super::fixtures::*;
 use crate::error::ShardError;
 use crate::replica::tests::{assert_v1, copy_go_wal, shard_dir};
-use crate::rpc::LocalClient;
+use crate::rpc::{LocalClient, Stream};
+use crate::shard::{ShardRole, ShardState};
 use oxia_db::kvstore::tests::{DirFs, Op};
-use oxia_db::tests::{commit_offset, put_raw};
+use oxia_db::tests::{commit_offset, poll_now, put_raw};
 use oxia_db::{Database, INVALID_OFFSET, INVALID_TERM};
 use roble::sim::SimFs;
 
@@ -154,7 +157,9 @@ fn test_follower_failed_snapshot_install() {
                 .spawn(async move { install(&fc, None, requests, replies).await })
         };
         caller.send(chunks[0].encode_to_vec()).await;
-        env.eventually(async || !fc.is_open()).await;
+        // The log goes at the first chunk
+        let log = shard_dir(&env.wal_dir.0, SHARD);
+        env.eventually(async || !log.exists()).await;
         oxia_rt::sleep(Duration::from_millis(50)).await;
         drop(caller);
         let err = install.await.unwrap_err();
@@ -175,6 +180,109 @@ fn test_follower_failed_snapshot_install() {
             .await;
         assert_eq!(read_value(&fc, "a").await.as_deref(), Some("100"));
         stream.end().await.unwrap();
+        fc.close().await.unwrap();
+    });
+}
+
+/// A later term ends the install of a snapshot, whose leader may be gone: the member goes on with
+/// the database that it had, and takes part in the election. Not in the Go tests: Go's new term
+/// waits for the install.
+#[test]
+fn test_follower_new_term_ends_the_install_of_a_snapshot() {
+    simulate(async |env| {
+        let fc = env.follower_with_records().await;
+        let chunks = env.snapshot_chunks(1).await;
+        let (leader, requests, replies) = LocalClient::open(AHEAD);
+        let installing = {
+            let fc = Rc::clone(&fc);
+            env.runtime
+                .spawn(async move { install(&fc, None, requests, replies).await })
+        };
+        leader.send(chunks[0].encode_to_vec()).await;
+        // The log goes at the first chunk
+        let log = shard_dir(&env.wal_dir.0, SHARD);
+        env.eventually(async || !log.exists()).await;
+
+        let fenced = new_term(&fc, 2).await.unwrap();
+        assert_eq!(head(&fenced), (INVALID_TERM, 1));
+        let err = installing.await.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                ShardError::Unavailable { context, .. } if context == "failed to read snapshot chunk"
+            ),
+            "{err}"
+        );
+        assert_eq!(err.status().code(), Code::Unavailable);
+        assert_eq!((fc.role().await, fc.term().await), (Role::Fenced, 2));
+        assert_eq!(read_value(&fc, "a").await.as_deref(), Some("1"));
+        fc.close().await.unwrap();
+    });
+}
+
+/// It ends every install that is ahead of it: the one that is under way, and the one that waits
+/// for its turn. Not in the Go tests.
+#[test]
+fn test_follower_new_term_ends_the_installs_ahead_of_it() {
+    simulate(async |env| {
+        let fc = env.open().await;
+        new_term(&fc, 1).await.unwrap();
+        let (_leaders, installs): (Vec<_>, Vec<_>) = (0..2)
+            .map(|_| {
+                let (leader, requests, replies) = LocalClient::open(AHEAD);
+                let fc = Rc::clone(&fc);
+                let installing = async move { install(&fc, None, requests, replies).await };
+                (leader, env.runtime.spawn(installing))
+            })
+            .unzip();
+        oxia_rt::sleep(Duration::from_millis(10)).await;
+
+        new_term(&fc, 2).await.unwrap();
+        for install in installs {
+            let err = install.await.unwrap_err();
+            assert!(
+                matches!(
+                    &err,
+                    ShardError::Unavailable { context, .. }
+                        if context == "failed to read first snapshot chunk"
+                ),
+                "{err}"
+            );
+        }
+        fc.close().await.unwrap();
+    });
+}
+
+/// A term before the shard's ends nothing, even if it comes before the shard knows its own, as it
+/// opens for a leader that doesn't say its term. Not in the Go tests.
+#[test]
+fn test_follower_new_term_of_an_earlier_term_waits_for_the_install() {
+    simulate(async |env| {
+        env.write_db(5, 0..2).await;
+        let chunks = env.snapshot_chunks(5).await;
+        let fc = env.shard();
+        let (_leader, (requests, replies), _sender) = env.send_snapshot(&chunks);
+        let mut installing = pin!(install(&fc, None, requests, replies));
+        let mut late = pin!(new_term(&fc, 4));
+        assert!(poll_now(installing.as_mut()).is_pending());
+        assert!(poll_now(late.as_mut()).is_pending());
+
+        installing.await.unwrap();
+        let err = late.await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::InvalidTerm {
+                    term: 4,
+                    current: 5
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(
+            (fc.role().await, fc.applied_offset().await),
+            (Role::Follower, 99)
+        );
         fc.close().await.unwrap();
     });
 }
@@ -357,14 +465,19 @@ fn test_follower_controller_install_snapshot_survives_a_crash() {
     for n in 1.. {
         let fs = DirFs::default();
         run_on(fs.clone(), base_dir, async |env| {
-            let fc = env.follower_with_records().await;
+            env.write_log(1, 0..2).await;
+            env.write_db(1, 0..2).await;
+            let (state, ctx) = (env.open_replica().await.into(), CancellationToken::new());
             let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
-            let install = env
-                .fs
-                .stop_at(n, install(&fc, None, requests, replies))
-                .await;
-            acknowledged = install.map(Result::unwrap).is_some();
-            env.crash(fc);
+            let stream = Stream { requests, replies };
+            let install = ShardState::install_snapshot(state, INVALID_TERM, None, stream, &ctx);
+            let installed = env.fs.stop_at(n, install).await;
+            acknowledged = installed.is_some();
+            env.fs.crash();
+            if let Some((state, installed)) = installed {
+                std::mem::forget(state);
+                installed.unwrap();
+            }
         });
 
         let new = run_on(fs, base_dir, async |env| {
@@ -415,7 +528,7 @@ fn test_follower_controller_install_snapshot_fails_to_recover_database() {
             "{err}"
         );
         // The next call that opens the shard tries again
-        assert!(!fc.is_open());
+        assert!(matches!(get_status(&fc).await, Err(ShardError::NotMember)));
         let err = new_term(&fc, 2).await.unwrap_err();
         assert!(matches!(err, ShardError::Db(_)), "{err}");
         fc.close().await.unwrap();

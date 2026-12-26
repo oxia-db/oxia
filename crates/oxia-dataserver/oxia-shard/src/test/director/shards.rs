@@ -17,6 +17,7 @@
 use std::future::pending;
 use std::pin::pin;
 use std::rc::Rc;
+use std::time::Duration;
 
 use oxia_db::tests::poll_now;
 
@@ -122,9 +123,9 @@ fn test_shard_director_close_closes_the_shards() {
     });
 }
 
-/// The shards close one at a time, and a client that reads from one holds it up. Those that wait
-/// for their turn refuse their calls, and end the streams of their clients: another member may lead
-/// them already.
+/// The shards close together: a client that reads from one holds that one up, and no other. All of
+/// them refuse their calls from the start, and end the streams of their clients: another member may
+/// lead them already.
 #[test]
 fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
     simulate(async |env| {
@@ -143,6 +144,9 @@ fn test_shard_director_close_ends_the_calls_of_every_shard_at_once() {
         ] {
             assert!(matches!(err, ShardError::Closed), "{err}");
         }
+        let closed = oxia_rt::timeout(Duration::from_secs(10), second.close()).await;
+        closed.expect("the first holds it up").unwrap();
+        assert!(poll_now(closing.as_mut()).is_pending());
         drop(reading);
         closing.await;
     });

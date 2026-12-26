@@ -33,8 +33,9 @@ use roble::sim::SimFs;
 
 use super::fixtures::*;
 use crate::error::ShardError;
-use crate::rpc::LocalClient;
-use crate::shard::ShardRole;
+use crate::rpc::{LocalClient, Stream};
+use crate::shard::{ShardRole, ShardState};
+use buffa::Message;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{control_entry, put, put_raw, puts, record_term, write_entry};
 use oxia_db::{CheckpointState, Database, DbError, INVALID_OFFSET, INVALID_TERM, TermConfig};
@@ -68,20 +69,25 @@ fn test_follower_restore_commit_offset() {
 #[test]
 fn test_follower_stop_drops_its_handles_on_the_database() {
     simulate(async |env| {
-        let fc = env.replicating_follower().await;
-        let stream = env.append_entries(&fc, 1);
-        stream
-            .add_request(add_request(1, 0, &[("a", "0")], 0))
-            .await;
-        assert_eq!(stream.get_response().await, 0);
-        assert!(is_streaming(&fc).await);
-        let db = fc.ask(|state| format!("{:?}", state.replica().db())).await;
-        assert_eq!(db.as_deref(), Some("Db { handles: 2, .. }"));
+        let state = env.open_replica().await.into();
+        let (state, fenced) = ShardState::new_term(state, 1, None).await;
+        fenced.unwrap();
+        let (leader, requests, replies) = LocalClient::open(AHEAD);
+        let stream = Stream { requests, replies };
+        let (state, replicated) = state.unwrap().replicate(1, None, stream).await;
+        let ended = replicated.unwrap();
+        let append = add_request(1, 0, &[("a", "0")], 0);
+        leader.send(append.encode_to_vec()).await;
+        assert!(leader.next().await.is_some(), "no ack");
+        let state = state.unwrap();
+        assert!(matches!(&state, ShardState::Follower(f) if f.is_streaming()));
+        let db = format!("{:?}", state.replica().db());
+        assert_eq!(db, "Db { handles: 2, .. }");
 
-        let replica = fc.stop_role().await;
+        let replica = state.stop().await;
         assert_eq!(format!("{:?}", replica.db()), "Db { handles: 1, .. }");
         assert_eq!(replica.log().last_offset(), 0);
-        assert!(matches!(stream.join().await, Err(ShardError::StreamEnded)));
+        assert!(matches!(ended.await, Ok(Err(ShardError::StreamEnded))));
         replica.close().await.unwrap();
     });
 }
@@ -279,6 +285,8 @@ fn test_follower_controller_rejects_requests_once_closed() {
     });
 }
 
+/// The calls that wait for a change are refused at once as the shard closes, while the change goes
+/// on: here a new term that converts the database waits for whoever uses it. Go's wait for the lock.
 #[test]
 fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock() {
     for call in 0..4 {
@@ -293,6 +301,12 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
                     let used = async |_: &Path| released.await.unwrap();
                     fc.with_database(generation, used).await.unwrap();
                 })
+            };
+            oxia_rt::sleep(Duration::from_millis(1)).await;
+            let converting = {
+                let fc = Rc::clone(&fc);
+                env.runtime
+                    .spawn(async move { new_term_with(&fc, 1, &natural()).await })
             };
             oxia_rt::sleep(Duration::from_millis(1)).await;
             let result = {
@@ -315,10 +329,10 @@ fn test_follower_controller_rejects_requests_closed_while_waiting_for_the_lock()
                 let fc = Rc::clone(&fc);
                 env.runtime.spawn(async move { fc.close().await })
             };
-            oxia_rt::sleep(Duration::from_millis(1)).await;
+            assert!(matches!(result.await, Err(ShardError::Closed)));
             release.send(()).unwrap();
             passing.await;
-            assert!(matches!(result.await, Err(ShardError::Closed)));
+            converting.await.unwrap();
             close.await.unwrap();
         });
     }

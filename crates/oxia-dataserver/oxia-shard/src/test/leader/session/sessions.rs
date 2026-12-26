@@ -14,19 +14,27 @@
 
 use std::cell::Cell;
 
+use oxia_async::CancellationToken;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::tests::{
     EPHEMERAL_KEYS_ABOVE_SLASH, EPHEMERAL_KEYS_BELOW_SLASH, index, index_key_of, put, puts,
     session_of, shadow_of,
 };
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::Status;
+use oxia_proto::io::oxia::proto::v1::{GetRequest, Status};
 use oxia_proto::replication::Feature;
+use roble::sim::SimFs;
 
 use super::*;
 use crate::Role;
 use crate::leader::session::tests::*;
-use crate::leader::tests::{NAMESPACE, become_leader, capture_logs, new_term, simulate};
+use crate::leader::tests::{
+    become_leader, become_leader_request, capture_logs, new_term, simulate,
+};
+use crate::rpc::tests::FakeReplicationRpc;
+use crate::shard::{ShardRole, ShardState};
+
+type State = ShardState<SimFs, FakeReplicationRpc>;
 
 #[test]
 fn test_session_manager_through_the_leader() {
@@ -153,25 +161,30 @@ fn test_session_manager_close_during_expiry() {
 fn test_session_manager_stop_during_expiry_proposal() {
     for stop in ["new term", "close", "delete shard"] {
         simulate(async |env| {
-            let lc = leader(&env, Encoder::Hierarchical, &[]).await;
-            let id = create_session(&lc, 60_000).await.unwrap();
-            let sessions = lc.leading_sessions().await;
-            expire_now(&sessions, id);
-            match stop {
+            let state = env.lead_replica().await;
+            let (sessions, id) = expiring_session(&state).await;
+            // Before the expiry task runs
+            let state = match stop {
                 "new term" => {
-                    new_term(&lc, 2).await.unwrap();
+                    let (state, fenced) = state.new_term(2, None).await;
+                    fenced.unwrap();
+                    state
                 }
-                "close" => lc.close().await.unwrap(),
+                "close" => {
+                    state.stop().await.close().await.unwrap();
+                    None
+                }
                 _ => {
-                    lc.delete(NAMESPACE, 1).await.unwrap();
+                    state.stop().await.delete().await.unwrap();
+                    None
                 }
-            }
+            };
             assert!(sessions.is_stopped(), "{stop}");
             oxia_rt::sleep(Duration::from_secs(1)).await;
-            if stop == "new term" {
-                assert!(session_metadata(&lc, id).await.is_some());
+            if let Some(state) = state {
+                assert!(is_stored(&state, id).await);
+                state.stop().await.close().await.unwrap();
             }
-            lc.close().await.unwrap();
         });
     }
 }
@@ -179,19 +192,22 @@ fn test_session_manager_stop_during_expiry_proposal() {
 #[test]
 fn test_session_manager_stopped_manager_does_not_write() {
     simulate(async |env| {
-        let lc = leader(&env, Encoder::Hierarchical, &[]).await;
-        let id = create_session(&lc, 60_000).await.unwrap();
-        let stopped = lc.leading_sessions().await;
-        expire_now(&stopped, id);
-        new_term(&lc, 2).await.unwrap();
-        become_leader(&lc, 2, 1, &[]).await.unwrap();
+        let state = env.lead_replica().await;
+        let (stopped, id) = expiring_session(&state).await;
+        // Before the expiry task runs
+        let (state, fenced) = state.new_term(2, None).await;
+        fenced.unwrap();
+        let (leadership, ctx) = (become_leader_request(2, 1, &[]), CancellationToken::new());
+        let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+        led.unwrap();
+        let state = state.unwrap();
         oxia_rt::sleep(Duration::from_secs(1)).await;
 
-        assert!(session_metadata(&lc, id).await.is_some());
-        lc.keep_alive(id).await.unwrap();
+        assert!(is_stored(&state, id).await);
+        state.leader().unwrap().sessions.keep_alive(id).unwrap();
         let err = stopped.keep_alive(id).unwrap_err();
         assert!(matches!(err, ShardError::NotLeader { .. }), "{err}");
-        lc.close().await.unwrap();
+        state.stop().await.close().await.unwrap();
     });
 }
 
@@ -672,6 +688,26 @@ fn test_leader_controller_duplicate_new_term_with_session() {
         assert_eq!(lc.value_of(key).await, None);
         lc.close().await.unwrap();
     });
+}
+
+/// The sessions of the leader that is in `state`, and a new one of them, which is due.
+async fn expiring_session(state: &State) -> (Rc<Sessions>, i64) {
+    let leader = state.leader().unwrap();
+    let sessions = Rc::clone(&leader.sessions);
+    let created = sessions.create_session(leader.quorum(), 60_000, b"").await;
+    let id = created.unwrap();
+    expire_now(&sessions, id);
+    (sessions, id)
+}
+
+/// Whether the database of the shard that is in `state` has the session `id`.
+async fn is_stored(state: &State, id: i64) -> bool {
+    let request = GetRequest {
+        key: session_of(id),
+        ..GetRequest::default()
+    };
+    let response = oxia_db::tests::get(state.replica().db(), &request).await;
+    response.unwrap().status == Status::OK
 }
 
 /// Makes the session `id` due right away, and wakes the expiry task.

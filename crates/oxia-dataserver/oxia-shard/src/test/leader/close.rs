@@ -21,13 +21,14 @@ use std::rc::Rc;
 
 use super::fixtures::{NAMESPACE, SHARD, for_each_failing_op, simulate};
 use super::requests::{
-    add_observer, become_leader, become_leader_request, become_leader_with, delete_shard, get,
-    new_term, write,
+    become_leader, become_leader_request, delete_shard, follower_head, get, new_term, write,
 };
 use crate::error::ShardError;
 use crate::leader::quorum::Proposal;
-use crate::shard::ShardRole;
-use crate::{Leadership, Role};
+use crate::shard::{ShardRole, ShardState};
+use crate::{Leadership, NewFollower, Observer, Role};
+use oxia_async::CancellationToken;
+use oxia_db::tests::{put, puts};
 use oxia_db::{CheckpointState, DbError, INVALID_OFFSET, INVALID_TERM};
 use oxia_key::compare::Encoder;
 use oxia_proto::replication::Feature;
@@ -56,27 +57,39 @@ fn test_leader_controller_stop_drops_its_handles_on_the_database() {
         let env = env.with_checksum_interval(Duration::from_millis(10));
         *env.rpc.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
         env.rpc.block_snapshot.set(true);
-        let lc = env.open().await;
-        new_term(&lc, 1).await.unwrap();
+        let (state, ctx) = (env.open_replica().await.into(), CancellationToken::new());
+        let (state, fenced) = ShardState::new_term(state, 1, None).await;
+        fenced.unwrap();
         let invalid = (INVALID_TERM, INVALID_OFFSET);
         let leadership = Leadership {
             features_supported: vec![Feature::FEATURE_DB_CHECKSUM.into()],
             ..become_leader_request(1, 2, &[("f1", invalid.0, invalid.1)])
         };
-        become_leader_with(&lc, &leadership).await.unwrap();
-        write(&lc, "a").await.unwrap();
-        add_observer(&lc, 1, "observer-1", invalid, Some(7))
-            .await
-            .unwrap();
+        let (state, led) = state.unwrap().become_leader(&leadership, &ctx).await;
+        led.unwrap();
+        let state = state.unwrap();
+        let leader = state.leader().unwrap();
+        let quorum = Rc::clone(leader.quorum());
+        let write = Proposal::Write(puts(vec![put("a", "a")]));
+        quorum.propose(write).unwrap().await.unwrap();
+        let observer = NewFollower {
+            term: 1,
+            head: follower_head("observer-1", invalid, None),
+            observer: Some(Observer {
+                target_shard: Some(7),
+                ..Observer::default()
+            }),
+            ..NewFollower::default()
+        };
+        leader.add_follower(&observer, &ctx).await.unwrap();
         env.eventually(async || env.rpc.snapshot_sends.get() == 1)
             .await;
         // The replica, its apply, what the clients see, the records of the checksum, and the two
         // members
-        let db = lc.ask(|state| format!("{:?}", state.replica().db())).await;
-        assert_eq!(db.as_deref(), Some("Db { handles: 6, .. }"));
+        let db = format!("{:?}", state.replica().db());
+        assert_eq!(db, "Db { handles: 6, .. }");
 
-        let quorum = lc.quorum().await;
-        let replica = lc.stop_role().await;
+        let replica = state.stop().await;
         assert_eq!(format!("{:?}", replica.db()), "Db { handles: 1, .. }");
         assert_eq!(env.rpc.open.get(), 0);
         let closed = oxia_rt::timeout(Duration::from_secs(10), replica.close()).await;

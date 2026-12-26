@@ -14,7 +14,6 @@
 
 //! The director of a slot that the tests run on, and what fills its shards.
 
-use std::future::pending;
 use std::path::Path;
 use std::rc::Rc;
 
@@ -69,15 +68,14 @@ pub(crate) async fn lead(env: &Env, id: i64, term: i64, key_sorting: Option<Enco
         notifications_enabled: true,
         ..NewTermConfig::default()
     };
-    let fenced = sd.new_term(NAMESPACE, term, Some(&config)).await;
+    let fenced = sd.new_term(NAMESPACE, term, Some(config)).await;
     fenced.unwrap();
     let leadership = Leadership {
         term,
         replication_factor: 1,
         ..Leadership::default()
     };
-    let led = sd.become_leader(NAMESPACE, &leadership, pending());
-    led.await.unwrap();
+    sd.become_leader(NAMESPACE, leadership).await.unwrap();
     sd
 }
 
