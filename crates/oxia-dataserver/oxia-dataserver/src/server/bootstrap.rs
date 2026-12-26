@@ -238,9 +238,9 @@ impl Port {
             let made = made.inspect_err(|error| {
                 tracing::error!(?options, %error, "Failed to init authentication provider");
             })?;
-            provider = Some(Rc::from(made as Box<dyn AuthenticationProvider>));
+            provider = Some(made);
         }
-        Ok(build_server(runtime, self.tls, provider).listen(self.address))
+        Ok(build_server(self.tls, provider).listen(self.address))
     }
 }
 

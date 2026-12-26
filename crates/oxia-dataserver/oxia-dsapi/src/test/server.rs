@@ -26,7 +26,7 @@ use oxia_metrics::gather;
 use oxia_proto::services::find_call_type;
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rpc::grpc::MAX_GRPC_FRAME_SIZE;
-use oxia_rt::JoinHandle;
+use oxia_rt::{JoinHandle, Runtime};
 use oxia_tls::tests::TempDir;
 use oxia_tls::{ClientTlsConfig, TlsOptions};
 use socket2::{Domain, Socket, Type};
@@ -116,7 +116,7 @@ fn test_build_server_serves_calls_over_tls() {
 fn test_build_server_opens_no_span_per_call_at_info() {
     run(|runtime| async move {
         let spans = Spans::default();
-        let server = build_server(&runtime, None, None);
+        let server = build_server(None, None);
         let server = TestServer::serve(&runtime, server, spans.clone()).await;
         let client = server.client(None);
         for level in [Level::DEBUG, Level::INFO] {
@@ -310,7 +310,7 @@ impl Service for Spans {
 struct TokenProvider;
 
 impl AuthenticationProvider for TokenProvider {
-    fn authenticate<'a>(&'a self, _: &'a Runtime, token: &'a str) -> Authenticated<'a> {
+    fn authenticate<'a>(&'a self, token: &'a str) -> Authenticated<'a> {
         Box::pin(async move {
             match token {
                 "good" => Ok("user".to_owned()),
@@ -324,12 +324,12 @@ impl AuthenticationProvider for TokenProvider {
 /// socket that doesn't listen.
 #[test]
 fn test_build_server_fails_when_its_socket_fails() {
-    run(|runtime| async move {
+    run(|_| async move {
         let socket = Socket::new(Domain::IPV4, Type::STREAM, None).unwrap();
         let address = SocketAddr::from((Ipv4Addr::LOCALHOST, 0));
         socket.bind(&address.into()).unwrap();
         let listener = Listener::from_std(socket.into()).unwrap();
-        let mut server = build_server(&runtime, None, None).listener(listener);
+        let mut server = build_server(None, None).listener(listener);
         assert!(server.fallback(Echo).serve().await.is_err());
     });
 }
@@ -348,7 +348,7 @@ impl TestServer {
         tls: Option<Arc<ServerConfig>>,
         authentication: Option<Rc<dyn AuthenticationProvider>>,
     ) -> TestServer {
-        let server = build_server(runtime, tls, authentication);
+        let server = build_server(tls, authentication);
         TestServer::serve(runtime, server, Echo).await
     }
 

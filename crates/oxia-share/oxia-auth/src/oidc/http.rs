@@ -21,7 +21,6 @@ use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
 use compio_tls::rustls::ClientConfig;
-use oxia_rt::Runtime;
 use oxia_tls::ClientTlsConfig;
 use serde::de::DeserializeOwned;
 
@@ -32,8 +31,7 @@ const HTTP_TIMEOUT: Duration = Duration::from_secs(30);
 /// The client that gets the JSON documents of an issuer, over `http` or
 /// `https`. As Go's, it follows redirects, and takes the proxies of the
 /// environment. It opens its connections for each document: cyper's belong to
-/// the thread that opened them, and the provider that keeps this client moves
-/// to its core.
+/// the thread that opened them.
 ///
 /// In a simulated build, each fetch fails: cyper runs on the real compio.
 #[derive(Debug, Clone)]
@@ -63,12 +61,8 @@ impl HttpClient {
     ///
     /// The reason, as text, when the fetch fails or takes longer, the status
     /// isn't `200 OK`, or the body isn't the JSON of `T`.
-    pub async fn get_json<T: DeserializeOwned>(
-        &self,
-        runtime: &Runtime,
-        url: &str,
-    ) -> Result<T, String> {
-        let fetched = self.get(runtime, url).await;
+    pub async fn get_json<T: DeserializeOwned>(&self, url: &str) -> Result<T, String> {
+        let fetched = self.get(url).await;
         let body = fetched.map_err(|error| format!("get {url}: {}", describe(&*error)))?;
         serde_json::from_slice(&body).map_err(|error| format!("decode {url}: {error}"))
     }
@@ -77,13 +71,11 @@ impl HttpClient {
         compio_sim,
         expect(unused_variables, reason = "no fetch in a simulation")
     )]
-    async fn get(&self, runtime: &Runtime, url: &str) -> Result<Vec<u8>, Box<dyn Error>> {
+    async fn get(&self, url: &str) -> Result<Vec<u8>, Box<dyn Error>> {
         #[cfg(compio_sim)]
         return Err("a simulation has no HTTP client".into());
         #[cfg(not(compio_sim))]
-        runtime
-            .timeout(HTTP_TIMEOUT, fetch(Arc::clone(&self.tls), url))
-            .await?
+        oxia_rt::timeout(HTTP_TIMEOUT, fetch(Arc::clone(&self.tls), url)).await?
     }
 }
 

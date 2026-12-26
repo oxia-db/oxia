@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use std::collections::HashMap;
+use std::time::SystemTime;
 
 use jsonwebtoken::DecodingKey;
 use oxia_rt::Runtime;
@@ -136,8 +137,8 @@ pub struct OidcProvider {
 impl OidcProvider {
     /// The provider of the parameters `json_param`, as Go's
     /// `NewOIDCProvider`. It fetches the discovery document of each issuer
-    /// that has no static key file with `client`, on `runtime`, and the keys
-    /// when the first token needs them.
+    /// that has no static key file with `client`, and its keys when the first
+    /// token needs them, in a task of `runtime`.
     ///
     /// # Errors
     ///
@@ -161,12 +162,13 @@ impl OidcProvider {
             let keys = match config.static_key_file.is_empty() {
                 false => IssuerKeys::Static(static_key_verifier(&url, &audiences, &config)?),
                 true => {
-                    let metadata = ProviderMetadata::discover(runtime, client, &url).await;
+                    let metadata = ProviderMetadata::discover(client, &url).await;
                     let metadata = metadata.map_err(|reason| OidcError::Discovery {
                         issuer: url.clone(),
                         reason,
                     })?;
-                    IssuerKeys::Remote(RemoteKeySet::new(client.clone(), metadata, &audiences))
+                    let (runtime, client) = (runtime.clone(), client.clone());
+                    IssuerKeys::Remote(RemoteKeySet::new(runtime, client, metadata, &audiences))
                 }
             };
             let user_name_claim = match config.user_name_claim.is_empty() {
@@ -185,12 +187,8 @@ impl OidcProvider {
         })
     }
 
-    async fn authenticate_token(
-        &self,
-        runtime: &Runtime,
-        token: &str,
-    ) -> Result<String, AuthError> {
-        let now = runtime.system_time();
+    async fn authenticate_token(&self, token: &str) -> Result<String, AuthError> {
+        let now = SystemTime::now();
         if let Some(user_name) = self.verified_tokens.get(token, now) {
             return Ok(user_name);
         }
@@ -203,7 +201,7 @@ impl OidcProvider {
         };
         let id_token: IdToken = match &issuer.keys {
             IssuerKeys::Static(verifier) => verifier.verify(token)?,
-            IssuerKeys::Remote(key_set) => key_set.verify(runtime, token).await?,
+            IssuerKeys::Remote(key_set) => key_set.verify(token).await?,
         };
         let Some(Value::String(user_name)) = id_token.claims.get(&issuer.user_name_claim) else {
             return Err(unauthenticated("username not found"));
@@ -215,8 +213,8 @@ impl OidcProvider {
 }
 
 impl AuthenticationProvider for OidcProvider {
-    fn authenticate<'a>(&'a self, runtime: &'a Runtime, token: &'a str) -> Authenticated<'a> {
-        Box::pin(self.authenticate_token(runtime, token))
+    fn authenticate<'a>(&'a self, token: &'a str) -> Authenticated<'a> {
+        Box::pin(self.authenticate_token(token))
     }
 }
 
