@@ -23,7 +23,11 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+buffa.workspace = true
+bytes.workspace = true
+futures-core.workspace = true
 grpc-compio.workspace = true
+http.workspace = true
 num_cpus.workspace = true
 oxia-auth.workspace = true
 oxia-config.workspace = true
@@ -41,14 +45,13 @@ thiserror.workspace = true
 tokio = { workspace = true, features = ["sync"] }
 
 [dev-dependencies]
-buffa.workspace = true
-bytes.workspace = true
-http.workspace = true
+futures-util.workspace = true
 # The helpers of the tests, those of the old database until the new one is there
 oxia-db = { path = "../oxia-dsdp/oxia-db", package = "oxia-dsdp-db", features = ["test-util"] }
 # The counter of the bytes that the tests of the data path allocate (D39)
 oxia-rt = { workspace = true, features = ["test-util"] }
 oxia-tls = { workspace = true, features = ["test-util"] }
+protox.workspace = true
 
 [lints]
 workspace = true

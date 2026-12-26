@@ -12,48 +12,49 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The health service of gRPC, on both ports, as Go's `ClosableHealthServer`
+//! `Health`, the health service of gRPC, on both ports, as Go's `ClosableHealthServer`
 //! ([routing](../../../../../docs/rust/3-routing.md) §9): the coordinator
 //! watches it, and the probes of Kubernetes check it.
 //!
 //! It knows two services: the whole server, whose name is empty, and its
 //! readiness. Go keeps the status of each, which the first assignments and
-//! the close change. Here nothing keeps them: the core that accepts the call
-//! tells them from its copy of the assignments, which both come to.
+//! the close change. Here nothing keeps them: the slot that accepts the call
+//! tells them from its assignments, which both come to.
 
 use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
 use grpc_compio::{Request, Response};
-use oxia_dsapi::assignment::ShardAssignmentsDispatcher;
-use oxia_dsapi::stream::{ReplySink, ReplyStream, stream_replies};
-use oxia_dsdp::handler::public::decode_error;
-use oxia_error::{Code, Status};
+use oxia_error::{Code, ProtocolError, Status};
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::grpc::health::v1::{
     HealthCheckRequest, HealthCheckResponse, HealthListRequest, HealthListResponse,
 };
 use oxia_proto::services::health::health_server::Health;
 
+use super::stream::{ReplyStream, stream_replies};
+use crate::error::decode_error;
+use crate::slot::ShardAssignmentsDispatcher;
+
 /// The service whose status says whether the server is ready for the clients,
 /// as Go's `ReadinessProbeService`.
-pub const READINESS: &str = "oxia-readiness";
+const READINESS: &str = "oxia-readiness";
 
 #[cfg(test)]
-#[path = "test/health.rs"]
+#[path = "../test/service/health.rs"]
 mod tests;
 
-/// The health service of a data slot, told from its copy of the assignments.
+/// The health service of a data slot, told from its assignments.
 #[derive(Debug)]
-pub struct HealthService {
+pub(crate) struct HealthService {
     assignments: Rc<ShardAssignmentsDispatcher>,
 }
 
 impl HealthService {
     /// The health of the server whose slot has `assignments`.
     #[must_use]
-    pub fn new(assignments: Rc<ShardAssignmentsDispatcher>) -> Self {
+    pub(crate) fn new(assignments: Rc<ShardAssignmentsDispatcher>) -> Self {
         HealthService { assignments }
     }
 }
@@ -75,7 +76,7 @@ impl Health for HealthService {
         let service = decode_service(request.get_ref())?;
         let assignments = Rc::clone(&self.assignments);
         Ok(Response::new(stream_replies(|replies| async move {
-            let send = async |status| Ok(replies.send(status).await?);
+            let send = async |status| replies.send(status).await;
             watch(&service, &assignments, send).await
         })))
     }
@@ -122,17 +123,28 @@ fn decode_service(message: &[u8]) -> Result<String, Status> {
 /// The close ends the stream once the status that it leaves has gone. In Go it
 /// may end first. The coordinator fences a server that says that it doesn't
 /// serve at once, but one whose stream only ends, not before it has checked.
+///
+/// # Errors
+///
+/// [`ProtocolError::ResourceUnavailable`] for a watch that comes once the server
+/// closes: it gets no status, where Go's may get one as it
+/// ends. A client of gRPC watches again at once after a watch that gave it a
+/// status, and so would call the server without a pause until it has closed.
+/// After one that gave it none, it waits longer each time.
 async fn watch(
     service: &str,
     assignments: &ShardAssignmentsDispatcher,
-    mut send: impl AsyncFnMut(Bytes) -> Result<(), Status>,
+    mut send: impl AsyncFnMut(Bytes),
 ) -> Result<(), Status> {
+    if assignments.is_closed() {
+        return Err(ProtocolError::ResourceUnavailable.into());
+    }
     let mut sent = None;
     loop {
         let status = serving_status(service, assignments);
         let status = status.unwrap_or(ServingStatus::SERVICE_UNKNOWN);
         if sent != Some(status) {
-            send(response(status).encode_to_bytes()).await?;
+            send(response(status).encode_to_bytes()).await;
             sent = Some(status);
         } else if assignments.is_closed() {
             return Ok(());

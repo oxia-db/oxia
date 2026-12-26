@@ -12,17 +12,52 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The check of the instance id of a call of the internal port, as
-//! `instance_id.go`: the call names, in its `instance-id` header, the instance
-//! of the cluster that it comes from, which must be the one that the server is
-//! bound to, so that a server takes no call of another cluster's coordinator
-//! or leaders.
+//! What each port checks of a call before its service gets it, as Go's
+//! interceptors do. The public port checks the authority that the call was sent to
+//! (`authority.go`), and the internal port the instance of the cluster that the
+//! call comes from (`instance_id.go`), so that a server takes no call of another
+//! cluster's coordinator or leaders.
 
 use http::HeaderMap;
+use oxia_error::{Code, ProtocolError, Status};
+use oxia_rpc::authority::from_header;
+use oxia_rpc::headers::METADATA_INSTANCE_ID;
 
-use crate::headers::METADATA_INSTANCE_ID;
-use oxia_error::ProtocolError;
-use oxia_error::{Code, Status};
+use crate::slot::ShardAssignmentsDispatcher;
+
+/// Checks the `authority` that a call to the public port was sent to, as Go's
+/// `validateAuthority`: it must be one that the `assignments` allow, and every
+/// call is refused until they come.
+///
+/// # Errors
+///
+/// `NotInitialized` before the assignments come; `InvalidArgument` when the
+/// call names no authority, or one that isn't a `host:port` pair; and
+/// `PermissionDenied` when the assignments don't allow it.
+fn check_authority(
+    assignments: &ShardAssignmentsDispatcher,
+    authority: Option<&str>,
+) -> Result<(), Status> {
+    if !assignments.initialized() {
+        return Err(ProtocolError::NotInitialized.into());
+    }
+    let authority = from_header(authority)
+        .map_err(|error| Status::invalid_argument(format!("oxia: invalid authority: {error}")))?;
+    if !assignments.has_authority(authority) {
+        let message = format!("oxia: unexpected authority {authority:?}");
+        return Err(Status::permission_denied(message));
+    }
+    Ok(())
+}
+
+/// The service and the method of a call's `path`, empty if it has another
+/// form, which no call that goes unchecked has.
+fn split_path(path: &str) -> (&str, &str) {
+    let path = path
+        .strip_prefix('/')
+        .and_then(|path| path.rsplit_once('/'));
+    path.unwrap_or_default()
+}
 
 /// The methods, by service and name, that a call names without an instance
 /// id, as Go's `insIDValidationMethodsWhiteList`: the handshake, which binds
@@ -33,16 +68,16 @@ const UNCHECKED: [(&str, &str); 3] = [
     ("grpc.health.v1.Health", "Watch"),
 ];
 
-/// Checks the instance id of a call to `method` of `service`, as Go's
-/// interceptors do before its handler: the call's `metadata` must name
-/// `bound`, the instance that the server is bound to, which is None, or empty
-/// as Go has it, until a handshake binds it.
+/// Checks the instance id of a call to `method` of `service`: its `metadata`
+/// must name `bound`, the instance that the server is bound to, in the
+/// `instance-id` header. It is None, or empty as Go has it, until a handshake
+/// binds it.
 ///
 /// The statuses are Go's. The one of a server that isn't bound yet is
 /// `ErrNotInitialized`, with its details, which the coordinator retries.
 /// The id is quoted with `{:?}` where Go uses `%q`: the two quote a printable
 /// id alike, and escape the others each their own way.
-pub fn check(
+fn check_instance_id(
     service: &str,
     method: &str,
     bound: Option<&str>,
@@ -89,5 +124,5 @@ pub fn check(
 }
 
 #[cfg(test)]
-#[path = "test/instance_id.rs"]
+#[path = "../test/route/checks.rs"]
 mod tests;

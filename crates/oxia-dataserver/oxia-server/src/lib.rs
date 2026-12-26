@@ -13,8 +13,9 @@
 // limitations under the License.
 
 //! The Oxia data server, as `oxiad/dataserver` is in Go: its [configuration](config), the gRPC
-//! servers of its [ports](port), and the assignments that each of its slots serves the calls from.
-//! What the coordinator changes in the whole server is in `oxia-ctl`.
+//! servers of its [ports](port), the routing of the calls and their services, and the assignments
+//! that each of its slots serves them from. What the coordinator changes in the whole server is in
+//! `oxia-ctl`.
 
 pub mod config;
 pub mod error;
@@ -24,6 +25,18 @@ pub mod error;
     reason = "what uses it comes in the next patches"
 )]
 pub mod port;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "what uses it comes in the next patches"
+)]
+mod route;
+#[allow(
+    dead_code,
+    unused_imports,
+    reason = "what uses it comes in the next patches"
+)]
+mod service;
 #[allow(
     dead_code,
     unused_imports,
