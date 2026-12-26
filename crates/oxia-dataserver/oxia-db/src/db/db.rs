@@ -38,6 +38,7 @@ use crate::notifications::{
     self, Notifications, TRIMMED_NOTIFICATIONS_KEY, Tracker, trimming_interval,
 };
 use crate::sequences::waiters::{GeneratedKeys, SequenceWaiters};
+use crate::split::deferred_filter::read_deferred_split_filter;
 use crate::split::filter::{SplitFilter, read_split_filter};
 use crate::{Database, DbError, Factory};
 
@@ -81,6 +82,9 @@ pub(crate) struct Scratch {
     pub(super) generated_keys: GeneratedKeys,
     /// The sizes of the messages of an entry, as it is encoded.
     pub(crate) sizes: SizeCache,
+    /// Takes the notifications of the records that a split child drops as it doesn't keep them:
+    /// they are never enabled, as those records don't exist for its clients.
+    pub(crate) dropped: Notifications,
 }
 
 impl<F: Fs> Db<F> {
@@ -121,6 +125,7 @@ impl<F: Fs> Db<F> {
             features.insert(Feature::FEATURE_DB_CHECKSUM);
         }
         let split_filter = read_split_filter(&kv, &mut buf).await?;
+        let deferred_split_filter = read_deferred_split_filter(&kv, &mut buf).await?;
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
@@ -146,6 +151,7 @@ impl<F: Fs> Db<F> {
             close_grace: factory.config.close_grace,
             read_ops_total: Cell::new(0),
             write_ops_total: Cell::new(0),
+            deferred_split_filter: RefCell::new(deferred_split_filter.map(Rc::new)),
             metrics: Metrics::new(&labels),
         };
         let retention = factory.config.notifications_retention;

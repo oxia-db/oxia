@@ -26,6 +26,7 @@ use oxia_proto::replication::{Feature, LogEntry};
 use roble::sim::SimFs;
 
 use super::*;
+use crate::split::deferred_filter::DeferredSplitFilter;
 use crate::split::filter::SplitFilter;
 use crate::tests::{
     NAMESPACE, apply, apply_answered, commit_offset, control_entry, delete, feature_enable, get,
@@ -63,6 +64,57 @@ fn test_apply_log_entry_control_request() {
         assert!(db.reader().features().contains(feature));
         db.close().await.unwrap();
     });
+}
+
+/// A split child that still holds the records of the other child applies the
+/// entries of its parent whole, even where the stream of its leader gives the
+/// range that it filters them to. For the entries of its own terms, the records
+/// of the other child don't exist.
+#[test]
+fn test_apply_log_entry_deferred_split_filter() {
+    for range in [None, Some(lower_half())] {
+        simulate(async move |stores| {
+            let mut db = stores.open(Encoder::Natural).await;
+            let apply_put = async |db: &mut Db<SimFs>, term, offset, put: PutRequest| {
+                let mut entry = write_entry(offset, puts(vec![put]));
+                entry.term = term;
+                let applied = apply(db, &entry, range.as_ref()).await.unwrap();
+                assert_eq!(applied, Applied::Done);
+            };
+            let mut entry = write_entry(0, puts(vec![put("d", "parent")]));
+            entry.term = 1;
+            apply(&mut db, &entry, None).await.unwrap();
+            let filter = DeferredSplitFilter {
+                max_hash: 0x7fff_ffff,
+                parent_term: 1,
+                ..Default::default()
+            };
+            db.set_deferred_split_filter(filter, 0).await.unwrap();
+            assert_eq!(status_of(&db, "d").await, Status::KEY_NOT_FOUND);
+
+            let update = PutRequest {
+                expected_version_id: Some(0),
+                ..put("d", "updated")
+            };
+            apply_put(&mut db, 1, 1, update).await;
+            apply_put(&mut db, 2, 2, put("a", "child")).await;
+            let a = get(&db, &get_value("a")).await.unwrap();
+            assert_eq!(a.version.version_id, 2);
+
+            let create = PutRequest {
+                partition_key: Some(b"a".to_vec()),
+                expected_version_id: Some(-1),
+                ..put("d", "child")
+            };
+            apply_put(&mut db, 2, 3, create).await;
+            let d = get(&db, &get_value("d")).await.unwrap();
+            assert_eq!(d.status.as_known(), Some(Status::OK));
+            assert_eq!(d.value.as_deref(), Some(b"child".as_slice()));
+            assert_eq!(d.version.version_id, 3);
+            assert_eq!(d.version.modifications_count, 0);
+            db.close().await.unwrap();
+        });
+    }
 }
 
 /// An entry whose value doesn't decode fails to apply.

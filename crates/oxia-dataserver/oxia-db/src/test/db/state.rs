@@ -32,7 +32,8 @@ fn test_new_db_fails_on_invalid_namespace() {
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
     let split_filter: &[u8] = b"__oxia/split-filter";
-    let cases: [(&str, &[u8], Vec<u8>, &str); 9] = [
+    let deferred_split_filter: &[u8] = b"__oxia/split-deferred-filter";
+    let cases: [(&str, &[u8], Vec<u8>, &str); 11] = [
         (
             "last-version-id",
             LAST_VERSION_ID_KEY,
@@ -69,6 +70,18 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             split_filter,
             entry_of("{"),
             "invalid split filter",
+        ),
+        (
+            "deferred-split-filter-entry",
+            deferred_split_filter,
+            vec![0xff],
+            "doesn't decode",
+        ),
+        (
+            "deferred-split-filter",
+            deferred_split_filter,
+            entry_of("{"),
+            "invalid deferred split filter",
         ),
         (
             "notification-key",
@@ -413,6 +426,7 @@ fn test_db_stats() {
         assert!(stats.db_size_bytes > 0);
         assert_eq!(stats.read_ops_total, 5);
         assert_eq!(stats.write_ops_total, 4);
+        assert!(!stats.split_filter_pending);
         db.close().await.unwrap();
     });
 }

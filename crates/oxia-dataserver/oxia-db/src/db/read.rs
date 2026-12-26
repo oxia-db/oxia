@@ -23,7 +23,7 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 
 use super::inner::Inner;
-use super::iter::{ListIter, PrefixIter, RangeScanIter};
+use super::iter::{ListIter, PrefixIter, RangeScanIter, skip_records};
 use super::records::{add_one, decode_entry, set_found, set_not_found};
 use crate::kvstore::{Comparison, GetBuf, IteratorConfig};
 use crate::notifications::Cursor;
@@ -67,6 +67,11 @@ impl<F: Fs> Inner<F> {
                 ));
             }
         };
+        if let Some(filter) = self.deferred_split_filter() {
+            return self
+                .get_kept(request, comparison, &filter, buf, response)
+                .await;
+        }
         if !self
             .kv
             .get(
@@ -96,7 +101,8 @@ impl<F: Fs> Inner<F> {
 
 impl<F: Fs> DbReader<F> {
     /// The records that `request` lists by their keys, whatever index it names, positioned on
-    /// the first.
+    /// the first. A split child that holds records it doesn't keep skips them, as of its filter
+    /// when the list starts.
     pub(crate) async fn list_records(
         &self,
         request: &ListRequestView<'_>,
@@ -107,7 +113,7 @@ impl<F: Fs> DbReader<F> {
             include_internal_keys: request.include_internal_keys,
             include_upper_bound: request.end_inclusive,
         };
-        self.records(start, end, config).await
+        self.kept_records(start, end, config).await
     }
 
     /// The records that `request` scans by their keys, as [`list_records`](Self::list_records)
@@ -123,13 +129,13 @@ impl<F: Fs> DbReader<F> {
             include_upper_bound: request.end_inclusive,
         };
         Ok(RangeScanIter {
-            it: self.records(start, end, config).await?,
+            it: self.kept_records(start, end, config).await?,
             // Unset is true: the clients that don't know the field want them
             include_values: request.include_values.unwrap_or(true),
         })
     }
 
-    async fn records(
+    async fn kept_records(
         &self,
         start: &[u8],
         end: &[u8],
@@ -138,10 +144,13 @@ impl<F: Fs> DbReader<F> {
         let inner = &self.inner;
         add_one(&inner.read_ops_total);
         config.include_upper_bound &= inner.has_inclusive_ends();
-        let it = inner.kv.range_scan(start, end, config).await?;
+        let filter = inner.deferred_split_filter();
+        let mut it = inner.kv.range_scan(start, end, config).await?;
+        skip_records(&mut it, filter.as_deref()).await?;
         Ok(ListIter {
             db: self.clone(),
             it,
+            filter,
             end_inclusive: config.include_upper_bound,
             made_at: Instant::now(),
         })
@@ -159,6 +168,7 @@ impl<F: Fs> DbReader<F> {
         Ok(PrefixIter {
             db: self.clone(),
             it: self.inner.kv.key_prefix_iterator(prefix, end)?,
+            kept: None,
             listed_at: None,
         })
     }

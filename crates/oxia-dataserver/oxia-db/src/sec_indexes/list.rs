@@ -109,7 +109,9 @@ impl<F: Fs> IndexListIter<F> {
             encoded_end_key_entries = encoder.encode(&end_key_entries, &mut b).to_vec();
             read_end = [&prefix, end, &[ENTRIES_END]].concat();
         }
-        let entries = db.list_prefix(&prefix, &read_end)?;
+        let split_filter = db.inner.deferred_split_filter();
+        let mut entries = db.list_prefix(&prefix, &read_end)?;
+        entries.keep_index_entries(split_filter, b"");
         let mut it = Self {
             it: entries,
             encoder,

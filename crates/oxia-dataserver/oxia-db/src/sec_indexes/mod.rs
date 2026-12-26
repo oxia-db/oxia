@@ -22,6 +22,9 @@
 //! entry, at the same point in time as the entries. A get through an index
 //! finds an entry by its secondary key, and reads its record at the same point
 //! in time too.
+//!
+//! The reads of a split child that holds records outside its hash range skip
+//! their entries (`PrefixIter::keep_index_entries`).
 
 mod find_entry;
 mod get;

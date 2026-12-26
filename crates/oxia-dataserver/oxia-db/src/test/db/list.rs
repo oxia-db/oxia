@@ -14,6 +14,28 @@
 
 use super::*;
 
+#[test]
+fn test_db_list_fails_when_scan_fails() {
+    simulate(async |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        set_left_child_filter(&mut db).await;
+        for i in 0..300 {
+            let key = format!("k-{i:03}");
+            put_raw(&db, key.as_bytes(), &entry_of(&"v".repeat(100))).await;
+        }
+        db.reader.inner.kv.flush().await.unwrap();
+        db.close().await.unwrap();
+
+        let bytes = ListRequest::default().encode_to_vec();
+        let view = ListRequestView::decode_view(&bytes).unwrap();
+        assert_read_failures(&stores, async |db| {
+            let it = db.reader.list_records(&view).await?;
+            Ok(text(it.key()))
+        })
+        .await;
+    });
+}
+
 /// A list returns the keys from its start up to its end.
 #[test]
 fn test_db_list() {

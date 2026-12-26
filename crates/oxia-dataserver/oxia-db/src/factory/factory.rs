@@ -159,6 +159,11 @@ impl<F: Fs> Factory<F> {
     /// of the other one for its own, wherever this stops. `timestamp` is in milliseconds since the
     /// epoch.
     ///
+    /// If the term of the parent, which the snapshot records, pins
+    /// `FEATURE_SPLIT_DEFERRED_FILTER`, the child holds the other records
+    /// ([`is_split_pending`](crate::DatabaseReader::is_split_pending)). Without it, this deletes
+    /// them.
+    ///
     /// # Errors
     ///
     /// Those of the store, and those of a record that is damaged. The snapshot is then of no use.

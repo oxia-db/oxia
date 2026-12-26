@@ -40,8 +40,26 @@ pub(crate) async fn secondary_index_get<F: Fs>(
     buf.set_index(request.secondary_index_name.unwrap_or_default());
     // The iterator only visits the entries of the index, which the
     // hierarchical key sorting groups by level (see `IndexListIter::new`)
+    let split_filter = db.inner.deferred_split_filter();
     let mut it = db.key_prefix_iterator(&buf.prefix, b"")?;
+    if split_filter.is_some() {
+        let end = secondary_get_skip_end(&buf.prefix, request);
+        it.keep_index_entries(split_filter, &end);
+    }
     get_from(&mut it, db.inner.kv.encoder(), request, buf, response).await
+}
+
+/// Where the get of `request` stops skipping the entries that a split child doesn't keep, or an
+/// empty key if it doesn't: it goes no further than the entries of the requested key with EQUAL,
+/// and with FLOOR, unless a shorter key that the requested one extends has some after them.
+fn secondary_get_skip_end(prefix: &[u8], request: &GetRequestView<'_>) -> Vec<u8> {
+    let comparison = request.comparison_type.as_known();
+    let floor_of_plain_key = comparison == Some(KeyComparisonType::FLOOR)
+        && !request.key.iter().any(|&b| b == NUL || b == SEPARATOR);
+    if comparison == Some(KeyComparisonType::EQUAL) || floor_of_plain_key {
+        return [prefix, request.key, &[ENTRIES_END]].concat();
+    }
+    Vec::new()
 }
 
 /// The working space of the gets through an index: a caller that keeps it
