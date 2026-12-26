@@ -21,9 +21,9 @@ use roble::Fs;
 
 use super::{Shard, ShardRole};
 use crate::error::ShardError;
-use crate::lead::quorum::Quorum;
-use crate::lead::session::Sessions;
-use crate::lead::{Leader, Reader};
+use crate::leader::quorum::Quorum;
+use crate::leader::session::Sessions;
+use crate::leader::{Leader, Reader};
 use crate::rpc::ReplicationRpc;
 
 /// The sessions of a term, and the quorum that they write to.

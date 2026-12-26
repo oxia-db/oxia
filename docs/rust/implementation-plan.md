@@ -84,7 +84,7 @@ crates form layers, each using only the ones above it (foundation, infrastructur
 storage, the server, the binaries).
 
 **The crates of the data server follow the ownership instead** (D52): a directory has
-what one owner has, as the quorum in `lead`, since only a leader has one. What several
+what one owner has, as the quorum in `leader`, since only a leader has one. What several
 own is in the nearest directory that they share, as the replica of a shard, which each
 state with a term has. So the path of a file says what it is a part of, and a change of
 one state of a shard stays in one directory. At the root of a crate are its docs and its
@@ -113,8 +113,8 @@ oxia-shard        ShardDirector, ShardError, and the Director with its configura
   shard             the Shard: its lock, its calls, and the state behind the lock
   notmember         NotMember
   fenced            Fenced, and how a shard is fenced in a new term
-  follow            Follower, its Upstream, and the install of a snapshot
-  lead              Leader: how a member becomes it, the reads and the sessions of the
+  follower          Follower, its Upstream, and the install of a snapshot
+  leader            Leader: how a member becomes it, the reads and the sessions of the
                     clients, and what it does on its own
     quorum          the proposals of the term, and the votes of its members
       downstream    what the leader sends another member

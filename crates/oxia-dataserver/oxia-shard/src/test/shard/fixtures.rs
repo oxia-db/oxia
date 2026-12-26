@@ -29,8 +29,8 @@ use roble::Fs;
 
 use crate::Role;
 use crate::error::ShardError;
-use crate::lead::quorum::Quorum;
-use crate::lead::session::Sessions;
+use crate::leader::quorum::Quorum;
+use crate::leader::session::Sessions;
 use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;
 use crate::shard::{Shard, ShardRole, ShardState};

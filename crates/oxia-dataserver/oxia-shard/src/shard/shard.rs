@@ -25,7 +25,7 @@ use tokio::sync::RwLock;
 
 use super::{Changed, ShardEnv, ShardRole, ShardState};
 use crate::error::ShardError;
-use crate::lead::Leader;
+use crate::leader::Leader;
 use crate::metrics::DirectorMetrics;
 use crate::replica::Storage;
 use crate::rpc::ReplicationRpc;

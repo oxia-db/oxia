@@ -23,8 +23,8 @@ use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
-use crate::follow::{Follower, snapshot};
-use crate::lead;
+use crate::follower::{Follower, snapshot};
+use crate::leader;
 use crate::replica::{Applying, Replica, Storage};
 use crate::rpc::{ReplicationRpc, Stream};
 use crate::shard::{Changed, ShardRole, ShardState};
@@ -121,7 +121,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Fenced<F,
             return (Some(self.into()), Err(error));
         }
         let storage = self.stop().await;
-        match lead::become_leader(storage.clone(), leadership, cancelled).await {
+        match leader::become_leader(storage.clone(), leadership, cancelled).await {
             Ok(leader) => (Some(leader.into()), Ok(())),
             Err(error) => (Some(Fenced::new(storage).into()), Err(error)),
         }

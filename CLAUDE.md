@@ -143,8 +143,9 @@ The crates of the data server (`crates/oxia-dataserver/`) go further (D52):
 - **Root**: `lib.rs`, with the trait of the crate if it has one, and `error.rs`, with its only error type. The type that
   the crate is about can be there too, if it takes a few files, e.g. `director.rs` of `oxia-shard`, with its `config.rs`
   and its `metrics.rs`. Everything else is in a directory.
-- **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `lead/`, as only a leader has one. What
-  several own is in the nearest directory that they share.
+- **Ownership**: a directory is inside the one of its owner, e.g. the quorum in `leader/`, as only a leader has one.
+  What several own is in the nearest directory that they share.
+- **Names**: the directory of a type is its name in lower case, without a `_`, e.g. `leader/` and `notmember/`.
 - **Traits**: a trait is for what several types implement, e.g. the states of a shard, or for what another crate calls:
   then the trait has the full name and the type a short one, e.g. `DataServer` and `Server`. Without a trait, the docs
   of the `mod.rs` say what its main type does.

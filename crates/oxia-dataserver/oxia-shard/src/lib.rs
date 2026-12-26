@@ -20,7 +20,7 @@
 //!
 //! A [`Shard`] is in the role that it has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
-//! `Follower` of the leader of its term (`follow`), or its `Leader` (`lead`), which has the
+//! `Follower` of the leader of its term (`follower`), or its `Leader` (`leader`), which has the
 //! `Quorum`, and sends the entries to the other members with the calls of [`rpc`]. Every role
 //! has this member's copy of the shard (`replica`): its log, and the [database](oxia_db) that
 //! the log is applied to, which stay open from one role to the next.
@@ -33,8 +33,8 @@ mod config;
 mod director;
 pub mod error;
 mod fenced;
-mod follow;
-mod lead;
+mod follower;
+mod leader;
 mod metrics;
 mod notmember;
 mod replica;
@@ -48,7 +48,7 @@ use roble::Fs;
 pub use self::config::DirectorConfig;
 pub use self::director::Director;
 pub use self::fenced::FencedHead;
-pub use self::lead::{FollowerHead, Leadership, NewFollower, Observer, Reader, Subscription};
+pub use self::leader::{FollowerHead, Leadership, NewFollower, Observer, Reader, Subscription};
 pub use self::replica::storage::{DEFAULT_SEGMENT_SIZE, LogOptions};
 pub use self::shard::{Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
