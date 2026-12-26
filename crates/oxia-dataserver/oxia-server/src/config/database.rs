@@ -40,4 +40,14 @@ impl DatabaseConfig {
         fill_unset(&mut self.dir, dir);
         fill_unset(&mut self.read_cache_size_mb, read_cache_size_mb);
     }
+
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
+    pub(super) fn fill_defaults(&mut self) {
+        if self.dir.as_os_str().is_empty() {
+            self.dir = PathBuf::from("./data/db");
+        }
+        if self.read_cache_size_mb == 0 {
+            self.read_cache_size_mb = 100;
+        }
+    }
 }

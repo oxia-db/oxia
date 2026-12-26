@@ -33,4 +33,9 @@ impl SchedulerConfig {
         let Self { checksum } = other;
         self.checksum.merge(checksum);
     }
+
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
+    pub(super) fn fill_defaults(&mut self) {
+        self.checksum.fill_defaults();
+    }
 }

@@ -14,10 +14,16 @@
 
 //! Where a data server keeps its data.
 
+use oxia_config::is_same_dir;
 use oxia_yaml::null_as_default;
 use serde::Deserialize;
 
 use super::{DatabaseConfig, NotificationConfig, WalConfig};
+use crate::error::DataServerError;
+
+#[cfg(test)]
+#[path = "../test/config/storage.rs"]
+mod tests;
 
 /// Where a data server keeps its data, as Go's `StorageOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -44,5 +50,27 @@ impl StorageConfig {
         self.wal.merge(wal);
         self.database.merge(database);
         self.notification.merge(notification);
+    }
+
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
+    pub(super) fn fill_defaults(&mut self) {
+        self.wal.fill_defaults();
+        self.database.fill_defaults();
+        self.notification.fill_defaults();
+    }
+
+    /// Checks the logs, then that they don't share their directory with the databases. Both keep
+    /// each shard in `<dir>/<namespace>/shard-<id>`, and manage it as their own: they would delete
+    /// each other's files.
+    pub(super) fn validate(&self) -> Result<(), DataServerError> {
+        let Self { wal, database, .. } = self;
+        wal.validate()?;
+        if is_same_dir(&wal.dir, &database.dir)? {
+            return Err(DataServerError::SameDir {
+                wal_dir: wal.dir.clone(),
+                data_dir: database.dir.clone(),
+            });
+        }
+        Ok(())
     }
 }

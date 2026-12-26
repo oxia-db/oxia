@@ -13,16 +13,18 @@
 // limitations under the License.
 
 use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::{env, fs};
 
 use oxia_auth::AuthOptions;
-use oxia_config::{LogOptions, MetricOptions};
+use oxia_config::{Duration, LogOptions, MetricOptions};
 use oxia_tls::TlsOptions;
 use oxia_yaml::CodecError;
 
 use super::*;
 use crate::config::{
-    ChecksumSchedulerConfig, DatabaseConfig, GrpcPortConfig, NotificationConfig, WalConfig,
+    ChecksumSchedulerConfig, DEFAULT_WAL_CACHE_SIZE_MB, DatabaseConfig, GrpcPortConfig,
+    NotificationConfig, WalConfig,
 };
 
 /// The case of Go's `TestServer_ConfigurationLoading`, in `cmd/server`: every
@@ -367,22 +369,6 @@ fn test_config_fill_defaults_keeps_what_is_set() {
 #[test]
 fn test_options_validate() {
     assert!(defaults().validate().is_ok());
-}
-
-/// The cache of the WAL can't have a negative size. Not in Go, which has no such key.
-#[test]
-fn test_config_validate_rejects_a_negative_wal_cache_size() {
-    let mut config = defaults();
-    config.storage.wal.cache_size_mb = -1;
-    let err = config.validate().unwrap_err();
-    assert!(
-        matches!(
-            err,
-            DataServerError::InvalidWalCacheSize { cache_size_mb: -1 }
-        ),
-        "{err}"
-    );
-    assert_eq!(err.to_string(), "wal cacheSizeMB must be positive, got -1");
 }
 
 /// Each key, whatever its section, takes the value of the other configuration

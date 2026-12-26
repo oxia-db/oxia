@@ -33,4 +33,11 @@ impl ChecksumSchedulerConfig {
         let Self { interval } = other;
         fill_unset(&mut self.interval, interval);
     }
+
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
+    pub(super) fn fill_defaults(&mut self) {
+        if self.interval == Duration::ZERO {
+            self.interval = Duration::from_secs(5 * 60);
+        }
+    }
 }

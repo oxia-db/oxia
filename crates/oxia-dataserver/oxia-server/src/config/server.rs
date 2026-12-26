@@ -16,6 +16,7 @@
 
 use std::num::NonZeroUsize;
 
+use oxia_config::{DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT};
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
@@ -55,6 +56,13 @@ impl ServerConfig {
         self.public.merge(public);
         self.internal.merge(internal);
         fill_unset(&mut self.cores, cores);
+    }
+
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
+    pub(super) fn fill_defaults(&mut self) {
+        self.public.fill_defaults(DEFAULT_PUBLIC_PORT);
+        self.internal.fill_defaults(DEFAULT_INTERNAL_PORT);
+        self.cores = self.cores().get();
     }
 
     /// The number of cores: as set, else the default.

@@ -46,4 +46,12 @@ impl GrpcPortConfig {
         self.auth.merge(auth);
         self.tls.merge(tls);
     }
+
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`: the port listens on
+    /// `port`, on every address of the host.
+    pub(super) fn fill_defaults(&mut self, port: u16) {
+        if self.bind_address.is_empty() {
+            self.bind_address = format!("0.0.0.0:{port}");
+        }
+    }
 }

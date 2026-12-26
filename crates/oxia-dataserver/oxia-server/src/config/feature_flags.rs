@@ -39,6 +39,11 @@ impl FeatureFlagsConfig {
         fill_unset(&mut self.authority_validation, authority_validation);
     }
 
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
+    pub(super) fn fill_defaults(&mut self) {
+        self.authority_validation = Some(self.is_authority_validation_enabled());
+    }
+
     /// Whether the public port refuses the calls for the shards of another
     /// node, as Go's `IsAuthorityValidationEnabled`.
     #[must_use]

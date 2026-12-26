@@ -20,12 +20,17 @@ use oxia_config::Duration;
 use oxia_yaml::{fill_unset, null_as_default};
 use serde::Deserialize;
 
+use crate::error::DataServerError;
+
 #[cfg(test)]
 #[path = "../test/config/wal.rs"]
 mod tests;
 
 /// The memory, in MiB, that the logs cache their entries in by default.
 pub const DEFAULT_WAL_CACHE_SIZE_MB: i64 = 256;
+
+/// How long a log keeps its entries by default, as in Go.
+const DEFAULT_RETENTION: Duration = Duration::from_secs(60 * 60);
 
 /// The logs of the shards, as Go's `WALOptions`.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -62,6 +67,30 @@ impl WalConfig {
         fill_unset(&mut self.cache_size_mb, cache_size_mb);
     }
 
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
+    pub(super) fn fill_defaults(&mut self) {
+        if self.dir.as_os_str().is_empty() {
+            self.dir = PathBuf::from("./data/wal");
+        }
+        self.sync = Some(self.is_sync_enabled());
+        if self.retention == Duration::ZERO {
+            self.retention = DEFAULT_RETENTION;
+        }
+        if self.cache_size_mb == 0 {
+            self.cache_size_mb = DEFAULT_WAL_CACHE_SIZE_MB;
+        }
+    }
+
+    /// Checks that the cache doesn't have a negative size.
+    pub(super) fn validate(&self) -> Result<(), DataServerError> {
+        if self.cache_size_mb < 0 {
+            return Err(DataServerError::InvalidWalCacheSize {
+                cache_size_mb: self.cache_size_mb,
+            });
+        }
+        Ok(())
+    }
+
     /// Whether a write waits for the disk, as Go's `IsSyncEnabled`.
     #[must_use]
     pub fn is_sync_enabled(&self) -> bool {
@@ -77,8 +106,7 @@ impl WalConfig {
                 "storage.wal.sync is ignored: every write of the wal waits for the disk"
             );
         }
-        let default = Duration::from_secs(60 * 60);
-        if self.retention != Duration::ZERO && self.retention != default {
+        if self.retention != Duration::ZERO && self.retention != DEFAULT_RETENTION {
             tracing::warn!(
                 retention = ?self.retention.to_duration(),
                 "storage.wal.retention is ignored: the wal removes a segment once it is applied, \

@@ -14,18 +14,13 @@
 
 //! The configuration, its defaults and its checks.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-use oxia_config::{
-    DEFAULT_INTERNAL_PORT, DEFAULT_PUBLIC_PORT, Duration, ObservabilityOptions, is_same_dir,
-};
+use oxia_config::ObservabilityOptions;
 use oxia_yaml::{self as codec, null_as_default};
 use serde::Deserialize;
 
-use super::{
-    DEFAULT_WAL_CACHE_SIZE_MB, FeatureFlagsConfig, ReplicationConfig, SchedulerConfig,
-    ServerConfig, StorageConfig,
-};
+use super::{FeatureFlagsConfig, ReplicationConfig, SchedulerConfig, ServerConfig, StorageConfig};
 use crate::error::DataServerError;
 
 #[cfg(test)]
@@ -109,72 +104,28 @@ impl Config {
     pub fn fill_defaults(&mut self) {
         let Config {
             server,
+            // Its TLS has no defaults
+            replication: _,
             storage,
             scheduler,
             feature_flags,
             observability,
-            ..
         } = self;
-        if server.public.bind_address.is_empty() {
-            server.public.bind_address = format!("0.0.0.0:{DEFAULT_PUBLIC_PORT}");
-        }
-        if server.internal.bind_address.is_empty() {
-            server.internal.bind_address = format!("0.0.0.0:{DEFAULT_INTERNAL_PORT}");
-        }
-        server.cores = server.cores().get();
-        let StorageConfig {
-            wal,
-            database,
-            notification,
-        } = storage;
-        if wal.dir.as_os_str().is_empty() {
-            wal.dir = PathBuf::from("./data/wal");
-        }
-        wal.sync = Some(wal.is_sync_enabled());
-        if wal.retention == Duration::ZERO {
-            wal.retention = Duration::from_secs(60 * 60);
-        }
-        if wal.cache_size_mb == 0 {
-            wal.cache_size_mb = DEFAULT_WAL_CACHE_SIZE_MB;
-        }
-        if database.dir.as_os_str().is_empty() {
-            database.dir = PathBuf::from("./data/db");
-        }
-        if database.read_cache_size_mb == 0 {
-            database.read_cache_size_mb = 100;
-        }
-        if notification.retention == Duration::ZERO {
-            notification.retention = Duration::from_secs(60 * 60);
-        }
-        if scheduler.checksum.interval == Duration::ZERO {
-            scheduler.checksum.interval = Duration::from_secs(5 * 60);
-        }
-        feature_flags.authority_validation = Some(feature_flags.is_authority_validation_enabled());
+        server.fill_defaults();
+        storage.fill_defaults();
+        scheduler.fill_defaults();
+        feature_flags.fill_defaults();
         observability.fill_defaults();
     }
 
     /// Checks the configuration, as Go's `Validate`: the WAL and the database
-    /// can't share their directory. Both keep each shard in
-    /// `<dir>/<namespace>/shard-<id>`, and manage it as their own: they would
-    /// delete each other's files.
+    /// can't share their directory.
     ///
     /// # Errors
     ///
     /// If the WAL cache has a negative size, if the WAL and the database have
     /// the same directory, or if a relative directory can't be resolved.
     pub fn validate(&self) -> Result<(), DataServerError> {
-        let StorageConfig { wal, database, .. } = &self.storage;
-        if wal.cache_size_mb < 0 {
-            return Err(DataServerError::InvalidWalCacheSize {
-                cache_size_mb: wal.cache_size_mb,
-            });
-        }
-        if is_same_dir(&wal.dir, &database.dir)? {
-            return Err(DataServerError::SameDir {
-                wal_dir: wal.dir.clone(),
-                data_dir: database.dir.clone(),
-            });
-        }
-        Ok(())
+        self.storage.validate()
     }
 }

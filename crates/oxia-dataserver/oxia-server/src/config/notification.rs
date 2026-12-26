@@ -32,4 +32,11 @@ impl NotificationConfig {
         let Self { retention } = other;
         fill_unset(&mut self.retention, retention);
     }
+
+    /// Gives the keys that aren't set their default, as Go's `WithDefault`.
+    pub(super) fn fill_defaults(&mut self) {
+        if self.retention == Duration::ZERO {
+            self.retention = Duration::from_secs(60 * 60);
+        }
+    }
 }
