@@ -18,8 +18,8 @@ use oxia_key::compare::Encoder;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::Database;
 use crate::tests::{get, get_value, poll_now, put, puts, simulate, write};
+use crate::{Database, DatabaseReader};
 
 async fn value(db: &impl AsRef<DbReader<SimFs>>, key: &str) -> Option<Vec<u8>> {
     get(db, &get_value(key)).await.unwrap().value
@@ -75,6 +75,8 @@ fn it_opens_again_once_it_is_dropped() {
             let db = stores.open(Encoder::Natural).await;
             drop(db);
         }
-        stores.open(Encoder::Natural).await.close().await.unwrap();
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.reader().key_sorting(), Encoder::Natural);
+        db.close().await.unwrap();
     });
 }

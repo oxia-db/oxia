@@ -18,6 +18,7 @@ use std::cell::RefCell;
 use std::fmt;
 use std::rc::{Rc, Weak};
 
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::ReadRequestView;
 use roble::{FileFs, Fs};
 use tokio_util::task::TaskTracker;
@@ -128,6 +129,10 @@ impl<F: Fs> DatabaseReader for DbReader<F> {
 
     fn term(&self) -> Term {
         self.inner.term.borrow().clone()
+    }
+
+    fn key_sorting(&self) -> Encoder {
+        self.inner.kv.encoder()
     }
 
     fn read<'request>(&self, request: &'request ReadRequestView<'request>) -> Gets<'request, F> {

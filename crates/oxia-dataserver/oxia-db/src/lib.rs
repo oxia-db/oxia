@@ -38,6 +38,7 @@ mod kvstore;
 )]
 pub mod kvstore;
 
+use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{ReadRequestView, WriteResponse};
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
@@ -157,6 +158,9 @@ pub trait DatabaseReader: Clone {
     /// The term that the shard recorded last, with its configuration, or [`INVALID_TERM`] without
     /// any.
     fn term(&self) -> Term;
+
+    /// How the keys sort.
+    fn key_sorting(&self) -> Encoder;
 
     /// The records of the gets of `request`, in their order.
     fn read<'request>(

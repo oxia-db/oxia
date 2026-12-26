@@ -15,7 +15,9 @@
 //! What the stores run on, and how one opens.
 
 use std::future::Future;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
 
 use oxia_key::compare::Encoder;
 use oxia_key::validation::validate_namespace;
@@ -26,7 +28,7 @@ use oxia_metrics::{
 use oxia_rt::Runtime;
 use roble::{Fs, Options};
 
-use super::formats;
+use super::formats::{self, DbConversion};
 use super::kv::Kv;
 use crate::{DbError, Factory};
 
@@ -54,15 +56,19 @@ impl<F: Fs> roble::Env for StoreEnv<F> {
 
 impl<F: Fs> Factory<F> {
     /// Opens the store of a shard, which it creates if there is none, with the
-    /// key encoding `key_sorting`, or the hierarchical one when that is `None`. A
-    /// store that exists keeps its own.
+    /// key encoding `key_sorting`, or with its own when that is `None`, as
+    /// Go's `NewKV`. A store in another encoding is converted to it, and a
+    /// conversion that stopped before it did is finished or undone (`formats`).
     ///
     /// # Errors
     ///
     /// - [`DbError::InvalidNamespace`]: `namespace` can't name a directory.
-    /// - [`DbError::UnknownKeyEncoding`]: the marker of the store names no
-    ///   encoding.
+    /// - [`DbError::UnknownKeyEncoding`]: no key sorting is asked for, and the
+    ///   marker of the store names no encoding.
     /// - [`DbError::LegacyEncoding`]: the store has no marker.
+    /// - [`DbError::Conversion`]: the conversion failed. The store is left as
+    ///   it was, or converted with its backup left for the next open to
+    ///   remove.
     /// - [`DbError::Open`]: the marker or the store couldn't be opened.
     pub(crate) async fn new_kv(
         &self,
@@ -72,12 +78,16 @@ impl<F: Fs> Factory<F> {
     ) -> Result<Kv<F>, DbError> {
         validate_namespace(namespace)?;
         let dir = self.dir(namespace, shard);
-        let encoder = formats::key_encoder(&self.env.fs, &dir, key_sorting).await?;
-        let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
-        marked.map_err(|source| DbError::Open {
+        let conversion = DbConversion::new(&self.env, &self.caches, &dir);
+        conversion.restore_backup().await?;
+        let failed = |source| DbError::Open {
             dir: dir.clone(),
             source,
-        })?;
+        };
+        let encoder = formats::key_encoder(&self.env.fs, &dir, key_sorting).await?;
+        conversion.check_convert_db(encoder).await?;
+        let marked = formats::create_marker(&self.env.fs, &dir, encoder).await;
+        marked.map_err(failed)?;
         let options = Options::new().create_if_missing(true);
         self.open_kv(namespace, shard, dir, encoder, options).await
     }
@@ -161,4 +171,29 @@ impl<F: Fs> Factory<F> {
             Err(source) => Err(DbError::Open { dir, source }),
         }
     }
+}
+
+/// Removes the files in `dir` and in the directories under it, as Go's
+/// `RemoveAll` does with the directory: roble's filesystem removes no
+/// directory, and those left are empty.
+pub(super) fn remove_all<'a, F: Fs>(
+    fs: &'a F,
+    dir: &'a Path,
+) -> Pin<Box<dyn Future<Output = roble::Result<()>> + 'a>> {
+    Box::pin(async move {
+        let entries = match fs.list(dir).await {
+            Ok(entries) => entries,
+            Err(roble::Error::Io(e)) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
+        };
+        for entry in entries {
+            let path = dir.join(&entry.name);
+            if entry.is_dir {
+                remove_all(fs, &path).await?;
+            } else {
+                fs.remove(&path).await?;
+            }
+        }
+        Ok(())
+    })
 }

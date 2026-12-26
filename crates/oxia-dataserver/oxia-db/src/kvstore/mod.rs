@@ -26,6 +26,9 @@
 //! from two sublevels, where Pebble's score of L0, twice its depth over
 //! `L0CompactionThreshold` (4), reaches one.
 //!
+//! A store whose key encoding isn't the one asked for is converted to it when
+//! it opens (`formats`).
+//!
 //! A store records Oxia's own metrics, `oxia_server_kv_*`.
 
 mod formats;
