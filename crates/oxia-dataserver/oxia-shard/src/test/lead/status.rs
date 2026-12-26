@@ -170,9 +170,9 @@ fn test_leader_controller_logs() {
         [
             "INFO oxia_shard::shard::shard: Opened the shard namespace=\"default\" shard=1 \
              term=-1 commit_offset=0",
-            "ERROR oxia_shard::fenced: Rejecting new term: it pins features not supported by \
-             this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
-            "INFO oxia_shard::fenced: Shard successfully initialized in new term \
+            "ERROR oxia_shard::fenced::fenced: Rejecting new term: it pins features not supported \
+             by this binary namespace=\"default\" shard=1 new_term=1 unsupported=[Unknown(999)]",
+            "INFO oxia_shard::fenced::fenced: Shard successfully initialized in new term \
              namespace=\"default\" shard=1 term=1 head_term=-1 head_offset=0 commit_offset=0",
             "INFO oxia_shard::lead::session_manager::read: Recovered sessions count=0",
             "WARN oxia_shard::lead::election: Refusing to lead: the ensemble does not \
@@ -183,7 +183,7 @@ fn test_leader_controller_logs() {
              namespace=\"default\" shard=1 term=1",
             "WARN oxia_shard::shard::shard: Invalid term when deleting shard \
              namespace=\"default\" shard=1 term=1 new_term=0",
-            "INFO oxia_shard::fenced: Shard successfully initialized in new term \
+            "INFO oxia_shard::fenced::fenced: Shard successfully initialized in new term \
              namespace=\"default\" shard=1 term=2 head_term=-1 head_offset=0 commit_offset=0",
             "INFO oxia_shard::lead::session_manager::read: Recovered sessions count=0",
             "INFO oxia_shard::lead::election: Started leading the shard \
