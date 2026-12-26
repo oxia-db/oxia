@@ -67,9 +67,10 @@ pub struct ServerOptions {
     /// The port of the coordinator and of the other data servers.
     #[serde(deserialize_with = "null_as_default")]
     pub internal: PortOptions,
-    /// The number of cores, which Go doesn't have (D15). When it isn't set,
-    /// the CPU limit of the process's cgroup, rounded up, else the number of
-    /// CPUs that the process may run on.
+    /// The number of cores that serve the ports and run the shards, each with a
+    /// data slot, which Go doesn't have (D15). When it isn't set, the CPU limit
+    /// of the process's cgroup, rounded up, else the number of CPUs that the
+    /// process may run on.
     #[serde(deserialize_with = "null_as_default")]
     pub cores: usize,
 }
@@ -138,7 +139,7 @@ pub struct WalOptions {
     #[serde(deserialize_with = "null_as_default")]
     pub retention: Duration,
     /// The memory, in MiB, that the logs of the server cache their entries in,
-    /// which the cores share. Not in Go.
+    /// which the data slots share. Not in Go.
     #[serde(rename = "cacheSizeMB", deserialize_with = "null_as_default")]
     pub cache_size_mb: i64,
 }

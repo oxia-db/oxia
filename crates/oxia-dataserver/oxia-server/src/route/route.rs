@@ -203,7 +203,7 @@ pub(crate) struct ShardMethod {
     pub(crate) name: &'static str,
     /// Where the shard of a call to it is.
     pub(crate) shard: ShardIn,
-    /// Whether a call to it opens the shard, if no core runs it.
+    /// Whether a call to it opens the shard, if no slot runs it.
     pub(crate) opens: bool,
 }
 

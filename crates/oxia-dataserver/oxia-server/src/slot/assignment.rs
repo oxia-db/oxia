@@ -64,7 +64,7 @@ struct Shared {
     active_clients: ActiveClients,
 }
 
-/// The streams of the clients, which the cores add up, as Go's gauge of the
+/// The streams of the clients, which the slots add up, as Go's gauge of the
 /// clients of the server's dispatcher.
 #[derive(Debug)]
 struct ActiveClients(UpDownCounter);
@@ -203,7 +203,7 @@ impl ShardAssignmentsDispatcher {
     }
 
     /// Waits for the next version of the assignments, or for the dispatcher to
-    /// close. The tasks of a core run one at a time, so a caller that reads
+    /// close. The tasks of a slot run one at a time, so a caller that reads
     /// what the dispatcher has, then waits, misses nothing in between.
     pub(crate) async fn changed(&self) {
         self.shared.changed.notified().await;

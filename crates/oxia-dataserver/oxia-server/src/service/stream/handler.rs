@@ -128,7 +128,7 @@ fn run_apart<T: 'static>(
 }
 
 /// The answer of a handler, or `Internal` if it panicked, which ends the
-/// run of its core too.
+/// run of its slot too.
 fn answer_of<T>(answer: Result<Result<T, Status>, oneshot::error::RecvError>) -> Result<T, Status> {
     let message = "the shard ended the call without a status";
     answer.unwrap_or_else(|_| Err(Status::new(Code::Internal, message)))

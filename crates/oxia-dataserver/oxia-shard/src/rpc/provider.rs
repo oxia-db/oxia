@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The calls of the leaders of a core to their followers, on the core's pool of connections.
+//! The calls of the leaders of a slot to their followers, on the slot's pool of connections.
 
 use std::marker::PhantomData;
 use std::rc::Rc;
@@ -90,7 +90,7 @@ impl SendSnapshotClient for TypedStream<SnapshotChunk, SnapshotResponse> {
     }
 }
 
-/// The calls of a core's leaders to their followers, as Go's
+/// The calls of a slot's leaders to their followers, as Go's
 /// `ReplicationRpcProvider`, on a pool of connections of its own. Closed, the calls
 /// of its streams fail with `Canceled`.
 #[derive(Debug)]
@@ -102,7 +102,7 @@ impl ReplicationRpcProvider {
     /// A provider whose calls go over the TLS of `tls` if any, each with the
     /// header `instance-id` of `instance_id`, which it asks for each call, as
     /// Go's `NewReplicationRpcProvider` asks the manifest. The server makes
-    /// `tls` once, from the options of the replication, for all its cores.
+    /// `tls` once, from the options of the replication, for all its slots.
     pub fn new(
         tls: Option<ClientTlsConfig>,
         instance_id: impl Fn() -> String + 'static,

@@ -18,7 +18,7 @@
 //!
 //! It knows two services: the whole server, whose name is empty, and its
 //! readiness. Go keeps the status of each, which the first assignments and
-//! the close change. Here nothing keeps them: the core that accepts the call
+//! the close change. Here nothing keeps them: the slot that accepts the call
 //! tells them from its assignments, which both come to.
 
 use std::rc::Rc;

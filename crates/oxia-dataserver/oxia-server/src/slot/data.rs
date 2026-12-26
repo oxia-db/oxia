@@ -355,7 +355,7 @@ fn slot_buffer(permits: &Permits) -> Buffer {
     match Buffer::new(permits) {
         Ok(buffer) => buffer,
         Err(error) => {
-            tracing::warn!(%error, "The wal cache is too small to reserve memory for each core");
+            tracing::warn!(%error, "The wal cache is too small to reserve memory for each slot");
             Buffer::builder(permits)
                 .min(0)
                 .build()
