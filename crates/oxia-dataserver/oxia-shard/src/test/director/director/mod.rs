@@ -24,6 +24,6 @@ pub use self::fixtures::{
 };
 #[cfg(test)]
 pub(crate) use self::fixtures::{follow_with_entry, lead};
-pub use crate::director::gate::tests::TestShard;
+pub use crate::shard::tests::TestShard;
 // For the tests of the server, which write the entries of a leader
 pub use crate::sm::{apply_log_entry, tests::write_entry};

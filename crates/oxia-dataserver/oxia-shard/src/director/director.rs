@@ -26,10 +26,10 @@ use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 use oxia_rt::Runtime;
 use roble::Fs;
 
-use super::Gate;
 use crate::checksum_scheduler::ChecksumScheduler;
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
+use crate::shard::Gate;
 use crate::term::Role;
 use crate::wal::WalOptions;
 use crate::{ShardEnv, ShardMetrics};
@@ -53,7 +53,7 @@ pub struct ShardDirector<F: Fs + 'static, R: ReplicationRpc + 'static> {
     closed: Cell<bool>,
     /// The context of the shards.
     ctx: CancellationToken,
-    pub(super) shared: Rc<Shared<F, R>>,
+    pub(crate) shared: Rc<Shared<F, R>>,
 }
 
 /// What the shards of a core share: the factories of their databases and of
@@ -173,7 +173,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector<F, R> {
 
     /// The gate of `shard`. Without it, the error is `missing`, or [`ShardError::Closed`]
     /// once the server closes.
-    pub(super) fn gate(
+    pub(crate) fn gate(
         &self,
         shard: i64,
         missing: ShardError,

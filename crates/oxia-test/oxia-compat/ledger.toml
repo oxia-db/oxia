@@ -682,20 +682,20 @@ TestProcessStreamReturnsSendError = { not_applicable = "Go's ProcessStream can s
 
 ["oxiad/dataserver/controller"]
 TestShardsDirectorGetOrCreateLeaderFailsWhenClosed = { ported = "oxia_server::slot::data::tests::test_data_slot_shuts_down" }
-TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_shard::director::gate::tests::close::test_shards_director_get_or_create_follower_after_close" }
-TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_shard::director::gate::tests::close::test_shards_director_commit_offset_fails_when_closed" }
-TestShardsDirector_DeleteShardLeader = { ported = "oxia_shard::director::gate::tests::delete::test_shards_director_delete_shard_leader" }
-TestShardsDirector_GetOrCreateFollower = { ported = "oxia_shard::director::gate::tests::roles::test_shards_director_get_or_create_follower" }
-TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_shard::director::gate::tests::roles::test_shards_director_open_with_an_invalid_namespace" }
-TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_shard::director::gate::tests::delete::test_shards_director_delete_shard_leader_error" }
-TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_shard::director::gate::tests::delete::test_shards_director_delete_shard_follower_error" }
-TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_shard::director::gate::tests::delete::test_shards_director_delete_shard_not_hosted" }
-TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_shard::director::gate::tests::delete::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
-TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_shard::director::gate::tests::close::test_shards_director_checkpoint_fails_when_closed" }
-TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_shard::director::gate::tests::close::test_shards_director_with_database_fails_when_closed" }
-TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_shard::director::gate::tests::roles::test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard" }
-TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::director::gate::tests::roles::test_shards_director_get_or_create_follower checks the change." }
-TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::director::gate::tests::roles::test_shards_director_get_or_create_follower checks the change." }
+TestShardsDirectorGetOrCreateFollowerAfterClose = { ported = "oxia_shard::shard::tests::close::test_shards_director_get_or_create_follower_after_close" }
+TestShardsDirectorCommitOffsetFailsWhenClosed = { ported = "oxia_shard::shard::tests::close::test_shards_director_commit_offset_fails_when_closed" }
+TestShardsDirector_DeleteShardLeader = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_leader" }
+TestShardsDirector_GetOrCreateFollower = { ported = "oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower" }
+TestShardsDirectorGetOrCreateFollowerInvalidNamespace = { ported = "oxia_shard::shard::tests::roles::test_shards_director_open_with_an_invalid_namespace" }
+TestShardsDirectorDeleteShardLeaderError = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_leader_error" }
+TestShardsDirectorDeleteShardFollowerError = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_follower_error" }
+TestShardsDirectorDeleteShardNotHosted = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_not_hosted" }
+TestShardsDirectorDeleteShardNotHostedInvalidNamespace = { ported = "oxia_shard::shard::tests::delete::test_shards_director_delete_shard_not_hosted_invalid_namespace" }
+TestShardsDirectorCheckpointFailsWhenClosed = { ported = "oxia_shard::shard::tests::close::test_shards_director_checkpoint_fails_when_closed" }
+TestShardsDirectorWithDatabaseFailsWhenClosed = { ported = "oxia_shard::shard::tests::close::test_shards_director_with_database_fails_when_closed" }
+TestShardsDirectorRoutesCheckpointAndCommitOffsetToTheHostingController = { ported = "oxia_shard::shard::tests::roles::test_shards_director_routes_checkpoint_and_commit_offset_to_the_shard" }
+TestShardsDirectorGetOrCreateLeaderFollowerCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower checks the change." }
+TestShardsDirectorGetOrCreateFollowerLeaderCloseError = { not_applicable = "The log and the database of a Rust shard stay open from one role to the next, so none closes, and can fail to, as a leader takes the place of a follower, or a follower that of a leader. oxia_shard::shard::tests::roles::test_shards_director_get_or_create_follower checks the change." }
 
 ["oxiad/dataserver/controller/follow"]
 TestAppendedEntries_Take = { not_applicable = "A Rust follower keeps no copy of the entries that it appended: its Local reads the committed ones from the log, which caches the last ones in the buffer of the data slot." }

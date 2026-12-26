@@ -19,10 +19,10 @@
 mod close;
 #[cfg(test)]
 mod delete;
+mod fixtures;
 #[cfg(test)]
 mod roles;
 #[cfg(test)]
 mod snapshots;
-mod test_shard;
 
-pub use self::test_shard::TestShard;
+pub use self::fixtures::TestShard;

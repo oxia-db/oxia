@@ -15,9 +15,9 @@
 //! The tests of the shards that a director keeps.
 
 use super::fixtures::{NAMESPACE, lead, simulate};
-use crate::director::gate::Place;
 use crate::director::tests::TestShard;
 use crate::error::ShardError;
+use crate::shard::Place;
 use crate::term::Role;
 
 /// The core runs a shard once: it stays as its calls left it.

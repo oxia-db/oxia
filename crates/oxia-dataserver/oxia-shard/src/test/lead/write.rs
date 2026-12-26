@@ -338,7 +338,7 @@ fn test_leader_controller_propose_record_checksum_logs_a_failure() {
         .iter()
         .filter(|line| line.contains("Failed to record checksum"))
         .collect();
-    let expected = "WARN oxia_shard::director::gate: Failed to record checksum shard=1 \
+    let expected = "WARN oxia_shard::shard::shard: Failed to record checksum shard=1 \
                     term=1 error=oxia: node is not leader";
     assert_eq!(failed, [expected], "{logs:#?}");
 }

@@ -33,11 +33,11 @@ use oxia_rt::Runtime;
 use roble::Fs;
 
 use crate::director::ShardDirector;
-use crate::director::gate::{Gate, Place};
 use crate::error::ShardError;
 use crate::lead::quorum::Quorum;
 use crate::lead::session_manager::Sessions;
 use crate::rpc::ReplicationRpc;
+use crate::shard::{Gate, Place};
 use crate::sm::StateMachine;
 use crate::stream::{Replies, Requests};
 use crate::term::{FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig};

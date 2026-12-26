@@ -25,22 +25,23 @@ use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::RwLock;
 
-use super::Shared;
+use crate::director::Shared;
 use crate::error::ShardError;
 use crate::lead::Leader;
 use crate::rpc::ReplicationRpc;
+use crate::shard::{Change, Shard, ShardRole};
 use crate::term::Role;
-use crate::{Change, Shard, ShardRole, Stopped, Storage};
+use crate::{Stopped, Storage};
 
 /// The gate of a shard, which its calls pass: those of the clients together, which hold it
 /// only until they have what they need of the leader; a change of the shard alone, which
 /// holds it until it ends.
-pub(super) struct Gate<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) struct Gate<F: Fs + 'static, R: ReplicationRpc + 'static> {
     shard: i64,
     shared: Rc<Shared<F, R>>,
     /// The context of the shard, the parent of those of its roles, cancelled as it closes.
     ctx: CancellationToken,
-    pub(super) place: RwLock<Place<F, R>>,
+    pub(crate) place: RwLock<Place<F, R>>,
     /// Whether the shard has removed the snapshots of a previous run, which it does before
     /// it opens anything.
     cleaned: Cell<bool>,
@@ -51,7 +52,7 @@ pub(super) struct Gate<F: Fs + 'static, R: ReplicationRpc + 'static> {
     clippy::large_enum_variant,
     reason = "a shard has one place, which nearly always holds it"
 )]
-pub(super) enum Place<F: Fs + 'static, R: ReplicationRpc + 'static> {
+pub(crate) enum Place<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// Nothing: no call opened the shard since the server started, or its files didn't
     /// open again after a failure. The next call that opens it does.
     Unopened,
@@ -62,7 +63,7 @@ pub(super) enum Place<F: Fs + 'static, R: ReplicationRpc + 'static> {
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Place<F, R> {
     /// The shard, for a call that doesn't open it.
-    pub(super) fn shard(&self) -> Result<&Shard<F, R>, ShardError> {
+    pub(crate) fn shard(&self) -> Result<&Shard<F, R>, ShardError> {
         match self {
             Place::Unopened => Err(ShardError::NotMember),
             Place::Open(shard) => Ok(shard),
@@ -71,7 +72,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Place<F, R> {
     }
 
     /// The leader of the shard.
-    pub(super) fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
+    pub(crate) fn leader(&self) -> Result<&Leader<F, R>, ShardError> {
         match self {
             Place::Unopened => Err(ShardError::NotLeader {
                 role: Role::NotMember,
@@ -83,7 +84,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Place<F, R> {
 
     /// The leader of the shard in `term`, for a call of the coordinator. A call of an
     /// earlier term is told so whatever the role of the shard: it isn't to be tried again.
-    pub(super) fn leader_in(&self, term: i64) -> Result<&Leader<F, R>, ShardError> {
+    pub(crate) fn leader_in(&self, term: i64) -> Result<&Leader<F, R>, ShardError> {
         if let Place::Open(shard) = self
             && term < shard.storage().term
         {
@@ -106,7 +107,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for Gate<F, R> {
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Gate<F, R> {
     /// The gate of `shard`, which no call opened yet, with what it shares with the others
     /// of its core. `ctx` is its context.
-    pub(super) fn new(shared: Rc<Shared<F, R>>, shard: i64, ctx: CancellationToken) -> Self {
+    pub(crate) fn new(shared: Rc<Shared<F, R>>, shard: i64, ctx: CancellationToken) -> Self {
         Gate {
             shard,
             shared,
@@ -118,7 +119,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Gate<F, R> {
 
     /// Has `change` move the shard to its next role, alone. A shard that no call opened
     /// opens first, for `namespace`, with the key sorting `key_sorting` if any.
-    pub(super) async fn change<T>(
+    pub(crate) async fn change<T>(
         &self,
         namespace: &str,
         key_sorting: Option<Encoder>,
@@ -208,7 +209,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Gate<F, R> {
     /// Go's `ProposeRecordChecksum`: each member that applies the entry has the checksum of
     /// its database at the same offset. It logs whether the entry was applied, and fails no
     /// caller.
-    pub(super) async fn record_checksum(&self) {
+    pub(crate) async fn record_checksum(&self) {
         let (term, proposed) = {
             let place = self.place.read().await;
             let Ok(leader) = place.leader() else { return };
@@ -231,7 +232,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Gate<F, R> {
     /// Closes the shard, as the server shuts down: it refuses every call after. The log and
     /// the database close even if one of them fails to, which this returns. Closing the
     /// shard again does nothing.
-    pub(super) async fn close(&self) -> Result<(), ShardError> {
+    pub(crate) async fn close(&self) -> Result<(), ShardError> {
         // An election, or a call to a follower, ends, and lets the gate go
         self.ctx.cancel();
         let mut place = self.place.write().await;
@@ -252,7 +253,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Gate<F, R> {
 
     /// Deletes the shard of `namespace` in `term`, which refuses every call from then on.
     /// What is left of one that fails to go opens again for the next call.
-    pub(super) async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
+    pub(crate) async fn delete(&self, namespace: &str, term: i64) -> Result<(), ShardError> {
         let mut place = self.place.write().await;
         let shard = self.take(&mut place, namespace, None).await?;
         let (before, current) = (shard.role(), shard.storage().term);
@@ -282,21 +283,3 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Gate<F, R> {
         deleted.map_err(|error| error.unavailable("delete shard failed"))
     }
 }
-
-// The tests of the gate, and what the tests of other modules look at behind it
-#[cfg(any(test, feature = "test-util"))]
-#[allow(
-    missing_docs,
-    missing_debug_implementations,
-    clippy::unwrap_used,
-    clippy::expect_used,
-    clippy::must_use_candidate,
-    clippy::return_self_not_must_use,
-    clippy::new_without_default
-)]
-#[cfg_attr(
-    not(test),
-    allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
-)]
-#[path = "../test/director/gate/mod.rs"]
-pub mod tests;

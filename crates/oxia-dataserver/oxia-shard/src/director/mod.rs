@@ -22,11 +22,9 @@
 mod changes;
 mod clients;
 mod director;
-mod gate;
 
 pub use self::director::ShardDirector;
 pub(crate) use self::director::Shared;
-use self::gate::Gate;
 
 // The tests of the director, whose core the tests of other modules run on
 #[cfg(any(test, feature = "test-util"))]
