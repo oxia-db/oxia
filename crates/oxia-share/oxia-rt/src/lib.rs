@@ -12,7 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 //! What Oxia adds to compio, which runs its threads: the tasks of a thread, whose panics
-//! end it ([`Runtime`]), and a [`timeout`] that a simulation replays.
+//! end it ([`Runtime`]), and give way to one another ([`yield_now`]), and a [`timeout`]
+//! that a simulation replays.
 //!
 //! The clocks and the timers are those of std and of compio, [`std::time::Instant`],
 //! [`std::time::SystemTime`], [`sleep`] and [`sleep_until`], which code reads from
