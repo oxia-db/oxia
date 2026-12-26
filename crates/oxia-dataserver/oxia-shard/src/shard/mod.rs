@@ -32,6 +32,7 @@ mod actor;
 mod call;
 mod env;
 mod handle;
+mod promise;
 mod published;
 mod state;
 mod status;
@@ -40,6 +41,8 @@ use roble::Fs;
 
 pub(crate) use self::env::ShardEnv;
 pub use self::handle::ShardHandle;
+pub(crate) use self::promise::Committed;
+pub use self::promise::Promise;
 pub(crate) use self::published::Published;
 pub(crate) use self::state::ShardState;
 pub use self::status::{Role, ShardStatus};

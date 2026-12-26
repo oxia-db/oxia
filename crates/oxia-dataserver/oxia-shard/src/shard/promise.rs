@@ -12,66 +12,66 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! The promise of a value that another task will give.
+//! The answer of a shard to a write, which comes later.
 
-use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-use tokio::sync::oneshot;
+use oxia_proto::io::oxia::proto::v1::WriteResponse;
 
-#[cfg(test)]
-#[path = "test/promise.rs"]
-mod tests;
+use super::Role;
+use crate::error::ShardError;
 
-/// The resolver of a promise is gone: no one will give its value.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
-#[error("the promise is broken: its resolver is gone")]
-pub struct Broken;
-
-/// A value that another task will give. Awaiting it returns the value, or
-/// [`Broken`] once its [`Resolver`] is dropped without one: whoever waits for a
-/// promise never waits for a task that ended.
+/// The answer to a write that a [`ShardWriter`](crate::ShardWriter) took, which comes later: a
+/// future of it.
+///
+/// It never hangs, and fails with:
+///
+/// - [`ShardError::NotApplied`]: the term ended before the write was applied. It is in the log: the
+///   next leader decides.
+/// - [`ShardError::NotLeader`]: the term ended before the leader took the write: nobody has it.
+/// - [`ShardError::Rewound`]: an append before it failed, and the log dropped it.
+/// - Those of the log.
+///
+/// It borrows nothing of the shard, and dropping it doesn't take the write back.
 #[derive(Debug)]
-pub struct Promise<T>(oneshot::Receiver<T>);
-
-/// The side that gives the value of a [`Promise`].
-#[derive(Debug)]
-pub struct Resolver<T>(oneshot::Sender<T>);
-
-/// A promise, and what keeps it.
-#[must_use]
-pub fn promise<T>() -> (Resolver<T>, Promise<T>) {
-    let (sender, receiver) = oneshot::channel();
-    (Resolver(sender), Promise(receiver))
+#[must_use = "the answer comes with it, and so does an error"]
+pub struct Promise<T> {
+    committed: oxia_async::Promise<Result<Committed, ShardError>>,
+    /// What the answer is, of what the write did.
+    answer: fn(Committed) -> T,
 }
 
-impl<T> Resolver<T> {
-    /// Keeps the promise with `value`, unless whoever waited for it is gone.
-    pub fn resolve(self, value: T) {
-        let _ = self.try_resolve(value);
-    }
+/// What a write did, once a majority holds its entry, and it is applied.
+#[derive(Debug, PartialEq)]
+pub(crate) struct Committed {
+    /// The offset of its entry in the log.
+    pub(crate) offset: i64,
+    pub(crate) response: WriteResponse,
+}
 
-    /// Keeps the promise with `value`.
-    ///
-    /// # Errors
-    ///
-    /// Gives `value` back if whoever waited for it is gone.
-    pub fn try_resolve(self, value: T) -> Result<(), T> {
-        self.0.send(value)
-    }
-
-    /// Waits until whoever waited for the promise is gone: it dropped it. What makes the value can
-    /// stop then, as Go's work that ends with the context of its caller.
-    pub async fn abandoned(&mut self) {
-        self.0.closed().await;
+impl Promise<Committed> {
+    /// The promise that `committed` keeps.
+    pub(crate) fn new(committed: oxia_async::Promise<Result<Committed, ShardError>>) -> Self {
+        Promise {
+            committed,
+            answer: |committed| committed,
+        }
     }
 }
 
 impl<T> Future for Promise<T> {
-    type Output = Result<T, Broken>;
+    type Output = Result<T, ShardError>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        Pin::new(&mut self.0).poll(cx).map_err(|_| Broken)
+        let committed = Pin::new(&mut self.committed).poll(cx);
+        // Whoever has the entry of a write tells what becomes of it: this one got none
+        let role = Role::Leader;
+        let committed = committed.map(|c| c.unwrap_or(Err(ShardError::NotLeader { role })));
+        committed.map_ok(self.answer)
     }
 }
+
+#[cfg(test)]
+#[path = "../test/shard/promise.rs"]
+mod tests;

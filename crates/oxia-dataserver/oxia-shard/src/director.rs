@@ -55,10 +55,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardDirector for Director<F,
     fn get(&self, id: i64, role: Option<Role>) -> Result<Rc<ShardHandle<F, R>>, ShardError> {
         let shard = self.shards.borrow().get(&id).cloned();
         let Some(shard) = shard else {
-            return Err(if self.ctx.is_cancelled() {
-                ShardError::Closed
-            } else {
-                ShardError::NotMember
+            return Err(match role {
+                _ if self.ctx.is_cancelled() => ShardError::Closed,
+                Some(Role::Leader) => ShardError::NotLeader {
+                    role: Role::NotMember,
+                },
+                _ => ShardError::NotMember,
             });
         };
         if let Some(role) = role {

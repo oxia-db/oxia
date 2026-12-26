@@ -28,5 +28,5 @@
 mod applying;
 mod replica;
 
-pub(crate) use self::applying::Applying;
+pub(crate) use self::applying::{Answer, Answers, Applying};
 pub(crate) use self::replica::Replica;

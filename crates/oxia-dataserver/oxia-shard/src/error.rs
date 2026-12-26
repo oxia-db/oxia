@@ -37,6 +37,12 @@ pub enum ShardError {
     /// `ErrNodeIsNotMember`.
     #[error("{}", ProtocolError::NodeIsNotMember)]
     NotMember,
+    /// The shard doesn't lead, as Go's `ErrNodeIsNotLeader`.
+    #[error("{}", ProtocolError::NodeIsNotLeader)]
+    NotLeader {
+        /// Its role: a leader refuses the writes once its term ends.
+        role: Role,
+    },
     /// The term is not the shard's, or before it, as Go's `ErrInvalidTerm`.
     #[error("{}", ProtocolError::InvalidTerm)]
     InvalidTerm {
@@ -63,6 +69,22 @@ pub enum ShardError {
         term: i64,
         /// The features.
         features: Vec<EnumValue<Feature>>,
+    },
+    /// A new leader has more followers than its replication factor has room
+    /// for, as Go's `ErrInvalidArgument`.
+    #[error("too many cursors for a replication factor of {replication_factor}")]
+    TooManyFollowers {
+        /// The number of the members, the leader's included.
+        replication_factor: u32,
+    },
+    /// A follower holds entries past the leader's, once truncated, as Go's
+    /// `ErrInvalidArgument`.
+    #[error("the ack offset {ack_offset} is past the head offset {head_offset}")]
+    AckOffsetPastHead {
+        /// The offset of the last entry that the follower holds.
+        ack_offset: i64,
+        /// The offset of the last entry that the leader made durable.
+        head_offset: i64,
     },
     /// A truncation below the entries applied, as Go's wrapped
     /// `ErrResourceConflict`.
@@ -98,6 +120,33 @@ pub enum ShardError {
     /// A message of a stream doesn't decode.
     #[error("grpc: failed to unmarshal the received message: {0}")]
     InvalidMessage(#[source] DecodeError),
+    /// An entry larger than a segment of the log, as Go's wrapped
+    /// `ErrWALEntryTooLarge`.
+    #[error("{size} bytes, larger than {max}: invalid argument: entry too large")]
+    EntryTooLarge {
+        /// The size of the entry, encoded.
+        size: usize,
+        /// The size of the largest entry.
+        max: usize,
+    },
+    /// An append before it failed, as when the disk is full, and the log dropped the
+    /// entries after it: the client writes again. As Go's wrapped
+    /// `ErrResourceUnavailable`.
+    #[error(
+        "the log dropped the entries after a failed append: {}",
+        ProtocolError::ResourceUnavailable
+    )]
+    Rewound,
+    /// The entry was appended, but not applied by this term: it ended. As Go's wrapped
+    /// `ErrResourceUnavailable`.
+    #[error(
+        "oxia: the term ended before applying the entry {offset}: {}",
+        ProtocolError::ResourceUnavailable
+    )]
+    NotApplied {
+        /// The offset of the entry.
+        offset: i64,
+    },
     /// The client of the call is gone, as Go's `context.Canceled`.
     #[error("context canceled")]
     Cancelled,
@@ -148,10 +197,12 @@ impl ShardError {
     /// and the reason of its protocol error, or `Unknown` with its text.
     pub(crate) fn status(&self) -> Status {
         let protocol = match self {
-            ShardError::Closed | ShardError::Unavailable { .. } => {
-                ProtocolError::ResourceUnavailable
-            }
+            ShardError::Closed
+            | ShardError::Rewound
+            | ShardError::NotApplied { .. }
+            | ShardError::Unavailable { .. } => ProtocolError::ResourceUnavailable,
             ShardError::NotMember => ProtocolError::NodeIsNotMember,
+            ShardError::NotLeader { .. } => ProtocolError::NodeIsNotLeader,
             ShardError::InvalidTerm { .. } => ProtocolError::InvalidTerm,
             ShardError::InvalidStatus { .. } => ProtocolError::InvalidStatus,
             ShardError::UnsupportedFeatures { .. } => ProtocolError::UnsupportedFeatures,
@@ -160,7 +211,10 @@ impl ShardError {
             }
             ShardError::Cancelled => return Status::new(Code::Cancelled, self.to_string()),
             ShardError::InvalidMessage(_) => return Status::new(Code::Internal, self.to_string()),
-            ShardError::InvalidNextOffset { .. }
+            ShardError::TooManyFollowers { .. }
+            | ShardError::AckOffsetPastHead { .. }
+            | ShardError::EntryTooLarge { .. }
+            | ShardError::InvalidNextOffset { .. }
             | ShardError::StreamEnded
             | ShardError::Snapshots(_)
             | ShardError::Log(_)
