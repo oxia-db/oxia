@@ -17,6 +17,7 @@
 //! 127.0.0.1.
 
 use std::fs;
+use std::future::pending;
 use std::io;
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::ops::RangeInclusive;
@@ -28,6 +29,10 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use buffa::Message;
 use bytes::Bytes;
+use grpc_compio::BoxError;
+use grpc_compio::server::{
+    MailboxRef, Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle,
+};
 use http::{HeaderMap, HeaderName, HeaderValue};
 use oxia_auth::{AuthOptions, PROVIDER_OIDC, TOKEN_PREFIX};
 use oxia_config::DEFAULT_NAMESPACE;
@@ -41,11 +46,19 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::NewTermRequest;
 use oxia_rpc::client::{Client, ClientStream, build_endpoint};
 use oxia_rt::Runtime;
+use oxia_shard::Director;
+use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
-use roble::FileFs;
+use roble::{FileFs, Fs};
 
 use crate::config::Config;
-use crate::{DataServer, Server, ServerConfig};
+use crate::error::DataServerError;
+use crate::slot::{CtlSlot, DataSlot, ToCtl};
+use crate::{CancellationToken, DataServer, Server, ServerConfig};
+
+pub(super) type TestDirector = Director<FileFs, FakeReplicationRpc>;
+pub(super) type TestData = DataSlot<TestDirector>;
+pub(super) type TestCtl = CtlSlot<TestDirector>;
 
 pub(super) const NEW_TERM: &str = "/replication.OxiaCoordination/NewTerm";
 pub(super) const HANDSHAKE: &str = "/replication.OxiaCoordination/Handshake";
@@ -72,15 +85,65 @@ pub(super) fn are_free(ports: [u16; 2]) -> bool {
     ports.all(|&port| TcpListener::bind((Ipv4Addr::LOCALHOST, port)).is_ok())
 }
 
+/// Waits until no server listens on `ports`.
+pub(super) async fn wait_free(ports: [u16; 2]) {
+    for _ in 0..60_000 {
+        if are_free(ports) {
+            return;
+        }
+        oxia_rt::sleep(Duration::from_millis(1)).await;
+    }
+    panic!("a server still listens on one of {ports:?}");
+}
+
+/// Starts a server with `config`, in a context that only its handle cancels.
+pub(super) async fn bootstrap<F, R>(config: ServerConfig<F, R>) -> Result<Server, DataServerError>
+where
+    F: Fs + Clone + Send + Sync + 'static,
+    R: ReplicationRpc + 'static,
+{
+    Server::bootstrap(config, CancellationToken::new()).await
+}
+
 /// A server whose leaders panic as they call a follower.
-pub(super) async fn start_panicking(config: Config) -> Server<FileFs, FakeReplicationRpc> {
-    let started = Server::bootstrap(ServerConfig::with_rpc(config, FileFs, |_| {
+pub(super) async fn start_panicking(config: Config, ctx: CancellationToken) -> Server {
+    let config = ServerConfig::with_rpc(config, FileFs, |_| {
         let rpc = FakeReplicationRpc::default();
         *rpc.get_replicate_stream.borrow_mut() =
             Box::new(|follower| panic!("the call of {follower}"));
         Rc::new(rpc)
-    }));
-    started.await.unwrap()
+    });
+    Server::bootstrap(config, ctx).await.unwrap()
+}
+
+/// A server, started as its bootstrap does, and the mailbox of its ctl slot.
+pub(super) async fn start_with_ctl(
+    config: ServerConfig,
+    ctx: CancellationToken,
+) -> (Server, MailboxRef<ToCtl>) {
+    let actor = Server::start(config, ctx).await.unwrap();
+    let ctl = actor.slots.ctl.as_ref().unwrap().mailbox();
+    (Server::new(actor), ctl)
+}
+
+/// The slots of a server that never serve: the data slots, and the ctl slot, which drops `held` as
+/// it stops.
+pub(super) fn pending_slots(
+    held: impl Send + 'static,
+) -> (SlotsHandle<TestData>, SlotHandle<TestCtl>) {
+    let bridge = SlotBridge::<TestCtl, TestData>::new();
+    let data = Slots::new("data", 1)
+        .mailbox(|_: SlotContext| pending::<Result<TestData, BoxError>>())
+        .bridge(&bridge)
+        .serve();
+    let ctl = Slot::new("ctl")
+        .mailbox(move |_: SlotContext| async move {
+            let _held = held;
+            pending::<Result<TestCtl, BoxError>>().await
+        })
+        .bridge(&bridge)
+        .serve();
+    (data, ctl)
 }
 
 /// The configuration of a server of `cores` on ports that the system picks, with

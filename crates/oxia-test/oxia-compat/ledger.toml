@@ -547,9 +547,9 @@ TestRemoveFileIfExists = { not_applicable = "The oxia-wal crate was removed: the
 TestOSFSMapRejectsFileNotOpenedByIt = { not_applicable = "The Rust log reads and writes its files through roble's Fs, without mmap: there is no Map, to give a file that another filesystem opened." }
 
 ["oxiad/common/watch"]
-TestWatchLoad = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::watch_config takes the configuration as it changes." }
+TestWatchLoad = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which ServerConfig::with_changes takes the configuration as it changes." }
 TestWatchLoadPanicsWithoutValue = { not_applicable = "A tokio watch channel is created with its value, so it always holds one: only a Go Watch not built by New has none." }
-TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which Server::watch_config takes the configuration as it changes." }
+TestSubscribePublish = { not_applicable = "Go's Watch is replaced by tokio's watch channel, a maintained library with its own tests, through which ServerConfig::with_changes takes the configuration as it changes." }
 
 ["oxiad/dataserver"]
 TestInternalHealthCheckRemainsOpenWhileUninitialized = { ported = "oxia_server::route::tests::refusals::test_internal_calls_are_refused_before_a_handshake" }
@@ -639,7 +639,7 @@ TestNewWithGrpcProviderRejectsSameWalAndDataDir = { ported = "oxia_server::serve
 TestNewReleasesWhatItStartedOnError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestNewRejectsNilOptions = { not_applicable = "Go's New takes a pointer to its options, which can be nil, and refuses one that is. Server::bootstrap takes its configuration by value: the compiler checks that it is there." }
 TestNewWithOptionsWatchManifestError = { ported = "oxia_server::server::tests::start::test_server_start_fails_without_its_manifest" }
-TestServerReconfiguresLogLevel = { ported = "oxia_server::server::tests::config::test_server_watch_config_changes_the_level_of_the_logs" }
+TestServerReconfiguresLogLevel = { ported = "oxia_server::server::tests::config::test_server_config_with_changes_sets_the_level_of_the_logs" }
 TestNewReleasesWhatItStartedOnStartupError = { ported = "oxia_server::server::tests::start::test_server_start_releases_what_it_started_on_error" }
 TestNewServer = { ported = "oxia_server::server::tests::start::test_server_start_serves_the_metrics" }
 TestNewStandaloneAuthenticatesPublicRequests = { ported = "oxia_server::server::tests::standalone::test_new_standalone_authenticates_public_requests" }

@@ -95,7 +95,7 @@ and where a trait has the full name, its type has the short one, as `ServerCtl` 
 
 ```
 oxia-server       DataServer, DataServerError
-  server            what a server starts from, and the Server
+  server            what a server starts from, the Server, and the actor that runs it
   slot              the data slots and the ctl slot, their messages, and the
                     assignments of a data slot
   route             from a call to the slot of its shard, and the checks of the ports

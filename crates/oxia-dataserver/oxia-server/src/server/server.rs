@@ -12,64 +12,92 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! A data server on grpc-compio's slots, from its start to its close.
+//! A data server on grpc-compio's slots: how it starts, and the handle of the actor that runs
+//! it from then on.
 
 use std::future::poll_fn;
 use std::net::SocketAddr;
-use std::pin::{Pin, pin};
-use std::task::{Context, Poll};
-use std::time::Duration;
+use std::pin::pin;
+use std::task::Poll;
 
 use grpc_compio::server::{Slot, SlotBridge, SlotContext, SlotHandle, Slots, SlotsHandle};
 use grpc_compio::transport;
+use oxia_async::CancellationToken;
 use oxia_config::MetricOptions;
 use oxia_ctl::manifest::Manifest;
-use oxia_logging::reconfigure_logger;
 use oxia_metrics::PrometheusMetrics;
 use oxia_rt::{JoinHandle, Runtime};
-use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
+use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::{Director, ShardDirector};
-use roble::{FileFs, Fs};
+use roble::Fs;
 use tokio::sync::mpsc::{UnboundedReceiver, unbounded_channel};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::oneshot;
 
+use super::actor::{ServerActor, ServerSlots};
 use super::{ServerConfig, StandaloneShards};
 use crate::DataServer;
-use crate::config::Config;
 use crate::error::DataServerError;
 use crate::port::{Port, resolve};
 use crate::route::{internal_router, public_router};
 use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
 
-/// A data server, as Go's `Server`, or its `Standalone`: its data slots, its ctl slot, and the
-/// server of the metrics.
+/// A data server, as Go's `Server`, or its `Standalone`: the handle of the task that runs it.
 #[derive(Debug)]
-pub struct Server<F: Fs + 'static = FileFs, R: ReplicationRpc + 'static = ReplicationRpcProvider> {
-    /// The data slots, until they end.
-    data: Option<SlotsHandle<DataSlot<Director<F, R>>>>,
-    /// The ctl slot, until it ends.
-    pub(super) ctl: Option<SlotHandle<CtlSlot<Director<F, R>>>>,
-    /// The first panic of a task of each data slot.
-    panics: UnboundedReceiver<DataServerError>,
-    /// Why the server stopped by itself, until someone hears it.
-    pub(super) stopped: Option<DataServerError>,
+pub struct Server {
     public_port: u16,
     internal_port: u16,
-    metrics: Option<PrometheusMetrics>,
-    /// Applies the changes of the configuration.
-    config_watch: Option<JoinHandle<()>>,
+    metrics_port: Option<u16>,
+    ctx: CancellationToken,
+    /// Runs the server, and returns why it failed, if it did. Dropped, it drops the actor, whose
+    /// slots then close by themselves.
+    actor: JoinHandle<Result<(), DataServerError>>,
 }
 
-impl<F, R> DataServer for Server<F, R>
-where
-    F: Fs + Clone + Send + Sync + 'static,
-    R: ReplicationRpc + 'static,
-{
-    type Config = ServerConfig<F, R>;
+impl DataServer for Server {
+    async fn bootstrap<F, R>(
+        config: ServerConfig<F, R>,
+        ctx: CancellationToken,
+    ) -> Result<Self, DataServerError>
+    where
+        F: Fs + Clone + Send + Sync + 'static,
+        R: ReplicationRpc + 'static,
+    {
+        let actor = Self::start(config, ctx).await?;
+        Ok(Self::new(actor))
+    }
 
-    async fn bootstrap(config: ServerConfig<F, R>) -> Result<Self, DataServerError> {
+    fn public_port(&self) -> u16 {
+        self.public_port
+    }
+
+    fn metrics_port(&self) -> Option<u16> {
+        self.metrics_port
+    }
+
+    async fn close(self) -> Result<(), DataServerError> {
+        self.ctx.cancel();
+        self.actor.await
+    }
+}
+
+impl Server {
+    /// Starts the slots of a server with `config`, and its metrics if they are enabled, and returns
+    /// what runs them in the context `ctx`, once they serve.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`bootstrap`](DataServer::bootstrap). What it started has ended.
+    pub(super) async fn start<F, R>(
+        config: ServerConfig<F, R>,
+        ctx: CancellationToken,
+    ) -> Result<ServerActor<Director<F, R>>, DataServerError>
+    where
+        F: Fs + Clone + Send + Sync + 'static,
+        R: ReplicationRpc + 'static,
+    {
         let ServerConfig {
             mut config,
+            changes,
             fs,
             rpc,
             standalone,
@@ -122,149 +150,48 @@ where
             .serve();
 
         let started = wait_started(&data, &ctl, &mut panics, standalone).await;
-        let ports = data.local_addrs();
-        let port = |server: usize| ports.get(server).map_or(0, SocketAddr::port);
-        let mut server = Server {
-            public_port: port(0),
-            internal_port: port(1),
-            data: Some(data),
-            ctl: Some(ctl),
-            panics,
-            stopped: None,
-            metrics: None,
-            config_watch: None,
-        };
+        let mut slots = ServerSlots::new(data, ctl, panics);
         let metrics = match started {
             Ok(()) => start_metrics(&metric_options).await,
             Err(error) => Err(error),
         };
-        match metrics {
-            Ok(metrics) => server.metrics = metrics,
+        let metrics = match metrics {
+            Ok(metrics) => metrics,
             Err(error) => {
-                server.stop().await;
+                slots.stop().await;
                 return Err(error);
             }
-        }
+        };
         // As Go: some tests wait for this line of a server in a container
-        for (name, address) in ["public", "internal"].iter().zip(&ports) {
+        for (name, address) in ["public", "internal"].iter().zip(slots.local_addrs()) {
             tracing::info!(grpc_server = name, bind_address = %address, "Started Grpc server");
         }
-        Ok(server)
+        Ok(ServerActor {
+            ctx,
+            slots,
+            metrics,
+            changes,
+        })
     }
 
-    fn public_port(&self) -> u16 {
-        self.public_port
-    }
-
-    fn metrics_port(&self) -> Option<u16> {
-        self.metrics.as_ref().map(PrometheusMetrics::port)
-    }
-
-    async fn wait_failed(&mut self) -> DataServerError {
-        if self.stopped.is_none() {
-            let error = poll_fn(|cx| self.poll_failed(cx)).await;
-            tracing::error!(%error, "The data server stopped");
-            self.stopped = Some(error);
+    /// The server that `actor` runs from now on, in a task of its own.
+    pub(super) fn new<D: ShardDirector + 'static>(actor: ServerActor<D>) -> Self {
+        let addresses = actor.slots.local_addrs();
+        let port = |server: usize| addresses.get(server).map_or(0, SocketAddr::port);
+        Server {
+            public_port: port(0),
+            internal_port: port(1),
+            metrics_port: actor.metrics.as_ref().map(PrometheusMetrics::port),
+            ctx: actor.ctx.clone(),
+            actor: Runtime::compio().spawn(actor.run()),
         }
-        self.stop().await;
-        self.stopped.take().expect("set above")
     }
 
-    async fn close(mut self) -> Result<(), DataServerError> {
-        // First, as Go
-        drop(self.config_watch.take());
-        self.shut_down(None);
-        let ended = self.wait_ended().await.map_err(DataServerError::from);
-        if let Some(metrics) = self.metrics.take() {
-            metrics.close().await;
-        }
-        let panicked = self.panics.try_recv().ok();
-        self.stopped.take().or(panicked).map_or(ended, Err)
-    }
-}
-
-impl<F: Fs + 'static, R: ReplicationRpc + 'static> Server<F, R> {
     /// The port that the coordinator and the other members call, as Go's `InternalPort`, or 0 for
     /// a [standalone](ServerConfig::standalone) server, which has none.
     #[must_use]
     pub fn internal_port(&self) -> u16 {
         self.internal_port
-    }
-
-    /// Applies the changes of the configuration that `config` holds, as Go's
-    /// `NewWithOptionsWatch`, that the server can while it runs: the level of
-    /// the logs. The others apply once it starts again. It must be called on a
-    /// runtime of compio's.
-    pub fn watch_config(&mut self, config: watch::Receiver<Config>) {
-        self.config_watch = Some(Runtime::compio().spawn(apply_changes(config)));
-    }
-
-    fn poll_failed(&mut self, cx: &mut Context<'_>) -> Poll<DataServerError> {
-        // First: it says more than the slot that stops for it
-        if let Poll::Ready(Some(panicked)) = self.panics.poll_recv(cx) {
-            return Poll::Ready(panicked);
-        }
-        match self.poll_ended(cx) {
-            Ok(false) => Poll::Pending,
-            Ok(true) => Poll::Ready(DataServerError::Stopped),
-            Err(error) => Poll::Ready(error.into()),
-        }
-    }
-
-    /// Whether both sets of slots have ended, or the error that one ended
-    /// with.
-    fn poll_ended(&mut self, cx: &mut Context<'_>) -> Result<bool, transport::Error> {
-        // A handle says once that its slots have ended, and goes then
-        if let Some(data) = &mut self.data
-            && let Poll::Ready(ended) = Pin::new(data).poll(cx)
-        {
-            self.data = None;
-            ended?;
-        }
-        if let Some(ctl) = &mut self.ctl
-            && let Poll::Ready(ended) = Pin::new(ctl).poll(cx)
-        {
-            self.ctl = None;
-            ended?;
-        }
-        Ok(self.data.is_none() && self.ctl.is_none())
-    }
-
-    /// Waits until both sets of slots have ended, and returns the first error.
-    async fn wait_ended(&mut self) -> Result<(), transport::Error> {
-        let mut first = Ok(());
-        poll_fn(|cx| {
-            loop {
-                match self.poll_ended(cx) {
-                    Ok(true) => return Poll::Ready(()),
-                    Ok(false) => return Poll::Pending,
-                    Err(error) => first = std::mem::replace(&mut first, Ok(())).and(Err(error)),
-                }
-            }
-        })
-        .await;
-        first
-    }
-
-    /// Stops every slot at once, and waits for them.
-    async fn stop(&mut self) {
-        self.shut_down(Some(Duration::ZERO));
-        let _ = self.wait_ended().await;
-        if let Some(metrics) = self.metrics.take() {
-            metrics.close().await;
-        }
-    }
-
-    /// Has the slots left stop, their calls after `grace` at most.
-    fn shut_down(&self, grace: Option<Duration>) {
-        self.data.iter().for_each(|data| match grace {
-            Some(grace) => data.shutdown_with_grace(grace),
-            None => data.shutdown(),
-        });
-        self.ctl.iter().for_each(|ctl| match grace {
-            Some(grace) => ctl.shutdown_with_grace(grace),
-            None => ctl.shutdown(),
-        });
     }
 }
 
@@ -342,16 +269,4 @@ async fn start_metrics(
     let tls = options.tls.try_into_server_tls_conf()?;
     let address = resolve("metrics", &options.bind_address).await?;
     Ok(Some(PrometheusMetrics::start(address, tls).await?))
-}
-
-/// Applies the changes of `config` that a server can while it runs, as Go's
-/// `backgroundHandleConfChange`, until no more can come.
-async fn apply_changes(mut config: watch::Receiver<Config>) {
-    while config.changed().await.is_ok() {
-        let log = config.borrow_and_update().observability.log.clone();
-        tracing::info!("configuration options has changed. processing the dynamic updates.");
-        if reconfigure_logger(&log) {
-            tracing::info!(options = ?log, "reconfigured log options");
-        }
-    }
 }

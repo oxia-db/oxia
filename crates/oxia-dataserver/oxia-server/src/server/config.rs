@@ -21,6 +21,7 @@ use oxia_proto::replication::KeySortingType;
 use oxia_shard::rpc::ReplicationRpcProvider;
 use oxia_tls::TlsError;
 use roble::{FileFs, Fs};
+use tokio::sync::watch;
 
 use crate::config::Config;
 use crate::slot::NewRpc;
@@ -29,6 +30,8 @@ use crate::slot::NewRpc;
 /// its leaders call their followers.
 pub struct ServerConfig<F: Fs = FileFs, R = ReplicationRpcProvider> {
     pub(super) config: Config,
+    /// The configuration as it changes while the server runs, if it does.
+    pub(super) changes: Option<watch::Receiver<Config>>,
     pub(super) fs: F,
     pub(super) rpc: RpcOfConfig<R>,
     /// The shards that the server leads by itself, without a coordinator.
@@ -95,6 +98,7 @@ impl<F: Fs> ServerConfig<F> {
         };
         ServerConfig {
             config,
+            changes: None,
             fs,
             rpc: Box::new(rpc),
             standalone: None,
@@ -116,9 +120,23 @@ impl<F: Fs, R: 'static> ServerConfig<F, R> {
     ) -> Self {
         ServerConfig {
             config,
+            changes: None,
             fs,
             rpc: Box::new(|_| Ok(Box::new(new_rpc))),
             standalone: None,
+        }
+    }
+}
+
+impl<F: Fs, R> ServerConfig<F, R> {
+    /// The same, for a server whose configuration changes while it runs, as Go's
+    /// `NewWithOptionsWatch`: it applies what it can of each version that `changes` gives, the
+    /// level of the logs. The rest applies once it starts again.
+    #[must_use]
+    pub fn with_changes(self, changes: watch::Receiver<Config>) -> Self {
+        ServerConfig {
+            changes: Some(changes),
+            ..self
         }
     }
 }

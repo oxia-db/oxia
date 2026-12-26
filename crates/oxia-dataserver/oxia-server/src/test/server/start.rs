@@ -13,7 +13,6 @@
 // limitations under the License.
 
 use std::fs::{self, File};
-use std::future::pending;
 use std::iter;
 use std::net::{Ipv4Addr, TcpListener};
 use std::path::Path;
@@ -33,7 +32,6 @@ use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{KeySortingType, NewTermRequest, NewTermResponse};
 use oxia_rpc::client::{Client, build_endpoint};
 use oxia_rt::Runtime;
-use oxia_shard::Director;
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use oxia_tls::TlsOptions;
 use roble::FileFs;
@@ -41,18 +39,14 @@ use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
 use tokio::sync::mpsc::unbounded_channel;
 
 use super::fixtures::{
-    DataDir, HEALTH_CHECK, NEW_TERM, READ, WRITE, are_free, authenticate, bind_instance, config,
-    connect, coordinate, get_metrics, health, new_term_request, ports, run, run_alone, start,
-    value,
+    DataDir, HEALTH_CHECK, NEW_TERM, READ, TestCtl, TestData, WRITE, are_free, authenticate,
+    bind_instance, bootstrap, config, connect, coordinate, get_metrics, health, new_term_request,
+    pending_slots, ports, run, run_alone, start, value,
 };
 use crate::config::Config;
 use crate::error::DataServerError;
 use crate::server::server::wait_started;
-use crate::slot::{CtlSlot, DataSlot};
-use crate::{DataServer, Server, ServerConfig, StandaloneShards};
-
-type TestData = DataSlot<Director<FileFs, FakeReplicationRpc>>;
-type TestCtl = CtlSlot<Director<FileFs, FakeReplicationRpc>>;
+use crate::{CancellationToken, DataServer, Server, ServerConfig, StandaloneShards};
 
 /// A server starts bound to the instance of its `MANIFEST`: the calls of the
 /// cluster reach the shards on every slot without a handshake.
@@ -62,9 +56,7 @@ fn test_server_start_binds_the_slots_to_the_instance_of_the_manifest() {
     let dir = DataDir::new("slots-manifest");
     bind_instance(&dir);
     run(async |_| {
-        let server = Server::bootstrap(ServerConfig::new(config(2, &dir)))
-            .await
-            .unwrap();
+        let server = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
         let client = connect(server.internal_port());
         for shard in [1, 2] {
             let request = NewTermRequest {
@@ -85,9 +77,7 @@ fn test_server_start_serves_the_metrics() {
     let dir = DataDir::new("slots-metrics");
     run(async |_| {
         let mut config = config(1, &dir);
-        let server = Server::bootstrap(ServerConfig::new(config.clone()))
-            .await
-            .unwrap();
+        let server = bootstrap(ServerConfig::new(config.clone())).await.unwrap();
         let port = server.metrics_port().unwrap();
         let metrics = get_metrics(port);
         assert!(metrics.starts_with("HTTP/1.1 200 OK\r\n"), "{metrics}");
@@ -102,14 +92,14 @@ fn test_server_start_serves_the_metrics() {
         assert!(are_free([port, port]));
 
         config.observability.metric.enabled = Some(false);
-        let server = Server::bootstrap(ServerConfig::new(config)).await.unwrap();
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
         assert_eq!(server.metrics_port(), None);
         server.close().await.unwrap();
     });
 }
 
 /// A start that fails says why, and has ended what it started: its ports are
-/// free, and the next start opens the same directory.
+/// free, and the next start opens the same directory, in the same context.
 #[test]
 fn test_server_start_releases_what_it_started_on_error() {
     /// What a case sets in the configuration, with the address of another server.
@@ -199,14 +189,15 @@ fn test_server_start_releases_what_it_started_on_error() {
             failing.server.internal.bind_address = internal;
             let valid = failing.clone();
             set(&mut failing, taken.clone());
-            let error = Server::bootstrap(ServerConfig::new(failing))
-                .await
-                .unwrap_err()
-                .to_string();
+            let ctx = CancellationToken::new();
+            let started = Server::bootstrap(ServerConfig::new(failing), ctx.clone()).await;
+            let error = started.unwrap_err().to_string();
             assert!(error.contains(reason), "{reason}: {error}");
             assert!(are_free(picked), "{reason}");
+            assert!(!ctx.is_cancelled(), "{reason}");
 
-            let server = Server::bootstrap(ServerConfig::new(valid)).await.unwrap();
+            let started = Server::bootstrap(ServerConfig::new(valid), ctx).await;
+            let server = started.unwrap();
             let served = [server.public_port(), server.internal_port()];
             assert_eq!(served, picked);
             server.close().await.unwrap();
@@ -222,9 +213,7 @@ fn test_server_start_fails_on_the_port_of_another_server() {
     let dir = DataDir::new("slots-first");
     let other = DataDir::new("slots-second");
     run(async |_| {
-        let first = Server::bootstrap(ServerConfig::new(config(2, &dir)))
-            .await
-            .unwrap();
+        let first = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
         for port in [first.public_port(), first.internal_port()] {
             let address = format!("127.0.0.1:{port}");
             let mut public = config(2, &other);
@@ -232,9 +221,7 @@ fn test_server_start_fails_on_the_port_of_another_server() {
             let mut internal = config(2, &other);
             internal.server.internal.bind_address = address;
             for config in [public, internal] {
-                let error = Server::bootstrap(ServerConfig::new(config))
-                    .await
-                    .unwrap_err();
+                let error = bootstrap(ServerConfig::new(config)).await.unwrap_err();
                 assert!(matches!(error, DataServerError::Bind { .. }), "{error}");
             }
         }
@@ -254,7 +241,7 @@ fn test_server_start_fails_with_one_address_for_both_ports() {
         let mut config = config(2, &dir);
         config.server.public.bind_address.clone_from(&address);
         config.server.internal.bind_address = address;
-        let error = Server::bootstrap(ServerConfig::new(config))
+        let error = bootstrap(ServerConfig::new(config))
             .await
             .unwrap_err()
             .to_string();
@@ -272,15 +259,15 @@ fn test_server_start_rejects_same_wal_and_data_dir() {
         let rpc = |_: Box<dyn Fn() -> String>| -> Rc<FakeReplicationRpc> {
             unreachable!("the configuration is refused")
         };
-        let started = Server::bootstrap(ServerConfig::with_rpc(config.clone(), FileFs, rpc)).await;
+        let started = bootstrap(ServerConfig::with_rpc(config.clone(), FileFs, rpc)).await;
         let shards = StandaloneShards {
             count: 1,
             key_sorting: KeySortingType::HIERARCHICAL,
             notifications_enabled: true,
         };
-        let standalone = Server::bootstrap(ServerConfig::standalone(config, shards)).await;
-        for error in [started.err(), standalone.err()] {
-            let error = error.unwrap();
+        let standalone = bootstrap(ServerConfig::standalone(config, shards)).await;
+        for started in [started, standalone] {
+            let error = started.unwrap_err();
             assert!(matches!(error, DataServerError::SameDir { .. }), "{error}");
             assert!(error.to_string().contains("are the same directory"));
         }
@@ -301,7 +288,7 @@ fn test_server_start_fills_the_defaults() {
     config.server.internal.bind_address = "127.0.0.1:0".to_owned();
     config.observability.metric.bind_address = "127.0.0.1:0".to_owned();
     run(async |_| {
-        let server = Server::bootstrap(ServerConfig::new(config)).await.unwrap();
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
         server.close().await.unwrap();
     });
     assert!(Path::new("data/db/MANIFEST").exists());
@@ -322,7 +309,7 @@ fn test_server_start_checks_the_authority_as_its_options_say() {
         ] {
             let mut config = config(1, &dir);
             config.feature_flags.authority_validation = validation;
-            let server = Server::bootstrap(ServerConfig::new(config)).await.unwrap();
+            let server = bootstrap(ServerConfig::new(config)).await.unwrap();
             let client = connect(server.public_port());
             let read = start(&client, READ, &[], &[b"\x08\x05"]).await;
             let error = ProtocolError::from_status(&read.end().await.unwrap_err());
@@ -345,9 +332,7 @@ fn test_server_start_checks_the_shard_before_the_authority() {
     let _ports = ports();
     let dir = DataDir::new("slots-shard-first");
     run(async |_| {
-        let server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
-            .await
-            .unwrap();
+        let server = bootstrap(ServerConfig::new(config(1, &dir))).await.unwrap();
         let client = connect(server.public_port());
         let named = [("shard-id", "5"), ("namespace", "default")];
         let not_initialized = Some(ProtocolError::NotInitialized);
@@ -404,9 +389,7 @@ fn test_server_start_fails_without_its_manifest() {
     let mut config = config(1, &dir);
     config.storage.database.dir = file.join("db");
     run(async |_| {
-        let error = Server::bootstrap(ServerConfig::new(config))
-            .await
-            .unwrap_err();
+        let error = bootstrap(ServerConfig::new(config)).await.unwrap_err();
         assert!(matches!(error, DataServerError::Ctl(_)), "{error}");
     });
 }
@@ -431,7 +414,7 @@ fn test_server_start_fails_without_files_to_open() {
         let mut held: Vec<_> = iter::from_fn(|| File::open("/dev/null").ok()).collect();
         let mut failed_slots = 0;
         let server = loop {
-            match Server::bootstrap(ServerConfig::new(config(1, &dir))).await {
+            match bootstrap(ServerConfig::new(config(1, &dir))).await {
                 Ok(server) => break server,
                 Err(DataServerError::Slot(_)) => failed_slots += 1,
                 Err(_) => {}
@@ -451,12 +434,12 @@ fn test_server_start_fails_when_a_slot_panics() {
     let dir = DataDir::new("slots-panic");
     run(async |_| {
         let config = config(2, &dir);
-        let started = Server::bootstrap(ServerConfig::with_rpc(
+        let started = bootstrap(ServerConfig::with_rpc(
             config,
             FileFs,
             |_| -> Rc<FakeReplicationRpc> { panic!("the calls of a slot") },
         ));
-        let error = started.await.err().unwrap().to_string();
+        let error = started.await.unwrap_err().to_string();
         // Either of them first
         let error = error.replace("data-1", "data-0");
         assert!(error.contains("slot data-0 panicked"), "{error}");
@@ -468,15 +451,7 @@ fn test_server_start_fails_when_a_slot_panics() {
 #[test]
 fn test_server_start_fails_when_a_task_panics() {
     run(async |_| {
-        let bridge = SlotBridge::<TestCtl, TestData>::new();
-        let data = Slots::new("data", 1)
-            .mailbox(|_: SlotContext| pending::<Result<TestData, BoxError>>())
-            .bridge(&bridge)
-            .serve();
-        let ctl = Slot::new("ctl")
-            .mailbox(|_: SlotContext| pending::<Result<TestCtl, BoxError>>())
-            .bridge(&bridge)
-            .serve();
+        let (data, ctl) = pending_slots(());
         let (panicked, mut panics) = unbounded_channel();
         let slot = "data-0".to_owned();
         let runtime = Runtime::compio_reporting(move |message| {
@@ -551,7 +526,7 @@ fn test_server_start_serves_tls_and_checks_the_tokens() {
     config.server.internal.tls = tls;
     let token = authenticate(&mut config, &dir);
     run(async |_| {
-        let server = Server::bootstrap(ServerConfig::new(config)).await.unwrap();
+        let server = bootstrap(ServerConfig::new(config)).await.unwrap();
         let client = TlsOptions {
             enabled: Some(true),
             insecure_skip_verify: true,

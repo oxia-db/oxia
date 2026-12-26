@@ -91,11 +91,15 @@ thing, the latest assignments. For the rest, they send each other the messages o
   | The latest assignments, in one watch that the data slots subscribe to | The assignment dispatcher. |
   | The instance id and the `MANIFEST` | `manifest.Manifest`. |
 
-  The server is a handle: it starts the two sets of slots, waits for them and closes them,
-  on the runtime of its caller, which is the main thread of the binary. It also applies the
-  changes of the configuration file. The endpoint of the metrics, grpc-compio's
-  `HttpServer`, has a slot of its own, `metrics`, so a scrape holds up no data slot
-  ([compatibility](4-compatibility.md) §4).
+  The endpoint of the metrics, grpc-compio's `HttpServer`, has a slot of its own,
+  `metrics`, so a scrape holds up no data slot ([compatibility](4-compatibility.md) §4).
+- **The server watches itself.** Its start ends with one task, the server's actor
+  (`server/actor.rs`), on the runtime of its caller, which is the main thread of the
+  binary. The actor alone has the two sets of slots and the metrics. Its main loop waits
+  for three things: a failure, which is a slot that ends or a task of one that panics; the
+  end of the server's context; and a change of the configuration file, which it applies.
+  Either of the first two ends the loop, and then the slots (below). Whoever starts a
+  server gets the `Server`, a handle with its ports, and has nothing to run for it.
 - **The assignments are in one watch** (D52): every slot needs all of them, and none
   changes them. The ctl stores each version once, with what the calls look up in it. A
   task of each data slot waits for the next version, and keeps the slot's own reference
@@ -107,13 +111,14 @@ thing, the latest assignments. For the rest, they send each other the messages o
   run twice ([testing](5-testing.md) §5).
 - **Start and close.** The start opens the `MANIFEST`, and checks that both ports are free.
   Then each data slot binds a socket of its own for each: a slot that can't fails the
-  start, which stops the others. The close goes in the Go server's order on
-  each data slot: the dispatcher, which ends the health checks and the
-  coordinator's streams of assignments; the shards, which end
-  their calls, while new ones are refused; then, once every slot has done it, the public
-  port, and the internal one. The ctl slot refuses every change meanwhile. A
-  slot that fails, or a task of one that panics, stops the server, for which whoever runs
-  it waits: every slot stops at once, and the binary logs why and exits with an error.
+  start, which stops the others. The server closes when its context is cancelled, which its
+  close does. It goes in the Go server's order on each data slot: the dispatcher, which
+  ends the health checks and the coordinator's streams of assignments; the shards, which
+  end their calls, while new ones are refused; then, once every slot has done it, the
+  public port, and the internal one. The ctl slot refuses every change meanwhile. A
+  failure may leave a shard half-updated, so the server then stops every slot at once. It
+  logs why, and cancels its context: whoever runs it waits for that, and hears why from its
+  close. The binary exits with that error.
 - **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
   and polls with epoll where it doesn't, such as under the default seccomp profile of
   Docker or of Kubernetes: the file system's operations then run on compio's pool of
@@ -592,14 +597,17 @@ too, `oxia_server_kv_*`, but for those named after Pebble.
 ## 6. Embedding
 
 The data server is a library, `oxia-server`, and the `oxia-rs` binary (D14) is one
-user of it (D3). Its life is the trait `DataServer`: how it starts, where it serves, when
-it fails, and how it closes. A `Server` is one, a member of a cluster or a standalone
-server, as its `ServerConfig` says.
+user of it (D3). Its life is the trait `DataServer`: how it starts, in a context that the
+host gives it, where it serves, and how it closes. A `Server` is one, a member of a cluster
+or a standalone server, as its `ServerConfig` says.
 
 - **Oxia owns its threads** (D9). Starting a server, on a compio runtime of the host's,
-  starts its data slots and its ctl slot, and returns a handle, which is `!Send`: it stays
-  on the thread of that runtime. Closing the handle stops the slots in order and waits for
-  them. Dropped, it closes too, but nothing waits.
+  starts its data slots and its ctl slot, and returns a handle. The runtime has to last as
+  long as the server, whose own task it runs. Closing the handle stops the slots in order
+  and waits for them. Dropped, it closes too, but nothing waits.
+- **The context goes both ways** (§2). It is a `CancellationToken`, as Go's
+  `context.Context`, and each server has its own. The host cancels it to have the server
+  close. The server cancels it if it fails, and the host has nothing else to watch.
 - **The host talks through the handle.** It opens streams to shards through the
   services, with the messages of the calls ([routing](3-routing.md) §11). It never
   touches a shard's state, which it couldn't: that state is `!Send`.

@@ -23,7 +23,7 @@ use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
-use oxia_server::{DataServer, Server, ServerConfig};
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use tokio::sync::oneshot;
 
 use crate::fs::SimFileFs;
@@ -197,7 +197,8 @@ impl Cluster {
                 let (main, config) = (main.take(), config.clone());
                 async move {
                     let (started, closing) = main.expect("the cluster boots a process once");
-                    match Server::bootstrap(ServerConfig::on(config, SimFileFs)).await {
+                    let config = ServerConfig::on(config, SimFileFs);
+                    match Server::bootstrap(config, CancellationToken::new()).await {
                         Ok(server) => {
                             let _ = started.send(Ok(()));
                             // Closed by [`Cluster::close`], or once the cluster is gone

@@ -27,7 +27,7 @@ use crate::proto::replication::{
 };
 use oxia_ctl::manifest::Manifest;
 use oxia_server::config::Config;
-use oxia_server::{DataServer, Server, ServerConfig};
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use roble::FileFs;
 
 #[test]
@@ -170,7 +170,8 @@ fn test_maelstrom_replicate_server_stream_keeps_the_leader_of_a_newer_term() {
     config.storage.wal.dir = dir.join("wal");
     config.observability.metric.enabled = Some(false);
     oxia_rt::Runtime::block_on_compio(|runtime| async move {
-        let server = Server::bootstrap(ServerConfig::new(config)).await.unwrap();
+        let started = Server::bootstrap(ServerConfig::new(config), CancellationToken::new()).await;
+        let server = started.unwrap();
         let (internal, public) = (server.internal_port(), server.public_port());
         let buffer = Buffer::default();
         let output = Arc::new(Output::new("n2", buffer.clone()));

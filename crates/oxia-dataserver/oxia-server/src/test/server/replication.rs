@@ -37,9 +37,9 @@ use oxia_shard::rpc::tests::FakeReplicationRpc;
 use roble::FileFs;
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, call, config,
-    connect, coordinate, databases, get_metrics, new_term_request, open_log, ports, run,
-    seed_shard, start, value,
+    BECOME_LEADER, DataDir, GET_STATUS, NEW_TERM, READ, WRITE, bind, bind_instance, bootstrap,
+    call, config, connect, coordinate, databases, get_metrics, new_term_request, open_log, ports,
+    run, seed_shard, start, value,
 };
 use crate::{DataServer, Server, ServerConfig};
 
@@ -77,10 +77,10 @@ fn test_server_sends_a_snapshot_to_a_follower_behind_the_log() {
         );
         run(async |runtime| {
             let servers = [
-                Server::bootstrap(ServerConfig::new(config(1, &leader_dir)))
+                bootstrap(ServerConfig::new(config(1, &leader_dir)))
                     .await
                     .unwrap(),
-                Server::bootstrap(ServerConfig::new(config(2, &follower_dir)))
+                bootstrap(ServerConfig::new(config(2, &follower_dir)))
                     .await
                     .unwrap(),
             ];
@@ -165,7 +165,7 @@ fn test_server_split_as_the_coordinator_drives_it() {
         for dir in &dirs {
             let mut config = config(1, dir);
             config.feature_flags.authority_validation = Some(false);
-            servers.push(Server::bootstrap(ServerConfig::new(config)).await.unwrap());
+            servers.push(bootstrap(ServerConfig::new(config)).await.unwrap());
         }
         let internal: Vec<_> = servers.iter().map(Server::internal_port).collect();
         let public: Vec<_> = servers.iter().map(DataServer::public_port).collect();
@@ -392,8 +392,7 @@ fn test_server_start_with_rpc_calls_the_followers_through_it() {
         }
     };
     run(async |_| {
-        let server =
-            Server::bootstrap(ServerConfig::with_rpc(config(1, &dir), FileFs, new_rpc)).await;
+        let server = bootstrap(ServerConfig::with_rpc(config(1, &dir), FileFs, new_rpc)).await;
         let server = server.unwrap();
         let client = connect(server.internal_port());
         bind(&client).await;

@@ -28,25 +28,46 @@ mod server;
 mod service;
 mod slot;
 
+use oxia_shard::rpc::ReplicationRpc;
+use roble::Fs;
+
 use self::error::DataServerError;
 pub use self::server::{Server, ServerConfig, StandaloneShards};
+/// The context of a server, as Go's `context.Context`.
+pub use oxia_async::CancellationToken;
 
-/// The life of a data server: it serves from its [`bootstrap`](Self::bootstrap) until its
-/// [`close`](Self::close). Dropped, it closes too, which nothing waits for.
+/// The life of a data server, which runs by itself from its [`bootstrap`](Self::bootstrap) until
+/// its context is cancelled, or until it fails. Dropped, it closes too, which nothing waits for.
+#[allow(
+    async_fn_in_trait,
+    reason = "a server runs on the thread that started it: its futures are not sent"
+)]
 pub trait DataServer: Sized {
-    /// What it starts from.
-    type Config;
-
-    /// Starts a data server, and returns once every slot serves, and the metrics if they are
-    /// enabled. It must be called on a runtime of compio's.
+    /// Starts a data server from `config`, and returns once every slot serves, and the metrics if
+    /// they are enabled. Its files are on `F`, and its leaders call their followers through `R`. It
+    /// must be called on a runtime of compio's, which the server needs until it has ended.
+    ///
+    /// The server runs until `ctx` is cancelled, and then closes, as [`close`](Self::close) says.
+    /// If that comes before it has started, it closes once it has. Each server takes a context of
+    /// its own, as it cancels it too.
+    ///
+    /// If it fails, which takes a bug, such as a panic, it stops by itself, and cancels `ctx`:
+    /// whoever runs a server waits for that, and then hears why from [`close`](Self::close). Its
+    /// slots stop at once, and not in order, as a shard may be half-updated.
     ///
     /// # Errors
     ///
     /// If the configuration is refused; if the `MANIFEST` can't be opened, if the TLS or the
     /// authentication of a port can't be configured, if a port can't be bound, that of the
     /// metrics too, or if a slot fails as it starts. What the server started has then ended,
-    /// and its ports are free.
-    fn bootstrap(config: Self::Config) -> impl Future<Output = Result<Self, DataServerError>>;
+    /// and its ports are free. `ctx` isn't cancelled for it.
+    async fn bootstrap<F, R>(
+        config: ServerConfig<F, R>,
+        ctx: CancellationToken,
+    ) -> Result<Self, DataServerError>
+    where
+        F: Fs + Clone + Send + Sync + 'static,
+        R: ReplicationRpc + 'static;
 
     /// The port that the clients call, as Go's `PublicPort`.
     #[must_use]
@@ -56,27 +77,15 @@ pub trait DataServer: Sized {
     #[must_use]
     fn metrics_port(&self) -> Option<u16>;
 
-    /// Waits until the server fails, if it does, and returns why, once every
-    /// slot has stopped: it takes a bug, such as a panic. They stop at once, and
-    /// don't close in order.
-    ///
-    /// Whoever runs a server must wait here meanwhile: a slot whose task
-    /// panicked goes on until then, with a shard that may be half-updated.
-    ///
-    /// Dropped while it waits, it loses nothing: the next call, or the
-    /// [close](Self::close), returns the error. Once it has returned it, or if
-    /// every slot has stopped without a failure, it returns [`DataServerError::Stopped`].
-    fn wait_failed(&mut self) -> impl Future<Output = DataServerError>;
-
-    /// Closes the server, as Go's `Close`, and waits until every slot has
-    /// stopped. Each data slot closes its assignments and its shards, then the
-    /// ports wait for the calls left. The ctl slot refuses every change
-    /// meanwhile. The metrics stop last, as they tell of the close too.
+    /// Closes the server, as Go's `Close`, by cancelling its context, and waits until it has
+    /// ended. Each data slot closes its assignments and its shards, then the ports wait for the
+    /// calls left. The ctl slot refuses every change meanwhile. The metrics stop last, as they
+    /// tell of the close too.
     ///
     /// # Errors
     ///
-    /// Why a slot stopped before the close, or in the middle of it.
-    fn close(self) -> impl Future<Output = Result<(), DataServerError>>;
+    /// Why the server failed, before the close, or in the middle of it.
+    async fn close(self) -> Result<(), DataServerError>;
 }
 
 // The allocator of the tests, whose counters `allocated_bytes` reads (D39)

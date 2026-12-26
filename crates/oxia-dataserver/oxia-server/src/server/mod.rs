@@ -17,8 +17,13 @@
 //!
 //! It starts two sets of slots, threads of grpc-compio's, joined by a bridge: the data slots
 //! ([`DataSlot`](crate::slot::DataSlot)), which run the shards and serve the ports, and
-//! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)).
+//! the ctl slot ([`CtlSlot`](crate::slot::CtlSlot)). It is then an actor: one task of its own, on
+//! the thread that started it, has the slots and the metrics
+//! ([`ServerActor`](actor::ServerActor)). Its main loop waits for the context of the server to
+//! be cancelled, for a slot to fail, and for the configuration to change, and it alone ends the
+//! slots. The [`Server`] is only the handle of that task.
 
+mod actor;
 mod config;
 mod server;
 

@@ -12,11 +12,8 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::future::poll_fn;
 use std::io::{self, Write};
 use std::path::PathBuf;
-use std::pin::pin;
-use std::task::Poll;
 use std::time::Duration;
 use std::{fs, thread};
 
@@ -25,7 +22,7 @@ use oxia_config::Duration as DurationFlag;
 use oxia_rt::Runtime;
 use oxia_server::config::Config;
 use oxia_server::error::DataServerError;
-use oxia_server::{DataServer, Server, ServerConfig};
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use oxia_tls::TlsOptions;
 use oxia_yaml as codec;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -381,40 +378,30 @@ async fn run(
     changes: watch::Receiver<Config>,
     signals: UnboundedReceiver<()>,
 ) -> io::Result<()> {
-    let mut server = Server::bootstrap(ServerConfig::new(config))
-        .await
-        .map_err(io::Error::other)?;
-    server.watch_config(changes);
+    let (config, ctx) = (ServerConfig::new(config), CancellationToken::new());
+    let started = Server::bootstrap(config.with_changes(changes), ctx.clone()).await;
+    let server = started.map_err(io::Error::other)?;
     tracing::info!(
         public_port = server.public_port(),
         internal_port = server.internal_port(),
         "Started the data server"
     );
-    serve(server, "data server", signals).await
+    serve(server, &ctx, "data server", signals).await
 }
 
-/// Runs `server`, which its logs call the `name`, until one of the `signals` of
-/// [`catch_signals`], and closes it then. Fails once the server does, whose
-/// slots have all stopped, so that the process ends.
+/// Runs `server`, whose context is `ctx`, and which its logs call the `name`,
+/// until one of the `signals` of [`catch_signals`], and closes it then. Fails
+/// once the server does, which cancels `ctx`, so that the process ends.
 pub(crate) async fn serve(
-    mut server: impl DataServer,
+    server: impl DataServer,
+    ctx: &CancellationToken,
     name: &str,
     mut signals: UnboundedReceiver<()>,
 ) -> io::Result<()> {
-    let failed = {
-        let mut failing = pin!(server.wait_failed());
-        poll_fn(|cx| {
-            if let Poll::Ready(error) = failing.as_mut().poll(cx) {
-                return Poll::Ready(Some(error));
-            }
-            signals.poll_recv(cx).map(|_| None)
-        })
-        .await
-    };
-    if let Some(error) = failed {
-        return Err(io::Error::other(error));
+    let signal = ctx.run_until_cancelled(signals.recv()).await;
+    if signal.is_some() {
+        tracing::info!("Shutting down the {name}");
     }
-    tracing::info!("Shutting down the {name}");
     // A signal while it closes is caught too, and ignored, as Go's
     // NotifyContext until the process returns
     server.close().await.map_err(io::Error::other)

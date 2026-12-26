@@ -243,10 +243,11 @@ fn serve_until_a_panic(dir: &std::path::Path) -> io::Result<()> {
     config.storage.wal.dir = dir.join("wal");
     Runtime::block_on_compio(|_| async move {
         let new_rpc = |_| ReplicationRpcProvider::new(None, || panic!("a bug"));
-        let server = Server::bootstrap(ServerConfig::with_rpc(config, FileFs, new_rpc));
-        let server = server.await.unwrap();
+        let config = ServerConfig::with_rpc(config, FileFs, new_rpc);
+        let ctx = CancellationToken::new();
+        let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
         lead_with_a_follower(server.internal_port()).await;
-        serve(server, "data server", catch_signals()?).await
+        serve(server, &ctx, "data server", catch_signals()?).await
     })?
 }
 

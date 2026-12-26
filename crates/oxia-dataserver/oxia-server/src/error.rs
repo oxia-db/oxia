@@ -99,8 +99,7 @@ pub enum DataServerError {
         /// The message of the panic.
         message: String,
     },
-    /// Every slot has stopped without a failure, or after one that a wait
-    /// returned already.
+    /// Slots stopped without a failure, though nothing told them to.
     #[error("the data server has stopped")]
     Stopped,
 }

@@ -17,9 +17,9 @@ use std::time::Duration;
 use tokio::sync::watch;
 use tracing::Level;
 
-use super::fixtures::{DataDir, config, ports, run};
+use super::fixtures::{DataDir, bootstrap, config, ports, run};
 use crate::config::Config;
-use crate::{DataServer, Server, ServerConfig};
+use crate::{CancellationToken, DataServer, Server, ServerConfig};
 
 /// What a server starts from shows its configuration, and that it has a coordinator.
 #[test]
@@ -35,7 +35,7 @@ fn test_server_config_debug() {
 /// The level of the logs, which is the process's, follows the configuration while the
 /// server runs, and no longer once it has closed.
 #[test]
-fn test_server_watch_config_changes_the_level_of_the_logs() {
+fn test_server_config_with_changes_sets_the_level_of_the_logs() {
     let _ports = ports();
     let dir = DataDir::new("slots-config");
     let config = config(1, &dir);
@@ -47,32 +47,30 @@ fn test_server_watch_config_changes_the_level_of_the_logs() {
             level.clone_into(&mut updated.observability.log.level);
             publish.send(updated).is_ok()
         };
-        let mut server = Server::bootstrap(ServerConfig::new(config.clone()))
-            .await
-            .unwrap();
-        server.watch_config(watched);
+        let watching = ServerConfig::new(config.clone()).with_changes(watched);
+        let server = bootstrap(watching).await.unwrap();
         assert!(!tracing::enabled!(Level::DEBUG));
         assert!(publish_level("debug"));
         eventually(|| tracing::enabled!(Level::DEBUG)).await;
-        // The same one, written in another way, which the task sees before the
+        // The same one, written in another way, which the server sees before the
         // next change
         assert!(publish_level("DEBUG"));
         runtime.spawn(async {}).await;
         assert!(publish_level("error"));
         eventually(|| !tracing::enabled!(Level::DEBUG)).await;
         server.close().await.unwrap();
-        // Its task ends once the runtime comes to it
-        eventually(|| !publish_level("debug")).await;
+        // Nothing takes them any more
+        assert!(!publish_level("debug"));
         assert!(!tracing::enabled!(Level::DEBUG));
 
         // It runs on when no more changes can come
         let (publish, watched) = watch::channel(config.clone());
-        let mut server = Server::bootstrap(ServerConfig::new(config.clone()))
-            .await
-            .unwrap();
-        server.watch_config(watched);
+        let watching = ServerConfig::new(config.clone()).with_changes(watched);
+        let ctx = CancellationToken::new();
+        let server = Server::bootstrap(watching, ctx.clone()).await.unwrap();
         drop(publish);
         runtime.spawn(async {}).await;
+        assert!(!ctx.is_cancelled());
         server.close().await.unwrap();
     });
 }

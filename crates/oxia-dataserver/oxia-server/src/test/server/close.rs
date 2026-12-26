@@ -16,26 +16,28 @@ use std::pin::pin;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::mpsc::{Sender, channel};
-use std::task::{Context, Poll, Wake, Waker};
-use std::time::Duration;
+use std::task::{Context, Wake, Waker};
 
 use buffa::Message;
+use grpc_compio::server::MailboxRef;
 use oxia_config::DEFAULT_NAMESPACE;
-use oxia_db::tests::poll_now;
+use oxia_db::tests::Logs;
 use oxia_proto::grpc::health::v1::health_check_response::ServingStatus;
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, NewTermRequest, NewTermResponse};
 use oxia_shard::rpc::tests::FakeReplicationRpc;
 use roble::FileFs;
+use tokio::sync::mpsc::{UnboundedSender, unbounded_channel};
 use tokio::sync::oneshot;
 
 use super::fixtures::{
-    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, WATCH, are_free,
-    assert_ready, bind, config, connect, coordinate, health, new_term_request, ports, run, start,
-    start_panicking,
+    BECOME_LEADER, DataDir, INSTANCE, NEW_TERM, PUSH_SHARD_ASSIGNMENTS, TestDirector, WATCH,
+    are_free, assert_ready, bind, bootstrap, config, connect, coordinate, health, new_term_request,
+    pending_slots, ports, run, start, start_panicking, start_with_ctl, wait_free,
 };
 use crate::error::DataServerError;
+use crate::server::actor::{ServerActor, ServerSlots};
 use crate::slot::ToCtl;
-use crate::{DataServer, Server, ServerConfig};
+use crate::{CancellationToken, DataServer, Server, ServerConfig};
 
 /// The close ends the health checks, which say `NOT_SERVING` first, and the
 /// stream of the coordinator, closes the shards, and frees the ports. A server
@@ -45,9 +47,7 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
     let _ports = ports();
     let dir = DataDir::new("slots-close");
     run(async |runtime| {
-        let server = Server::bootstrap(ServerConfig::new(config(2, &dir)))
-            .await
-            .unwrap();
+        let server = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
         let ports = [server.public_port(), server.internal_port()];
         let client = connect(server.internal_port());
         bind(&client).await;
@@ -68,9 +68,7 @@ fn test_server_close_ends_the_streams_and_frees_the_ports() {
         closed.await.unwrap();
         assert!(are_free(ports));
 
-        let server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
-            .await
-            .unwrap();
+        let server = bootstrap(ServerConfig::new(config(1, &dir))).await.unwrap();
         let client = connect(server.internal_port());
         for shard in [1, 2] {
             // The shard knows the term that it had
@@ -91,9 +89,7 @@ fn test_server_close_as_soon_as_it_starts() {
     let dir = DataDir::new("slots-close-at-once");
     run(async |_| {
         for _ in 0..20 {
-            let server = Server::bootstrap(ServerConfig::new(config(2, &dir)))
-                .await
-                .unwrap();
+            let server = bootstrap(ServerConfig::new(config(2, &dir))).await.unwrap();
             let ports = [server.public_port(), server.internal_port()];
             server.close().await.unwrap();
             assert!(are_free(ports));
@@ -101,79 +97,158 @@ fn test_server_close_as_soon_as_it_starts() {
     });
 }
 
-/// A server that is dropped closes too, which nothing waits for.
+/// A server whose context is cancelled closes by itself, in the order of its close: the health
+/// checks say `NOT_SERVING` before their calls end, and the metrics stop last.
+#[test]
+fn test_server_closes_once_its_context_is_cancelled() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-cancelled");
+    run(async |_| {
+        let ctx = CancellationToken::new();
+        let config = ServerConfig::new(config(2, &dir));
+        let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
+        let ports = [server.internal_port(), server.metrics_port().unwrap()];
+        let public = connect(server.public_port());
+        let watch = start(&public, WATCH, &[], &[b""]).await;
+        assert_eq!(watch.next().await, Some(health(ServingStatus::SERVING)));
+
+        ctx.cancel();
+        assert_eq!(watch.next().await, Some(health(ServingStatus::NOT_SERVING)));
+        assert!(watch.end().await.unwrap().is_empty());
+        wait_free(ports).await;
+        server.close().await.unwrap();
+    });
+}
+
+/// So does one whose context was cancelled before it started, once it has.
+#[test]
+fn test_server_closes_once_it_has_started_in_a_cancelled_context() {
+    let _ports = ports();
+    let dir = DataDir::new("slots-cancelled-early");
+    run(async |_| {
+        let ctx = CancellationToken::new();
+        ctx.cancel();
+        let config = ServerConfig::new(config(1, &dir));
+        let server = Server::bootstrap(config, ctx).await.unwrap();
+        wait_free([server.internal_port(), server.metrics_port().unwrap()]).await;
+        server.close().await.unwrap();
+    });
+}
+
+/// A server that is dropped closes too, which nothing waits for, and cancels its
+/// context: before its actor has run at all, or once it runs.
 #[test]
 fn test_server_drop_closes() {
     let _ports = ports();
     let dir = DataDir::new("slots-drop");
-    run(async |_| {
-        let server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
-            .await
-            .unwrap();
-        let ports = [server.public_port(), server.internal_port()];
-        drop(server);
-        while !are_free(ports) {
-            oxia_rt::sleep(Duration::from_millis(1)).await;
+    run(async |runtime| {
+        for has_run in [false, true] {
+            let ctx = CancellationToken::new();
+            let config = ServerConfig::new(config(1, &dir));
+            let server = Server::bootstrap(config, ctx.clone()).await.unwrap();
+            let ports = [server.public_port(), server.internal_port()];
+            if has_run {
+                runtime.spawn(async {}).await;
+            }
+            drop(server);
+            ctx.cancelled().await;
+            wait_free(ports).await;
         }
     });
 }
 
 /// A task of a slot that panics, here a leader that calls its follower, stops
-/// every slot of the server that is waited for, and the server says why.
+/// every slot of the server, which nobody has to wait for: the server cancels
+/// its context, and its close says why.
 #[test]
 fn test_server_stops_when_a_task_panics() {
     let _ports = ports();
     let panicked = "data-0 panicked: the call of follower:6649";
     let dir = DataDir::new("slots-task-heard");
     run(async |_| {
-        let mut server = start_panicking(config(2, &dir)).await;
+        let ctx = CancellationToken::new();
+        let server = start_panicking(config(2, &dir), ctx.clone()).await;
         let ports = [server.public_port(), server.internal_port()];
-        assert!(poll_now(pin!(server.wait_failed())).is_pending());
+        assert!(!ctx.is_cancelled());
         call_follower(server.internal_port()).await;
-        assert_eq!(server.wait_failed().await.to_string(), panicked);
-        assert!(are_free(ports));
-        // It has said so already
-        server.close().await.unwrap();
+        ctx.cancelled().await;
+        wait_free(ports).await;
+        assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
     });
-    // No one waits for it any more once it stops
-    let dir = DataDir::new("slots-task-kept");
-    run(async |_| {
-        let mut server = start_panicking(config(2, &dir)).await;
-        call_follower(server.internal_port()).await;
-        while server.stopped.is_none() {
-            assert!(poll_now(pin!(server.wait_failed())).is_pending());
-            oxia_rt::sleep(Duration::from_millis(1)).await;
-        }
-        assert_eq!(server.wait_failed().await.to_string(), panicked);
-    });
-    // Nor before
+    // Its close says so too if it comes first
     let dir = DataDir::new("slots-task-closed");
     run(async |_| {
-        let server = start_panicking(config(2, &dir)).await;
+        let server = start_panicking(config(2, &dir), CancellationToken::new()).await;
         call_follower(server.internal_port()).await;
         assert_eq!(server.close().await.unwrap_err().to_string(), panicked);
     });
 }
 
-/// Once a wait has said why the server stopped, the next one has nothing left to
-/// wait for, and says so at once.
+/// Slots that stop though nothing told them to are a failure too, though none of
+/// them says why.
 #[test]
-fn test_server_wait_failed_returns_once_the_server_has_stopped() {
-    let _ports = ports();
-    let dir = DataDir::new("slots-wait-again");
+fn test_server_actor_fails_when_its_slots_stop_by_themselves() {
     run(async |_| {
-        let mut server = start_panicking(config(2, &dir)).await;
-        call_follower(server.internal_port()).await;
-        assert!(matches!(
-            server.wait_failed().await,
-            DataServerError::Panicked { .. }
-        ));
-        let again = poll_now(pin!(server.wait_failed()));
-        assert!(
-            matches!(again, Poll::Ready(DataServerError::Stopped)),
-            "{again:?}"
-        );
-        server.close().await.unwrap();
+        let (data, ctl) = pending_slots(());
+        data.shutdown();
+        let slots = ServerSlots::new(data, ctl, unbounded_channel().1);
+        let ctx = CancellationToken::new();
+        let error = actor(&ctx, slots).run().await.unwrap_err();
+        assert!(matches!(error, DataServerError::Stopped), "{error}");
+        assert!(ctx.is_cancelled());
+    });
+}
+
+/// A failure counts before a context that is cancelled: slots that failed stop at
+/// once, and the server logs why, though it was to close them.
+#[test]
+fn test_server_actor_hears_a_failure_before_its_context() {
+    let logs = Logs::default();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer({
+            let logs = logs.clone();
+            move || logs.clone()
+        })
+        .finish();
+    tracing::subscriber::with_default(subscriber, || {
+        run(async |_| {
+            let (panicked, panics) = unbounded_channel();
+            panicked.send(panicked_task()).unwrap();
+            let (data, ctl) = pending_slots(());
+            let ctx = CancellationToken::new();
+            ctx.cancel();
+            let actor = actor(&ctx, ServerSlots::new(data, ctl, panics));
+            let error = actor.run().await.unwrap_err();
+            assert_eq!(error.to_string(), "data-0 panicked: a bug");
+        });
+    });
+    let logs = logs.text();
+    let logged = "The data server stopped error=data-0 panicked: a bug";
+    assert!(logs.contains(logged), "{logs}");
+}
+
+/// A task of a slot that panics in the middle of the close doesn't cut it, and the
+/// close says why.
+#[test]
+fn test_server_actor_close_reports_a_task_that_panics_meanwhile() {
+    /// Tells of a panic as it is dropped.
+    struct Panicking(UnboundedSender<DataServerError>);
+
+    impl Drop for Panicking {
+        fn drop(&mut self) {
+            self.0.send(panicked_task()).unwrap();
+        }
+    }
+
+    run(async |_| {
+        let (panicked, panics) = unbounded_channel();
+        let (data, ctl) = pending_slots(Panicking(panicked));
+        let ctx = CancellationToken::new();
+        ctx.cancel();
+        let actor = actor(&ctx, ServerSlots::new(data, ctl, panics));
+        let error = actor.run().await.unwrap_err();
+        assert_eq!(error.to_string(), "data-0 panicked: a bug");
     });
 }
 
@@ -185,7 +260,7 @@ fn test_server_close_reports_a_slot_that_panics_meanwhile() {
     let dir = DataDir::new("slots-close-panic");
     run(async |_| {
         let config = config(2, &dir);
-        let started = Server::bootstrap(ServerConfig::with_rpc(config, FileFs, |_| {
+        let started = bootstrap(ServerConfig::with_rpc(config, FileFs, |_| {
             let rpc = FakeReplicationRpc::default();
             *rpc.close.borrow_mut() = Box::new(|| panic!("the close of the calls"));
             Rc::new(rpc)
@@ -206,27 +281,44 @@ fn test_server_stops_when_a_slot_fails() {
     let _ports = ports();
     let dir = DataDir::new("slots-failed");
     run(async |_| {
-        let mut server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
-            .await
-            .unwrap();
+        let server_config = || ServerConfig::new(config(1, &dir));
+        let ctx = CancellationToken::new();
+        let (server, ctl) = start_with_ctl(server_config(), ctx.clone()).await;
         let ports = [server.public_port(), server.internal_port()];
-        fail_ctl_slot(&server).await;
-        let error = server.wait_failed().await.to_string();
+        fail_ctl_slot(&ctl).await;
+        ctx.cancelled().await;
+        wait_free(ports).await;
+        let error = server.close().await.unwrap_err().to_string();
         assert!(error.contains("slot ctl panicked"), "{error}");
-        assert!(are_free(ports));
 
-        let server = Server::bootstrap(ServerConfig::new(config(1, &dir)))
-            .await
-            .unwrap();
-        fail_ctl_slot(&server).await;
+        let (server, ctl) = start_with_ctl(server_config(), CancellationToken::new()).await;
+        fail_ctl_slot(&ctl).await;
         let error = server.close().await.unwrap_err().to_string();
         assert!(error.contains("slot ctl panicked"), "{error}");
     });
 }
 
-/// Has the ctl slot of `server` panic: the one that waits for the answer to a
-/// message panics as it gets it.
-pub(super) async fn fail_ctl_slot(server: &Server) {
+/// What a server hears of a task of its first data slot that panicked.
+fn panicked_task() -> DataServerError {
+    DataServerError::Panicked {
+        slot: "data-0".to_owned(),
+        message: "a bug".to_owned(),
+    }
+}
+
+/// The actor of a server in the context `ctx` that has nothing but `slots`.
+fn actor(ctx: &CancellationToken, slots: ServerSlots<TestDirector>) -> ServerActor<TestDirector> {
+    ServerActor {
+        ctx: ctx.clone(),
+        slots,
+        metrics: None,
+        changes: None,
+    }
+}
+
+/// Has the ctl slot of the mailbox `ctl` panic: the one that waits for the answer to
+/// a message panics as it gets it.
+pub(super) async fn fail_ctl_slot(ctl: &MailboxRef<ToCtl>) {
     struct Panicking(Sender<()>);
 
     impl Wake for Panicking {
@@ -247,7 +339,6 @@ pub(super) async fn fail_ctl_slot(server: &Server) {
         instance_id: None,
         reply,
     };
-    let ctl = server.ctl.as_ref().unwrap().mailbox();
     ctl.mail(find).await.unwrap();
     panicking.recv().unwrap();
 }
