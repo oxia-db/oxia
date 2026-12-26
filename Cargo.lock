@@ -2776,6 +2776,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxia-shard"
+version = "0.0.0-dev"
+dependencies = [
+ "buffa",
+ "bytes",
+ "grpc-compio",
+ "http",
+ "oxia-config",
+ "oxia-error",
+ "oxia-proto",
+ "oxia-rpc",
+ "oxia-rt",
+ "oxia-tls",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "oxia-tls"
 version = "0.0.0-dev"
 dependencies = [

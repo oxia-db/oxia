@@ -25,6 +25,7 @@ members = [
     "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp",
     "crates/oxia-dataserver/oxia-dsdp/oxia-wal",
     "crates/oxia-dataserver/oxia-key",
+    "crates/oxia-dataserver/oxia-shard",
     "crates/oxia-share/oxia-async",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",

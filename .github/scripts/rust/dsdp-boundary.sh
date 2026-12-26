@@ -33,6 +33,7 @@ readonly CRATES=(
   crates/oxia-dataserver/oxia-dsdp/oxia-wal
   crates/oxia-dataserver/oxia-key
   crates/oxia-dataserver/oxia-checksum
+  crates/oxia-dataserver/oxia-shard
 )
 
 # The messages and the enums of the OxiaCoordination service, with their views
