@@ -140,8 +140,8 @@ impl<D: ShardDirector + 'static> ServerSlots<D> {
     }
 
     /// Closes the slots, as Go's `Close`, and waits until they have ended. Each data slot closes
-    /// its assignments and its shards, then the ports wait for the calls left. The ctl slot
-    /// refuses every change meanwhile.
+    /// its assignments and its shards, then the ports give the calls left a moment to end. The ctl
+    /// slot refuses every change meanwhile.
     ///
     /// # Errors
     ///

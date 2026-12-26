@@ -244,6 +244,13 @@ others of its connection.
 - **A connection goes quiet.** The transport pings a connection that has been idle for
   two hours, and closes it when the answer doesn't come within 20 seconds, as gRPC-go's
   server does by default. `h2` answers the client's pings, but sends none of its own.
+- **The server closes.** Its ports stop once every shard is closed, however long that
+  takes, one port after the other, as in Go. Each gives the calls that are left 5 s to
+  end. The shards have ended theirs by then, so what still runs only waits for its client.
+  One that is slow gets all that was sent to it, with the status of its call. The port
+  cuts the call of one that takes nothing, where Go's `GracefulStop` waits for ever.
+  grpc-compio bounds the close of the shards by the grace of the first server of their
+  slot. So a server that has no port, and no grace, comes before the two ports.
 - **The shard goes away.** When a shard stops leading or closes, its handlers end their
   calls. A write stream gets `ErrNodeIsNotLeader`, which clients retry, as `WriteStream`
   does today when the leader's context ends. The streams of writes, of notifications and

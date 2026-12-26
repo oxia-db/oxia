@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use compio_tls::rustls::ServerConfig;
 use grpc_compio::BoxError;
-use grpc_compio::server::{HandlerPanics, Server};
+use grpc_compio::server::{HandlerPanics, Listener, Router, Routes, Server};
 use grpc_compio::service::InterceptorLayer;
 use grpc_compio::transport::ServerTlsConfig;
 use oxia_auth::oidc::http::HttpClient;
@@ -50,6 +50,12 @@ const KEEP_ALIVE_MIN_TIME: Duration = Duration::from_secs(5);
 /// Whether a client may ping with no call open: Go's
 /// `defaultGrpcServerKeepPermitWithoutStream`. Oxia's clients ping while idle.
 const KEEP_ALIVE_PERMIT_WITHOUT_STREAM: bool = true;
+
+/// How long the calls that are left on a port that stops may take to end. Every shard is closed by
+/// then, and has ended its calls: what still runs only waits for its client, who may never take
+/// what is left. The port then cuts the call, where Go's `GracefulStop` waits for ever. A client
+/// that is only slow has the time to take what was sent to it, with the status of its call.
+const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
 
 /// A port of the server.
 #[derive(Clone)]
@@ -80,8 +86,20 @@ impl Port {
             })?;
             provider = Some(made);
         }
-        Ok(build_server(self.tls, provider).listen(self.address))
+        let server = build_server(self.tls, provider).listen(self.address);
+        Ok(server.shutdown_grace(SHUTDOWN_GRACE))
     }
+}
+
+/// A server without a port, to come before the ports of a slot. grpc-compio gives a slot as long to
+/// close its shards, in its `on_shutdown`, as the calls of its first server get to end: behind this
+/// one, that is as long as it takes, and not [`SHUTDOWN_GRACE`].
+pub(crate) fn without_port() -> Router {
+    // Nothing is left that could hand it a connection
+    let (listener, _) = Listener::external();
+    Server::builder()
+        .listener(listener)
+        .add_routes(Routes::default())
 }
 
 /// A server with Go's settings, which has no service yet, and nothing to

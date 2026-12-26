@@ -116,10 +116,12 @@ thing, the latest assignments. For the rest, they send each other the messages o
   close does. It goes in the Go server's order on each data slot: the dispatcher, which
   ends the health checks and the coordinator's streams of assignments; the shards, which
   end their calls, while new ones are refused; then, once every slot has done it, the
-  public port, and the internal one. The ctl slot refuses every change meanwhile. A
-  failure may leave a shard half-updated, so the server then stops every slot at once. It
-  logs why, and cancels its context: whoever runs it waits for that, and hears why from its
-  close. The binary exits with that error.
+  public port, and the internal one. A port cuts the calls that are left after 5 s, those
+  of the clients that stopped reading, where Go waits for ever ([routing](3-routing.md)
+  §8). The ctl slot refuses every change meanwhile. A failure may leave a shard
+  half-updated, so the server then stops every slot at once. It logs why, and cancels its
+  context: whoever runs it waits for that, and hears why from its close. The binary exits
+  with that error.
 - **The driver of I/O.** compio's driver uses io_uring where the kernel allows it,
   and polls with epoll where it doesn't, such as under the default seccomp profile of
   Docker or of Kubernetes: the file system's operations then run on compio's pool of

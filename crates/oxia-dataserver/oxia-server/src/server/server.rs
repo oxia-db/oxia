@@ -37,7 +37,7 @@ use super::actor::{ServerActor, ServerSlots};
 use super::{ServerConfig, StandaloneShards};
 use crate::DataServer;
 use crate::error::DataServerError;
-use crate::port::{Port, resolve};
+use crate::port::{Port, resolve, without_port};
 use crate::route::{internal_router, public_router};
 use crate::slot::{CtlSlot, DataSlot, SlotConfig, ToCtl};
 
@@ -135,6 +135,8 @@ impl Server {
                 DataSlot::new(runtime, &slot_config)
             })
             .bridge(&bridge)
+            // Ahead of the ports: the grace of their calls is not for the close of the shards
+            .add_server(|_| without_port())
             // They close in this order, as Go's
             .add_server(move |slot_ctx| {
                 let port = public.clone();

@@ -26,5 +26,5 @@ mod address;
 mod port;
 
 pub(crate) use self::address::resolve;
-pub(crate) use self::port::Port;
 pub use self::port::build_server;
+pub(crate) use self::port::{Port, without_port};

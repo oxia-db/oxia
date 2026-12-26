@@ -78,9 +78,9 @@ pub trait DataServer: Sized {
     fn metrics_port(&self) -> Option<u16>;
 
     /// Closes the server, as Go's `Close`, by cancelling its context, and waits until it has
-    /// ended. Each data slot closes its assignments and its shards, then the ports wait for the
-    /// calls left. The ctl slot refuses every change meanwhile. The metrics stop last, as they
-    /// tell of the close too.
+    /// ended. Each data slot closes its assignments and its shards, then each port gives the calls
+    /// left 5 s to end, and cuts those that still wait for their client. The ctl slot refuses every
+    /// change meanwhile. The metrics stop last, as they tell of the close too.
     ///
     /// # Errors
     ///

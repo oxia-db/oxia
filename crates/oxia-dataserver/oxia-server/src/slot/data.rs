@@ -302,7 +302,7 @@ impl<D: ShardDirector + 'static> Mailbox for DataSlot<D> {
 
     /// Refuses the calls from now on, ends the streams of the assignments and
     /// the watches of the health, and closes the shards, which ends their
-    /// calls: the ports then wait for the few calls left.
+    /// calls: the ports then give the few calls left a moment to end.
     async fn on_shutdown(&self, _: &SlotContext<Self>) {
         self.status.set(SlotStatus::Closing);
         self.assignments.close();

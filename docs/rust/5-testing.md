@@ -282,6 +282,8 @@ the real compio. It appears in no test of theirs.
   | A shard splits while clients write to it, and the split starts over | The child has the records of its range, all of them and no other one | `tests/split.rs` |
   | An election comes while both followers install a snapshot | No acknowledged write is lost, and the members hold the same records | `tests/split.rs` |
   | Another coordinator takes over while a follower installs a snapshot | The follower tells its term and its role at once | `tests/stalls.rs` |
+  | The disk holds the flush of a server that closes | Its ports answer until its shards are closed | `tests/close.rs` |
+  | A client stops reading as its server closes, for a while or for good | It gets what was sent to it if it reads on, and doesn't hold up the close if it never does | `tests/close.rs` |
 
 - **Scenarios of one component**, through its public API, where only explored schedules
   find the bug: the log under crashes at each disk operation, the handshakes of the
