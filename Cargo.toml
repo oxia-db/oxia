@@ -16,14 +16,14 @@
 [workspace]
 members = [
     "crates/oxia-cli",
+    "crates/oxia-dataserver/oxia-checksum",
     "crates/oxia-dataserver/oxia-dataserver",
     "crates/oxia-dataserver/oxia-dsapi",
     "crates/oxia-dataserver/oxia-dscp",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-checksum",
     "crates/oxia-dataserver/oxia-dsdp/oxia-db",
     "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp",
-    "crates/oxia-dataserver/oxia-dsdp/oxia-key",
     "crates/oxia-dataserver/oxia-dsdp/oxia-wal",
+    "crates/oxia-dataserver/oxia-key",
     "crates/oxia-share/oxia-auth",
     "crates/oxia-share/oxia-backoff",
     "crates/oxia-share/oxia-config",
@@ -132,7 +132,7 @@ opentelemetry_sdk = { version = "=0.33.1", default-features = false, features = 
 ] }
 oxia-auth = { path = "crates/oxia-share/oxia-auth" }
 oxia-backoff = { path = "crates/oxia-share/oxia-backoff" }
-oxia-checksum = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-checksum" }
+oxia-checksum = { path = "crates/oxia-dataserver/oxia-checksum" }
 oxia-config = { path = "crates/oxia-share/oxia-config" }
 oxia-dataserver = { path = "crates/oxia-dataserver/oxia-dataserver" }
 oxia-dsapi = { path = "crates/oxia-dataserver/oxia-dsapi" }
@@ -140,7 +140,7 @@ oxia-dscp = { path = "crates/oxia-dataserver/oxia-dscp" }
 oxia-dsdp = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-dsdp" }
 oxia-db = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-db" }
 oxia-error = { path = "crates/oxia-share/oxia-error" }
-oxia-key = { path = "crates/oxia-dataserver/oxia-dsdp/oxia-key" }
+oxia-key = { path = "crates/oxia-dataserver/oxia-key" }
 oxia-logging = { path = "crates/oxia-share/oxia-logging" }
 oxia-metrics = { path = "crates/oxia-share/oxia-metrics" }
 oxia-proto = { path = "crates/oxia-share/oxia-proto" }
