@@ -30,15 +30,27 @@ use super::session_manager::{Sessions, StoredSessions, read_sessions};
 use super::{checksums, split_filter};
 use crate::Storage;
 use crate::error::ShardError;
-use crate::lead::quorum::{Proposal, Quorum};
+use crate::lead::quorum::{FollowerHead, Proposal, Quorum};
 use crate::replica::{Applying, Local, Replica};
 use crate::rpc::ReplicationRpc;
-use crate::term::Leadership;
 use crate::wal::ShardLog;
 
 /// The deletions of the ephemeral records whose session is gone that a new leader proposes
 /// in one entry, as Go's `orphanedEphemeralsBatchSize`.
 pub(super) const ORPHANED_EPHEMERALS_BATCH_SIZE: usize = 1000;
+
+/// The term that a fenced shard leads, and its followers.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Leadership {
+    /// The term, which must be the shard's.
+    pub term: i64,
+    /// How many members of the shard, the leader with them, hold each entry.
+    pub replication_factor: u32,
+    /// The followers that the leader attaches first, in this order.
+    pub followers: Vec<FollowerHead>,
+    /// The features that every member of the ensemble supports.
+    pub features_supported: Vec<EnumValue<Feature>>,
+}
 
 /// Leads the shard of `storage`, which is fenced, in its term, as Go's `BecomeLeader`: it
 /// attaches the followers of `leadership`, commits the entries of the earlier terms, applies

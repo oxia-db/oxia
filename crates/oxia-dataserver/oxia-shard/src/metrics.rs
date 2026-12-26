@@ -16,7 +16,7 @@
 
 use oxia_metrics::{Unit, UpDownCounter, new_up_down_counter};
 
-use crate::term::Role;
+use crate::Role;
 
 /// How many shards of a data slot lead, and how many follow, which the slots add up, as Go's
 /// director counts those of the server. The director owns it, and each shard counts itself.

@@ -22,9 +22,9 @@ use crate::lead::session_manager::{MAX_SESSION_TIMEOUT, MIN_SESSION_TIMEOUT};
 use oxia_metrics::{Counter, KeyValue, Unit, UpDownCounter, new_counter, new_up_down_counter};
 
 use super::read::StoredSessions;
+use crate::Role;
 use crate::error::ShardError;
 use crate::lead::session::Session;
-use crate::term::Role;
 
 /// Checks the timeout of a new session, `timeout_ms`, against the bounds of
 /// the timeouts, as Go's `createSession` does.

@@ -22,8 +22,9 @@ use crate::fenced::{check_new_term, fence};
 use crate::follow::snapshot;
 use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
-use crate::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
-use crate::{Change, ShardRole, Storage};
+use crate::{
+    Change, FencedHead, Leadership, Role, ShardRole, ShardStatus, SplitRange, Storage, TermConfig,
+};
 
 /// A shard that has no term yet: a leader called this member before the coordinator did,
 /// or the member lost its files. It takes a new term, or the snapshot of a leader.

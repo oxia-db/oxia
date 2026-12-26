@@ -26,11 +26,10 @@ use oxia_proto::google::rpc::{ErrorInfo, Status as RpcStatus};
 use oxia_proto::io::oxia::proto::v1::{
     CreateSessionRequest, ListRequest, RangeScanRequest, ReadRequest,
 };
-use oxia_shard::ShardDirector;
 use oxia_shard::error::ShardError;
 use oxia_shard::stream::LocalClient;
-use oxia_shard::term::Role;
 use oxia_shard::tests::{simulate, simulate_once};
+use oxia_shard::{Role, ShardDirector};
 
 use super::fixtures::{
     Calls, SHARD, ToCaller, capture_logs, finish, handlers, lead, message, serve, write_on,

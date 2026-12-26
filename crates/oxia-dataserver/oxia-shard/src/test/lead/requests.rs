@@ -29,7 +29,7 @@ use oxia_db::tests::{Logs, put, puts};
 
 use super::fixtures::{Lc, NAMESPACE, SHARD};
 use crate::error::ShardError;
-use crate::term::{FencedHead, FollowerHead, Leadership, NewFollower, Observer, TermConfig};
+use crate::{FencedHead, FollowerHead, Leadership, NewFollower, Observer, TermConfig};
 use buffa::{EnumValue, MessageView};
 use oxia_db::Db;
 use oxia_proto::io::oxia::proto::v1::{

@@ -17,4 +17,5 @@
 
 mod fenced;
 
+pub use self::fenced::FencedHead;
 pub(crate) use self::fenced::{Fenced, check_new_term, fence, truncate_log};

@@ -34,9 +34,8 @@ use super::members::Member;
 use super::{Proposal, Votes};
 use crate::error::ShardError;
 use crate::replica::{Answer, Answers, Replica};
-use crate::term::Role;
 use crate::wal::{ShardLog, max_entry_size};
-use crate::{ShardEnv, Storage};
+use crate::{Role, ShardEnv, Storage};
 
 /// The quorum of the term that this member leads. It is the only writer of the log
 /// while the term lasts: it gives the entries their offsets, sends them to the

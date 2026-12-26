@@ -17,9 +17,8 @@
 use std::rc::Rc;
 
 use super::fixtures::{NAMESPACE, lead, simulate};
-use crate::ShardDirector;
 use crate::error::ShardError;
-use crate::term::Role;
+use crate::{Role, ShardDirector};
 
 /// The slot runs a shard once: it stays as its calls left it.
 #[test]

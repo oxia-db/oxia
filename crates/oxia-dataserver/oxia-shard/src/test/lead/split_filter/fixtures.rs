@@ -33,7 +33,7 @@ use crate::lead::secondary_indexes::{
 use crate::lead::tests::{Env, Lc, NAMESPACE, follower_head};
 use crate::rpc::tests::SnapshotEvent;
 use crate::sm::apply_log_entry;
-use crate::term::{NewFollower, Observer};
+use crate::{NewFollower, Observer};
 use oxia_db::kvstore::tests::DirFs;
 use oxia_db::kvstore::{Comparison, Factory, FactoryOptions, GetBuf, IteratorOpts, StoreEnv};
 use oxia_db::split_deferred_filter::tests::control;

@@ -21,7 +21,7 @@ use std::time::Duration;
 
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::sm::tests::write_entry;
-use crate::term::{NewFollower, Role};
+use crate::{NewFollower, Role};
 use oxia_db::tests::{get_value, put, puts};
 
 use super::fixtures::{Env, Lc, NAMESPACE, SHARD, simulate};

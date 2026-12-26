@@ -23,9 +23,8 @@ use oxia_config::DEFAULT_NAMESPACE;
 use oxia_ctl::error::CtlError;
 use oxia_ctl::{Found, ServerCtl, generate_assignments};
 use oxia_proto::replication::Feature;
-use oxia_shard::ShardDirector;
 use oxia_shard::error::ShardError;
-use oxia_shard::term::{Leadership, TermConfig};
+use oxia_shard::{Leadership, ShardDirector, TermConfig};
 use tokio::sync::oneshot;
 
 use super::ToData;

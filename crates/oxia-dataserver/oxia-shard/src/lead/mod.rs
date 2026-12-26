@@ -32,8 +32,10 @@ mod session;
 pub(crate) mod session_manager;
 mod split_filter;
 
+pub use self::become_leader::Leadership;
 pub(crate) use self::become_leader::become_leader;
 pub(crate) use self::leader::Leader;
+pub use self::quorum::{FollowerHead, NewFollower, Observer};
 pub use self::reader::{Gets, Keys, Reader, Records, Subscription};
 pub(crate) use self::secondary_indexes::WrapperUpdateCallback;
 

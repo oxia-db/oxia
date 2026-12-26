@@ -38,12 +38,14 @@ use crate::rpc::tests::FakeReplicationRpc;
 use crate::sm::apply_log_entry;
 use crate::sm::tests::write_entry;
 use crate::stream::{LocalClient, Replies, Requests};
-use crate::term::{FencedHead, ShardStatus, SplitRange, TermConfig};
 use crate::wal::tests::{
     TempDir as WalDir, append_all, open_watched, wal_buffer, wal_options_with,
 };
 use crate::wal::{INVALID_OFFSET, WalOptions};
-use crate::{Director, DirectorConfig, Shard, ShardDirector, ShardState};
+use crate::{
+    Director, DirectorConfig, FencedHead, Shard, ShardDirector, ShardState, ShardStatus,
+    SplitRange, TermConfig,
+};
 use fanwal::Buffer;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};

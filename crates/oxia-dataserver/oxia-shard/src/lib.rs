@@ -14,8 +14,9 @@
 
 //! The shards of a data slot, as `oxiad/dataserver` has those of the server in Go. A
 //! [`ShardDirector`] holds them, by their id: a call gets its [`Shard`] there, and then calls
-//! it. The arguments and the results of the calls that move a shard from one role to the next
-//! are in [`term`], and a client reads from a leader with a [`Reader`].
+//! it. A client reads from a leader with a [`Reader`]. The arguments and the results of the
+//! coordinator's calls, such as [`Leadership`] and [`FencedHead`], are of the crate: the data
+//! server decodes the calls into them, and encodes the results into the responses.
 //!
 //! A [`Shard`] is in the role that it has in its term, as Go's leader and follower
 //! controllers: `NotMember` before its first term, `Fenced` between two leaders, a
@@ -42,7 +43,6 @@ mod shard;
 mod sm;
 mod storage;
 pub mod stream;
-pub mod term;
 pub mod wal;
 
 use std::rc::Rc;
@@ -51,11 +51,18 @@ use roble::Fs;
 
 pub use self::config::DirectorConfig;
 pub use self::director::Director;
-pub use self::lead::{Gets, Keys, Reader, Records, Subscription};
-pub use self::shard::Shard;
+pub use self::fenced::FencedHead;
+pub use self::follow::SplitRange;
+pub use self::lead::{
+    FollowerHead, Gets, Keys, Leadership, NewFollower, Observer, Reader, Records, Subscription,
+};
+pub use self::shard::{Role, Shard, ShardStatus};
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;
+/// What the coordinator sets for a new term, beyond its number, and the statistics of the
+/// database of a shard.
+pub use oxia_db::{Stats, TermConfig};
 
 use self::error::ShardError;
 use self::fenced::Fenced;

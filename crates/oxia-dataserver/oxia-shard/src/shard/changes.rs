@@ -21,12 +21,11 @@ use oxia_db::Checkpoint;
 use roble::Fs;
 
 use super::{Shard, ShardRole, ShardState};
-use crate::Leader;
 use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::stream::{Replies, Requests};
-use crate::term::{FencedHead, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig};
+use crate::{FencedHead, Leader, Leadership, NewFollower, ShardStatus, SplitRange, TermConfig};
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// Fences the shard in `term`, as Go's `NewTerm`: it stops leading or following the

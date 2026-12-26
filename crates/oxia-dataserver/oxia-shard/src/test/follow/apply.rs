@@ -22,9 +22,9 @@ use oxia_proto::replication::Append;
 use oxia_key::compare::Encoder;
 
 use super::fixtures::*;
+use crate::Role;
 use crate::error::ShardError;
 use crate::sm::tests::write_entry;
-use crate::term::Role;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::tests::{delete_range, list, put, puts};
 use oxia_db::{Db, INVALID_TERM};

@@ -14,12 +14,11 @@
 
 //! The tests of the status of the shard, its features, its logs and its freeze.
 
-use crate::term::TermConfig;
 use crate::wal::ShardLog;
+use crate::{Role, TermConfig};
 use oxia_proto::io::oxia::proto::v1::Status;
 
 use crate::sm::tests::control_entry;
-use crate::term::Role;
 use oxia_db::tests::{feature_enable, put, puts};
 
 use super::fixtures::{NAMESPACE, simulate};

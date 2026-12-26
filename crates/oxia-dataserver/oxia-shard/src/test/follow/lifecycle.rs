@@ -23,7 +23,7 @@ use roble::Disk;
 
 use std::rc::Rc;
 
-use crate::term::{ShardStatus, TermConfig};
+use crate::{Role, ShardStatus, TermConfig};
 use oxia_checksum::Checksum;
 use oxia_error::ProtocolError;
 use oxia_error::{Code, Status};
@@ -35,7 +35,6 @@ use super::fixtures::*;
 use crate::error::ShardError;
 use crate::sm::tests::{control_entry, write_entry};
 use crate::stream::LocalClient;
-use crate::term::Role;
 use crate::wal::INVALID_OFFSET;
 use oxia_db::kvstore::tests::kv_metric;
 use oxia_db::read_checkpoint;

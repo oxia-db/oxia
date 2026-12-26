@@ -41,8 +41,7 @@ use oxia_rt::Runtime;
 use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::stream::{Replies, Requests};
-use oxia_shard::term::Role;
-use oxia_shard::{Director, ShardDirector};
+use oxia_shard::{Director, Role, ShardDirector};
 use roble::Fs;
 use tokio::sync::mpsc;
 

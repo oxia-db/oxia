@@ -19,6 +19,7 @@ use std::rc::Rc;
 
 use oxia_async::Promise;
 use oxia_db::INVALID_TERM;
+use oxia_proto::io::oxia::proto::v1::HashRange;
 use roble::Fs;
 
 use super::snapshot;
@@ -26,8 +27,21 @@ use crate::error::ShardError;
 use crate::fenced::{check_new_term, fence, truncate_log};
 use crate::replica::{Applying, Local, Replica, Stream, Upstream};
 use crate::rpc::ReplicationRpc;
-use crate::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
-use crate::{Change, Fenced, ShardRole, Storage};
+use crate::{
+    Change, Fenced, FencedHead, Leadership, Role, ShardRole, ShardStatus, Storage, TermConfig,
+};
+
+/// The hash range of a split child, whose member observes the parent for it, as the
+/// streams of the parent say: the member keeps only its records of the parent's
+/// snapshot and entries.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SplitRange {
+    /// The hash range of the child.
+    pub hash_range: HashRange,
+    /// The hash range of the parent, if the stream says it, which tells the child the
+    /// notifications that it delivers.
+    pub parent_hash_range: Option<HashRange>,
+}
 
 /// A shard that takes the entries of the leader of its term, and applies those that the
 /// leader committed.

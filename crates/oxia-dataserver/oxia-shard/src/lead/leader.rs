@@ -29,8 +29,10 @@ use crate::fenced::{check_new_term, fence};
 use crate::lead::quorum::{Proposal, Proposed, Quorum};
 use crate::replica::{Replica, Stream};
 use crate::rpc::ReplicationRpc;
-use crate::term::{FencedHead, Leadership, NewFollower, Role, ShardStatus, SplitRange, TermConfig};
-use crate::{Change, Fenced, ShardRole, Storage};
+use crate::{
+    Change, Fenced, FencedHead, Leadership, NewFollower, Role, ShardRole, ShardStatus, SplitRange,
+    Storage, TermConfig,
+};
 
 /// A shard that leads its term: the only role that serves the clients. It proposes their
 /// writes to its quorum, whose [`Local`](crate::replica::Local) answers them once they are

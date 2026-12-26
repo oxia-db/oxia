@@ -24,6 +24,7 @@ mod quorum;
 mod votes;
 
 use self::majority::majority;
+pub use self::members::{FollowerHead, NewFollower, Observer};
 pub(crate) use self::proposal::Proposal;
 pub(crate) use self::quorum::{Proposed, Quorum};
 pub(crate) use self::votes::{Voter, Votes};

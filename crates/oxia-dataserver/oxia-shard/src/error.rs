@@ -21,7 +21,7 @@ use oxia_error::{Code, ProtocolError, Status};
 use oxia_key::error::KeyError;
 use oxia_proto::replication::Feature;
 
-use crate::term::Role;
+use crate::Role;
 
 #[cfg(test)]
 #[path = "test/error.rs"]

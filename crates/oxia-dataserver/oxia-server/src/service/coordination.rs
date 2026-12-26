@@ -46,11 +46,10 @@ use oxia_proto::replication::{
 };
 use oxia_proto::services::replication::oxia_coordination_server::OxiaCoordination;
 use oxia_shard::rpc::ReplicationRpc;
-use oxia_shard::term::{
-    FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardStatus, Stats,
-    TermConfig,
+use oxia_shard::{
+    Director, FencedHead, FollowerHead, Leadership, NewFollower, Observer, Role, ShardDirector,
+    ShardStatus, Stats, TermConfig, feature,
 };
-use oxia_shard::{Director, ShardDirector, feature};
 use roble::Fs;
 
 use super::stream::{change, run_to_end, run_to_end_with};

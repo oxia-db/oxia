@@ -24,10 +24,9 @@ use oxia_rpc::headers::{
     METADATA_SPLIT_HASH_RANGE_MIN, METADATA_SPLIT_PARENT_HASH_RANGE_MAX,
     METADATA_SPLIT_PARENT_HASH_RANGE_MIN, METADATA_TERM,
 };
-use oxia_shard::ShardDirector;
 use oxia_shard::stream::LocalClient;
-use oxia_shard::term::Leadership;
 use oxia_shard::tests::{Env, NAMESPACE, Sd, simulate};
+use oxia_shard::{Leadership, ShardDirector};
 
 use super::{Head, replicate, send_snapshot, truncate};
 

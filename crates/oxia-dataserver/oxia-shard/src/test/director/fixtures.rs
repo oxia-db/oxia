@@ -32,9 +32,7 @@ use roble::sim::SimFs;
 
 use crate::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use crate::sm::tests::write_entry;
-use crate::term::{Leadership, TermConfig};
-use crate::{Director, DirectorConfig};
-use crate::{Shard, ShardDirector};
+use crate::{Director, DirectorConfig, Leadership, Shard, ShardDirector, TermConfig};
 
 pub const NAMESPACE: &str = "default";
 

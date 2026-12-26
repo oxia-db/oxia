@@ -15,15 +15,58 @@
 //! The members that get the entries of a quorum: its followers, whose acks are votes,
 //! and the observers of its shard, such as the members of a split child.
 
+use buffa::EnumValue;
 use oxia_metrics::{KeyValue, SyncGauge, Unit, new_sync_gauge};
-use oxia_proto::replication::Feature;
+use oxia_proto::io::oxia::proto::v1::Int32HashRange;
+use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use super::Quorum;
 use crate::error::ShardError;
 use crate::replica::{Downstream, Replica, Target, split_metadata};
 use crate::rpc::ReplicationRpc;
-use crate::term::{FollowerHead, Observer};
+
+/// A follower of a new leader, with the head of its log when it was fenced.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FollowerHead {
+    /// The name of the follower, its address.
+    pub name: String,
+    /// The last entry of its log.
+    pub head_entry_id: EntryId,
+    /// Its commit offset, if it reported one.
+    pub commit_offset: Option<i64>,
+}
+
+/// A follower that joins the shard that leads its term.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct NewFollower {
+    /// The term, which must be the shard's.
+    pub term: i64,
+    /// The follower, with the head of its log.
+    pub head: FollowerHead,
+    /// The features that the follower's binary supports, if the coordinator
+    /// told them: the leader then refuses a follower without those that the
+    /// shard requires.
+    pub features_supported: Option<Vec<EnumValue<Feature>>>,
+    /// The shard that the follower observes for, if it is an observer, which
+    /// doesn't count for the quorum.
+    pub observer: Option<Observer>,
+}
+
+/// What an observer, such as a member of a split child, observes for. Its
+/// commit offset is that of the shard it observes for, which the leader
+/// doesn't take.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Observer {
+    /// The shard that the observer replicates into, or none for the leader's.
+    pub target_shard: Option<i64>,
+    /// The hash range that the observer keeps of the leader's records, for a
+    /// split child.
+    pub split_hash_range: Option<Int32HashRange>,
+    /// The hash range of the shard that splits, which tells the observer the
+    /// notifications that it delivers.
+    pub split_parent_hash_range: Option<Int32HashRange>,
+}
 
 /// A member that gets the entries of a quorum. The quorum closes them in this order:
 /// the followers by name, then the observers.

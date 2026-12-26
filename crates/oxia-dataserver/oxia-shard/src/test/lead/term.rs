@@ -14,14 +14,13 @@
 
 //! The tests of the changes of term and of role.
 
-use crate::term::TermConfig;
 use crate::wal::ShardLog;
 use crate::wal::tests::entry_at;
+use crate::{Role, TermConfig};
 use oxia_proto::io::oxia::proto::v1::Status;
 use std::future::ready;
 
 use crate::sm::tests::{control_entry, write_entry};
-use crate::term::Role;
 use oxia_db::tests::{feature_enable, get_value, put, put_raw, puts};
 
 use crate::lead::session_manager::tests::{close_session, create_session};

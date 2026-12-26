@@ -29,8 +29,7 @@ use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
 use crate::storage::delete_log;
-use crate::term::SplitRange;
-use crate::{Change, ShardEnv, ShardRole, ShardState, Storage};
+use crate::{Change, ShardEnv, ShardRole, ShardState, SplitRange, Storage};
 
 /// Replaces the log and the database of the shard in `role` with the snapshot of `stream`,
 /// whose records outside the range of `split`, if any, go. The shard then follows the

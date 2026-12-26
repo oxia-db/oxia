@@ -20,6 +20,7 @@ mod follower;
 pub(crate) mod snapshot;
 
 pub(crate) use self::follower::Follower;
+pub use self::follower::SplitRange;
 
 #[cfg(test)]
 #[path = "../test/follow/mod.rs"]

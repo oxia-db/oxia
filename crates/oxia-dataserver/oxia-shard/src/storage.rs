@@ -22,11 +22,10 @@ use oxia_key::compare::Encoder;
 use oxia_proto::replication::EntryId;
 use roble::Fs;
 
-use crate::ShardEnv;
 use crate::error::ShardError;
 use crate::sm::StateMachine;
-use crate::term::{Role, ShardStatus, TermConfig};
 use crate::wal::{self, INVALID_OFFSET, Offsets, ShardHooks, ShardLog};
+use crate::{Role, ShardEnv, ShardStatus, TermConfig};
 
 /// The log and the database of a shard on this member, in its term. Each part of the
 /// shard holds a clone, which is another handle on the same ones.

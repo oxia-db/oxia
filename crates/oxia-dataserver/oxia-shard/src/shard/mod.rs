@@ -24,6 +24,7 @@ mod clients;
 mod env;
 mod shard;
 mod state;
+mod status;
 
 use oxia_async::Promise;
 use roble::Fs;
@@ -31,11 +32,11 @@ use roble::Fs;
 pub(crate) use self::env::ShardEnv;
 pub use self::shard::Shard;
 pub(crate) use self::state::ShardState;
+pub use self::status::{Role, ShardStatus};
 use crate::error::ShardError;
 use crate::replica::Stream;
 use crate::rpc::ReplicationRpc;
-use crate::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
-use crate::{Leader, Storage};
+use crate::{FencedHead, Leader, Leadership, SplitRange, Storage, TermConfig};
 
 /// What a change of a shard gives back: the shard in its next role, or as it was if it
 /// refused the change, or none if its files are closed; and the answer to the call.

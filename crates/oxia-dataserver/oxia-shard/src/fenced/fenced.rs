@@ -19,6 +19,7 @@ use std::rc::Rc;
 use buffa::EnumValue;
 use oxia_async::Promise;
 use oxia_db::{INVALID_TERM, feature};
+use oxia_proto::replication::{EntryId, Feature};
 use roble::Fs;
 
 use crate::error::ShardError;
@@ -26,9 +27,24 @@ use crate::follow::snapshot;
 use crate::lead;
 use crate::replica::{Applying, Local, Replica, Stream};
 use crate::rpc::ReplicationRpc;
-use crate::term::{FencedHead, Leadership, Role, ShardStatus, SplitRange, TermConfig};
 use crate::wal::ShardLog;
-use crate::{Change, Follower, ShardRole, ShardState, Storage};
+use crate::{
+    Change, Follower, Leadership, Role, ShardRole, ShardState, ShardStatus, SplitRange, Storage,
+    TermConfig,
+};
+
+/// Where the log of a shard ends once it is fenced in a new term, which the
+/// coordinator elects the leader from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FencedHead {
+    /// The last entry of the log, synced.
+    pub head_entry_id: EntryId,
+    /// The features that the database enabled.
+    pub features_enabled: Vec<EnumValue<Feature>>,
+    /// The offset up to which the entries are committed: those up to it, and
+    /// up to the head, are. The leader doesn't truncate the shard below it.
+    pub commit_offset: i64,
+}
 
 /// A shard in a term that has no leader yet, as far as this member knows: it takes no
 /// entry, and tells the coordinator where its log ends. It still applies the entries that
