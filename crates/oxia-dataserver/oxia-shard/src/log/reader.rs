@@ -19,7 +19,7 @@ use fanwal::Cursor;
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_proto::replication::{EntryId, LogEntryView};
 
-use super::{WatchedOffset, to_offset};
+use super::{OffsetSubscription, WatchedOffset, to_offset};
 use crate::error::ShardError;
 
 /// What reads the [`Log`](super::Log) of a shard. A clone is another reader. None keeps the log open:
@@ -32,12 +32,21 @@ pub(crate) struct LogReader {
     /// fanwal's handle, which only the owner of the log writes with.
     pub(super) wal: fanwal::Log,
     pub(super) quorum_commit: WatchedOffset,
+    applied: WatchedOffset,
 }
 
 impl LogReader {
-    /// The first reader of `wal`, which watches `quorum_commit`.
-    pub(super) fn new(wal: fanwal::Log, quorum_commit: WatchedOffset) -> Self {
-        LogReader { wal, quorum_commit }
+    /// The first reader of `wal`, which watches `quorum_commit` and `applied`.
+    pub(super) fn new(
+        wal: fanwal::Log,
+        quorum_commit: WatchedOffset,
+        applied: WatchedOffset,
+    ) -> Self {
+        LogReader {
+            wal,
+            quorum_commit,
+            applied,
+        }
     }
 
     /// Where the log starts: at its first entry, or at the next one when it holds none.
@@ -83,6 +92,16 @@ impl LogReader {
     /// The offset up to which a majority holds the entries, and this member too.
     pub(crate) fn quorum_commit_offset(&self) -> i64 {
         self.quorum_commit.get()
+    }
+
+    /// For a task that waits for the quorum commit offset.
+    pub(crate) fn subscribe_quorum_commit(&self) -> OffsetSubscription {
+        self.quorum_commit.subscribe()
+    }
+
+    /// The offset of the last entry applied to the database.
+    pub(crate) fn applied_offset(&self) -> i64 {
+        self.applied.get()
     }
 
     /// Reads the durable entries from the one at `offset` on, and waits for the next ones.

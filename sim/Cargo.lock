@@ -2776,6 +2776,8 @@ dependencies = [
  "fanwal",
  "grpc-compio",
  "http",
+ "oxia-async",
+ "oxia-backoff",
  "oxia-config",
  "oxia-db",
  "oxia-error",

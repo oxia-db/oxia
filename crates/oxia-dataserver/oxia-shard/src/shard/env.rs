@@ -1,0 +1,85 @@
+// Copyright 2026 The Oxia Authors
+//
+// Licensed under the Apache License, Version 2.0 (the "License");
+// you may not use this file except in compliance with the License.
+// You may obtain a copy of the License at
+//
+//     http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing, software
+// distributed under the License is distributed on an "AS IS" BASIS,
+// WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+// See the License for the specific language governing permissions and
+// limitations under the License.
+
+//! What the parts of a shard on this server share.
+
+use std::rc::Rc;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use oxia_async::CancellationToken;
+use oxia_metrics::{LatencyHistogram, labels_for_shard, new_latency_histogram};
+use roble::Fs;
+
+use super::Published;
+use crate::DirectorConfig;
+
+/// What the parts of a shard on this server share, whatever its role: its name, what it runs
+/// with, its context, what it publishes and its metrics.
+pub(crate) struct ShardEnv<F: Fs, R> {
+    pub(crate) namespace: String,
+    pub(crate) shard: i64,
+    /// The configuration of its director.
+    pub(crate) config: Rc<DirectorConfig<F, R>>,
+    /// The context of the shard: the parent of those of its roles, cancelled as it
+    /// closes.
+    pub(crate) ctx: CancellationToken,
+    /// What the others see of the shard, which its role owns.
+    pub(crate) published: Rc<Published>,
+    pub(crate) metrics: ShardMetrics,
+}
+
+impl<F: Fs, R> ShardEnv<F, R> {
+    /// The environment of `shard` of `namespace`, in the context `ctx`, which publishes itself in
+    /// `published`.
+    pub(crate) fn new(
+        namespace: &str,
+        shard: i64,
+        config: Rc<DirectorConfig<F, R>>,
+        ctx: CancellationToken,
+        published: Rc<Published>,
+    ) -> Self {
+        ShardEnv {
+            namespace: namespace.to_owned(),
+            shard,
+            config,
+            ctx,
+            published,
+            metrics: ShardMetrics::new(namespace, shard),
+        }
+    }
+
+    pub(crate) fn now_millis(&self) -> u64 {
+        let now = SystemTime::now().duration_since(UNIX_EPOCH);
+        now.map_or(0, |now| now.as_millis() as u64)
+    }
+}
+
+/// What a shard records, as Go's controllers.
+pub(crate) struct ShardMetrics {
+    /// The latency of the appends of a follower.
+    pub(crate) append_latency: LatencyHistogram,
+}
+
+impl ShardMetrics {
+    fn new(namespace: &str, shard: i64) -> Self {
+        let labels = labels_for_shard(namespace, shard);
+        ShardMetrics {
+            append_latency: new_latency_histogram(
+                "oxia_server_follower_write_latency",
+                "Latency for write operations in the follower",
+                &labels,
+            ),
+        }
+    }
+}

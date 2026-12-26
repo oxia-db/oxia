@@ -94,7 +94,7 @@ impl Log {
             wal.reset(next_offset, 0).await?;
         }
         Ok(Log {
-            reader: LogReader::new(wal, quorum_commit),
+            reader: LogReader::new(wal, quorum_commit, applied.clone()),
             dir,
             heard_offset: applied_offset,
             encoded: Vec::new(),
