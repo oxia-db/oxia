@@ -290,7 +290,12 @@ fn test_delete_shard_leaves_the_slot_when_the_coordinator_goes_away_in_between()
         for _ in 0..1000 {
             match call(&client, NEW_TERM, new_term(1, 1)).await {
                 Ok(_) => break,
-                Err(status) => assert_eq!(status.code(), Code::Unavailable, "{status}"),
+                Err(status) => {
+                    // The shard is deleted, or has left since the call found its slot
+                    let error = ProtocolError::from_status(&status);
+                    let left = error == Some(ProtocolError::NodeIsNotMember);
+                    assert!(left || status.code() == Code::Unavailable, "{status}");
+                }
             }
             oxia_rt::sleep(Duration::from_millis(5)).await;
         }
