@@ -76,7 +76,7 @@ impl Local {
         ctx: CancellationToken,
         applying: Applying<F, R>,
     ) -> Local {
-        let tasks = Tasks::new(applying.storage.env.runtime.clone(), ctx);
+        let tasks = Tasks::new(applying.storage.env.config.runtime.clone(), ctx);
         tasks.spawn(applying.run(tasks.ctx().clone()));
         Local { tasks }
     }

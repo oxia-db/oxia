@@ -100,7 +100,7 @@ impl Downstream {
         ack_offset: i64,
         ack_offset_gauge: SyncGauge,
     ) -> Downstream {
-        let tasks = Tasks::new(storage.env.runtime.clone(), ctx);
+        let tasks = Tasks::new(storage.env.config.runtime.clone(), ctx);
         ack_offset_gauge.record(ack_offset);
         let sending = Sending::new(
             tasks.ctx().clone(),

@@ -26,12 +26,10 @@ use crate::lead::session_manager::tests::{close_session, create_session};
 use crate::sm::tests::write_entry;
 use oxia_db::Rejection;
 use oxia_db::tests::{get_value, put, puts};
-use oxia_key::compare::Encoder;
 
 use super::fixtures::simulate;
 use super::requests::{
-    become_leader, capture_logs, entries, freeze, head, new_term, new_term_with_features, read_all,
-    read_value, write,
+    become_leader, entries, freeze, head, new_term, read_all, read_value, write,
 };
 use crate::error::ShardError;
 use buffa::EnumValue;
@@ -285,62 +283,6 @@ fn test_leader_controller_new_term_fails_the_entries_not_applied() {
         assert!(matches!(err, ShardError::NotApplied { offset: 0 }), "{err}");
         lc.close().await.unwrap();
     });
-}
-
-/// Not in the Go tests.
-#[test]
-fn test_leader_controller_propose_record_checksum() {
-    simulate(async |env| {
-        let lc = env.open().await;
-        let checksum = [Feature::FEATURE_DB_CHECKSUM];
-        new_term_with_features(&lc, 1, &checksum).await;
-        become_leader(&lc, 1, 1, &checksum).await.unwrap();
-        write(&lc, "a").await.unwrap();
-        let db = lc.db().unwrap();
-        let before = db.checksum();
-        assert!(!before.is_zero());
-
-        lc.record_checksum().await;
-        let entries = entries(&lc).await;
-        let last = entries.last().unwrap();
-        let value = LogEntryValue::decode_from_slice(&last.value).unwrap();
-        let Some(log_entry_value::Value::ControlRequest(request)) = value.value else {
-            panic!("{value:?}");
-        };
-        assert!(matches!(
-            request.value,
-            Some(control_request::Value::RecordChecksum(_))
-        ));
-        assert_eq!(db.read_commit_offset().await.unwrap(), last.offset);
-        assert_eq!(db.checksum(), before);
-        drop(db);
-        lc.close().await.unwrap();
-    });
-}
-
-/// Not in the Go tests.
-#[test]
-fn test_leader_controller_propose_record_checksum_logs_a_failure() {
-    let logs = capture_logs(|| {
-        simulate(async |env| {
-            let checksum = [Feature::FEATURE_DB_CHECKSUM];
-            let lc = env.leader_with(Encoder::Hierarchical, &checksum).await;
-            write(&lc, "a").await.unwrap();
-            freeze(&lc, 1, true).await.unwrap();
-            lc.record_checksum().await;
-            // Only a leader records it: a shard that doesn't lead has nothing to say
-            new_term(&lc, 2).await.unwrap();
-            lc.record_checksum().await;
-            lc.close().await.unwrap();
-        });
-    });
-    let failed: Vec<_> = logs
-        .iter()
-        .filter(|line| line.contains("Failed to record checksum"))
-        .collect();
-    let expected = "WARN oxia_shard::shard::shard: Failed to record checksum shard=1 \
-                    term=1 error=oxia: node is not leader";
-    assert_eq!(failed, [expected], "{logs:#?}");
 }
 
 #[test]

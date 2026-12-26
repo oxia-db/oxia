@@ -105,7 +105,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
         replication_factor: u32,
     ) -> (Self, Answers) {
         let env = &storage.env;
-        let tasks = Tasks::new(env.runtime.clone(), ctx);
+        let tasks = Tasks::new(env.config.runtime.clone(), ctx);
         let votes = Votes::new(
             &env.namespace,
             env.shard,
@@ -123,7 +123,7 @@ impl<F: Fs + 'static, R: 'static> Quorum<F, R> {
             to_apply,
         ));
         let quorum = Quorum {
-            max_entry_size: max_entry_size(&env.wal_options),
+            max_entry_size: max_entry_size(&env.config.wal_options),
             storage,
             election_head,
             votes,

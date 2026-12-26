@@ -30,7 +30,7 @@ use oxia_rt::Runtime;
 use roble::Fs;
 use roble::sim::SimFs;
 
-use crate::director::director::Director;
+use crate::director::{Director, DirectorConfig};
 use crate::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use crate::sm::tests::write_entry;
 use crate::term::{Leadership, TermConfig};
@@ -153,12 +153,19 @@ pub fn new_director<F: Fs + Clone + 'static>(
     ));
     let wal = crate::wal::tests::wal_options(wal_dir);
     let rpc = ReplicationRpcProvider::new(None, String::new);
-    Director::new(runtime, kv, wal, crate::wal::tests::wal_buffer(), rpc)
+    Rc::new(Director::new(DirectorConfig {
+        runtime,
+        kv_factory: kv,
+        wal_options: wal,
+        wal_buffer: crate::wal::tests::wal_buffer(),
+        rpc,
+        checksum_interval: None,
+    }))
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Director<F, R> {
     /// What the leaders call their followers through.
     pub fn rpc(&self) -> &R {
-        &self.shared.rpc
+        &self.config.rpc
     }
 }

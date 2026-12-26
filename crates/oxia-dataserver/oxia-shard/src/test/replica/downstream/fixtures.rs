@@ -12,13 +12,12 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use crate::Storage;
-use crate::director::Shared;
 use crate::lead::quorum::Votes;
 use crate::replica::{Downstream, Replica, Target, split_metadata};
 use crate::sm::StateMachine;
 use crate::wal::ShardLog;
 use crate::wal::tests::{TempDir, append_all, wal_buffer, wal_options_with};
+use crate::{DirectorConfig, ShardEnv, Storage};
 use fanwal::Log;
 use oxia_async::CancellationToken;
 use oxia_metrics::{KeyValue, Unit, new_sync_gauge};
@@ -264,14 +263,15 @@ async fn with_env(runtime: Runtime, test: &impl AsyncFn(Env)) {
     let provider = Rc::new(FakeReplicationRpc::default());
     provider.manual_acks.set(true);
     *provider.send_snapshot.borrow_mut() = Box::new(|_| Ok(()));
-    let shared = Shared::new(
-        runtime.clone(),
-        Rc::new(kv_factory),
+    let config = DirectorConfig {
+        runtime: runtime.clone(),
+        kv_factory: Rc::new(kv_factory),
         wal_options,
-        wal_buffer(),
-        Rc::clone(&provider),
-    );
-    let env = shared.shard_env(NAMESPACE, SHARD, CancellationToken::new());
+        wal_buffer: wal_buffer(),
+        rpc: Rc::clone(&provider),
+        checksum_interval: None,
+    };
+    let env = ShardEnv::new(NAMESPACE, SHARD, Rc::new(config), CancellationToken::new());
     let opened = Storage::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
     let mut storage = opened.unwrap();
     storage.term = 1;

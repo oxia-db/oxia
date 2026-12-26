@@ -92,7 +92,7 @@ impl Upstream {
         heard: Rc<Heard>,
         stream: Stream,
     ) -> (Upstream, Promise<Result<(), ShardError>>) {
-        let tasks = Tasks::new(storage.env.runtime.clone(), ctx);
+        let tasks = Tasks::new(storage.env.config.runtime.clone(), ctx);
         let mut receiving = Receiving {
             ctx: tasks.ctx().clone(),
             storage,

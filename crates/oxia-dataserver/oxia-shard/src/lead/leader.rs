@@ -20,7 +20,6 @@ use buffa::EnumValue;
 use oxia_async::{Promise, Tasks};
 use oxia_db::{INVALID_TERM, feature};
 use oxia_proto::io::oxia::proto::v1::WriteRequest;
-use oxia_proto::proto::{ControlRequest, RecordChecksumRequest};
 use oxia_proto::replication::Feature;
 use roble::Fs;
 
@@ -41,8 +40,9 @@ pub(crate) struct Leader<F: Fs, R> {
     pub(super) local: Replica,
     pub(super) quorum: Rc<Quorum<F, R>>,
     pub(super) sessions: Rc<Sessions>,
-    /// Those that propose on their own: the expiry of the sessions, and the filter of a
-    /// split child. Their context is the one of the leader, the parent of the others.
+    /// Those that propose on their own: the expiry of the sessions, the records of the
+    /// checksum, and the filter of a split child. Their context is the one of the leader, the
+    /// parent of the others.
     pub(super) tasks: Tasks,
 }
 
@@ -59,16 +59,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
     /// which they are proposed.
     pub(crate) fn propose_write(&self, request: WriteRequest) -> Result<Proposed, ShardError> {
         self.quorum.propose(Proposal::Write(request))
-    }
-
-    /// Proposes to record the checksum of the database, if the shard has the feature: each
-    /// member has the one of the same offset then.
-    pub(crate) fn propose_record_checksum(&self) -> Result<Proposed, ShardError> {
-        let request = ControlRequest {
-            value: RecordChecksumRequest::default().into(),
-            ..ControlRequest::default()
-        };
-        self.quorum.propose(Proposal::Control(request))
     }
 
     /// Attaches a follower, or an observer, to the shard that leads its term.

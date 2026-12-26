@@ -291,7 +291,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         let state = self.state.read().await;
         let storage = self.opened(state.as_ref())?.storage();
         let snapshot = storage.sm.snapshot().await?;
-        let factory = &self.shared.kv_factory;
+        let factory = &self.config.kv_factory;
         Ok(Checkpoint {
             snapshot,
             generation: factory.database_generation(&storage.env.namespace, self.id()),
@@ -312,7 +312,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     ) -> Result<T, ShardError> {
         let state = self.state.read().await;
         let namespace = &self.opened(state.as_ref())?.storage().env.namespace;
-        let factory = &self.shared.kv_factory;
+        let factory = &self.config.kv_factory;
         if factory.database_generation(namespace, self.id()) != generation {
             return Err(ShardError::DatabaseReplaced);
         }

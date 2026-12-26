@@ -27,7 +27,7 @@ use roble::Fs;
 
 use super::leader::Leader;
 use super::session_manager::{Sessions, StoredSessions, read_sessions};
-use super::split_filter;
+use super::{checksums, split_filter};
 use crate::error::ShardError;
 use crate::lead::quorum::{Proposal, Quorum};
 use crate::replica::{Applying, Local, Replica};
@@ -60,7 +60,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         cancelled: impl Future<Output = ()>,
     ) -> Result<Self, ShardError> {
         let head = storage.log.last_entry_id().await?;
-        let tasks = Tasks::new(storage.env.runtime.clone(), storage.env.ctx.child_token());
+        let tasks = Tasks::new(
+            storage.env.config.runtime.clone(),
+            storage.env.ctx.child_token(),
+        );
         let (quorum, answers) = Quorum::new(
             tasks.ctx().child_token(),
             storage.clone(),
@@ -115,6 +118,10 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Leader<F, R> {
         self.delete_orphaned_ephemerals(orphaned_ephemerals).await;
         let expiry = Rc::clone(&self.sessions).expiry_loop(Rc::clone(&self.quorum));
         self.tasks.spawn(expiry);
+        if let Some(interval) = self.storage.env.config.checksum_interval {
+            let records = checksums::run(Rc::clone(&self.quorum), interval);
+            self.tasks.spawn(records);
+        }
         let filter = split_filter::run(Rc::clone(&self.quorum), applied_offset);
         self.tasks.spawn(filter);
         Ok(())

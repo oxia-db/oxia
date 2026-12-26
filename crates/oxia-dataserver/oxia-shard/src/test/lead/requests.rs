@@ -255,7 +255,7 @@ pub(super) fn delete(key: &str) -> WriteRequest {
     }
 }
 
-pub(super) async fn entries(lc: &Lc) -> Vec<LogEntry> {
+pub(in crate::lead) async fn entries(lc: &Lc) -> Vec<LogEntry> {
     let mut entries = Vec::new();
     let wal = lc.wal();
     if ShardLog::is_empty(&wal) {

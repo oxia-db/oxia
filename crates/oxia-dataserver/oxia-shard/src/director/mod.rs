@@ -13,12 +13,14 @@
 // limitations under the License.
 
 //! The shards of a data slot, from `shards_director.go`: a [`Director`], which is a
-//! [`ShardDirector`](crate::ShardDirector), and what the shards share.
+//! [`ShardDirector`](crate::ShardDirector), made from its [`DirectorConfig`].
 
+mod config;
 mod director;
 
+pub use self::config::DirectorConfig;
 pub use self::director::Director;
-pub(crate) use self::director::Shared;
+pub(crate) use self::director::DirectorMetrics;
 
 // The tests of the director, whose core the tests of other modules run on
 #[cfg(any(test, feature = "test-util"))]

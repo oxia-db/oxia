@@ -43,7 +43,7 @@ use crate::wal::tests::{
     TempDir as WalDir, append_all, open_watched, wal_buffer, wal_options_with,
 };
 use crate::wal::{INVALID_OFFSET, WalOptions};
-use crate::{Director, Shard, ShardDirector, ShardState};
+use crate::{Director, DirectorConfig, Shard, ShardDirector, ShardState};
 use fanwal::Buffer;
 use oxia_db::NoOpCallback;
 use oxia_db::kvstore::tests::{DirFs, FaultFs, TempDir};
@@ -610,13 +610,14 @@ fn shard<F: Fs + 'static>(
     wal: &WalOptions,
     wal_buffer: &Buffer,
 ) -> Rc<Fc<F>> {
-    let director = Director::new(
-        runtime.clone(),
-        Rc::clone(kv),
-        wal.clone(),
-        wal_buffer.clone(),
-        Rc::default(),
-    );
+    let director = Director::new(DirectorConfig {
+        runtime: runtime.clone(),
+        kv_factory: Rc::clone(kv),
+        wal_options: wal.clone(),
+        wal_buffer: wal_buffer.clone(),
+        rpc: Rc::default(),
+        checksum_interval: None,
+    });
     director.create(SHARD).unwrap()
 }
 

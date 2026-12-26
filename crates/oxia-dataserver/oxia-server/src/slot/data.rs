@@ -35,7 +35,7 @@ use oxia_shard::error::ShardError;
 use oxia_shard::rpc::ReplicationRpc;
 use oxia_shard::term::{Leadership, TermConfig};
 use oxia_shard::wal::WalOptions;
-use oxia_shard::{Director, ShardDirector};
+use oxia_shard::{Director, DirectorConfig, ShardDirector};
 use roble::Fs;
 use tokio::sync::oneshot;
 
@@ -359,17 +359,13 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
             Box::new(move || known.get().cloned().unwrap_or_default()),
         );
         let assignments = Rc::new(ShardAssignmentsDispatcher::new());
-        let director = self.new_director(&runtime, rpc);
-        let interval = self.options.scheduler.checksum.interval.to_duration();
-        if !interval.is_zero() {
-            director.schedule_checksums(interval);
-        }
+        let director = Rc::new(Director::new(self.director_config(&runtime, rpc)));
         DataSlot::new(runtime, director, assignments, instance_id)
     }
 
-    /// The director of the shards of the data slot of `runtime`, whose leaders call their
-    /// followers through `rpc`.
-    fn new_director(&self, runtime: &Runtime, rpc: Rc<R>) -> Rc<Director<F, R>> {
+    /// The configuration of the director of the data slot of `runtime`, whose leaders call
+    /// their followers through `rpc`.
+    fn director_config(&self, runtime: &Runtime, rpc: Rc<R>) -> DirectorConfig<F, R> {
         let storage = &self.options.storage;
         let cache_size_mb = usize::try_from(storage.database.read_cache_size_mb).unwrap_or(0);
         let kv_factory = kvstore::Factory::new(
@@ -384,17 +380,18 @@ impl<F: Fs + Clone + 'static, R: ReplicationRpc + 'static> SlotFactory<F, R> {
         )
         .notifications_retention(storage.notification.retention.to_duration())
         .meter_provider(Arc::new(metric::meter_provider().clone()));
-        let wal_options = WalOptions {
-            base_dir: storage.wal.dir.clone(),
-            ..WalOptions::default()
-        };
-        Director::new(
-            runtime.clone(),
-            Rc::new(kv_factory),
-            wal_options,
-            slot_buffer(&self.permits),
+        let checksum_interval = self.options.scheduler.checksum.interval.to_duration();
+        DirectorConfig {
+            runtime: runtime.clone(),
+            kv_factory: Rc::new(kv_factory),
+            wal_options: WalOptions {
+                base_dir: storage.wal.dir.clone(),
+                ..WalOptions::default()
+            },
+            wal_buffer: slot_buffer(&self.permits),
             rpc,
-        )
+            checksum_interval: (!checksum_interval.is_zero()).then_some(checksum_interval),
+        }
     }
 }
 

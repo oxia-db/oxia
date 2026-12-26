@@ -28,11 +28,11 @@ use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
-use crate::director::Shared;
 use crate::replica::Replica;
 use crate::rpc::tests::FakeReplicationRpc;
 use crate::wal::INVALID_OFFSET;
 use crate::wal::tests::{TempDir, append_all, entry_at, wal_buffer, wal_options};
+use crate::{DirectorConfig, ShardEnv};
 
 #[test]
 fn test_upstream_duplicate_ack_only_synced() {
@@ -410,14 +410,15 @@ fn simulate(test: impl AsyncFn(Env) + Clone + Sync + 'static) {
                     sync_data: false,
                 },
             );
-            let shared = Shared::new(
-                runtime.clone(),
-                Rc::new(kv),
-                wal_options(&wal_dir.0),
-                wal_buffer(),
-                Rc::default(),
-            );
-            let env = shared.shard_env("test", 0, CancellationToken::new());
+            let config = DirectorConfig {
+                runtime: runtime.clone(),
+                kv_factory: Rc::new(kv),
+                wal_options: wal_options(&wal_dir.0),
+                wal_buffer: wal_buffer(),
+                rpc: Rc::default(),
+                checksum_interval: None,
+            };
+            let env = ShardEnv::new("test", 0, Rc::new(config), CancellationToken::new());
             let opened = Storage::open(Rc::new(env), Some(Encoder::Hierarchical)).await;
             let mut storage = opened.unwrap();
             storage.term = 1;

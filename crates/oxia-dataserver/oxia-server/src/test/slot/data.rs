@@ -18,6 +18,7 @@
 use std::net::{Ipv4Addr, SocketAddr, TcpListener};
 use std::pin::pin;
 use std::sync::Arc;
+use std::time::Duration;
 
 use grpc_compio::BoxError;
 use grpc_compio::server::{Routes, Server, Slot as SingleSlot, SlotBridge, Slots};
@@ -369,6 +370,20 @@ fn test_data_slot_shuts_down() {
         );
         state.stop(slot_ctx).await;
     });
+}
+
+/// The leaders record their checksums as often as the options say, or never.
+#[test]
+fn test_slot_factory_takes_the_interval_of_the_checksums() {
+    for (seconds, expected) in [(300, Some(Duration::from_secs(300))), (-1, None)] {
+        let mut options = Options::default();
+        options.scheduler.checksum.interval = oxia_config::Duration::from_secs(seconds);
+        let new_rpc = |_: &Runtime, _| ReplicationRpcProvider::new(None, String::new);
+        let factory = SlotFactory::new(options, FileFs, Box::new(new_rpc));
+        let rpc = ReplicationRpcProvider::new(None, String::new);
+        let config = factory.director_config(&Runtime::compio(), rpc);
+        assert_eq!(config.checksum_interval, expected);
+    }
 }
 
 /// The logs cache their entries in the memory of `storage.wal.cacheSizeMB`,

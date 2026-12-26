@@ -28,9 +28,7 @@
 //! server (`oxia-server`) runs the calls of the clients, of the coordinator and of the leaders
 //! of other servers on the shards.
 
-mod checksum_scheduler;
 mod director;
-mod env;
 pub mod error;
 mod fenced;
 mod follow;
@@ -50,21 +48,20 @@ use std::rc::Rc;
 
 use roble::Fs;
 
-pub use self::director::Director;
+pub use self::director::{Director, DirectorConfig};
 pub use self::lead::{Gets, Keys, Reader, Records, Subscription};
 pub use self::shard::Shard;
 /// The features that the shards support, which the server announces to
 /// the coordinator.
 pub use oxia_db::feature;
 
-use self::env::{ShardEnv, ShardMetrics};
 use self::error::ShardError;
 use self::fenced::Fenced;
 use self::follow::Follower;
 use self::lead::Leader;
 use self::not_member::NotMember;
 use self::rpc::ReplicationRpc;
-use self::shard::{Change, ShardRole, ShardState};
+use self::shard::{Change, ShardEnv, ShardRole, ShardState};
 use self::stopped::Stopped;
 use self::storage::Storage;
 

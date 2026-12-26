@@ -205,7 +205,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
     async fn send_snapshot(&self) -> Result<(), ShardError> {
         self.metrics.started.inc();
         let env = &self.storage.env;
-        let opened = env.rpc.send_snapshot(
+        let opened = env.config.rpc.send_snapshot(
             &self.member,
             &env.namespace,
             self.shard,
@@ -292,7 +292,7 @@ impl<F: Fs + 'static, R: ReplicateStreamProvider> Sending<F, R> {
 
     async fn send_entries(&self, cursor: &mut Cursor) -> Result<(), ShardError> {
         let env = &self.storage.env;
-        let stream = env.rpc.get_replicate_stream(
+        let stream = env.config.rpc.get_replicate_stream(
             &self.member,
             &env.namespace,
             self.shard,

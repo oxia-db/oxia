@@ -26,7 +26,7 @@ use oxia_rt::Runtime;
 use oxia_shard::rpc::{ReplicationRpc, ReplicationRpcProvider};
 use oxia_shard::term::Leadership;
 use oxia_shard::wal::tests::{TempDir, wal_buffer, wal_options};
-use oxia_shard::{Director, Shard, ShardDirector};
+use oxia_shard::{Director, DirectorConfig, Shard, ShardDirector};
 use roble::sim::SimFs;
 
 use crate::service::coordination;
@@ -195,12 +195,18 @@ impl<R: ReplicationRpc + 'static> Env<R> {
             },
         ));
         let wal_dir = TempDir::new("handler");
-        let wal = wal_options(&wal_dir.0);
-        let director = Director::new(runtime.clone(), kv, wal, wal_buffer(), rpc);
+        let director = Director::new(DirectorConfig {
+            runtime: runtime.clone(),
+            kv_factory: kv,
+            wal_options: wal_options(&wal_dir.0),
+            wal_buffer: wal_buffer(),
+            rpc,
+            checksum_interval: None,
+        });
         Env {
             runtime,
             fs,
-            director,
+            director: Rc::new(director),
             wal_dir,
         }
     }

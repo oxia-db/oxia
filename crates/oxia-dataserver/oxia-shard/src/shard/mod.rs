@@ -21,12 +21,14 @@
 
 mod changes;
 mod clients;
+mod env;
 mod shard;
 mod state;
 
 use oxia_async::Promise;
 use roble::Fs;
 
+pub(crate) use self::env::ShardEnv;
 pub use self::shard::Shard;
 pub(crate) use self::state::ShardState;
 use crate::error::ShardError;

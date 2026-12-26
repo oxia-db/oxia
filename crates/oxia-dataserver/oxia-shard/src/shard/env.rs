@@ -17,29 +17,22 @@
 use std::rc::Rc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fanwal::Buffer;
 use oxia_async::CancellationToken;
 use oxia_checksum::Checksum;
-use oxia_db::kvstore;
 use oxia_metrics::{
     LatencyHistogram, SyncGauge, Unit, labels_for_shard, new_latency_histogram, new_sync_gauge,
 };
-use oxia_rt::Runtime;
 use roble::Fs;
 
-use crate::wal::WalOptions;
+use crate::director::DirectorConfig;
 
-/// What never changes for a shard on this server, which its parts share: its name,
-/// what runs its tasks, where its files are, the calls to the other members, its
-/// context and its metrics.
+/// What never changes for a shard on this server, which its parts share: its name, what it
+/// runs with, its context and its metrics.
 pub(crate) struct ShardEnv<F: Fs, R> {
     pub(crate) namespace: String,
     pub(crate) shard: i64,
-    pub(crate) runtime: Runtime,
-    pub(crate) kv_factory: Rc<kvstore::Factory<F>>,
-    pub(crate) wal_options: WalOptions,
-    pub(crate) wal_buffer: Buffer,
-    pub(crate) rpc: Rc<R>,
+    /// The configuration of its director.
+    pub(crate) config: Rc<DirectorConfig<F, R>>,
     /// The context of the shard: the parent of those of its roles, cancelled as it
     /// closes.
     pub(crate) ctx: CancellationToken,
@@ -47,6 +40,22 @@ pub(crate) struct ShardEnv<F: Fs, R> {
 }
 
 impl<F: Fs, R> ShardEnv<F, R> {
+    /// The environment of `shard` of `namespace`, in the context `ctx`.
+    pub(crate) fn new(
+        namespace: &str,
+        shard: i64,
+        config: Rc<DirectorConfig<F, R>>,
+        ctx: CancellationToken,
+    ) -> Self {
+        ShardEnv {
+            namespace: namespace.to_owned(),
+            shard,
+            config,
+            ctx,
+            metrics: ShardMetrics::new(namespace, shard),
+        }
+    }
+
     pub(crate) fn now_millis(&self) -> u64 {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         now.map_or(0, |now| now.as_millis() as u64)
@@ -65,7 +74,7 @@ pub(crate) struct ShardMetrics {
 }
 
 impl ShardMetrics {
-    pub(crate) fn new(namespace: &str, shard: i64) -> Self {
+    fn new(namespace: &str, shard: i64) -> Self {
         let labels = labels_for_shard(namespace, shard);
         ShardMetrics {
             write_latency: new_latency_histogram(

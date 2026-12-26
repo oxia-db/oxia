@@ -38,3 +38,4 @@ pub(crate) use self::requests::{
     add_follower, become_leader, capture_logs, follower_head, freeze, get, new_term,
     new_term_with_features, read_all,
 };
+pub(super) use self::requests::{entries, write};

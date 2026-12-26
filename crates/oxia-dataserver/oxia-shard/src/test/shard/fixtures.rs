@@ -128,7 +128,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     }
 
     pub fn runtime(&self) -> &Runtime {
-        &self.shared.runtime
+        &self.config.runtime
     }
 
     pub fn role(&self) -> Role {

@@ -138,7 +138,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Quorum<F, R> {
             ..TruncateRequest::default()
         };
         // The shard may close meanwhile
-        let truncated = env.rpc.truncate(member, &request);
+        let truncated = env.config.rpc.truncate(member, &request);
         let truncated = self.tasks.ctx().run_until_cancelled(truncated).await;
         let head = truncated.ok_or(ShardError::Closed)??.head_entry_id;
         tracing::info!(

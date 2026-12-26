@@ -21,6 +21,7 @@
 //! writes, [`WrapperUpdateCallback`], keeps the shadow keys of the sessions and the entries of
 //! the indexes in step with the records. The followers apply the writes with it too.
 
+mod checksums;
 mod election;
 mod leader;
 pub(crate) mod quorum;

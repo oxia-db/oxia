@@ -66,7 +66,13 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         env: Rc<ShardEnv<F, R>>,
         key_sorting: Option<Encoder>,
     ) -> Result<Self, ShardError> {
-        let db = Db::open(&env.kv_factory, &env.namespace, env.shard, key_sorting).await?;
+        let db = Db::open(
+            &env.config.kv_factory,
+            &env.namespace,
+            env.shard,
+            key_sorting,
+        )
+        .await?;
         let read = async {
             let (term, options) = db.read_term().await?;
             db.enable_notifications(options.notifications_enabled);
@@ -83,8 +89,8 @@ impl<F: Fs + 'static, R> Storage<F, R> {
         let flush = sm.flush_before_trim();
         let watches = Watches::at(applied_offset);
         let log = wal::open(
-            &env.wal_options,
-            &env.wal_buffer,
+            &env.config.wal_options,
+            &env.config.wal_buffer,
             ShardHooks::new(&env.namespace, env.shard, flush),
             &watches,
         );
@@ -207,5 +213,5 @@ pub(crate) async fn delete_log<F: Fs, R>(env: &ShardEnv<F, R>, log: Log) -> Resu
     if log.delete().await.is_ok() {
         return Ok(());
     }
-    wal::remove(&env.wal_options, &env.namespace, env.shard).await
+    wal::remove(&env.config.wal_options, &env.namespace, env.shard).await
 }

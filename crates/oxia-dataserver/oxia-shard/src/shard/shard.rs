@@ -20,13 +20,11 @@ use std::rc::Rc;
 
 use oxia_async::CancellationToken;
 use oxia_key::compare::Encoder;
-use oxia_metrics::UpDownCounter;
-use oxia_proto::replication::Feature;
 use roble::Fs;
 use tokio::sync::RwLock;
 
-use super::{Change, ShardRole, ShardState};
-use crate::director::Shared;
+use super::{Change, ShardEnv, ShardRole, ShardState};
+use crate::director::{DirectorConfig, DirectorMetrics};
 use crate::error::ShardError;
 use crate::rpc::ReplicationRpc;
 use crate::term::Role;
@@ -44,7 +42,9 @@ use crate::{Leader, Stopped, Storage};
 /// [`ShardError::Closed`].
 pub struct Shard<F: Fs + 'static, R: ReplicationRpc + 'static> {
     id: i64,
-    pub(super) shared: Rc<Shared<F, R>>,
+    pub(super) config: Rc<DirectorConfig<F, R>>,
+    /// Where the shard counts itself.
+    metrics: Rc<DirectorMetrics>,
     /// The context of the shard, the parent of those of its roles. Cancelled, the shard is
     /// closed, or closes once the change that is under way ends.
     ctx: CancellationToken,
@@ -68,12 +68,18 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> fmt::Debug for Shard<F, R> {
 }
 
 impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
-    /// The shard `id`, which no call opened yet, with what it shares with the others of its
-    /// slot. `ctx` is its context.
-    pub(crate) fn new(id: i64, shared: Rc<Shared<F, R>>, ctx: CancellationToken) -> Self {
+    /// The shard `id` of the director of `config` and `metrics`, which no call opened yet.
+    /// `ctx` is its context.
+    pub(crate) fn new(
+        id: i64,
+        config: Rc<DirectorConfig<F, R>>,
+        metrics: Rc<DirectorMetrics>,
+        ctx: CancellationToken,
+    ) -> Self {
         Shard {
             id,
-            shared,
+            config,
+            metrics,
             ctx,
             state: RwLock::new(None),
             cleaned: Cell::new(false),
@@ -134,7 +140,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             return Ok(open);
         }
         let opened = self.open_files(namespace, key_sorting).await?;
-        self.counter(opened.role()).inc();
+        self.metrics.count_of(opened.role()).inc();
         Ok(opened)
     }
 
@@ -145,21 +151,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         before: Role,
         after: Option<ShardState<F, R>>,
     ) {
-        self.counter(before).dec();
+        self.metrics.count_of(before).dec();
         if let Some(after) = &after {
-            self.counter(after.role()).inc();
+            self.metrics.count_of(after.role()).inc();
         }
         *state = after;
-    }
-
-    /// Where a shard in `role` counts, among the leaders of the server or its followers, as
-    /// Go's director counts its controllers: one that is open and doesn't lead is a
-    /// follower.
-    fn counter(&self, role: Role) -> &UpDownCounter {
-        match role {
-            Role::Leader => &self.shared.leaders_count,
-            Role::NotMember | Role::Fenced | Role::Follower => &self.shared.followers_count,
-        }
     }
 
     async fn open_files(
@@ -168,12 +164,12 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         key_sorting: Option<Encoder>,
     ) -> Result<ShardState<F, R>, ShardError> {
         if !self.cleaned.get() {
-            let cleaned = self.shared.kv_factory.cleanup_snapshots(self.id).await;
+            let cleaned = self.config.kv_factory.cleanup_snapshots(self.id).await;
             cleaned.map_err(ShardError::Snapshots)?;
             self.cleaned.set(true);
         }
-        let ctx = self.ctx.child_token();
-        let env = self.shared.shard_env(namespace, self.id, ctx);
+        let (config, ctx) = (Rc::clone(&self.config), self.ctx.child_token());
+        let env = ShardEnv::new(namespace, self.id, config, ctx);
         let storage = Storage::open(Rc::new(env), key_sorting).await?;
         tracing::info!(
             namespace,
@@ -219,32 +215,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
             ShardError::Closed
         } else {
             unopened
-        }
-    }
-
-    /// Records the checksum of the database, if the shard leads and has the feature, as
-    /// Go's `ProposeRecordChecksum`: each member that applies the entry has the checksum of
-    /// its database at the same offset. It logs whether the entry was applied, and fails no
-    /// caller.
-    pub(crate) async fn record_checksum(&self) {
-        let (term, proposed) = {
-            let state = self.state.read().await;
-            let Ok(leader) = self.leader(state.as_ref()) else {
-                return;
-            };
-            let storage = leader.storage();
-            let features = storage.sm.features();
-            if !features.contains(Feature::FEATURE_DB_CHECKSUM) {
-                return;
-            }
-            (storage.term, leader.propose_record_checksum())
-        };
-        let recorded = async { proposed?.await };
-        match recorded.await {
-            Ok(_) => tracing::debug!(shard = self.id, term, "Recorded checksum"),
-            Err(error) => {
-                tracing::warn!(shard = self.id, term, %error, "Failed to record checksum");
-            }
         }
     }
 

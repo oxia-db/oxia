@@ -120,6 +120,7 @@ async fn replace<F: Fs + 'static, R>(
     deleted.map_err(|error| error.unavailable("failed to delete WAL"))?;
     closed.map_err(failed("failed to close Database"))?;
     let loader = env
+        .config
         .kv_factory
         .new_snapshot_loader(&env.namespace, env.shard)
         .await;

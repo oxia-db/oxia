@@ -31,7 +31,7 @@ use crate::lead::WrapperUpdateCallback;
 use crate::sm::apply_log_entry;
 use crate::wal::tests::{TempDir, open_watched, wal_buffer, wal_options, wal_options_with};
 use crate::wal::{INVALID_OFFSET, ShardLog, WalOptions};
-use crate::{Director, Shard, ShardDirector};
+use crate::{Director, DirectorConfig, Shard, ShardDirector};
 use buffa::MessageView;
 use fanwal::{Buffer, Log};
 use oxia_db::{Db, TermOptions};
@@ -57,18 +57,20 @@ pub(crate) struct Env {
     pub(crate) wal_dir: Rc<TempDir>,
     pub(crate) runtime: Runtime,
     pub(crate) rpc: Rc<FakeReplicationRpc>,
+    pub(in crate::lead) checksum_interval: Option<Duration>,
 }
 
 impl Env {
     /// The shard, of a new director, which no call opened yet.
     pub(crate) fn shard(&self) -> Rc<Lc> {
-        let director = Director::new(
-            self.runtime.clone(),
-            Rc::clone(&self.kv),
-            self.wal.clone(),
-            self.wal_buffer.clone(),
-            Rc::clone(&self.rpc),
-        );
+        let director = Director::new(DirectorConfig {
+            runtime: self.runtime.clone(),
+            kv_factory: Rc::clone(&self.kv),
+            wal_options: self.wal.clone(),
+            wal_buffer: self.wal_buffer.clone(),
+            rpc: Rc::clone(&self.rpc),
+            checksum_interval: self.checksum_interval,
+        });
         director.create(SHARD).unwrap()
     }
 
@@ -261,6 +263,7 @@ impl Env {
             wal_dir,
             runtime,
             rpc: Rc::default(),
+            checksum_interval: None,
         }
     }
 }
@@ -400,6 +403,14 @@ impl Env {
         }
     }
 
+    /// The environment whose leaders record their checksums every `interval`.
+    pub(in crate::lead) fn with_checksum_interval(self, interval: Duration) -> Env {
+        Env {
+            checksum_interval: Some(interval),
+            ..self
+        }
+    }
+
     pub(in crate::lead) fn cold(&self) -> Env {
         let kv = Factory::new(
             StoreEnv::new(self.fs.clone(), self.runtime.clone()),
@@ -418,6 +429,7 @@ impl Env {
             wal_dir: Rc::clone(&self.wal_dir),
             runtime: self.runtime.clone(),
             rpc: Rc::clone(&self.rpc),
+            checksum_interval: self.checksum_interval,
         }
     }
 
