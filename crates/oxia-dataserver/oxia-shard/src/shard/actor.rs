@@ -14,12 +14,14 @@
 
 //! The actor of a shard: its main loop, which alone has its state.
 
+use std::cmp::Reverse;
 use std::collections::VecDeque;
 use std::future::pending;
 use std::mem;
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Tasks, promise};
+use oxia_db::INVALID_TERM;
 use oxia_key::compare::Encoder;
 use roble::Fs;
 use tokio::sync::mpsc;
@@ -36,7 +38,9 @@ use crate::{DirectorConfig, Role};
 /// function, on its own fields. Nothing else changes them.
 ///
 /// What takes time runs beside it, one at a time: a change takes the state of the shard into a
-/// task of its own, and comes back with the next one, and the calls that come meanwhile wait here.
+/// task of its own, and comes back with the next one, and the calls that come meanwhile wait here,
+/// in their order. A new term [goes ahead](Self::next) of them, and what waits can
+/// [end](UnderWay::ends_for) the change that it waits for.
 pub(super) struct Actor<F: Fs + 'static, R: ReplicationRpc + 'static> {
     id: i64,
     config: Rc<DirectorConfig<F, R>>,
@@ -61,9 +65,33 @@ pub(super) struct Actor<F: Fs + 'static, R: ReplicationRpc + 'static> {
 struct UnderWay<F: Fs + 'static, R: ReplicationRpc + 'static> {
     /// The task, in the context of the change.
     tasks: Tasks,
-    /// The term of the change, or of the shard, the later one: a new term after it cancels it.
+    /// The term of the change, or of the shard, the later one.
     term: i64,
+    /// Whether it installs the snapshot of a leader.
+    is_install: bool,
     event: Promise<Event<F, R>>,
+}
+
+impl<F: Fs + 'static, R: ReplicationRpc + 'static> UnderWay<F, R> {
+    /// Whether it ends for `change`, which waits for it, rather than wait for another server that
+    /// may be gone. A change that the shard would refuse ends nothing.
+    ///
+    /// - A later term: the member has to take part in the election.
+    /// - The deletion of the shard: a split that starts over deletes members that may still be
+    ///   installing a snapshot.
+    /// - The next snapshot of the same leader, as its next stream takes the place of the one
+    ///   before: it gave up on the first, whose connection may be dead, which the server only
+    ///   notices after two hours. One that doesn't say its term may be of an earlier leader.
+    fn ends_for(&self, change: &Change) -> bool {
+        match change {
+            Change::NewTerm { .. } => change.new_term_after(self.term).is_some(),
+            Change::Delete { term, .. } => *term >= self.term,
+            Change::InstallSnapshot { term, .. } => {
+                self.is_install && *term == self.term && *term != INVALID_TERM
+            }
+            _ => false,
+        }
+    }
 }
 
 /// What a task that is under way ends with.
@@ -141,10 +169,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         self.go_on();
     }
 
-    /// Starts the calls that wait, in the order in which they came, until one changes the shard.
+    /// Starts the calls that wait, until one changes the shard. That one ends early if another that
+    /// waits [puts an end to it](UnderWay::ends_for).
     fn go_on(&mut self) {
         while self.under_way.is_none()
-            && let Some(call) = self.waiting.pop_front()
+            && let Some(call) = self.next()
         {
             match call {
                 Call::Look(look) => look(self.state.as_ref()),
@@ -154,26 +183,40 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
                 },
             }
         }
-        self.give_way();
+        if let Some(under_way) = &self.under_way {
+            let mut waiting = self.waiting.iter();
+            if waiting.any(|call| matches!(call, Call::Change(c) if under_way.ends_for(c))) {
+                under_way.tasks.ctx().cancel();
+            }
+        }
     }
 
-    /// Cancels the change that is under way if a later term waits for it: the shard would take no
-    /// part in the election as long as the change waits for another server.
-    fn give_way(&self) {
-        let Some(UnderWay { tasks, term, .. }) = &self.under_way else {
-            return;
+    /// The call to start next: the first that came, but for a new term after the shard's, the
+    /// latest of them, which goes ahead of the others. They are of earlier terms, and hear so once
+    /// they start: an election doesn't wait for them, and needs this member.
+    fn next(&mut self) -> Option<Call<F, R>> {
+        let Some(state) = &self.state else {
+            // It opens the files first, if it can: the term of the shard isn't known until then
+            return self.waiting.pop_front();
         };
-        let is_later =
-            |call: &Call<_, _>| matches!(call, Call::Change(c) if c.is_new_term_after(*term));
-        if self.waiting.iter().any(is_later) {
-            tasks.ctx().cancel();
+        let term = state.replica().term().number;
+        let new_terms = self.waiting.iter().enumerate().filter_map(|(i, call)| {
+            let Call::Change(change) = call else {
+                return None;
+            };
+            Some((change.new_term_after(term)?, Reverse(i)))
+        });
+        match new_terms.max() {
+            Some((_, Reverse(i))) => self.waiting.remove(i),
+            None => self.waiting.pop_front(),
         }
     }
 
     fn change(&mut self, state: ShardState<F, R>, change: Box<Change>) {
         let ctx = self.ctx.child_token();
         let term = change.term().max(state.replica().term().number);
-        self.start(ctx.clone(), term, async move {
+        let is_install = matches!(*change, Change::InstallSnapshot { .. });
+        self.start(ctx.clone(), term, is_install, async move {
             Event::Changed(change.run(state, &ctx).await)
         });
     }
@@ -189,25 +232,31 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         let env = ShardEnv::new(namespace, self.id, config, self.ctx.clone(), published);
         let has_opened = self.has_opened;
         self.waiting.push_front(Call::Change(change));
-        // Nothing cancels it: the term of the shard isn't known until then
+        // No call ends it early: the term of the shard isn't known until then
         let opened = Box::pin(open(env, key_sorting, has_opened));
-        self.start(self.ctx.child_token(), i64::MAX, async move {
+        self.start(self.ctx.child_token(), i64::MAX, false, async move {
             Event::Opened(opened.await)
         });
     }
 
-    /// Has a task of its own do `work`, in the context `ctx`, which a new term after `term`
-    /// cancels.
+    /// Has a task of its own do `work`, in the context `ctx`: a change of `term`, which installs a
+    /// snapshot if `is_install`.
     fn start(
         &mut self,
         ctx: CancellationToken,
         term: i64,
+        is_install: bool,
         work: impl Future<Output = Event<F, R>> + 'static,
     ) {
         let tasks = Tasks::new(self.config.runtime.clone(), ctx);
         let (resolver, event) = promise();
         tasks.spawn(async move { resolver.resolve(work.await) });
-        self.under_way = Some(UnderWay { tasks, term, event });
+        self.under_way = Some(UnderWay {
+            tasks,
+            term,
+            is_install,
+            event,
+        });
     }
 
     /// Takes the shard back, in its next role, or without its files.

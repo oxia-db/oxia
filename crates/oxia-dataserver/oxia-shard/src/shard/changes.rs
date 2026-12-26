@@ -35,7 +35,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// term before, records the term, with `config`, if the call has one, and returns where
     /// its log ends and its commit offset, for the election.
     ///
-    /// It doesn't wait for the calls of an earlier term that wait for another server: they end.
+    /// An election needs it soon: a later term than the shard's goes ahead of the calls that wait,
+    /// and the one under way ends if it waits for another server.
     ///
     /// # Errors
     ///
@@ -171,6 +172,8 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
     /// offset of the snapshot, and makes the shard a follower. Until then, an install that
     /// fails leaves the shard fenced with all that it had, and after that with the database
     /// that is on disk, whole. `split` is as for [`append_entries`](Self::append_entries).
+    ///
+    /// The next snapshot of the same leader takes its place: the leader gave up on this one.
     ///
     /// # Errors
     ///

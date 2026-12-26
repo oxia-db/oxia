@@ -12,9 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
+use std::pin::pin;
 use std::rc::Rc;
 use std::time::Duration;
 
+use oxia_db::tests::poll_now;
 use oxia_error::{Code, ProtocolError};
 use oxia_proto::replication::{BecomeLeaderRequest, EntryId, LogEntry};
 use oxia_shard::INVALID_OFFSET;
@@ -156,18 +158,19 @@ fn test_internal_become_leader_get_or_create_leader_error() {
     });
 }
 
-/// A new term while the shard changes waits for the change, as Go's `NewTerm` waits for
-/// the lock of the director.
+/// A new term that comes while the shard takes an earlier one waits for it, as it waits for no other
+/// server.
 #[test]
 fn test_internal_new_term_while_the_shard_becomes_a_follower() {
     simulate(async |env| {
         let shard = env.shard(1);
         env.call(NEW_TERM, &new_term(1, 1)).await;
 
-        let (_, status) = env
-            .call_during_a_new_term(&shard, 2, NEW_TERM, &new_term(1, 3))
-            .await;
+        let mut earlier = pin!(shard.new_term(NAMESPACE, 2, None));
+        assert!(poll_now(earlier.as_mut()).is_pending());
+        let (_, status) = env.call(NEW_TERM, &new_term(1, 3)).await;
         assert_eq!(status.code(), Code::Ok, "{status}");
+        earlier.await.unwrap();
         assert_eq!(shard.term().await, 3);
         shard.close().await.unwrap();
     });

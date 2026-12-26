@@ -37,8 +37,10 @@ use crate::rpc::ReplicationRpc;
 /// The calls of the coordinator and of the leaders of other servers open it, as Go's
 /// `GetOrCreateLeader` and `GetOrCreateFollower` do, and move it from one role to the next, one
 /// at a time, in the order in which they come. A call goes on to its end even if its caller goes
-/// away, but for [`become_leader`](Self::become_leader). One that waits for another server ends
-/// early for a [new term](Self::new_term) after its own.
+/// away, but for [`become_leader`](Self::become_leader). A later [term](Self::new_term) goes ahead
+/// of the calls that wait. The one under way ends early for it, if it waits for another server, and
+/// so it does for the [deletion](Self::delete) of the shard, and for the next
+/// [snapshot](Self::install_snapshot) of the same leader.
 ///
 /// The calls of the clients don't wait for those: they go to the leader, or hear at once that
 /// there is none. Nor does [`get_status`](Self::get_status).
@@ -188,8 +190,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Shard<F, R> {
         }
     }
 
-    /// Deletes the shard in `term`, as Go's `DeleteShard`, with its log and its database. The
-    /// caller then has the director [forget](crate::ShardDirector::remove) it.
+    /// Deletes the shard in `term`, as Go's `DeleteShard`, with its log and its database. It
+    /// doesn't wait for another server: a call that does ends. The caller then has the director
+    /// [forget](crate::ShardDirector::remove) the shard.
     ///
     /// # Errors
     ///

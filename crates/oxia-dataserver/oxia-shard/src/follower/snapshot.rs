@@ -30,9 +30,10 @@ use crate::replica::Replica;
 use crate::rpc::{ReplicationRpc, Replies, Requests, Stream};
 use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 
-/// Replaces the log and the database of the shard in `role` with the snapshot of `stream`,
-/// whose records outside the range of `split`, if any, go. The shard then follows the
-/// leader, which gets the offset of the last entry that the snapshot holds.
+/// Replaces the log and the database of the shard in `role` with the snapshot of `stream`, of the
+/// leader of `term`, or of one that doesn't say it, whose records outside the range of `split`, if
+/// any, go. The shard then follows the leader, which gets the offset of the last entry that the
+/// snapshot holds.
 ///
 /// The snapshot loads beside the files of the shard, whose role has ended: until it is whole,
 /// nothing that the shard has goes. An install that ends early, as the leader is gone or as `ctx`
@@ -52,6 +53,7 @@ use crate::shard::{Changed, ShardEnv, ShardRole, ShardState};
 ///   snapshot failed.
 pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
     role: impl ShardRole<F, R>,
+    term: i64,
     split: Option<SplitRange>,
     stream: Stream,
     ctx: &CancellationToken,
@@ -67,6 +69,10 @@ pub(crate) async fn install<F: Fs + 'static, R: ReplicationRpc + 'static>(
         term = role.replica().term().number,
         "Installing snapshot..."
     );
+    // Before the first chunk, which may never come: the leader of an earlier term may be gone
+    if let Err(error) = check_snapshot_term(role.replica(), term) {
+        return (Some(role.into()), Err(error));
+    }
     let first = match first_chunk(role.replica(), &mut requests, ctx).await {
         Ok(Some(first)) => first,
         Ok(None) => return (Some(role.into()), Ok(())),
@@ -101,19 +107,21 @@ async fn first_chunk<F: Fs, R>(
     requests: &mut Requests,
     ctx: &CancellationToken,
 ) -> Result<Option<Bytes>, ShardError> {
-    let term = replica.term().number;
     let first = next_chunk(requests, ctx, "failed to read first snapshot chunk");
     let Some(first) = first.await? else {
         return Ok(None);
     };
-    let sent = decode_chunk(&first)?.term;
-    if term != INVALID_TERM && sent != INVALID_TERM && term != sent {
-        return Err(ShardError::InvalidTerm {
-            term: sent,
-            current: term,
-        });
-    }
+    check_snapshot_term(replica, decode_chunk(&first)?.term)?;
     Ok(Some(first))
+}
+
+/// Checks that a snapshot of the leader of `term`, or of one that doesn't say it, is for the shard
+/// of `replica`: one without a term takes any.
+fn check_snapshot_term<F: Fs, R>(replica: &Replica<F, R>, term: i64) -> Result<(), ShardError> {
+    if term == INVALID_TERM || replica.term().number == INVALID_TERM {
+        return Ok(());
+    }
+    replica.check_term(term)
 }
 
 /// A snapshot that is on disk, whole, beside the files of the shard.

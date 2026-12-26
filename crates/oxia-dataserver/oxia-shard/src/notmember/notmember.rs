@@ -80,11 +80,11 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for NotMember
 
     async fn install_snapshot(
         self,
-        _: i64,
+        term: i64,
         split: Option<SplitRange>,
         stream: Stream,
         ctx: &CancellationToken,
     ) -> Changed<F, R, ()> {
-        snapshot::install(self, split, stream, ctx).await
+        snapshot::install(self, term, split, stream, ctx).await
     }
 }

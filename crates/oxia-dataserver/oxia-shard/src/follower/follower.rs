@@ -176,7 +176,7 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
 
     async fn install_snapshot(
         self,
-        _: i64,
+        term: i64,
         split: Option<SplitRange>,
         stream: Stream,
         ctx: &CancellationToken,
@@ -185,6 +185,6 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> ShardRole<F, R> for Follower<
             return (Some(self.into()), Err(ShardError::Replicating));
         }
         let split = split.or_else(|| self.split.clone());
-        snapshot::install(self, split, stream, ctx).await
+        snapshot::install(self, term, split, stream, ctx).await
     }
 }

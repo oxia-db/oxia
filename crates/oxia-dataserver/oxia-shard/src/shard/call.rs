@@ -17,7 +17,7 @@
 use std::rc::Rc;
 
 use oxia_async::{CancellationToken, Promise, Resolver};
-use oxia_db::INVALID_TERM;
+use oxia_db::{INVALID_TERM, feature};
 use oxia_key::compare::Encoder;
 use roble::Fs;
 
@@ -137,9 +137,18 @@ impl Change {
         }
     }
 
-    /// Whether it fences the shard in a term after `term`.
-    pub(super) fn is_new_term_after(&self, term: i64) -> bool {
-        matches!(self, Change::NewTerm { term: new, .. } if *new > term)
+    /// The term that it fences the shard in, if it is after `term`, and if this binary supports the
+    /// features that it pins: the shard refuses it otherwise.
+    pub(super) fn new_term_after(&self, term: i64) -> Option<i64> {
+        let Change::NewTerm {
+            term: new, config, ..
+        } = self
+        else {
+            return None;
+        };
+        let pinned = config.iter().flat_map(|config| &config.features);
+        let is_taken = *new > term && feature::unsupported(pinned.copied()).is_empty();
+        is_taken.then_some(*new)
     }
 
     /// The namespace, and the key sorting if any, that a shard whose files aren't open opens them

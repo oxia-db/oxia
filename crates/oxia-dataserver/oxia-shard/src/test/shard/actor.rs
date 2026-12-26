@@ -19,16 +19,18 @@ use std::future::poll_fn;
 use std::task::Poll;
 use std::time::Duration;
 
+use buffa::EnumValue;
 use oxia_db::tests::{get_value, poll_now, put, puts};
 use oxia_db::{INVALID_OFFSET, INVALID_TERM};
 use oxia_rt::{JoinHandle, Runtime};
 
 use super::*;
-use crate::ShardStatus;
 use crate::leader::tests::{
     Env, Lc, NAMESPACE, add_follower, add_observer, become_leader, become_leader_request,
     become_leader_with, freeze, new_term, read_all, simulate, write,
 };
+use crate::rpc::LocalClient;
+use crate::{NewTermConfig, ShardStatus};
 
 /// A new term after the one of an election ends it, as it waits for its followers, who may never
 /// commit its entries. Go's waits for the election.
@@ -113,6 +115,99 @@ fn a_term_that_is_not_later_waits_for_the_change() {
         );
         assert_eq!(lc.role().await, Role::Leader);
         lc.close().await.unwrap();
+    });
+}
+
+/// A later term goes ahead of the calls that wait, whatever they are: they are of an earlier term,
+/// and hear so at once. The latest of two goes first.
+#[test]
+fn a_later_term_goes_ahead_of_the_calls_that_wait() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        // The leader of term 2 sends no chunk
+        let (_leader, requests, replies) = LocalClient::open(1);
+        let mut installing = Box::pin(lc.install_snapshot(NAMESPACE, 2, None, requests, replies));
+        assert!(poll_now(installing.as_mut()).is_pending());
+        let mut leading = Box::pin(become_leader(&lc, 2, 1, &[]));
+        assert!(poll_now(leading.as_mut()).is_pending());
+        let mut truncating = Box::pin(lc.truncate(NAMESPACE, 2, 0));
+        assert!(poll_now(truncating.as_mut()).is_pending());
+        let mut third = Box::pin(new_term(&lc, 3));
+        assert!(poll_now(third.as_mut()).is_pending());
+
+        assert_eq!(new_term(&lc, 4).await.unwrap().head_entry_id.term, 2);
+        let err = electing.await.unwrap_err();
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        for (term, refused) in [
+            (2, installing.await),
+            (2, leading.await),
+            (2, truncating.await.map(drop)),
+            (3, third.await.map(drop)),
+        ] {
+            let err = refused.unwrap_err();
+            let (of, now) = (term, 4);
+            assert!(
+                matches!(err, ShardError::InvalidTerm { term: t, current: c } if (t, c) == (of, now)),
+                "{err}"
+            );
+        }
+        assert_eq!((lc.role().await, lc.term().await), (Role::Fenced, 4));
+        lc.close().await.unwrap();
+    });
+}
+
+/// A change that the shard would refuse ends nothing, and goes ahead of nothing: a new term that
+/// pins a feature that this binary doesn't support, and the deletion of an earlier term.
+#[test]
+fn a_call_that_would_be_refused_ends_nothing() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        let config = NewTermConfig {
+            features: vec![EnumValue::from(999)],
+            ..NewTermConfig::default()
+        };
+        let mut fencing = Box::pin(lc.new_term(NAMESPACE, 3, Some(config)));
+        assert!(poll_now(fencing.as_mut()).is_pending());
+        let mut deleting = Box::pin(lc.delete(NAMESPACE, 1));
+        assert!(poll_now(deleting.as_mut()).is_pending());
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+
+        commit(&env);
+        electing.await.unwrap();
+        let err = fencing.await.unwrap_err();
+        assert!(
+            matches!(err, ShardError::UnsupportedFeatures { term: 3, .. }),
+            "{err}"
+        );
+        let err = deleting.await.unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::InvalidTerm {
+                    term: 1,
+                    current: 2
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!((lc.role().await, lc.term().await), (Role::Leader, 2));
+        lc.close().await.unwrap();
+    });
+}
+
+/// The deletion of the shard ends a change that waits for another server.
+#[test]
+fn a_deletion_ends_a_change_that_waits_for_another_server() {
+    simulate(async |env| {
+        let lc = uncommitted(&env).await;
+        let electing = elect(&env, &lc).await;
+        lc.delete(NAMESPACE, 2).await.unwrap();
+        let err = electing.await.unwrap_err();
+        assert!(matches!(err, ShardError::Cancelled), "{err}");
+        let err = lc.get_status().await.unwrap_err();
+        assert!(matches!(err, ShardError::Closed), "{err}");
     });
 }
 

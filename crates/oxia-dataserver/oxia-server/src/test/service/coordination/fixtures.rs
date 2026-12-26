@@ -12,12 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-use std::pin::pin;
 use std::rc::Rc;
 
 use buffa::Message;
 use bytes::Bytes;
-use oxia_db::tests::{Logs, poll_now};
+use oxia_db::tests::Logs;
 use oxia_db::{Factory, FactoryConfig};
 use oxia_error::Status;
 use oxia_proto::replication::{BecomeLeaderRequest, NewTermRequest};
@@ -104,22 +103,6 @@ impl<R: ReplicationRpc + 'static> Env<R> {
         };
         shard.become_leader(NAMESPACE, leadership).await.unwrap();
         shard
-    }
-
-    /// Calls `path` of `shard` with `request` while the shard takes `term`: the call waits for it.
-    pub(super) async fn call_during_a_new_term(
-        &self,
-        shard: &Sd<R>,
-        term: i64,
-        path: &str,
-        request: &impl Message,
-    ) -> (Option<Bytes>, Status) {
-        let mut fencing = pin!(shard.new_term(NAMESPACE, term, None));
-        assert!(poll_now(fencing.as_mut()).is_pending());
-        let mut call = pin!(self.call(path, request));
-        assert!(poll_now(call.as_mut()).is_pending());
-        fencing.await.unwrap();
-        call.await
     }
 
     /// The answer of the handler of `path` to `message`.

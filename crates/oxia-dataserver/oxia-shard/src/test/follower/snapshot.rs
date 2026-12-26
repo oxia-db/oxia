@@ -265,35 +265,90 @@ fn test_follower_unfinished_snapshot_leaves_what_the_member_acknowledged() {
     });
 }
 
-/// A later term ends every install that is ahead of it: the one that is under way, and the one that
-/// waits for its turn. Not in the Go tests.
+/// The next snapshot of the same leader takes the place of the one before, whose connection may be
+/// dead: the leader gave up on it. One of a leader that doesn't say its term, which may be an
+/// earlier one, takes the place of none. Not in the Go tests.
 #[test]
-fn test_follower_new_term_ends_the_installs_ahead_of_it() {
+fn test_follower_next_snapshot_of_its_leader_replaces_the_one_under_way() {
+    simulate(async |env| {
+        let fc = env.replicating_follower().await;
+        env.append_uncommitted_entries(&fc, 1).await;
+        let chunks = env.snapshot_chunks(1).await;
+        let install_of = |term, requests, replies| {
+            let fc = Rc::clone(&fc);
+            env.runtime.spawn(async move {
+                let installed = fc.install_snapshot(NAMESPACE, term, None, requests, replies);
+                installed.await
+            })
+        };
+        let (dead, requests, replies) = LocalClient::open(AHEAD);
+        let first = install_of(1, requests, replies);
+        dead.send(chunks[0].encode_to_vec()).await;
+        a_chunk_is_loaded(&env).await;
+
+        let (_unknown, requests, replies) = LocalClient::open(AHEAD);
+        let last = install_of(INVALID_TERM, requests, replies);
+        oxia_rt::sleep(Duration::from_millis(50)).await;
+        assert!(is_loading(&env).await, "it ended the one of another leader");
+
+        let (_caller, (requests, replies), _sender) = env.send_snapshot(&chunks);
+        install_of(1, requests, replies).await.unwrap();
+        for replaced in [first, last] {
+            let err = replaced.await.unwrap_err();
+            assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+        }
+        assert_eq!(
+            (fc.role().await, fc.applied_offset().await),
+            (Role::Follower, 99)
+        );
+        assert_eq!(read_value(&fc, "key-7").await.as_deref(), Some("value-7"));
+        fc.close().await.unwrap();
+    });
+}
+
+/// The deletion of the shard ends an install too: a split that starts over deletes members that may
+/// still be installing. Not in the Go tests.
+#[test]
+fn test_follower_delete_ends_the_install_of_a_snapshot() {
     simulate(async |env| {
         let fc = env.open().await;
         new_term(&fc, 1).await.unwrap();
-        let (_leaders, installs): (Vec<_>, Vec<_>) = (0..2)
-            .map(|_| {
-                let (leader, requests, replies) = LocalClient::open(AHEAD);
-                let fc = Rc::clone(&fc);
-                let installing = async move { install(&fc, None, requests, replies).await };
-                (leader, env.runtime.spawn(installing))
-            })
-            .unzip();
+        let (_leader, requests, replies) = LocalClient::open(AHEAD);
+        let installing = {
+            let fc = Rc::clone(&fc);
+            env.runtime
+                .spawn(async move { install(&fc, None, requests, replies).await })
+        };
         oxia_rt::sleep(Duration::from_millis(10)).await;
 
+        delete(&fc, 1).await.unwrap();
+        let err = installing.await.unwrap_err();
+        assert!(matches!(err, ShardError::Unavailable { .. }), "{err}");
+    });
+}
+
+/// An install of an earlier term is refused at once, rather than wait for its first chunk, whose
+/// leader may be gone. Not in the Go tests.
+#[test]
+fn test_follower_install_snapshot_of_an_earlier_term_does_not_wait_for_a_chunk() {
+    simulate(async |env| {
+        let fc = env.open().await;
         new_term(&fc, 2).await.unwrap();
-        for install in installs {
-            let err = install.await.unwrap_err();
-            assert!(
-                matches!(
-                    &err,
-                    ShardError::Unavailable { context, .. }
-                        if context == "failed to read first snapshot chunk"
-                ),
-                "{err}"
-            );
-        }
+        let (_leader, requests, replies) = LocalClient::open(AHEAD);
+        let installed = fc.install_snapshot(NAMESPACE, 1, None, requests, replies);
+        let installed = oxia_rt::timeout(Duration::from_secs(10), installed).await;
+        let err = installed.expect("it waits for a chunk").unwrap_err();
+        assert!(
+            matches!(
+                err,
+                ShardError::InvalidTerm {
+                    term: 1,
+                    current: 2
+                }
+            ),
+            "{err}"
+        );
+        assert_eq!(fc.role().await, Role::Fenced);
         fc.close().await.unwrap();
     });
 }
