@@ -24,7 +24,6 @@ use compio_sim::process::{self, Process};
 use oxia_dataserver::error::StartError;
 use oxia_dataserver::option::Options;
 use oxia_dataserver::server::Server;
-use oxia_rt::Runtime;
 use tokio::sync::oneshot;
 
 use crate::fs::SimFileFs;
@@ -56,7 +55,6 @@ pub const WAL_DIR: &str = "/oxia/wal";
 /// network, which a test can partition, clog and slow down
 /// (`compio_sim::net`) between the [`machine`](Self::machine)s.
 pub struct Cluster {
-    runtime: Runtime,
     cores: NonZeroUsize,
     configure: fn(&mut Options),
     servers: Vec<Slot>,
@@ -84,11 +82,11 @@ impl Cluster {
     /// Outside a simulation of compio-sim's.
     #[must_use]
     pub fn new(servers: usize, cores: NonZeroUsize) -> Cluster {
-        Cluster::with_options(servers, cores, |_| {})
+        Cluster::with_config(servers, cores, |_| {})
     }
 
     /// A cluster as [`new`](Self::new) makes, whose servers start with the
-    /// options that `configure` changes from the defaults, e.g. a shorter
+    /// configuration that `configure` changes from the defaults, e.g. a shorter
     /// retention of the WAL. The cluster sets the cores, the ports and the
     /// directories after it, as they make the server on its machine.
     ///
@@ -96,7 +94,7 @@ impl Cluster {
     ///
     /// Outside a simulation of compio-sim's.
     #[must_use]
-    pub fn with_options(
+    pub fn with_config(
         servers: usize,
         cores: NonZeroUsize,
         configure: fn(&mut Options),
@@ -119,17 +117,10 @@ impl Cluster {
             })
             .collect();
         Cluster {
-            runtime: Runtime::compio(),
             cores,
             configure,
             servers,
         }
-    }
-
-    /// The runtime of the test, which no crash of a server ends.
-    #[must_use]
-    pub fn runtime(&self) -> &Runtime {
-        &self.runtime
     }
 
     /// How many servers the cluster has.
@@ -199,7 +190,7 @@ impl Cluster {
         let (started, starting) = oneshot::channel();
         let (close, closing) = oneshot::channel::<oneshot::Sender<()>>();
         let main = Rc::new(Cell::new(Some((started, closing))));
-        let options = self.options();
+        let config = self.config();
         // A process boots its main again only on a restart, which the cluster
         // doesn't do: a crashed server starts as a new process
         let process = process::Builder::new(format!("server-{i}"))
@@ -207,10 +198,10 @@ impl Cluster {
             .cores(self.cores.get())
             .machine(slot.machine)
             .spawn(move || {
-                let (main, options) = (main.take(), options.clone());
+                let (main, config) = (main.take(), config.clone());
                 async move {
                     let (started, closing) = main.expect("the cluster boots a process once");
-                    match Server::start_on(options, SimFileFs).await {
+                    match Server::start_on(config, SimFileFs).await {
                         Ok(server) => {
                             let _ = started.send(Ok(()));
                             // Closed by [`Cluster::close`], or once the cluster is gone
@@ -228,6 +219,18 @@ impl Cluster {
             .await
             .expect("a server's process reports its start")?;
         *slot.running.borrow_mut() = Some(Running { process, close });
+        Ok(())
+    }
+
+    /// Starts every server, as [`start`](Self::start) does.
+    ///
+    /// # Errors
+    ///
+    /// As [`start`](Self::start), for the first server that fails to start.
+    pub async fn start_all(&self) -> Result<(), StartError> {
+        for i in 0..self.len() {
+            self.start(i).await?;
+        }
         Ok(())
     }
 
@@ -254,10 +257,7 @@ impl Cluster {
         for i in 0..self.len() {
             self.close(i).await;
         }
-        for i in 0..self.len() {
-            self.start(i).await?;
-        }
-        Ok(())
+        self.start_all().await
     }
 
     /// Crashes the machine of server `i`: its tasks end where they are, its
@@ -277,19 +277,19 @@ impl Cluster {
         }
     }
 
-    fn options(&self) -> Options {
-        let mut options = Options::default();
-        (self.configure)(&mut options);
-        options.server.cores = self.cores.get();
+    fn config(&self) -> Options {
+        let mut config = Options::default();
+        (self.configure)(&mut config);
+        config.server.cores = self.cores.get();
         // Every address of its machine, as a server binds by default: a socket of
         // IPv6's that takes IPv4's clients too, where the system maps them
-        options.server.public.bind_address = format!(":{PUBLIC_PORT}");
-        options.server.internal.bind_address = format!(":{INTERNAL_PORT}");
-        options.storage.database.dir = PathBuf::from(DATABASE_DIR);
-        options.storage.wal.dir = PathBuf::from(WAL_DIR);
+        config.server.public.bind_address = format!(":{PUBLIC_PORT}");
+        config.server.internal.bind_address = format!(":{INTERNAL_PORT}");
+        config.storage.database.dir = PathBuf::from(DATABASE_DIR);
+        config.storage.wal.dir = PathBuf::from(WAL_DIR);
         // They are the process's, which has every server of the simulation
-        options.observability.metric.enabled = Some(false);
-        options
+        config.observability.metric.enabled = Some(false);
+        config
     }
 }
 

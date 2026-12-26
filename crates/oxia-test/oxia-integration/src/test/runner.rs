@@ -20,11 +20,11 @@ use super::*;
 #[test]
 fn test_scenario_runs_its_body_in_a_simulation() {
     let ran = AtomicBool::new(false);
-    scenario("test_scenario_runs_its_body_in_a_simulation", |runtime| {
+    scenario("test_scenario_runs_its_body_in_a_simulation", |_| {
         let ran = &ran;
         async move {
             // An hour passes at once in virtual time
-            runtime.sleep(Duration::from_secs(3600)).await;
+            oxia_rt::sleep(Duration::from_secs(3600)).await;
             ran.store(compio_sim::is_simulation(), Ordering::Relaxed);
             Vec::new()
         }

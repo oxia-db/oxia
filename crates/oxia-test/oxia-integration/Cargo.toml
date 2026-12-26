@@ -35,7 +35,6 @@ http.workspace = true
 oxia-backoff.workspace = true
 oxia-config.workspace = true
 oxia-dataserver.workspace = true
-oxia-dsapi.workspace = true
 oxia-error.workspace = true
 oxia-metrics.workspace = true
 oxia-proto.workspace = true
@@ -51,9 +50,10 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 # What the tests of the gRPC connections call directly: a channel of
-# grpc-compio's
+# grpc-compio's, and the server of the ports
 [target.'cfg(compio_sim)'.dev-dependencies]
 grpc-compio.workspace = true
+oxia-dsapi.workspace = true
 # The errors that the tests make the disk fail with
 libc.workspace = true
 

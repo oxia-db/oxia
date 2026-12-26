@@ -22,6 +22,8 @@
 //! slow down (`compio_sim::net`).
 
 #[cfg(compio_sim)]
+mod calls;
+#[cfg(compio_sim)]
 mod checks;
 #[cfg(compio_sim)]
 mod client;
