@@ -159,11 +159,11 @@ fn a_later_term_goes_ahead_of_the_calls_that_wait() {
     });
 }
 
-/// A stream of a leader that doesn't say its term is of an earlier term than the one that goes
-/// ahead of it: it ends, rather than take a place in the later term, whose leader could then not
-/// truncate the log.
+/// A stream or a snapshot of a leader that doesn't say its term is of an earlier term than the one
+/// that goes ahead of it: it ends, rather than take a place in the later term, whose leader could
+/// then not truncate the log.
 #[test]
-fn a_later_term_ends_the_stream_without_a_term_that_it_overtakes() {
+fn a_later_term_ends_the_calls_without_a_term_that_it_overtakes() {
     simulate(async |env| {
         let lc = uncommitted(&env).await;
         let electing = elect(&env, &lc).await;
@@ -171,10 +171,16 @@ fn a_later_term_ends_the_stream_without_a_term_that_it_overtakes() {
         let mut streaming =
             pin!(lc.append_entries(NAMESPACE, INVALID_TERM, None, requests, replies));
         assert!(poll_now(streaming.as_mut()).is_pending());
+        let (_deposed, requests, replies) = LocalClient::open(1);
+        let mut installing =
+            pin!(lc.install_snapshot(NAMESPACE, INVALID_TERM, None, requests, replies));
+        assert!(poll_now(installing.as_mut()).is_pending());
         new_term(&lc, 3).await.unwrap();
         electing.await.unwrap_err();
-        let err = streaming.await.unwrap_err();
-        assert!(matches!(err, ShardError::StreamEnded), "{err}");
+        for ended in [streaming.await, installing.await] {
+            let err = ended.unwrap_err();
+            assert!(matches!(err, ShardError::StreamEnded), "{err}");
+        }
         lc.truncate(NAMESPACE, 3, 1).await.unwrap();
         lc.close().await.unwrap();
     });

@@ -214,9 +214,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
         self.waiting.pop_front()
     }
 
-    /// Puts the new term at `i` ahead of the calls that wait before it. A stream among them whose
-    /// leader doesn't say its term ends, as it would once it had started: it is of an earlier term,
-    /// and would be taken for one of the new term.
+    /// Puts the new term at `i` ahead of the calls that wait before it. A stream or a snapshot among
+    /// them whose leader doesn't say its term ends, as it would once it had started: it is of an
+    /// earlier term, and would be taken for one of the new term.
     fn overtake(&mut self, i: usize) {
         let overtaken: Vec<_> = self.waiting.drain(..i).collect();
         let new_term = self.waiting.pop_front();
@@ -226,6 +226,9 @@ impl<F: Fs + 'static, R: ReplicationRpc + 'static> Actor<F, R> {
                     if matches!(
                         *change,
                         Change::Replicate {
+                            term: INVALID_TERM,
+                            ..
+                        } | Change::InstallSnapshot {
                             term: INVALID_TERM,
                             ..
                         }
