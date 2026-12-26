@@ -15,6 +15,8 @@
 use std::fmt;
 use std::time::Duration;
 
+use oxia_proto::io::oxia::proto::v1::HashRange;
+
 use super::*;
 use crate::DbError;
 
@@ -85,6 +87,12 @@ pub async fn record_term<F: Fs>(
         config: config.clone(),
     };
     db.set_term(&term, timestamp).await
+}
+
+/// Makes `db`, which holds the records of a parent, the database of its split child of `range`, as
+/// the install of a snapshot of the parent does.
+pub async fn split<F: Fs>(db: &mut Db<F>, range: &SplitRange) -> Result<(), DbError> {
+    db.keep_range(range, 0).await
 }
 
 /// The term that the store of `db` records, with its configuration.
@@ -262,12 +270,17 @@ pub async fn write<F: Fs>(
 
 /// Applies `entry`, the one after the last applied, as a follower does.
 pub async fn follow<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<Applied, DbError> {
-    db.apply(&view(entry), None).await
+    db.apply(&view(entry), None, None).await
 }
 
-/// Applies `entry`, as a follower does. Its offset can be any, as in the tests ported from Go.
-pub async fn apply<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<Applied, DbError> {
-    apply_answered(db, entry, &mut WriteResponse::default()).await
+/// Applies `entry`, as a follower does, with the hash range `range` that the stream of its
+/// leader gives, if any. Its offset can be any, as in the tests ported from Go.
+pub async fn apply<F: Fs>(
+    db: &mut Db<F>,
+    entry: &LogEntry,
+    range: Option<&HashRange>,
+) -> Result<Applied, DbError> {
+    apply_answered(db, entry, range, &mut WriteResponse::default()).await
 }
 
 /// Applies `entry` as [`apply`], and writes the response of its write to `response`, as a leader
@@ -275,9 +288,10 @@ pub async fn apply<F: Fs>(db: &mut Db<F>, entry: &LogEntry) -> Result<Applied, D
 pub async fn apply_answered<F: Fs>(
     db: &mut Db<F>,
     entry: &LogEntry,
+    range: Option<&HashRange>,
     response: &mut WriteResponse,
 ) -> Result<Applied, DbError> {
-    db.apply_entry(&view(entry), response).await
+    db.apply_entry(&view(entry), range, response).await
 }
 
 /// Applies the control request `request` at `offset`, at the time `timestamp`.

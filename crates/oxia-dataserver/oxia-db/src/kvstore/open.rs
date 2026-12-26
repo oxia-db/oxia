@@ -111,6 +111,25 @@ impl<F: Fs> Factory<F> {
         self.open_kv(namespace, shard, dir, encoder, options).await
     }
 
+    /// Opens the store of a snapshot that waits in `staged_dir` to be that of a
+    /// shard, in its own encoding. The store of the shard, which can be open,
+    /// alone gives the store's metrics.
+    ///
+    /// # Errors
+    ///
+    /// [`DbError::UnknownKeyEncoding`] and [`DbError::Open`], as
+    /// [`new_kv`](Self::new_kv).
+    pub(crate) async fn new_staged_kv(
+        &self,
+        namespace: &str,
+        shard: i64,
+        staged_dir: PathBuf,
+    ) -> Result<Kv<F>, DbError> {
+        let encoder = formats::key_encoder(&self.env.fs, &staged_dir, None).await?;
+        self.open_kv(namespace, shard, staged_dir, encoder, Options::new())
+            .await
+    }
+
     /// Opens the store in `dir`, for `shard` of `namespace`, whose keys `encoder`
     /// encoded, with `options` and those that all the stores have.
     async fn open_kv(

@@ -14,7 +14,7 @@
 
 [package]
 name = "oxia-db"
-description = "The database of a shard of the Oxia data server"
+description = "The database of a shard of the Oxia data server: its records, notifications, sequences and splits"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

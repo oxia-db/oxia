@@ -23,7 +23,7 @@ use buffa::SizeCache;
 use oxia_checksum::Checksum;
 use oxia_key::compare::Encoder;
 use oxia_metrics::labels_for_shard;
-use oxia_proto::io::oxia::proto::v1::WriteResponse;
+use oxia_proto::io::oxia::proto::v1::{HashRange, WriteResponse};
 use oxia_proto::replication::{Feature, LogEntryView};
 use roble::{FileFs, Fs};
 
@@ -38,6 +38,7 @@ use crate::notifications::{
     self, Notifications, TRIMMED_NOTIFICATIONS_KEY, Tracker, trimming_interval,
 };
 use crate::sequences::waiters::{GeneratedKeys, SequenceWaiters};
+use crate::split::filter::{SplitFilter, read_split_filter};
 use crate::{Database, DbError, Factory};
 
 /// The [`Database`] of a shard, on roble. A [`Factory`] opens it.
@@ -51,6 +52,8 @@ pub struct Db<F: Fs = FileFs> {
     /// The checksum of the batches committed, or zero before the first that
     /// `FEATURE_DB_CHECKSUM` chains.
     pub(crate) checksum: Checksum,
+    /// The filter of a split child, which applies the parent's entries with it.
+    pub(crate) split_filter: Option<SplitFilter>,
     /// How long it keeps its notifications.
     pub(crate) notifications_retention: Duration,
     /// When the next pass over the notifications is due.
@@ -91,6 +94,16 @@ impl<F: Fs> Db<F> {
         key_sorting: Option<Encoder>,
     ) -> Result<Self, DbError> {
         let kv = factory.new_kv(namespace, shard, key_sorting).await?;
+        Db::in_store(kv, factory, namespace, shard).await
+    }
+
+    /// The database that `kv` stores, of `shard` of `namespace`.
+    pub(crate) async fn in_store(
+        kv: Kv<F>,
+        factory: &Factory<F>,
+        namespace: &str,
+        shard: i64,
+    ) -> Result<Self, DbError> {
         // On a failure, dropping the store releases its lock, as the Go
         // database closes it: nothing is flushed or merged in it yet
         let mut buf = GetBuf::new();
@@ -107,6 +120,7 @@ impl<F: Fs> Db<F> {
         if !checksum.is_zero() {
             features.insert(Feature::FEATURE_DB_CHECKSUM);
         }
+        let split_filter = read_split_filter(&kv, &mut buf).await?;
         let last_notification_offset = notifications::read_last_offset(&kv, &mut buf).await?;
         let trimmed_notifications_offset = read_number(&kv, TRIMMED_NOTIFICATIONS_KEY, &mut buf)
             .await?
@@ -139,6 +153,7 @@ impl<F: Fs> Db<F> {
             reader: DbReader::new(inner),
             version_id,
             checksum,
+            split_filter,
             notifications_retention: retention,
             next_trim: Instant::now() + trimming_interval(retention),
             scratch: Box::default(),
@@ -170,9 +185,10 @@ impl<F: Fs> Database for Db<F> {
     async fn apply(
         &mut self,
         entry: &LogEntryView<'_>,
+        range: Option<&HashRange>,
         response: Option<&mut WriteResponse>,
     ) -> Result<Applied, DbError> {
-        self.apply_in_order(entry, response).await
+        self.apply_in_order(entry, range, response).await
     }
 
     async fn set_term(&mut self, term: &Term, timestamp: u64) -> Result<(), DbError> {

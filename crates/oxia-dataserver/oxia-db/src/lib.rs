@@ -26,6 +26,8 @@
 //! retention. It generates the keys of the sequences, and gives them to those who wait for them
 //! (`sequences`).
 //!
+//! A split child filters the snapshot and the entries of its parent to its hash range (`split`).
+//!
 //! Not ported yet: Go's logs of an open that finds no notification, and of a pass of the trimmer that
 //! doesn't fail.
 
@@ -50,12 +52,13 @@ mod notifications;
 mod sec_indexes;
 mod sequences;
 mod session;
+mod split;
 
 use std::time::{Instant, SystemTime};
 
 use oxia_key::compare::Encoder;
 use oxia_proto::io::oxia::proto::v1::{
-    ListRequestView, RangeScanRequestView, ReadRequestView, WriteResponse,
+    HashRange, ListRequestView, RangeScanRequestView, ReadRequestView, WriteResponse,
 };
 use oxia_proto::replication::LogEntryView;
 use roble::Fs;
@@ -71,6 +74,7 @@ pub use self::kvstore::{Snapshot, SnapshotChunk, SnapshotLoader};
 pub use self::notifications::{NotificationBatches, NotificationsReader};
 pub use self::sequences::waiters::SequenceUpdates;
 pub use self::session::{StoredSession, StoredSessions, session_key};
+pub use self::split::SplitRange;
 
 use self::feature::Features;
 
@@ -112,6 +116,11 @@ pub trait Database {
     /// Applies `entry`, a committed one of the log: the one after the last applied. It applies the
     /// same on every member, whether it leads or not. Returns what it did.
     ///
+    /// `range` is the hash range that the stream of the leader gives a split child, which observes
+    /// its parent: the child applies the entry filtered to it. A child filters the entries of its
+    /// parent all the same without one, as when it replays its log, by the range that the
+    /// [split](Factory::split_snapshot) of its snapshot recorded.
+    ///
     /// `response` is where the response of the write goes, for a client that waits for it: an empty
     /// one, which stays so if the write is rejected, or fails, or if the entry holds none.
     ///
@@ -131,6 +140,7 @@ pub trait Database {
     async fn apply(
         &mut self,
         entry: &LogEntryView<'_>,
+        range: Option<&HashRange>,
         response: Option<&mut WriteResponse>,
     ) -> Result<Applied, DbError>;
 

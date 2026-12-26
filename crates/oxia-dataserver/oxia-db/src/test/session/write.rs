@@ -14,16 +14,19 @@
 
 use buffa::{Message, MessageView};
 use oxia_key::compare::Encoder;
-use oxia_proto::io::oxia::proto::v1::{DeleteRequest, PutRequest, Status, WriteRequest};
-use oxia_proto::proto::StorageEntry;
+use oxia_key::hash::xxh332;
+use oxia_proto::io::oxia::proto::v1::{DeleteRequest, HashRange, PutRequest, Status, WriteRequest};
+use oxia_proto::proto::{SessionMetadata, StorageEntry};
 use oxia_rt::Runtime;
 use roble::sim::SimFs;
 
 use super::*;
+use crate::split::filter::filter_db_for_split;
 use crate::tests::{
-    NAMESPACE, Stores, Write, assert_writes, compute, count_read_failures, index, index_key_of,
-    keys, new_kv, notification_batch, notification_keys, open, put, put_records, put_statuses,
-    puts, session_of, shadow_of, simulate, text, write,
+    NAMESPACE, Stores, Write, apply, assert_writes, compute, count_read_failures, get, get_value,
+    index, index_key_of, keys, new_kv, notification_batch, notification_keys, open, put,
+    put_records, put_statuses, puts, session_of, shadow_of, simulate, stored_value, text, write,
+    write_entry,
 };
 use crate::{Database, DbError};
 
@@ -32,6 +35,108 @@ const SESSION_ID: i64 = 12345;
 
 /// The key of the records of the tests.
 const KEY: &[u8] = b"a/b/c";
+
+#[test]
+fn test_split_child_session_created_during_catch_up() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Hierarchical).await;
+        let session_id = 10;
+        let mid = u32::MAX / 2;
+        let child = if xxh332(&session_of(session_id)) <= mid {
+            HashRange {
+                min: mid + 1,
+                max: u32::MAX,
+                ..HashRange::default()
+            }
+        } else {
+            HashRange {
+                min: 0,
+                max: mid,
+                ..HashRange::default()
+            }
+        };
+        let key = (0..1000)
+            .map(|i| format!("ephemeral-{i}"))
+            .find(|key| (child.min..=child.max).contains(&xxh332(key.as_bytes())))
+            .unwrap();
+        let metadata = SessionMetadata {
+            timeout_ms: 5000,
+            ..SessionMetadata::default()
+        };
+        let session_put = PutRequest {
+            key: session_of(session_id),
+            value: metadata.encode_to_vec(),
+            ..PutRequest::default()
+        };
+        let ephemeral_put = PutRequest {
+            session_id: Some(session_id),
+            ..put(&key, "v")
+        };
+        for (offset, put) in [(session_id, session_put), (session_id + 1, ephemeral_put)] {
+            let entry = write_entry(offset, puts(vec![put]));
+            apply(&mut db, &entry, Some(&child)).await.unwrap();
+        }
+
+        let response = get(&db, &get_value(&key)).await.unwrap();
+        assert_eq!(response.status.as_known(), Some(Status::OK));
+        assert_eq!(response.version.session_id, Some(session_id));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_split_child_record_internal_keys_follow_partition_key() {
+    Runtime::block_on_compio(|runtime| async move {
+        let mid = u32::MAX / 2;
+        let partition_key = "pk-7";
+        let session_id = 1;
+        let records: Vec<String> = (0..20)
+            .map(|i| format!("{partition_key}/rec-{i:06}"))
+            .collect();
+        for child in [(0, mid), (mid + 1, u32::MAX)] {
+            let stores = Stores::new(runtime.clone(), false);
+            let child = HashRange {
+                min: child.0,
+                max: child.1,
+                ..HashRange::default()
+            };
+            let mut db = stores.open(Encoder::Hierarchical).await;
+            let mut request = puts(vec![PutRequest {
+                key: session_of(session_id),
+                ..PutRequest::default()
+            }]);
+            for key in &records {
+                request.puts.push(PutRequest {
+                    partition_key: Some(partition_key.into()),
+                    session_id: Some(session_id),
+                    secondary_indexes: vec![index("pk", partition_key)],
+                    ..put(key, "v")
+                });
+            }
+            write(&mut db, &request, session_id).await.unwrap();
+
+            filter_db_for_split(&db.reader.inner.kv, &child)
+                .await
+                .unwrap();
+
+            let owner = (child.min..=child.max).contains(&xxh332(partition_key.as_bytes()));
+            for record in &records {
+                let record = record.as_bytes();
+                let index_key = index_key_of(record, "pk", partition_key);
+                for key in [record.to_vec(), index_key, shadow_of(session_id, record)] {
+                    assert_eq!(
+                        stored_value(&db, &key).await.is_some(),
+                        owner,
+                        "{}",
+                        key.escape_ascii()
+                    );
+                }
+            }
+            db.close().await.unwrap();
+        }
+    })
+    .expect("compio starts");
+}
 
 /// A put without a session deletes the shadow key of the record that it
 /// replaces, if that is ephemeral. One with a session fails with

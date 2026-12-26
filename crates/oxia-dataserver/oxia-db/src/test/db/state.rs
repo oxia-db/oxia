@@ -13,6 +13,7 @@
 // limitations under the License.
 
 use super::*;
+use crate::split::filter::SplitFilter;
 
 #[test]
 fn test_new_db_fails_on_invalid_namespace() {
@@ -26,10 +27,12 @@ fn test_new_db_fails_on_invalid_namespace() {
 
 /// The database refuses to open on an internal record that it can't read
 /// back, rather than serve the shard from a wrong state, and the failed open
-/// releases the store.
+/// releases the store. Without the records of the splits, whose stores are
+/// refused (test_db_open_refuses_split_child).
 #[test]
 fn test_new_db_fails_on_corrupted_internal_record() {
-    let cases: [(&str, &[u8], Vec<u8>, &str); 7] = [
+    let split_filter: &[u8] = b"__oxia/split-filter";
+    let cases: [(&str, &[u8], Vec<u8>, &str); 9] = [
         (
             "last-version-id",
             LAST_VERSION_ID_KEY,
@@ -54,6 +57,18 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             b"__oxia/features/2147483648",
             entry_of("2147483648"),
             "invalid feature flag key",
+        ),
+        (
+            "split-filter-entry",
+            split_filter,
+            vec![0xff],
+            "doesn't decode",
+        ),
+        (
+            "split-filter",
+            split_filter,
+            entry_of("{"),
+            "invalid split filter",
         ),
         (
             "notification-key",
@@ -88,6 +103,47 @@ fn test_new_db_fails_on_corrupted_internal_record() {
             kv.close().await.unwrap();
         });
     }
+}
+
+#[test]
+fn test_db_set_split_filter() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.split_filter, None);
+
+        let filter = SplitFilter {
+            min_hash: 100,
+            max_hash: 200,
+            parent_term: 3,
+        };
+        db.set_split_filter(filter, 0).await.unwrap();
+        assert_eq!(db.split_filter, Some(filter));
+        db.close().await.unwrap();
+
+        let db = stores.open(Encoder::Natural).await;
+        assert_eq!(db.split_filter, Some(filter));
+        db.close().await.unwrap();
+    });
+}
+
+#[test]
+fn test_db_reset_checksum_keeps_feature_enabled() {
+    simulate(async move |stores| {
+        let mut db = stores.open(Encoder::Natural).await;
+        db.reader.inner.enable_feature(Feature::FEATURE_DB_CHECKSUM);
+        write(&mut db, &puts(vec![put("a", "value-a")]), 0)
+            .await
+            .unwrap();
+
+        db.reset_checksum();
+        assert_eq!(db.checksum(), Checksum(0));
+        assert!(
+            db.reader()
+                .features()
+                .contains(Feature::FEATURE_DB_CHECKSUM)
+        );
+        db.close().await.unwrap();
+    });
 }
 
 /// Opening a database releases its store when it fails to read the state of

@@ -158,7 +158,7 @@ impl Env {
     /// Applies `entry` to the database of the shard, at any offset, as a snapshot can bring it.
     pub(super) async fn apply(&self, entry: &LogEntry) {
         let mut db = self.open_db().await;
-        oxia_db::tests::apply(&mut db, entry).await.unwrap();
+        oxia_db::tests::apply(&mut db, entry, None).await.unwrap();
         db.close().await.unwrap();
     }
 

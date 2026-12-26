@@ -16,7 +16,8 @@
 //! the filtering of the parent's snapshot, and of the write requests of the
 //! parent's log entries, to the child's hash range.
 
-use buffa::{Message, MessageView};
+use buffa::{Message, MessageView, SizeCache};
+use oxia_checksum::Checksum;
 use oxia_key::INTERNAL_KEY_PREFIX;
 use oxia_key::hash::xxh332;
 use oxia_proto::io::oxia::proto::v1::{HashRange, WriteRequestView};
@@ -24,20 +25,24 @@ use oxia_proto::proto::StorageEntryView;
 use roble::Fs;
 use serde::{Deserialize, Serialize};
 
-use super::kvstore::{IteratorOpts, Kv, WriteBatch};
-use super::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};
-use super::term::{TERM_KEY, TERM_OPTIONS_KEY};
-use super::{CHECKSUM_KEY, COMMIT_OFFSET_KEY, DbError, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY};
-use crate::index_keys::delete_entries;
-use crate::session_keys::delete_shadow_key;
+use crate::db::term::{TERM_KEY, TERM_OPTIONS_KEY};
+use crate::db::{
+    CHECKSUM_KEY, COMMIT_OFFSET_KEY, FEATURE_FLAG_PREFIX, LAST_VERSION_ID_KEY, PointReader,
+    decode_entry, put_internal,
+};
+use crate::kvstore::{GetBuf, IteratorConfig, Kv, WriteBatch};
+use crate::notifications::{NOTIFICATIONS_PREFIX, decode_notification_batch};
+use crate::sec_indexes::delete_entries;
+use crate::session::delete_shadow_key;
+use crate::{Db, DbError};
 
 /// The key of the record of the [`SplitFilter`] of a split child.
-pub(super) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
+pub(crate) const SPLIT_FILTER_KEY: &[u8] = b"__oxia/split-filter";
 
 /// The filter commits its deletions in chunks of at most this many operations,
 /// or bytes: about half of the shard goes, which in one batch would grow to
-/// the scale of GBs. Nothing reads through the batch, and the child doesn't
-/// serve yet, while the filter can run again.
+/// the scale of GBs. Nothing reads through the batch, nor the store meanwhile,
+/// which is of no use if the filter fails.
 const SPLIT_FILTER_MAX_BATCH_COUNT: u32 = 100_000;
 const SPLIT_FILTER_MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 
@@ -47,7 +52,7 @@ const SPLIT_FILTER_MAX_BATCH_BYTES: usize = 8 * 1024 * 1024;
 /// child applies after it. It is recorded in JSON, with Go's field names.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "PascalCase", default)]
-pub struct SplitFilter {
+pub(crate) struct SplitFilter {
     /// The first hash of the child's range.
     pub min_hash: u32,
     /// The last hash of the child's range, included.
@@ -59,8 +64,7 @@ pub struct SplitFilter {
 
 impl SplitFilter {
     /// The child's hash range.
-    #[must_use]
-    pub fn hash_range(&self) -> HashRange {
+    pub(crate) fn hash_range(&self) -> HashRange {
         HashRange {
             min: self.min_hash,
             max: self.max_hash,
@@ -69,15 +73,64 @@ impl SplitFilter {
     }
 }
 
+/// The filter of a split child that the database recorded, if any.
+pub(crate) async fn read_split_filter<F: Fs>(
+    kv: &Kv<F>,
+    buf: &mut GetBuf,
+) -> Result<Option<SplitFilter>, DbError> {
+    if !kv.get_equal(SPLIT_FILTER_KEY, buf).await? {
+        return Ok(None);
+    }
+    let entry = decode_entry(SPLIT_FILTER_KEY, buf.value())?;
+    serde_json::from_slice(entry.value)
+        .map(Some)
+        .map_err(DbError::InvalidSplitFilter)
+}
+
+impl<F: Fs> Db<F> {
+    /// Records the filter of a split child, as Go's `SetSplitFilter`, at
+    /// `timestamp`, and flushes the database, which runs without the store's
+    /// log: the filtering of the parent's snapshot before it, and the filter,
+    /// survive a crash. The child applies the parent's entries with it, of the
+    /// terms up to its parent's, however it applies them, as when it replays
+    /// them after a restart.
+    pub(crate) async fn set_split_filter(
+        &mut self,
+        filter: SplitFilter,
+        timestamp: u64,
+    ) -> Result<(), DbError> {
+        let value = serde_json::to_vec(&filter).expect("integers serialize");
+        let kv = &self.reader.inner.kv;
+        let mut batch = kv.write_batch();
+        put_internal(
+            &mut batch,
+            &mut SizeCache::new(),
+            SPLIT_FILTER_KEY,
+            &value,
+            timestamp,
+        )?;
+        batch.commit().await?;
+        kv.flush().await?;
+        self.split_filter = Some(filter);
+        Ok(())
+    }
+
+    /// Forgets the checksum of the batches committed, as Go's `ResetChecksum`,
+    /// once [`filter_db_for_split`] deleted its record. The features stay.
+    pub(crate) fn reset_checksum(&mut self) {
+        self.checksum = Checksum(0);
+    }
+}
+
 /// Deletes from `kv` the keys that don't belong to `hash_range`, as Go's
-/// `FilterDBForSplit`: a split child does it once it installed the snapshot of
-/// its parent.
+/// `FilterDBForSplit`: a split child does it with the snapshot of its parent,
+/// before that is its database.
 ///
 /// - A record goes by the hash of its partition key, or of its key without
 ///   one, or when its entry doesn't decode. Its secondary index entries and its
 ///   session shadow key go with it: one left without its record is kept.
-/// - The commit offset, the last version id, the term, its options and the
-///   features are kept, as are the sessions, which can own records on both
+/// - The commit offset, the last version id, the term, its configuration and
+///   the features are kept, as are the sessions, which can own records on both
 ///   sides, and the internal keys that the filter doesn't know.
 /// - The checksum goes: it no longer holds once filtered.
 /// - A notification batch keeps the notifications of the keys whose hash is in
@@ -88,7 +141,10 @@ impl SplitFilter {
 ///
 /// Those of the store, and [`DbError::CorruptedRecord`] for a notification
 /// batch that doesn't decode. A failure leaves the chunks committed before it.
-pub async fn filter_db_for_split<F: Fs>(kv: &Kv<F>, hash_range: &HashRange) -> Result<(), DbError> {
+pub(crate) async fn filter_db_for_split<F: Fs>(
+    kv: &Kv<F>,
+    hash_range: &HashRange,
+) -> Result<(), DbError> {
     filter_in_chunks(
         kv,
         hash_range,
@@ -114,7 +170,7 @@ pub(super) async fn filter_in_chunks<F: Fs>(
     // The scan reads the store as it was when it started, across the commits
     // of the chunks
     let mut it = kv
-        .range_scan(b"", b"", IteratorOpts::SHOW_INTERNAL_KEYS)
+        .range_scan(b"", b"", IteratorConfig::SHOW_INTERNAL_KEYS)
         .await?;
     let mut batch = kv.write_batch();
     let mut buf = Vec::new();
@@ -275,8 +331,7 @@ pub(crate) fn is_hash_in_range(hash: u32, hash_range: &HashRange) -> bool {
 ///   deletion by its partition key without sending it, so a record could
 ///   come back. With one, even empty, it goes by its hash.
 /// - The range deletions are kept.
-#[must_use]
-pub fn filter_write_request_for_split<'a>(
+pub(crate) fn filter_write_request_for_split<'a>(
     mut request: WriteRequestView<'a>,
     hash_range: &HashRange,
 ) -> Option<WriteRequestView<'a>> {
@@ -315,5 +370,5 @@ pub fn filter_write_request_for_split<'a>(
     not(test),
     allow(dead_code, unused_imports, clippy::all, clippy::pedantic)
 )]
-#[path = "test/split_filter.rs"]
+#[path = "../test/split/filter.rs"]
 pub mod tests;
