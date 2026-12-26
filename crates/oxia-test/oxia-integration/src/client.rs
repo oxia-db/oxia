@@ -24,15 +24,30 @@ use oxia_proto::io::oxia::proto::v1::{
     ReadRequest, ReadResponse, SessionHeartbeat, Status as KvStatus, WriteRequest, WriteResponse,
 };
 use oxia_rpc::client::{ClientPool, ClientStream};
+use oxia_shard::DEFAULT_SEGMENT_SIZE;
 
+use super::checks::wait_until;
 use super::cluster::Cluster;
 use super::coordinator::SHARD;
+use super::history::History;
+use super::metrics::counter;
 
 #[cfg(test)]
 #[path = "test/client.rs"]
 mod tests;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+const MIB: usize = 1024 * 1024;
+
+/// The writes of a MiB that fill a segment of the log, and a few more.
+const OUTGROWN_MIB: usize = DEFAULT_SEGMENT_SIZE as usize / MIB + 6;
+
+/// The segments that fanwal trimmed, on every server.
+const TRIMS: &str = "fanwal_trims_total";
+
+/// How long a leader that filled a segment takes at most to trim it.
+const TRIMS_WITHIN: Duration = Duration::from_secs(60);
 
 /// The start of the keys of the sessions, which their id ends, in 16 hexadecimal digits.
 const SESSIONS: &str = "__oxia/session/";
@@ -244,6 +259,26 @@ impl<'c> Client<'c> {
             sessions.extend(keys.iter().filter_map(|key| session_id(key)));
         }
         Ok(sessions)
+    }
+
+    /// Writes more than a segment of the log through `leader`, a MiB at a time, and
+    /// waits until it trimmed one, which its database applied: a follower that
+    /// misses these entries then needs a snapshot.
+    ///
+    /// # Panics
+    ///
+    /// If the leader doesn't trim its log.
+    pub async fn outgrow_segment(&self, leader: usize, history: &mut History) {
+        let trims = counter(TRIMS);
+        let value = vec![b'b'; MIB];
+        for n in 0..OUTGROWN_MIB {
+            let key = format!("big-{n}");
+            let written = self.write(leader, &key, &value).await;
+            history.record(&key, &value, &written);
+        }
+        let trimmed = async || counter(TRIMS) > trims;
+        let trimmed = wait_until(TRIMS_WITHIN, "the trim of the log", trimmed).await;
+        trimmed.expect("the leader trims its log");
     }
 
     async fn call(&self, i: usize, method: &str, request: &impl Message) -> Result<Bytes, Status> {

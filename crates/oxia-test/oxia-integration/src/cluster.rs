@@ -21,9 +21,9 @@ use std::rc::Rc;
 use compio_sim::fs::Disk;
 use compio_sim::machine::{self, Machine};
 use compio_sim::process::{self, Process};
-use oxia_dataserver::error::StartError;
-use oxia_dataserver::option::Options;
-use oxia_dataserver::server::Server;
+use oxia_server::config::Config;
+use oxia_server::error::DataServerError;
+use oxia_server::{CancellationToken, DataServer, Server, ServerConfig};
 use tokio::sync::oneshot;
 
 use crate::fs::SimFileFs;
@@ -63,7 +63,7 @@ pub fn install_dir(shard: i64) -> PathBuf {
 /// (`compio_sim::net`) between the [`machine`](Self::machine)s.
 pub struct Cluster {
     cores: NonZeroUsize,
-    configure: fn(&mut Options),
+    configure: fn(&mut Config),
     servers: Vec<Slot>,
 }
 
@@ -101,11 +101,7 @@ impl Cluster {
     ///
     /// Outside a simulation of compio-sim's.
     #[must_use]
-    pub fn with_config(
-        servers: usize,
-        cores: NonZeroUsize,
-        configure: fn(&mut Options),
-    ) -> Cluster {
+    pub fn with_config(servers: usize, cores: NonZeroUsize, configure: fn(&mut Config)) -> Cluster {
         let datacenter = machine::add_datacenter();
         let servers = (0..servers)
             .map(|i| {
@@ -186,12 +182,12 @@ impl Cluster {
     ///
     /// # Errors
     ///
-    /// As [`Server::start_on`], whose process then ends.
+    /// As [`Server::bootstrap`], whose process then ends.
     ///
     /// # Panics
     ///
     /// If it runs already.
-    pub async fn start(&self, i: usize) -> Result<(), StartError> {
+    pub async fn start(&self, i: usize) -> Result<(), DataServerError> {
         assert!(!self.is_running(i), "server {i} runs already");
         let slot = &self.servers[i];
         let (started, starting) = oneshot::channel();
@@ -208,7 +204,8 @@ impl Cluster {
                 let (main, config) = (main.take(), config.clone());
                 async move {
                     let (started, closing) = main.expect("the cluster boots a process once");
-                    match Server::start_on(config, SimFileFs).await {
+                    let config = ServerConfig::on(config, SimFileFs);
+                    match Server::bootstrap(config, CancellationToken::new()).await {
                         Ok(server) => {
                             let _ = started.send(Ok(()));
                             // Closed by [`Cluster::close`], or once the cluster is gone
@@ -234,7 +231,7 @@ impl Cluster {
     /// # Errors
     ///
     /// As [`start`](Self::start), for the first server that fails to start.
-    pub async fn start_all(&self) -> Result<(), StartError> {
+    pub async fn start_all(&self) -> Result<(), DataServerError> {
         for i in 0..self.len() {
             self.start(i).await?;
         }
@@ -260,7 +257,7 @@ impl Cluster {
     /// # Errors
     ///
     /// As [`start`](Self::start), for the first server that fails to start.
-    pub async fn restart_all(&self) -> Result<(), StartError> {
+    pub async fn restart_all(&self) -> Result<(), DataServerError> {
         for i in 0..self.len() {
             self.close(i).await;
         }
@@ -284,8 +281,8 @@ impl Cluster {
         }
     }
 
-    fn config(&self) -> Options {
-        let mut config = Options::default();
+    fn config(&self) -> Config {
+        let mut config = Config::default();
         (self.configure)(&mut config);
         config.server.cores = self.cores.get();
         // Every address of its machine, as a server binds by default: a socket of
